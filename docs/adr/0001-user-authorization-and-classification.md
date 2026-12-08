@@ -34,7 +34,7 @@ feedstock 是内部数据治理与流通工具。用户需要先发现数据，�
 
 ### 3. 资源模型
 
-- `classification`：L1–L4；未打标视为私有，仅所有者可见。
+- `classification`：L1–L4；未打标视为私有，仅所有者可见；创建后不可修改（MVP）。
 - `discoverability`：`public` / `restricted` / `hidden`。
   - 默认：L1–L3 `public`，L4 `restricted`，未打标 `hidden`。
   - `public`：所有登录用户可看到描述符和搜索结果。
@@ -72,7 +72,6 @@ feedstock 是内部数据治理与流通工具。用户需要先发现数据，�
 - 授权人 `clearance < resource.classification`：生成 `pending`，由 `grant_approver` 审批；审批人 clearance ≥ 资源密级，且不能是申请人或受益人。
 - 非所有者不能给自己授权；所有者已有天然访问权。
 - 有效期：L2/L3 默认 90 天，L4 默认 30 天；到期自动失效。
-- 资源密级上调：已有 active grant 变为 `pending`，由新密级审批人复核后继续或撤销。
 - 组 owner 可跨组授权；所有授权动作记录 `granted_by`、`approved_by`、`reason`、`expires_at`。
 
 ### 7. Token 与审计
@@ -115,17 +114,18 @@ MVP 可以用 `clearance_level` 字段加固定权限名实现，不必先引入
 - 密码策略细节、会话时长、登录限流阈值。
 - 访问申请的界面与通知方式。
 - 审计日志保留期与查询权限。
+- 资源密级变更及变更后的授权复核。
 - 字段/行级脱敏、描述符脱敏、多租户、SSO/MFA、OAuth/OIDC、break-glass、双人审批。
 - 数据所有者离职、转组、资源交接与删除/匿名化。
 
-## 验收
+## 契约测试关注点
 
-业务功能与逐项验收标准见 `docs/roadmap.md` 的“用户鉴权体系（MVP）”。契约测试至少覆盖：
+业务功能见 `docs/roadmap.md` 的“用户鉴权体系（MVP）”。实现阶段至少覆盖以下契约测试：
 
 - L1–L4 访问矩阵。
 - L2 组内默认权限与多组并集。
 - 授权人高于/低于资源密级的两条审批路径。
 - L4 只能授权给个人。
-- 密级上调后授权变 `pending`。
+- 资源密级创建后不可修改。
 - token 撤销后立即失败。
 - 越权访问被拒绝并留下审计记录。

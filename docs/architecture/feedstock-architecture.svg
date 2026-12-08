@@ -1,0 +1,402 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2060 1310" width="2060" height="1310" font-family="'Noto Sans CJK SC','Source Han Sans SC','PingFang SC','Microsoft YaHei','Segoe UI',sans-serif">
+<title>feedstock 技术架构图（待确认草案）</title>
+<desc>数据治理 → 域内连接器 → 集中式搜索服务 → 数据检索与获取 的横向架构，标注 7 条跨域交互与复杂度热点。状态：待确认（业务流程未定稿）。</desc>
+<defs>
+<filter id="sh" x="-4%" y="-6%" width="108%" height="116%"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.07"/></filter>
+<linearGradient id="pg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#F4F6FB"/></linearGradient>
+<marker id="ar-g" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.4 L10,5 L0,9.6 z" fill="#047857"/></marker>
+<marker id="ar-b" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.4 L10,5 L0,9.6 z" fill="#1D4ED8"/></marker>
+<marker id="ar-v" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.4 L10,5 L0,9.6 z" fill="#6D28D9"/></marker>
+<marker id="ar-n" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.4 L10,5 L0,9.6 z" fill="#64748B"/></marker>
+<marker id="ar-w" viewBox="0 0 10 10" refX="9.2" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0.4 L10,5 L0,9.6 z" fill="#C2410C"/></marker>
+</defs>
+<rect width="2060" height="1310" fill="url(#pg)"/>
+<rect x="46.0" y="34.0" width="5.0" height="46.0" rx="2.5" fill="#1D4ED8"/>
+<text x="64.0" y="62.0" font-size="27" fill="#0F172A" font-weight="700" text-anchor="start" letter-spacing="0.4">feedstock 技术架构</text>
+<text x="64.0" y="88.0" font-size="12.2" fill="#64748B" font-weight="400" text-anchor="start">面向 LLM / agent 的数据供给层：原始数据留域，中心只检索摘要，按标准与权限回源取数</text>
+<rect x="1765.2" y="38.0" width="51.5" height="20.0" rx="10" fill="#FFF1E3" stroke="#F5CDA8" stroke-width="1"/>
+<text x="1791.0" y="52.0" font-size="10.5" fill="#C2410C" font-weight="700" text-anchor="middle">待确认</text>
+<text x="2014.0" y="52.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="end">业务流程未定稿 · 1–7 交互与链路为草案</text>
+<text x="2014.0" y="74.0" font-size="10.4" fill="#8B97A8" font-weight="400" text-anchor="end">v0.1 · 架构草案（据 docs/prompts/1-技术架构生成提示词.md）</text>
+<line x1="46" y1="102" x2="2014" y2="102" stroke="#E3E8F1" stroke-width="1"/>
+<line x1="518" y1="146" x2="518" y2="1012" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="3 8" opacity="0.85"/>
+<line x1="1032" y1="146" x2="1032" y2="1012" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="3 8" opacity="0.85"/>
+<line x1="1546" y1="146" x2="1546" y2="1012" stroke="#CBD5E1" stroke-width="1" stroke-dasharray="3 8" opacity="0.85"/>
+<text x="518.0" y="136.0" font-size="9.4" fill="#8B97A8" font-weight="400" text-anchor="middle" letter-spacing="0.6">治理 → 连接器</text>
+<text x="1032.0" y="136.0" font-size="9.4" fill="#8B97A8" font-weight="400" text-anchor="middle" letter-spacing="0.6">私有域 → 公共域</text>
+<text x="1546.0" y="136.0" font-size="9.4" fill="#8B97A8" font-weight="400" text-anchor="middle" letter-spacing="0.6">中心 → 消费</text>
+<rect x="46.0" y="142.0" width="430.0" height="76.0" rx="14" fill="#FFFBF3" stroke="#F2D9AF" stroke-width="1.2"/>
+<rect x="60.0" y="152" width="36" height="36" rx="18" fill="#B45309"/>
+<text x="78.0" y="176.0" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">A</text>
+<text x="106.0" y="170.0" font-size="18.5" fill="#0F172A" font-weight="700" text-anchor="start">数据治理</text>
+<text x="106.0" y="192.0" font-size="11.2" fill="#B45309" font-weight="500" text-anchor="start">外部系统 · 生产端</text>
+<rect x="389.0" y="158.0" width="71.0" height="22.0" rx="11" fill="#FFFFFF" stroke="#F2D9AF" stroke-width="1"/>
+<text x="424.5" y="173.0" font-size="10.2" fill="#B45309" font-weight="600" text-anchor="middle">产出描述符</text>
+<rect x="560.0" y="142.0" width="430.0" height="76.0" rx="14" fill="#F1FAF6" stroke="#B7E4D3" stroke-width="1.2"/>
+<rect x="574.0" y="152" width="36" height="36" rx="18" fill="#047857"/>
+<text x="592.0" y="176.0" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">B</text>
+<text x="620.0" y="170.0" font-size="18.5" fill="#0F172A" font-weight="700" text-anchor="start">域内数据连接器</text>
+<text x="620.0" y="192.0" font-size="11.2" fill="#047857" font-weight="500" text-anchor="start">私有域 · 数据拥有方</text>
+<rect x="903.0" y="158.0" width="71.0" height="22.0" rx="11" fill="#FFFFFF" stroke="#B7E4D3" stroke-width="1"/>
+<text x="938.5" y="173.0" font-size="10.2" fill="#047857" font-weight="600" text-anchor="middle">原文不出域</text>
+<rect x="1074.0" y="142.0" width="430.0" height="76.0" rx="14" fill="#F2F6FF" stroke="#C2D4F6" stroke-width="1.2"/>
+<rect x="1088.0" y="152" width="36" height="36" rx="18" fill="#1D4ED8"/>
+<text x="1106.0" y="176.0" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">C</text>
+<text x="1134.0" y="170.0" font-size="18.5" fill="#0F172A" font-weight="700" text-anchor="start">集中式搜索服务</text>
+<text x="1134.0" y="192.0" font-size="11.2" fill="#1D4ED8" font-weight="500" text-anchor="start">公共域 · 只索引描述符</text>
+<rect x="1417.0" y="158.0" width="71.0" height="22.0" rx="11" fill="#FFFFFF" stroke="#C2D4F6" stroke-width="1"/>
+<text x="1452.5" y="173.0" font-size="10.2" fill="#1D4ED8" font-weight="600" text-anchor="middle">单核多表面</text>
+<rect x="1588.0" y="142.0" width="430.0" height="76.0" rx="14" fill="#F7F4FF" stroke="#D7CAF6" stroke-width="1.2"/>
+<rect x="1602.0" y="152" width="36" height="36" rx="18" fill="#6D28D9"/>
+<text x="1620.0" y="176.0" font-size="16" fill="#FFFFFF" font-weight="700" text-anchor="middle">D</text>
+<text x="1648.0" y="170.0" font-size="18.5" fill="#0F172A" font-weight="700" text-anchor="start">数据检索与获取</text>
+<text x="1648.0" y="192.0" font-size="11.2" fill="#6D28D9" font-weight="500" text-anchor="start">外部系统 · 消费端</text>
+<rect x="1920.8" y="158.0" width="81.2" height="22.0" rx="11" fill="#FFFFFF" stroke="#D7CAF6" stroke-width="1"/>
+<text x="1961.4" y="173.0" font-size="10.2" fill="#6D28D9" font-weight="600" text-anchor="middle">按需最小披露</text>
+<rect x="46.0" y="228.0" width="430.0" height="782.0" rx="18" fill="#FFFBF3" stroke="#F2D9AF" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="560.0" y="228.0" width="430.0" height="782.0" rx="18" fill="#F1FAF6" stroke="#B7E4D3" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="1074.0" y="228.0" width="430.0" height="782.0" rx="18" fill="#F2F6FF" stroke="#C2D4F6" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="1588.0" y="228.0" width="430.0" height="782.0" rx="18" fill="#F7F4FF" stroke="#D7CAF6" stroke-width="1.2" stroke-dasharray="6 5"/>
+<rect x="60.0" y="246.0" width="402.0" height="176.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="60.0" y="258.0" width="3.5" height="152.0" rx="1.75" fill="#B45309"/>
+<text x="76.0" y="271.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">数据源（异构输入）</text>
+<text x="76.0" y="289.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Sources · 原始字节留在这里</text>
+<circle cx="79.0" cy="308.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="312.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">文档：doc / ppt / pdf / txt / markdown</text>
+<circle cx="79.0" cy="326.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="330.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">媒体：图片 / 音频 / 视频 / 大文件</text>
+<circle cx="79.0" cy="344.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="348.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">系统：GitLab / 禅道 / 企业微信 / 工单</text>
+<circle cx="79.0" cy="362.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="366.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">存量库与日志：待接入的长尾系统</text>
+<text x="76.0" y="409.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">四种来源 = 四种解析与切分路径</text>
+<rect x="60.0" y="444.0" width="402.0" height="120.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="60.0" y="456.0" width="3.5" height="96.0" rx="1.75" fill="#B45309"/>
+<text x="76.0" y="469.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">治理执行者</text>
+<text x="76.0" y="487.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Governance · 谁在产出描述符</text>
+<circle cx="79.0" cy="506.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="510.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">Agent 治理流水线：抽取 · 切分 · 摘要 · 打标</text>
+<circle cx="79.0" cy="523.5" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="527.5" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">传统数据治理工具：ETL / 元数据平台</text>
+<circle cx="79.0" cy="541.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="545.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">人工整理与审核：兜底与校正</text>
+<text x="76.0" y="551.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">三种主体共用同一份接入标准</text>
+<rect x="60.0" y="586.0" width="402.0" height="220.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="60" y="598" width="3.5" height="196" rx="1.75" fill="#B45309"/>
+<text x="76.0" y="611.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">治理产物</text>
+<text x="148.0" y="611.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start">两份产物，两条路径</text>
+<text x="76.0" y="629.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Artifacts · 一份留域，一份出域</text>
+<rect x="76.0" y="646.0" width="181.0" height="118.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="76.0" y="654.0" width="3" height="102.0" rx="1.5" fill="#B45309" opacity="0.55"/>
+<text x="87.0" y="665.0" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">原始数据目录</text>
+<text x="87.0" y="678.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">files · 留域</text>
+<text x="87.0" y="694.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">目录结构 + 文件字节</text>
+<text x="87.0" y="707.5" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">供资源访问服务读取</text>
+<text x="87.0" y="721.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">整份原文不出域</text>
+<rect x="265.0" y="646.0" width="181.0" height="118.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="265.0" y="654.0" width="3" height="102.0" rx="1.5" fill="#B45309" opacity="0.55"/>
+<text x="276.0" y="665.0" font-size="11.5" fill="#B45309" font-weight="700" text-anchor="start">描述符 Descriptor</text>
+<text x="276.0" y="678.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">JSON · 出域</text>
+<text x="276.0" y="694.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">语义摘要 · 结构 · 样例</text>
+<text x="276.0" y="707.5" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">locator · 访问策略</text>
+<text x="276.0" y="721.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">版本 · 新鲜度 · 质量</text>
+<text x="76.0" y="788.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">描述符是唯一被允许跨域的治理产物；原始文件只在域内被按需读取。</text>
+<rect x="60.0" y="828.0" width="402.0" height="160.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="60.0" y="840.0" width="3.5" height="136.0" rx="1.75" fill="#B45309"/>
+<text x="76.0" y="853.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">治理流水线</text>
+<text x="76.0" y="871.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Pipeline · 每一步都在为检索质量付费</text>
+<circle cx="79.0" cy="890.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="894.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">抽取 → 脱敏 → 分块 → 摘要 → 策略标注 → 版本打戳</text>
+<circle cx="79.0" cy="909.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="913.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">摘要要写清「适用 / 不适用场景」，否则检索会误召回</text>
+<circle cx="79.0" cy="928.0" r="2" fill="#B45309" opacity="0.55"/>
+<text x="88.0" y="932.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">产物直接落在接入标准上，连接器无需二次加工</text>
+<rect x="76.0" y="954.0" width="190.1" height="22" rx="11" fill="#FFF4EA" stroke="#FBD3B4" stroke-width="1"/>
+<text x="88.0" y="969.0" font-size="10.5" fill="#C2410C" font-weight="700" text-anchor="start">⚡</text>
+<text x="104.0" y="969.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="start">异构归一化 · 摘要质量即检索上限</text>
+<rect x="574.0" y="246.0" width="402.0" height="176.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="574.0" y="258.0" width="3.5" height="152.0" rx="1.75" fill="#047857"/>
+<text x="590.0" y="271.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">数据接入标准 + SDK</text>
+<text x="590.0" y="289.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">spec/ · 契约是唯一事实源</text>
+<circle cx="593.0" cy="308.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="312.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">descriptor.schema · 错误码 · 版本兼容策略</text>
+<circle cx="593.0" cy="326.5" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="330.5" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">同标准四种表面：HTTP / MCP / CLI / SKILL</text>
+<circle cx="593.0" cy="345.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="349.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">注册校验：schema · 幂等 · 版本协商</text>
+<text x="590.0" y="409.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">同一标准，四种表面</text>
+<rect x="590.0" y="360.0" width="46.1" height="22" rx="11.0" fill="#F1FAF6"/>
+<text x="600.0" y="374.5" font-size="9.6" fill="#047857" font-weight="600" text-anchor="start">HTTP</text>
+<rect x="644.1" y="360.0" width="39.6" height="22" rx="11.0" fill="#F1FAF6"/>
+<text x="654.1" y="374.5" font-size="9.6" fill="#047857" font-weight="600" text-anchor="start">MCP</text>
+<rect x="691.7" y="360.0" width="39.6" height="22" rx="11.0" fill="#F1FAF6"/>
+<text x="701.7" y="374.5" font-size="9.6" fill="#047857" font-weight="600" text-anchor="start">CLI</text>
+<rect x="739.3" y="360.0" width="52.6" height="22" rx="11.0" fill="#F1FAF6"/>
+<text x="749.3" y="374.5" font-size="9.6" fill="#047857" font-weight="600" text-anchor="start">SKILL</text>
+<rect x="574.0" y="444.0" width="402.0" height="134.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="574.0" y="456.0" width="3.5" height="110.0" rx="1.75" fill="#047857"/>
+<text x="590.0" y="469.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">系统控制代理服务</text>
+<text x="590.0" y="487.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Control Plane · 域内常驻</text>
+<circle cx="593.0" cy="506.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="510.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">连接器注册 · 心跳 · 配置下发</text>
+<circle cx="593.0" cy="523.5" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="527.5" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">凭证托管与轮换 · 限流 · 熔断 · 灰度</text>
+<circle cx="593.0" cy="541.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="545.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">把中心侧策略落到本域运行时</text>
+<text x="590.0" y="565.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">中心不直连数据源，只与该代理对话</text>
+<rect x="574.0" y="600.0" width="402.0" height="140.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="574.0" y="612.0" width="3.5" height="116.0" rx="1.75" fill="#047857"/>
+<text x="590.0" y="625.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">数据存储</text>
+<text x="590.0" y="643.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Storage · 磁盘 + sqlite3</text>
+<circle cx="593.0" cy="662.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="666.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">目录 + 文件：治理后的可读原文</text>
+<circle cx="593.0" cy="679.5" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="683.5" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">sqlite3：locator → 路径 / hash / 版本 / 权限位</text>
+<circle cx="593.0" cy="697.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="701.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">仅对本域资源访问服务开放</text>
+<text x="590.0" y="727.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">冷启动零依赖：单机可跑一整条链路</text>
+<rect x="574.0" y="762.0" width="402.0" height="190.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="574.0" y="774.0" width="3.5" height="166.0" rx="1.75" fill="#047857"/>
+<text x="590.0" y="787.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">资源访问服务</text>
+<text x="590.0" y="805.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Resource Access · 域内唯一取数入口</text>
+<circle cx="593.0" cy="824.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="828.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">按 locator 精确取数 · 范围裁剪 · 字段脱敏</text>
+<circle cx="593.0" cy="842.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="846.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">服务端二次鉴权：验签中心签发的 scoped token</text>
+<circle cx="593.0" cy="860.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="864.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">每次取数落审计：主体 · 用途 · 资源 · 结果</text>
+<circle cx="593.0" cy="878.0" r="2" fill="#047857" opacity="0.55"/>
+<text x="602.0" y="882.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">越权 / 过期 / 越界 → 拒绝并留痕</text>
+<rect x="590.0" y="918.0" width="224.1" height="22" rx="11" fill="#FFF4EA" stroke="#FBD3B4" stroke-width="1"/>
+<text x="602.0" y="933.0" font-size="10.5" fill="#C2410C" font-weight="700" text-anchor="start">⚡</text>
+<text x="618.0" y="933.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="start">跨域授权：短时效 token + 限定 locator</text>
+<rect x="1088.0" y="246.0" width="402.0" height="104.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1088" y="258" width="3.5" height="80" rx="1.75" fill="#1D4ED8"/>
+<text x="1104.0" y="271.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">表面层 Surface</text>
+<text x="1206.0" y="271.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start">协议适配 · 无业务判断</text>
+<rect x="1104.0" y="286.0" width="116.0" height="52.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="1104.0" y="294.0" width="3" height="36.0" rx="1.5" fill="#1D4ED8" opacity="0.55"/>
+<text x="1115.0" y="305.0" font-size="11.5" fill="#1D4ED8" font-weight="700" text-anchor="start">检索 HTTP</text>
+<text x="1115.0" y="318.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">业务流程 / SDK</text>
+<rect x="1233.0" y="286.0" width="116.0" height="52.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="1233.0" y="294.0" width="3" height="36.0" rx="1.5" fill="#1D4ED8" opacity="0.55"/>
+<text x="1244.0" y="305.0" font-size="11.5" fill="#1D4ED8" font-weight="700" text-anchor="start">检索 MCP</text>
+<text x="1244.0" y="318.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">agent / IDE</text>
+<rect x="1362.0" y="286.0" width="116.0" height="52.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="1362.0" y="294.0" width="3" height="36.0" rx="1.5" fill="#1D4ED8" opacity="0.55"/>
+<text x="1373.0" y="305.0" font-size="11.5" fill="#1D4ED8" font-weight="700" text-anchor="start">接入 API</text>
+<text x="1373.0" y="318.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">连接器专用</text>
+<rect x="1088.0" y="374.0" width="402.0" height="214.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1088.0" y="386.0" width="3.5" height="190.0" rx="1.75" fill="#1D4ED8"/>
+<text x="1104.0" y="399.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">检索核心 core（唯一实现）</text>
+<text x="1104.0" y="417.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">core · 检索 / 策略 / 组装只写一次</text>
+<line x1="1108.5" y1="432.0" x2="1108.5" y2="523.0" stroke="#1D4ED8" stroke-width="1.2" opacity="0.3"/>
+<circle cx="1108.5" cy="436.0" r="2.6" fill="#1D4ED8"/>
+<text x="1119.0" y="440.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">① 查询理解：意图识别 · 过滤条件抽取 · 改写</text>
+<circle cx="1108.5" cy="463.0" r="2.6" fill="#1D4ED8"/>
+<text x="1119.0" y="467.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">② 混合检索：BM25 关键词 + 向量语义 + 结构化过滤</text>
+<circle cx="1108.5" cy="490.0" r="2.6" fill="#1D4ED8"/>
+<text x="1119.0" y="494.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">③ 策略裁决：主体 × 资源 × 用途 → 可见集合</text>
+<circle cx="1108.5" cy="517.0" r="2.6" fill="#1D4ED8"/>
+<text x="1119.0" y="521.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">④ 上下文包组装：摘要 + 片段/引用 + 出处 + 时效 + 权限</text>
+<rect x="1104.0" y="554.0" width="273.5" height="22" rx="11" fill="#FFF4EA" stroke="#FBD3B4" stroke-width="1"/>
+<text x="1116.0" y="569.0" font-size="10.5" fill="#C2410C" font-weight="700" text-anchor="start">⚡</text>
+<text x="1132.0" y="569.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="start">单点复杂度最高：召回率 × 策略正确性 × 组包忠实度</text>
+<rect x="1088.0" y="612.0" width="402.0" height="150.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1088.0" y="624.0" width="3.5" height="126.0" rx="1.75" fill="#1D4ED8"/>
+<text x="1104.0" y="637.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">用户体系与权限管理</text>
+<text x="1104.0" y="655.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Identity &amp; Policy · 服务端裁决</text>
+<circle cx="1107.0" cy="674.0" r="2" fill="#1D4ED8" opacity="0.55"/>
+<text x="1116.0" y="678.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">租户 · 主体 · 角色 · 应用接入与配额</text>
+<circle cx="1107.0" cy="692.0" r="2" fill="#1D4ED8" opacity="0.55"/>
+<text x="1116.0" y="696.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">ABAC：按 source / 字段 / 用途授权，默认拒绝</text>
+<circle cx="1107.0" cy="710.0" r="2" fill="#1D4ED8" opacity="0.55"/>
+<text x="1116.0" y="714.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">scoped token 签发：短时效 · 绑定 locator 与操作</text>
+<text x="1104.0" y="749.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">客户端传来的角色声明一律不可信</text>
+<rect x="1088.0" y="786.0" width="402.0" height="190.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1088" y="798" width="3.5" height="166" rx="1.75" fill="#1D4ED8"/>
+<text x="1104.0" y="809.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">存储</text>
+<text x="1148.0" y="809.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start">PostgreSQL 权威 · OpenSearch 派生</text>
+<rect x="1104.0" y="824.0" width="181.0" height="96.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="1104.0" y="832.0" width="3" height="80.0" rx="1.5" fill="#1D4ED8" opacity="0.55"/>
+<text x="1115.0" y="843.0" font-size="11.5" fill="#1D4ED8" font-weight="700" text-anchor="start">PostgreSQL</text>
+<text x="1115.0" y="856.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">权威 · 强一致</text>
+<text x="1115.0" y="872.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">描述符 · 策略 · 租户</text>
+<text x="1115.0" y="885.5" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">审计 · 配额 · 版本</text>
+<rect x="1293.0" y="824.0" width="181.0" height="96.0" rx="9" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1"/>
+<rect x="1293.0" y="832.0" width="3" height="80.0" rx="1.5" fill="#1D4ED8" opacity="0.55"/>
+<text x="1304.0" y="843.0" font-size="11.5" fill="#1D4ED8" font-weight="700" text-anchor="start">OpenSearch</text>
+<text x="1304.0" y="856.0" font-size="9.2" fill="#8B97A8" font-weight="400" text-anchor="start">派生 · 可重建</text>
+<text x="1304.0" y="872.0" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">全文倒排 + 向量索引</text>
+<text x="1304.0" y="885.5" font-size="9.6" fill="#334155" font-weight="400" text-anchor="start">按版本重建，不作为真相</text>
+<line x1="1104" y1="936" x2="1474" y2="936" stroke="#E3E8F1"/>
+<text x="1104.0" y="952.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="start">⚡ 双库一致性：先落 PG 再派生索引；索引损坏可整体重建。</text>
+<rect x="1602.0" y="246.0" width="402.0" height="124.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1602.0" y="258.0" width="3.5" height="100.0" rx="1.75" fill="#6D28D9"/>
+<text x="1618.0" y="271.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">Agent 客户端</text>
+<text x="1618.0" y="289.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">LLM agent · SKILL · MCP client</text>
+<circle cx="1621.0" cy="308.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="312.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">发现 → 检索 → 取数：由 SKILL 封装调用约定</text>
+<circle cx="1621.0" cy="326.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="330.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">MCP client 读取能力清单与鉴权信息</text>
+<rect x="1618.0" y="342.0" width="69.7" height="22" rx="11.0" fill="#F7F4FF"/>
+<text x="1628.0" y="356.5" font-size="9.6" fill="#6D28D9" font-weight="600" text-anchor="start">LLM agent</text>
+<rect x="1695.7" y="342.0" width="52.6" height="22" rx="11.0" fill="#F7F4FF"/>
+<text x="1705.7" y="356.5" font-size="9.6" fill="#6D28D9" font-weight="600" text-anchor="start">SKILL</text>
+<rect x="1756.4" y="342.0" width="39.6" height="22" rx="11.0" fill="#F7F4FF"/>
+<text x="1766.4" y="356.5" font-size="9.6" fill="#6D28D9" font-weight="600" text-anchor="start">MCP</text>
+<rect x="1602.0" y="392.0" width="402.0" height="112.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1602.0" y="404.0" width="3.5" height="88.0" rx="1.75" fill="#6D28D9"/>
+<text x="1618.0" y="417.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">传统业务流程</text>
+<text x="1618.0" y="435.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">业务系统 / 数据应用</text>
+<circle cx="1621.0" cy="454.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="458.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">HTTP SDK 对接：自建数据链路</text>
+<circle cx="1621.0" cy="471.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="475.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">批量 / 定时 / 事件驱动同步</text>
+<circle cx="1621.0" cy="488.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="492.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">与 agent 共用同一套鉴权与策略</text>
+<rect x="1602.0" y="516.0" width="402.0" height="168.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1602.0" y="528.0" width="3.5" height="144.0" rx="1.75" fill="#6D28D9"/>
+<text x="1618.0" y="541.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">上下文包 Context Package</text>
+<text x="1618.0" y="559.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">交给 LLM 的最终输入</text>
+<circle cx="1621.0" cy="578.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="582.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">摘要 · 片段或引用（默认最小披露）</text>
+<circle cx="1621.0" cy="596.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="600.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">出处：source id · locator · version / hash</text>
+<circle cx="1621.0" cy="614.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="618.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">时效：更新时间 · 过期语义</text>
+<circle cx="1621.0" cy="632.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="636.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">权限标记：可见范围 · 可回源范围</text>
+<text x="1618.0" y="671.0" font-size="10.0" fill="#8B97A8" font-weight="400" text-anchor="start">可直接拼接进 prompt，无需二次加工</text>
+<rect x="1602.0" y="704.0" width="402.0" height="248.0" rx="11" fill="#FFFFFF" stroke="#E3E8F1" stroke-width="1" filter="url(#sh)"/>
+<rect x="1602.0" y="716.0" width="3.5" height="224.0" rx="1.75" fill="#6D28D9"/>
+<text x="1618.0" y="729.0" font-size="13.8" fill="#0F172A" font-weight="700" text-anchor="start">原文获取（回源）</text>
+<text x="1618.0" y="747.0" font-size="9.8" fill="#8B97A8" font-weight="400" text-anchor="start" letter-spacing="0.2">Fetch · 按需取数，不经过中心</text>
+<circle cx="1621.0" cy="766.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="770.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">携带 scoped token 调用域内「资源访问服务」</text>
+<circle cx="1621.0" cy="785.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="789.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">按 locator + 范围取原文，中心不转发字节</text>
+<circle cx="1621.0" cy="804.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="808.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">越权 / 越界 / 过期 → 拒绝并写审计</text>
+<circle cx="1621.0" cy="823.0" r="2" fill="#6D28D9" opacity="0.55"/>
+<text x="1630.0" y="827.0" font-size="11.4" fill="#334155" font-weight="400" text-anchor="start">回源失败降级：只回引用与摘要，不编造内容</text>
+<rect x="1618.0" y="918.0" width="179.2" height="22" rx="11" fill="#FFF4EA" stroke="#FBD3B4" stroke-width="1"/>
+<text x="1630.0" y="933.0" font-size="10.5" fill="#C2410C" font-weight="700" text-anchor="start">⚡</text>
+<text x="1646.0" y="933.0" font-size="10.2" fill="#C2410C" font-weight="600" text-anchor="start">多源异构回源 + 两端审计一致性</text>
+<line x1="1618" y1="838" x2="1988" y2="838" stroke="#E3E8F1"/>
+<text x="1618.0" y="856.0" font-size="10.1" fill="#8B97A8" font-weight="400" text-anchor="start">中心只做索引与编排，从不持有可对外分发的原文副本。</text>
+<path d="M462.0,670.0 L500.0,670.0" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#ar-g)" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M500.0,670.0 L500.0,342.0 Q500.0,330.0 512.0,330.0 L574.0,330.0" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#ar-g)" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M500.0,670.0 L574.0,670.0" fill="none" stroke="#047857" stroke-width="2.6" marker-end="url(#ar-g)" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="514.0" y="318.0" font-size="10.2" fill="#047857" font-weight="600" text-anchor="start">描述符</text>
+<text x="512.0" y="690.0" font-size="10.2" fill="#047857" font-weight="600" text-anchor="start">原文目录</text>
+<rect x="449.5" y="718.0" width="101.0" height="24" rx="12" fill="#FFFFFF" stroke="#047857" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="464.5" cy="730.0" r="9" fill="#047857"/>
+<text x="464.5" y="733.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">1</text>
+<text x="475.5" y="733.8" font-size="10.5" fill="#047857" font-weight="600" text-anchor="start">交付两份产物</text>
+<path d="M976.0,300.0 L1088.0,300.0" fill="none" stroke="#047857" stroke-width="3.2" marker-end="url(#ar-g)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="986.8" y="262.0" width="90.5" height="24" rx="12" fill="#FFFFFF" stroke="#047857" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="1001.8" cy="274.0" r="9" fill="#047857"/>
+<text x="1001.8" y="277.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">2</text>
+<text x="1012.8" y="277.8" font-size="10.5" fill="#047857" font-weight="600" text-anchor="start">描述符注册</text>
+<path d="M1602.0,296.0 L1490.0,296.0" fill="none" stroke="#1D4ED8" stroke-width="2.0" stroke-dasharray="6 5" marker-end="url(#ar-b)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="1499.2" y="258.0" width="93.7" height="24" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="1514.2" cy="270.0" r="9" fill="#1D4ED8"/>
+<text x="1514.2" y="273.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">3</text>
+<text x="1525.2" y="273.8" font-size="10.5" fill="#1D4ED8" font-weight="600" text-anchor="start">检索 · 鉴权</text>
+<path d="M1490.0,338.0 L1602.0,338.0" fill="none" stroke="#1D4ED8" stroke-width="2.4" marker-end="url(#ar-b)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="1488.7" y="354.0" width="114.7" height="24" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="1503.7" cy="366.0" r="9" fill="#1D4ED8"/>
+<text x="1503.7" y="369.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">4</text>
+<text x="1514.7" y="369.8" font-size="10.5" fill="#1D4ED8" font-weight="600" text-anchor="start">结果 · 上下文包</text>
+<path d="M1088.0,690.0 L1044.0,690.0 Q1032.0,690.0 1032.0,702.0 L1032.0,778.0 Q1032.0,790.0 1020.0,790.0 L976.0,790.0" fill="none" stroke="#64748B" stroke-width="1.9" stroke-dasharray="5 5" marker-end="url(#ar-n)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="979.2" y="730.0" width="93.7" height="24" rx="12" fill="#FFFFFF" stroke="#64748B" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="994.2" cy="742.0" r="9" fill="#64748B"/>
+<text x="994.2" y="745.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">6</text>
+<text x="1005.2" y="745.8" font-size="10.5" fill="#64748B" font-weight="600" text-anchor="start">策略 · 凭证</text>
+<path d="M976.0,884.0 L1088.0,884.0" fill="none" stroke="#64748B" stroke-width="1.9" stroke-dasharray="5 5" marker-end="url(#ar-n)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="986.0" y="846.0" width="80.0" height="24" rx="12" fill="#FFFFFF" stroke="#64748B" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="1001.0" cy="858.0" r="9" fill="#64748B"/>
+<text x="1001.0" y="861.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">7</text>
+<text x="1012.0" y="861.8" font-size="10.5" fill="#64748B" font-weight="600" text-anchor="start">审计留痕</text>
+<rect x="46.0" y="1018.0" width="1968.0" height="54.0" rx="14" fill="#EEF2F9" stroke="#E1E7F1" stroke-width="1" stroke-dasharray="2 5"/>
+<text x="62.0" y="1050.0" font-size="10.2" fill="#64748B" font-weight="600" text-anchor="start">跨域回源通道 · 原文不经中心转发</text>
+<path d="M1803.0,952.0 L1803.0,1034.0 Q1803.0,1046.0 1791.0,1046.0 L787.0,1046.0 Q775.0,1046.0 775.0,1034.0 L775.0,952.0" fill="none" stroke="#6D28D9" stroke-width="2.6" marker-end="url(#ar-v)" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="1181.0" y="1034.0" width="218.0" height="24" rx="12" fill="#FFFFFF" stroke="#6D28D9" stroke-opacity="0.35" stroke-width="1"/>
+<circle cx="1196.0" cy="1046.0" r="9" fill="#6D28D9"/>
+<text x="1196.0" y="1049.6" font-size="10.5" fill="#FFFFFF" font-weight="700" text-anchor="middle">5</text>
+<text x="1207.0" y="1049.8" font-size="10.5" fill="#6D28D9" font-weight="600" text-anchor="start">scoped token 直连域内 · 读后即审计</text>
+<rect x="1016.0" y="404.0" width="32.0" height="132.0" rx="8" fill="#FFFFFF" stroke="#B7E4D3" stroke-width="1.2"/>
+<g transform="translate(1032,470) rotate(-90)"><text x="0.0" y="0.0" font-size="11.4" fill="#047857" font-weight="700" text-anchor="middle" letter-spacing="1.2">原始数据不出域</text></g>
+<text x="46.0" y="1096.0" font-size="12.5" fill="#0F172A" font-weight="700" text-anchor="start">端到端全过程</text>
+<rect x="128.0" y="1084.0" width="47.4" height="18.0" rx="9" fill="#FFF1E3" stroke="#F5CDA8" stroke-width="1"/>
+<text x="151.7" y="1097.0" font-size="9.8" fill="#C2410C" font-weight="700" text-anchor="middle">待确认</text>
+<text x="189.4" y="1096.0" font-size="10.4" fill="#64748B" font-weight="400" text-anchor="start">一次检索从采集到回源的完整生命周期：谁产出、谁登记、谁裁决、谁交付原文</text>
+<text x="2014.0" y="1096.0" font-size="10.2" fill="#8B97A8" font-weight="400" text-anchor="end">箭头编号 1–7 = 跨域交互</text>
+<rect x="46.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="46.0" y="1124" width="4" height="30" rx="2" fill="#B45309" opacity="0.75"/>
+<text x="66.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">采集</text>
+<text x="66.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">异构源接入</text>
+<path d="M239.0,1139 L248.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="300.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="300.0" y="1124" width="4" height="30" rx="2" fill="#B45309" opacity="0.75"/>
+<text x="320.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">治理</text>
+<text x="320.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">归一化与摘要</text>
+<path d="M493.0,1139 L502.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="554.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="554.0" y="1124" width="4" height="30" rx="2" fill="#047857" opacity="0.75"/>
+<text x="574.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">交付</text>
+<text x="574.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">描述符 + 目录</text>
+<path d="M747.0,1139 L756.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="808.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="808.0" y="1124" width="4" height="30" rx="2" fill="#047857" opacity="0.75"/>
+<text x="828.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">注册</text>
+<text x="828.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">校验并入库</text>
+<path d="M1001.0,1139 L1010.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="1062.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="1062.0" y="1124" width="4" height="30" rx="2" fill="#1D4ED8" opacity="0.75"/>
+<text x="1082.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">索引</text>
+<text x="1082.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">双库与版本</text>
+<path d="M1255.0,1139 L1264.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="1316.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="1316.0" y="1124" width="4" height="30" rx="2" fill="#1D4ED8" opacity="0.75"/>
+<text x="1336.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">检索</text>
+<text x="1336.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">鉴权后召回</text>
+<path d="M1509.0,1139 L1518.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="1570.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="1570.0" y="1124" width="4" height="30" rx="2" fill="#1D4ED8" opacity="0.75"/>
+<text x="1590.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">裁决</text>
+<text x="1590.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">过滤并组包</text>
+<path d="M1763.0,1139 L1772.0,1139" stroke="#CBD5E1" stroke-width="1.6" marker-end="url(#ar-n)"/>
+<rect x="1824.0" y="1112.0" width="190.0" height="54.0" rx="12" fill="#FFFFFF" stroke="#E3D2B8" stroke-width="1" stroke-dasharray="5 4"/>
+<rect x="1824.0" y="1124" width="4" height="30" rx="2" fill="#6D28D9" opacity="0.75"/>
+<text x="1844.0" y="1136.0" font-size="12.2" fill="#0F172A" font-weight="700" text-anchor="start">回源</text>
+<text x="1844.0" y="1153.0" font-size="10.0" fill="#64748B" font-weight="400" text-anchor="start">按需取数留痕</text>
+<text x="46.0" y="1200.0" font-size="11.2" fill="#0F172A" font-weight="700" text-anchor="start">图例</text>
+<path d="M90,1196 L134,1196" stroke="#047857" stroke-width="3.2" marker-end="url(#ar-g)"/>
+<text x="142.0" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">唯一跨域出口（描述符）</text>
+<path d="M283.29999999999995,1196 L327.29999999999995,1196" stroke="#1D4ED8" stroke-width="2.4" marker-end="url(#ar-b)"/>
+<text x="335.3" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">数据 / 结果流</text>
+<path d="M427.57199999999995,1196 L471.57199999999995,1196" stroke="#64748B" stroke-width="1.9" stroke-dasharray="5 5" marker-end="url(#ar-n)"/>
+<text x="479.6" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">控制 / 请求流</text>
+<rect x="571.8" y="1187" width="26" height="18" rx="9" fill="#FFF4EA" stroke="#FBD3B4"/>
+<text x="584.8" y="1200.0" font-size="10" fill="#C2410C" font-weight="700" text-anchor="middle">⚡</text>
+<text x="604.8" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">复杂度热点</text>
+<line x1="682.3" y1="1187" x2="682.3" y2="1205" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="3 4"/>
+<text x="694.3" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">信任边界</text>
+<rect x="761.5" y="1190" width="12" height="12" rx="3" fill="#B45309" opacity="0.85"/>
+<text x="779.5" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">外部 · 治理</text>
+<rect x="854.1" y="1190" width="12" height="12" rx="3" fill="#047857" opacity="0.85"/>
+<text x="872.1" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">私有域</text>
+<rect x="923.0" y="1190" width="12" height="12" rx="3" fill="#1D4ED8" opacity="0.85"/>
+<text x="941.0" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">公共域</text>
+<rect x="991.9" y="1190" width="12" height="12" rx="3" fill="#6D28D9" opacity="0.85"/>
+<text x="1009.9" y="1200.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">外部 · 消费</text>
+<text x="46.0" y="1230.0" font-size="10.3" fill="#0F172A" font-weight="700" text-anchor="start">设计不变量：</text>
+<text x="113.8" y="1230.0" font-size="10.3" fill="#64748B" font-weight="400" text-anchor="start">原始数据不出域 · 单一核心多表面 · 服务端裁决 · 结果可追溯 · 契约先行 · 最小披露</text>
+<rect x="46.0" y="1252.0" width="1968.0" height="38.0" rx="10" fill="#FFF8EF" stroke="#F3D6B4" stroke-width="1"/>
+<text x="64.0" y="1276.0" font-size="10.2" fill="#C2410C" font-weight="700" text-anchor="start">待确认</text>
+<line x1="106.6" y1="1262" x2="106.6" y2="1280" stroke="#F3D6B4"/>
+<text x="120.6" y="1276.0" font-size="10.5" fill="#9A3412" font-weight="400" text-anchor="start">完整的业务流程尚未设计完成：1–7 号跨域交互的方向与载荷、底部端到端链路均为草案，随业务设计推进调整。</text>
+</svg>

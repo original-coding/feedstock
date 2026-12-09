@@ -35,7 +35,7 @@ src/             实现源码
   sdk/           面向接入方与调用方的 SDK
 tests/           契约测试与端到端测试
 docker/          Docker 构建材料（Dockerfile、compose、入口脚本）
-docs/            ADR、接入指南
+docs/            业务规则、接入指南、架构草案
 ```
 
 ## 接入标准必须回答的问题
@@ -71,9 +71,9 @@ docs/            ADR、接入指南
 - 日志与错误信息不出现原始数据、凭据或未脱敏的个人信息。
 - 新增运行时依赖需在变更说明中写明用途与替代方案。
 
-## 待定的架构决策
+## 待定的技术设计
 
-首个 ADR 需要确定：实现语言与运行时、目录与索引存储、鉴权与策略模型、描述符版本兼容策略。决定前，避免在代码中固化可替换的基础设施细节。
+当前阶段只维护业务规则和技术迭代方向。进入技术设计阶段后，再确定实现语言与运行时、目录与索引存储、鉴权与策略实现、描述符版本兼容策略，并在那时建立 ADR 记录决策。
 
 ## Agent skills
 
@@ -87,4 +87,4 @@ Five canonical roles using the default label strings. See `docs/agents/triage-la
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md` plus `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: root `GLOSSARY.md`, current business rules in `docs/current.md`, and future ADRs after technical design starts. See `docs/agents/domain.md`.

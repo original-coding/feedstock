@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>feedstock · Agent 分层架构</title>
+  <style>
+    :root {
+      --ink: #0f172a;
+      --body: #334155;
+      --muted: #64748b;
+      --page: #f5f7fb;
+      --white: #ffffff;
+      --line: #dfe6f0;
+      --violet: #6d28d9;
+      --violet-soft: #f5f3ff;
+      --violet-line: #ddd6fe;
+      --blue: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --blue-line: #bfdbfe;
+      --amber: #b45309;
+      --amber-soft: #fffbeb;
+      --amber-line: #fde68a;
+      --green: #047857;
+      --green-soft: #ecfdf5;
+      --green-line: #a7f3d0;
+      --slate: #475569;
+      --slate-soft: #f8fafc;
+      --slate-line: #e2e8f0;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      background: var(--page);
+      color: var(--ink);
+      font-family: "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC",
+        "Microsoft YaHei", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body { min-width: 1800px; }
+
+    .canvas {
+      width: 1800px;
+      min-height: 760px;
+      margin: 0 auto;
+      padding: 48px 64px 40px;
+      background:
+        radial-gradient(circle at 16% 0%, rgba(109, 40, 217, 0.065), transparent 30%),
+        radial-gradient(circle at 92% 8%, rgba(4, 120, 87, 0.05), transparent 28%),
+        var(--page);
+    }
+
+    .header { margin-bottom: 30px; }
+
+    .eyebrow {
+      margin-bottom: 9px;
+      color: var(--violet);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 30px;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+    }
+
+    .header p {
+      margin: 10px 0 0;
+      color: var(--muted);
+      font-size: 12.5px;
+      line-height: 1.7;
+    }
+
+    .layer {
+      --accent: var(--slate);
+      display: grid;
+      grid-template-columns: 210px minmax(0, 1fr);
+      align-items: center;
+      gap: 28px;
+      padding: 22px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .layer:first-of-type { border-top: 0; padding-top: 0; }
+    .layer-agent { --accent: var(--violet); }
+    .layer-management { --accent: var(--blue); }
+    .layer-capabilities { --accent: var(--amber); }
+    .layer-systems { --accent: var(--green); }
+
+    .layer-head {
+      padding: 3px 0 3px 18px;
+      border-left: 4px solid var(--accent);
+    }
+
+    .layer-no {
+      margin-bottom: 7px;
+      color: var(--accent);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.13em;
+    }
+
+    .layer-head h2 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.2;
+    }
+
+    .layer-head p {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: 10.8px;
+      line-height: 1.55;
+    }
+
+    .blocks {
+      display: grid;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .agent-blocks { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    .management-blocks { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+    .capability-blocks { grid-template-columns: repeat(4, minmax(0, 1fr)) 1.45fr; }
+    .system-blocks { grid-template-columns: repeat(11, minmax(0, 1fr)); }
+
+    .block {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-width: 0;
+      min-height: 74px;
+      padding: 12px 10px;
+      border: 1px solid;
+      border-radius: 12px;
+      background: var(--white);
+      color: var(--ink);
+      text-align: center;
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.4;
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.035);
+    }
+
+    .agent-blocks .block { background: var(--violet-soft); border-color: var(--violet-line); }
+    .management-blocks .block { background: var(--blue-soft); border-color: var(--blue-line); }
+    .capability-blocks .block { background: var(--amber-soft); border-color: var(--amber-line); }
+    .system-blocks .block { min-height: 82px; background: var(--slate-soft); border-color: var(--slate-line); }
+
+    .block small {
+      display: block;
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 9.3px;
+      font-weight: 500;
+      line-height: 1.4;
+    }
+
+    .block.ghost {
+      background: rgba(255, 255, 255, 0.45);
+      border-style: dashed;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .block.scenario {
+      align-items: flex-start;
+      text-align: left;
+      padding-left: 15px;
+      padding-right: 15px;
+    }
+
+    .block.scenario strong {
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .block.scenario span {
+      margin-top: 5px;
+      color: #92400e;
+      font-size: 9.8px;
+      font-weight: 600;
+      line-height: 1.5;
+    }
+
+    .block.feedstock {
+      background: var(--green-soft);
+      border-color: var(--green-line);
+      color: #065f46;
+    }
+  </style>
+</head>
+<body>
+  <main class="canvas">
+    <header class="header">
+      <div class="eyebrow">FEEDSTOCK · AGENT-CENTRIC SOLUTION ARCHITECTURE</div>
+      <h1>Agent 分层能力架构</h1>
+      <p>四层结构视图：先展示层与块的组织关系，不展开层间交互。</p>
+    </header>
+
+    <section class="layer layer-agent">
+      <div class="layer-head">
+        <div class="layer-no">LAYER 01</div>
+        <h2>Agent 层</h2>
+        <p>执行入口</p>
+      </div>
+      <div class="blocks agent-blocks">
+        <div class="block">小飞 Agent</div>
+        <div class="block">WorkBuddy</div>
+        <div class="block">DSH</div>
+        <div class="block">Codex</div>
+        <div class="block">Claude</div>
+        <div class="block">OpenClaw</div>
+        <div class="block ghost">其他 Agent / …</div>
+      </div>
+    </section>
+
+    <section class="layer layer-management">
+      <div class="layer-head">
+        <div class="layer-no">LAYER 02</div>
+        <h2>Agent 能力管理层</h2>
+        <p>能力治理</p>
+      </div>
+      <div class="blocks management-blocks">
+        <div class="block">注册与目录</div>
+        <div class="block">权限与授权</div>
+        <div class="block">版本与发布</div>
+        <div class="block">运行配置</div>
+        <div class="block">使用审计</div>
+        <div class="block">模型路由</div>
+        <div class="block">模型访问控制</div>
+        <div class="block">模型用量评估</div>
+      </div>
+    </section>
+
+    <section class="layer layer-capabilities">
+      <div class="layer-head">
+        <div class="layer-no">LAYER 03</div>
+        <h2>Agent 能力层</h2>
+        <p>可加载能力</p>
+      </div>
+      <div class="blocks capability-blocks">
+        <div class="block">外部模型</div>
+        <div class="block">内部模型</div>
+        <div class="block">SKILL</div>
+        <div class="block">MCP</div>
+        <div class="block scenario">
+          <strong>场景专家</strong>
+          <span>提示词 + SKILL 整合包 + MCP 整合包 + 其它资源</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="layer layer-systems">
+      <div class="layer-head">
+        <div class="layer-no">LAYER 04</div>
+        <h2>系统能力层</h2>
+        <p>数据与操作能力</p>
+      </div>
+      <div class="blocks system-blocks">
+        <div class="block">人</div>
+        <div class="block">企业微信</div>
+        <div class="block">GitLab</div>
+        <div class="block">禅道</div>
+        <div class="block">LLM 模型服务</div>
+        <div class="block feedstock">feedstock<br>连接器</div>
+        <div class="block feedstock">feedstock<br>检索平台</div>
+        <div class="block">数据质量<br>评估系统</div>
+        <div class="block">流程编排<br>执行引擎</div>
+        <div class="block">邮件系统</div>
+        <div class="block ghost">其他系统 / …</div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

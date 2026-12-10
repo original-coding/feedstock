@@ -75,6 +75,34 @@
       line-height: 1.7;
     }
 
+    .evolution-principle {
+      display: grid;
+      grid-template-columns: 116px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+      margin: -8px 0 24px;
+      padding: 14px 18px;
+      border: 1px solid var(--violet-line);
+      border-left: 4px solid var(--violet);
+      border-radius: 12px;
+      background: rgba(245, 243, 255, 0.72);
+    }
+
+    .principle-label {
+      color: var(--violet);
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      line-height: 1.7;
+    }
+
+    .evolution-principle p {
+      margin: 0;
+      color: var(--body);
+      font-size: 11.5px;
+      line-height: 1.7;
+    }
+
     .layer {
       --accent: var(--slate);
       display: grid;
@@ -334,6 +362,11 @@
       <p>四层结构视图；下方系统说明描述各系统如何通过 API / CLI / MCP / SKILL 扩展 Agent 的影响边界，或输出系统数据支撑 Agent 完成工作。</p>
     </header>
 
+    <section class="evolution-principle">
+      <div class="principle-label">演进原则</div>
+      <p>整个系统是动态、实时演进的，不是一次性定型的静态架构。业务目标、组织协作、数据条件、Agent 能力、系统集成和价值判断标准会持续变化，架构、流程、权限策略与人的职责也需要随之持续调整。</p>
+    </section>
+
     <section class="layer layer-agent">
       <div class="layer-head">
         <div class="layer-no">LAYER 01</div>
@@ -444,6 +477,7 @@
             <div><dt>能力</dt><dd>提出需求、确认目标、审批授权与例外、判断风险、验收结果、反馈质量问题与改进意见；在系统尚未打通的环节人工跨系统传递信息，补位流程断点；驱动跨系统流程整合，把控系统演进的价值方向。</dd></div>
             <div><dt>数据</dt><dd>任务背景、业务判断、偏好、风险意见、审批与验收结论、复盘经验；补位过程中的跨系统信息、例外处理记录、流程整合决策和演进取舍。</dd></div>
             <div><dt>对 Agent 的价值</dt><dd>人是最终责任和例外决策主体，也是系统功能缺位时的补位者和跨系统整合的驱动者；提供机器无法自动获得的组织上下文和价值判断，让 Agent 在关键节点能够被纠偏、授权和验收。</dd></div>
+            <div><dt>价值判断</dt><dd>价值判断的标准不是一成不变的；它会随业务目标、外部环境、数据条件、风险和系统能力的变化而调整，不能一次性固化为单一规则。</dd></div>
             <div><dt>角色演进</dt><dd>这里的低价值工作，是指在当前环境中能够由自动化流程或 Agent 替代、且不降低其质量的工作。目标是逐步降低这部分人工工作的比重，把人的工作重心转向价值判断、规则制定和系统设计。</dd></div>
           </dl>
         </article>

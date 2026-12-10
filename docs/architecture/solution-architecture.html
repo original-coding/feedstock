@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>feedstock · Agent 分层架构</title>
+  <title>Agent 深度融合的多系统协同工作体系</title>
   <style>
     :root {
       --ink: #0f172a;
@@ -22,8 +22,6 @@
       --amber-soft: #fffbeb;
       --amber-line: #fde68a;
       --green: #047857;
-      --green-soft: #ecfdf5;
-      --green-line: #a7f3d0;
       --slate: #475569;
       --slate-soft: #f8fafc;
       --slate-line: #e2e8f0;
@@ -126,9 +124,48 @@
     }
 
     .agent-blocks { grid-template-columns: repeat(7, minmax(0, 1fr)); }
-    .management-blocks { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-    .capability-blocks { grid-template-columns: repeat(4, minmax(0, 1fr)) 1.45fr; }
-    .system-blocks { grid-template-columns: repeat(11, minmax(0, 1fr)); }
+    .capability-blocks { grid-template-columns: repeat(3, minmax(0, 1fr)) 1.45fr; }
+    .system-blocks { grid-template-columns: repeat(10, minmax(0, 1fr)); }
+
+    .management-groups {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .management-group {
+      padding: 14px;
+      border: 1px solid var(--blue-line);
+      border-radius: 14px;
+      background: rgba(239, 246, 255, 0.55);
+    }
+
+    .group-head {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .group-head h3 {
+      margin: 0;
+      color: var(--blue);
+      font-size: 14px;
+      line-height: 1.3;
+    }
+
+    .group-head span {
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+
+    .group-items {
+      display: grid;
+      gap: 8px;
+    }
+
+    .group-items-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .group-items-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 
     .block {
       display: flex;
@@ -150,9 +187,15 @@
     }
 
     .agent-blocks .block { background: var(--violet-soft); border-color: var(--violet-line); }
-    .management-blocks .block { background: var(--blue-soft); border-color: var(--blue-line); }
     .capability-blocks .block { background: var(--amber-soft); border-color: var(--amber-line); }
     .system-blocks .block { min-height: 82px; background: var(--slate-soft); border-color: var(--slate-line); }
+
+    .management-group .block {
+      min-height: 58px;
+      padding: 9px 8px;
+      border-color: var(--blue-line);
+      font-size: 11.5px;
+    }
 
     .block small {
       display: block;
@@ -190,19 +233,105 @@
       line-height: 1.5;
     }
 
-    .block.feedstock {
-      background: var(--green-soft);
-      border-color: var(--green-line);
-      color: #065f46;
+    .system-notes {
+      --accent: var(--green);
+      margin-top: 34px;
+      padding-top: 28px;
+      border-top: 1px solid var(--line);
     }
+
+    .notes-head {
+      display: grid;
+      grid-template-columns: 210px minmax(0, 1fr);
+      gap: 28px;
+      align-items: start;
+      margin-bottom: 18px;
+    }
+
+    .notes-head h2 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.2;
+    }
+
+    .notes-head p {
+      max-width: 1180px;
+      margin: 0;
+      color: var(--body);
+      font-size: 11.5px;
+      line-height: 1.7;
+    }
+
+    .notes-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .note-card {
+      padding: 13px 16px 14px;
+      border: 1px solid var(--slate-line);
+      border-radius: 12px;
+      background: var(--white);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.03);
+    }
+
+    .note-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 9px;
+    }
+
+    .note-top h3 {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.3;
+    }
+
+    .surface {
+      color: var(--green);
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .note-facts {
+      display: grid;
+      gap: 6px;
+      margin: 0;
+    }
+
+    .note-facts div {
+      display: grid;
+      grid-template-columns: 96px minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .note-facts dt {
+      color: var(--muted);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1.5;
+    }
+
+    .note-facts dd {
+      margin: 0;
+      color: var(--body);
+      font-size: 11px;
+      line-height: 1.62;
+    }
+
   </style>
 </head>
 <body>
   <main class="canvas">
     <header class="header">
-      <div class="eyebrow">FEEDSTOCK · AGENT-CENTRIC SOLUTION ARCHITECTURE</div>
-      <h1>Agent 分层能力架构</h1>
-      <p>四层结构视图：先展示层与块的组织关系，不展开层间交互。</p>
+      <div class="eyebrow">AGENT-DEEPLY-INTEGRATED MULTI-SYSTEM COLLABORATION</div>
+      <h1>Agent 深度融合的多系统协同工作体系</h1>
+      <p>四层结构视图；下方系统说明描述各系统如何通过 API / CLI / MCP / SKILL 扩展 Agent 的影响边界，或输出系统数据支撑 Agent 完成工作。</p>
     </header>
 
     <section class="layer layer-agent">
@@ -226,17 +355,37 @@
       <div class="layer-head">
         <div class="layer-no">LAYER 02</div>
         <h2>Agent 能力管理层</h2>
-        <p>能力治理</p>
+        <p>模型网关 · 资产治理</p>
       </div>
-      <div class="blocks management-blocks">
-        <div class="block">注册与目录</div>
-        <div class="block">权限与授权</div>
-        <div class="block">版本与发布</div>
-        <div class="block">运行配置</div>
-        <div class="block">使用审计</div>
-        <div class="block">模型路由</div>
-        <div class="block">模型访问控制</div>
-        <div class="block">模型用量评估</div>
+      <div class="blocks management-groups">
+        <section class="management-group">
+          <div class="group-head">
+            <h3>模型网关</h3>
+            <span>统一模型调用入口</span>
+          </div>
+          <div class="group-items group-items-5">
+            <div class="block">模型路由</div>
+            <div class="block">请求代理</div>
+            <div class="block">内容审查</div>
+            <div class="block">访问控制</div>
+            <div class="block">用量评估</div>
+          </div>
+        </section>
+        <section class="management-group">
+          <div class="group-head">
+            <h3>SKILL / MCP / 专家资产管理</h3>
+            <span>准入、分发与生命周期治理</span>
+          </div>
+          <div class="group-items group-items-7">
+            <div class="block">准入审计</div>
+            <div class="block">检索分发</div>
+            <div class="block">权限与授权</div>
+            <div class="block">注册与目录</div>
+            <div class="block">版本与发布</div>
+            <div class="block">运行配置</div>
+            <div class="block">使用审计</div>
+          </div>
+        </section>
       </div>
     </section>
 
@@ -247,8 +396,7 @@
         <p>可加载能力</p>
       </div>
       <div class="blocks capability-blocks">
-        <div class="block">外部模型</div>
-        <div class="block">内部模型</div>
+        <div class="block">LLM 模型服务</div>
         <div class="block">SKILL</div>
         <div class="block">MCP</div>
         <div class="block scenario">
@@ -269,13 +417,141 @@
         <div class="block">企业微信</div>
         <div class="block">GitLab</div>
         <div class="block">禅道</div>
-        <div class="block">LLM 模型服务</div>
-        <div class="block feedstock">feedstock<br>连接器</div>
-        <div class="block feedstock">feedstock<br>检索平台</div>
+        <div class="block">feedstock<br>连接器</div>
+        <div class="block">feedstock<br>检索平台</div>
         <div class="block">数据质量<br>评估系统</div>
         <div class="block">流程编排<br>执行引擎</div>
         <div class="block">邮件系统</div>
-        <div class="block ghost">其他系统 / …</div>
+        <div class="block ghost">其他企业系统<small>财务 · 知识库 · 安全扫描 · …</small></div>
+      </div>
+    </section>
+
+    <section class="system-notes">
+      <div class="notes-head">
+        <div>
+          <div class="layer-no">SYSTEM NOTES</div>
+          <h2>系统说明</h2>
+        </div>
+        <p>系统能力层的一般系统通过 API / CLI / MCP / SKILL 中的一种或多种，向 Agent 提供与对应系统交互的能力。其价值分为两类：一是扩展 Agent 的影响边界，让 Agent 能读取、写入、触发或编排原本无法直接操作的系统；二是输出系统数据来支撑 Agent 完成工作，包括状态、历史、质量信号和反馈等。以下每张卡片按能力、数据、对 Agent 的价值和定位差异说明。</p>
+      </div>
+      <div class="notes-grid">
+        <article class="note-card">
+          <div class="note-top">
+            <h3>人</h3>
+            <span class="surface">人工交互 · 审批 / 确认 / 反馈</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>提出需求、确认目标、审批授权与例外、判断风险、验收结果、反馈质量问题与改进意见。</dd></div>
+            <div><dt>数据</dt><dd>任务背景、业务判断、偏好、风险意见、审批结论、验收反馈和复盘经验。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>人是最终责任和例外决策主体；提供机器无法自动获得的组织上下文和最终责任判断，让 Agent 在关键节点能够被纠偏、授权和验收。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>企业微信</h3>
+            <span class="surface">API · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>从通讯录找人；发送单人和群消息；发起群聊、审批和会议；共享与协作项目文档；按人员或群进行通知。</dd></div>
+            <div><dt>数据</dt><dd>组织与人员、考勤、日报 / 周报及汇报、审批记录、项目群与消息、会议与纪要、项目过程文档，以及其他企业协作数据。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>把 Agent 的触达范围扩展到内部人员和项目群；提供组织关系、项目沟通上下文、审批状态和会议结论，支撑协作、跟催、汇报和过程追溯。</dd></div>
+            <div><dt>定位互补</dt><dd>企业微信偏内部即时协作和项目过程沉淀，邮件偏正式通知、跨组织沟通和留痕。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>GitLab</h3>
+            <span class="surface">API · CLI · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>管理代码仓库、分支与标签、合并请求与代码评审、CI/CD 流水线、制品和发布记录。</dd></div>
+            <div><dt>数据</dt><dd>代码、提交记录与变更 diff、合并请求与评审意见、流水线与制品、发布记录、人员提交行为和频次。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>把 Agent 的影响边界延伸到代码管理和交付执行；提供工作质量、人员投入、迭代与交付风险、技术安全审查的数据来源。</dd></div>
+            <div><dt>范围边界</dt><dd>GitLab 只覆盖代码管理与 CI/CD，不承担需求、任务、缺陷和 Issue / Wiki 管理；与禅道关联后形成“人—任务—缺陷—提交—交付”视图。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>禅道</h3>
+            <span class="surface">API · CLI · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>管理产品与需求、项目与迭代、任务、缺陷、测试用例与结果、发布，以及指派、流转和评论。</dd></div>
+            <div><dt>数据</dt><dd>产品与需求、项目与迭代、任务、缺陷、测试与发布、负责人、状态历史、工时与工作量、评论。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>提供研发交付过程主线，帮助 Agent 识别进度、阻塞、缺陷分布和交付风险；与 GitLab 提交记录关联后，形成从需求到交付的完整链路。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>feedstock 连接器</h3>
+            <span class="surface">API · CLI · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>本地部署并接入项目数据；生成文件列表和版本快照；检测重复接入；登记描述符；按策略受控获取原文。</dd></div>
+            <div><dt>数据</dt><dd>项目与文件描述、快照与版本 hash、新鲜度、密级与访问策略、质量信号、接入与取数回执、访问审计信息。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>让原始数据继续留在本域，同时为 Agent 提供可检索的描述符和授权后的取数入口，避免为了检索而搬迁或集中索引原文。</dd></div>
+            <div><dt>边界与信任域</dt><dd>连接器是本地信任域和数据访问边界，不是中心索引；数据更新能力只在本地开放，取数可在授权后跨设备调用。连接器所有者只负责运维，实际数据身份由当次请求的授权 token 决定。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>feedstock 检索平台</h3>
+            <span class="surface">API · CLI · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>登记和索引描述符与标签；执行精确条件与语义结合的混合检索；发起和审批资源授权；按密级、组继承和显式授权进行策略裁决；签发取数 ticket。</dd></div>
+            <div><dt>数据</dt><dd>描述符与标签、访问策略、授权状态、审批记录、取数 ticket、上下文包、访问审计、新鲜度和质量信号。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>让 Agent 先发现有哪些数据、能否使用、如何申请，再在授权后取得原文或上下文包；把发现、授权、取数和审计串成一条安全链路。</dd></div>
+            <div><dt>核心差异</dt><dd>检索平台不是“原始数据切片 + 向量库”，而是索引检索标签与描述符、保留原始数据归属的安全流通平台；授权审批、策略裁决、ticket 签发和审计都在平台完成，原文仍留在连接器所代表的本地域。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>数据质量评估系统</h3>
+            <span class="surface">API · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>建立评估任务；针对特定任务和环境下可获得的数据上下文，结合规则、客观资源信息和事后反馈，评估完整性、时效性、精确性、一致性、可追溯性和可用性；输出结论、缺口和改进建议。</dd></div>
+            <div><dt>数据</dt><dd>评估规则与口径、数据上下文、资源信息、使用反馈、评估报告、质量缺口、风险信号、降级与整改状态、历史趋势。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>让 Agent 在取数和执行前判断数据上下文是否完整、及时、可靠；评估结论同时反馈给数据生产和处理流程，推动治理改进。</dd></div>
+            <div><dt>评估口径</dt><dd>广义定位是数据质量评估，当前重点做狭义评估；评的是特定任务下可获得的数据上下文质量，不是一个抽象的全库质量分，结论要回到生产处理流程，而不只是生成报表。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>流程编排执行引擎</h3>
+            <span class="surface">API · CLI · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>由人规划执行流程；引擎负责跨系统和跨 Agent 编排、定时或事件触发、状态管理、重试与异常处理、人工审批、回执和结果回写。</dd></div>
+            <div><dt>数据</dt><dd>流程定义、执行历史、任务状态、输入输出、失败与重试、审批记录、执行产物和回执。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>支撑高复杂度、高交付标准、长周期、跨系统和跨 Agent 的流程，把各个系统与 Agent 的动作组织成可观测、可控制的闭环。</dd></div>
+            <div><dt>与 Agent 的分工</dt><dd>Agent 本身也是轻量流程执行和编排引擎；流程编排执行引擎是重载运行时，适合复杂跨系统流程，低复杂度任务可以由人在本地 Agent 中构建定时或一次性任务完成。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>邮件系统</h3>
+            <span class="surface">API · MCP · SKILL</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>发送、回复、转发邮件；抄送 / 密送；附件；邮件模板；定时发送；邮件列表或群发。</dd></div>
+            <div><dt>数据</dt><dd>邮件主题与正文、收发件人与抄送、附件、会话线程、回复、投递与退信状态、历史邮件、联系人与邮件列表。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>把 Agent 的触达范围从内部即时沟通扩展到正式通知和外部沟通；同时提供历史邮件、会话线索、附件和投递状态，支撑 Agent 完成通知、跟催、汇报和外部协作。</dd></div>
+            <div><dt>定位差异</dt><dd>企业微信偏内部即时协作，邮件偏正式通知、跨组织沟通和留痕。</dd></div>
+          </dl>
+        </article>
+        <article class="note-card">
+          <div class="note-top">
+            <h3>其他企业系统</h3>
+            <span class="surface">按接入规范提供一种或多种</span>
+          </div>
+          <dl class="note-facts">
+            <div><dt>能力</dt><dd>研发交付侧提供制品、测试、部署、监控和安全扫描；经营管理侧提供财务 / ERP、合同、采购、人力资源和 CRM；客户交付侧提供工单客服、交付项目、验收和方案库；知识协同侧提供企业网盘、知识库和会议系统。</dd></div>
+            <div><dt>数据</dt><dd>预算、成本、发票、合同、回款、采购、客户和人员信息；制品、测试、部署、告警和漏洞信息；工单、交付、验收和方案资料；文档、知识和会议纪要。</dd></div>
+            <div><dt>对 Agent 的价值</dt><dd>补齐从商机、合同、研发、交付到运维复盘的经营上下文，以及方案、项目经验、客户反馈和安全风险信息，帮助 Agent 判断交付风险与经营影响。</dd></div>
+          </dl>
+        </article>
       </div>
     </section>
   </main>

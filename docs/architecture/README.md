@@ -2,7 +2,9 @@
 
 ## 整体解决方案架构
 
-评审稿：[solution-architecture.html](solution-architecture.html)
+![Agent 深度融合的多系统协同架构](solution-architecture.png)
+
+可编辑源稿：[solution-architecture.html](solution-architecture.html)
 
 整体解决方案的口径是建设 Agent 深度融合的多系统协同工作体系，而不是以 feedstock 为中心。Agent 作为执行主体，连接人、业务系统、模型服务、能力资产和流程编排；feedstock 是系统能力层中的数据接入、检索与受控取数能力提供方。
 
@@ -33,8 +35,9 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| `solution-architecture.png` | Agent 深度融合的多系统协同架构阅读稿，由 HTML 源稿导出 |
 | `solution-architecture.html` | Agent 深度融合的多系统协同架构 HTML 评审稿，可直接打开 |
 
-绘图流程：直接编辑 HTML；确认后再从 HTML 截图并引用。当前不直接生成 PNG/SVG 图片文件。
+绘图流程：直接编辑 HTML；评审确认后从 HTML 导出 PNG，并在 README 与 roadmap 中引用。HTML 保留为可编辑源稿。
 
 旧版 MVP 技术架构图已移除；技术设计阶段再按新的业务流程重新输出。

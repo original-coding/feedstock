@@ -8,7 +8,9 @@
 
 系统能力层的一般系统通过 API / CLI / MCP / SKILL 中的一种或多种向 Agent 提供交互能力，用于扩展 Agent 的影响边界，或输出系统数据来支撑 Agent 完成工作。
 
-Agent 多系统协同架构评审稿：[打开 HTML 架构图](architecture/solution-architecture.html)。
+![Agent 深度融合的多系统协同架构](architecture/solution-architecture.png)
+
+可编辑源稿：[打开 HTML 架构图](architecture/solution-architecture.html)。
 
 ## 实施原则
 

@@ -1,4 +1,4 @@
-# AGENTS.md
+# feedstock
 
 本仓库构建一个面向 LLM 与 agent 的数据供给层：原始数据留在本域、受控访问；中心侧只用摘要描述完成集中检索；通过统一接入标准与 SDK（API / CLI / MCP / SKILL）把治理后的数据精确、安全地交给 agent。
 

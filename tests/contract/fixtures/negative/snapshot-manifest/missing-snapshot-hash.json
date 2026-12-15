@@ -1,0 +1,26 @@
+{
+  "schema_version": "1",
+  "snapshot_hash_algorithm": "sha256-jcs-v1",
+  "project": {
+    "name": "alpha",
+    "summary": "Alpha project",
+    "tags": [
+      "a",
+      "b"
+    ]
+  },
+  "files": [
+    {
+      "path": "docs/a.md",
+      "content_hash": "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060",
+      "summary": "Alpha doc",
+      "classification": "L1"
+    },
+    {
+      "path": "src/b.txt",
+      "content_hash": "f2c82decdd7181cf98945929a62598db7e6b477e11f6e0eb0ae97020eff151ad",
+      "summary": "Beta source",
+      "classification": "L2"
+    }
+  ]
+}

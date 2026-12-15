@@ -1,0 +1,10 @@
+{
+  "type": "urn:feedstock:error:ticket.invalid",
+  "title": "Ticket is invalid",
+  "status": 401,
+  "detail": "The ticket is invalid, expired, or does not match this request.",
+  "instance": "req_01J...",
+  "code": "ticket.invalid",
+  "request_id": "req_01J...",
+  "stack": "trace"
+}

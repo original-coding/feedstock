@@ -1,0 +1,13 @@
+{
+  "schema_version": "1",
+  "model_id": "BAAI/bge-small-zh-v1.5",
+  "model_version": "bge-small-zh-v1.5-1",
+  "dimension": 3,
+  "vectors": [
+    [
+      0.0,
+      0.6,
+      0.8
+    ]
+  ]
+}

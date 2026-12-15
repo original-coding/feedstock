@@ -8,8 +8,11 @@
 | --- | --- |
 | 中心 HTTP API | 路径前缀 `/api/v1` |
 | 连接器本机 API | 路径前缀 `/v1` |
-| 跨组件/持久化 payload | `schema_version: "1"`（快照、检索结果、审计事件、ticket、心跳、核销、接入结果） |
+| Embedding 内部 API | 路径前缀 `/v1`（仅 `POST /v1/embed`；健康检查为 `/healthz`） |
+| 跨组件/持久化 payload | `schema_version: "1"`（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应） |
 | 快照 hash | `snapshot_hash_algorithm: "sha256-jcs-v1"` |
+
+中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带 `schema_version`。Embedding 服务契约见 `openapi/embedding-v1.yaml`（仅内部网络、无认证）。
 
 `/v1` 只表示当前实现范围，不代表已承诺长期兼容多个主版本。
 

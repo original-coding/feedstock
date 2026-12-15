@@ -21,7 +21,7 @@
         "summary": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "tags": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 10,
           "items": {
             "type": "string",
             "minLength": 1,

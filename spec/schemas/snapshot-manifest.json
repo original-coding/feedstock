@@ -41,7 +41,7 @@
         "summary": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "tags": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 128,
           "items": {
             "type": "string",
             "minLength": 1,

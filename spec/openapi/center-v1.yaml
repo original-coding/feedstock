@@ -1425,7 +1425,7 @@ components:
           maxLength: 4096
         tags:
           type: array
-          maxItems: 5
+          maxItems: 128
           items:
             type: string
         project_max_classification:
@@ -1486,7 +1486,7 @@ components:
           maxLength: 4096
         tags:
           type: array
-          maxItems: 5
+          maxItems: 128
           items:
             type: string
         discoverability:

@@ -44,7 +44,7 @@
         },
         "tags": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 128,
           "items": { "type": "string", "minLength": 1, "maxLength": 64 }
         },
         "project_max_classification": { "enum": ["L1", "L2"] },

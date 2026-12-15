@@ -662,9 +662,8 @@ paths:
       security:
       - bearerAuth: []
       summary: 项目检索
-      description: '返回调用方可见的项目卡片。精确条件使用 AND；q 使用关键词和语义混合检索。 结果按项目分页。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
-
-        '
+      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时由 search_mode 控制关键词、语义或混合匹配，默认 hybrid；结果按项目分页。hidden
+        资源及无可见文件的项目（所有者/管理员除外）不返回。
       parameters:
       - name: q
         in: query
@@ -672,6 +671,16 @@ paths:
         schema:
           type: string
           maxLength: 2048
+      - name: search_mode
+        in: query
+        required: false
+        schema:
+          enum:
+          - hybrid
+          - keyword
+          - semantic
+          default: hybrid
+        description: 仅在提供 q 时生效；默认 hybrid。keyword/semantic 用于诊断和验收。
       - name: connector_id
         in: query
         required: false

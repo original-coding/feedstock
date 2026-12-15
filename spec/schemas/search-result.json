@@ -4,16 +4,36 @@
   "title": "Search result page",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "items", "page", "page_size", "total"],
+  "required": [
+    "schema_version",
+    "items",
+    "page",
+    "page_size",
+    "total"
+  ],
   "properties": {
-    "schema_version": { "const": "1" },
+    "schema_version": {
+      "const": "1"
+    },
     "items": {
       "type": "array",
-      "items": { "$ref": "#/$defs/projectCard" }
+      "items": {
+        "$ref": "#/$defs/projectCard"
+      }
     },
-    "page": { "type": "integer", "minimum": 1 },
-    "page_size": { "type": "integer", "minimum": 1, "maximum": 200 },
-    "total": { "type": "integer", "minimum": 0 }
+    "page": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "page_size": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    }
   },
   "$defs": {
     "projectCard": {
@@ -33,10 +53,22 @@
         "access_summary"
       ],
       "properties": {
-        "project_id": { "type": "string", "format": "uuid" },
-        "connector_id": { "type": "string", "format": "uuid" },
-        "connector_online": { "type": "boolean" },
-        "project_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "connector_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "connector_online": {
+          "type": "boolean"
+        },
+        "project_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
         "project_summary": {
           "type": "string",
           "minLength": 1,
@@ -45,25 +77,52 @@
         "tags": {
           "type": "array",
           "maxItems": 128,
-          "items": { "type": "string", "minLength": 1, "maxLength": 64 }
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
         },
-        "project_max_classification": { "enum": ["L1", "L2"] },
+        "project_max_classification": {
+          "enum": [
+            "L1",
+            "L2"
+          ]
+        },
         "owner": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["user_id", "display_name"],
+          "required": [
+            "user_id",
+            "display_name"
+          ],
           "properties": {
-            "user_id": { "type": "string", "format": "uuid" },
-            "display_name": { "type": "string", "minLength": 1 }
+            "user_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "display_name": {
+              "type": "string",
+              "minLength": 1
+            }
           }
         },
-        "updated_at": { "type": "string", "format": "date-time" },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
         "matched_files": {
           "type": "array",
-          "items": { "$ref": "#/$defs/matchedFile" }
+          "items": {
+            "$ref": "#/$defs/matchedFile"
+          }
         },
         "access_summary": {
-          "enum": ["direct", "partial", "requestable"]
+          "enum": [
+            "direct",
+            "partial",
+            "requestable"
+          ]
         }
       }
     },
@@ -81,20 +140,62 @@
         "updated_at"
       ],
       "properties": {
-        "file_id": { "type": "string", "format": "uuid" },
-        "path": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "summary": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "file_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
         "content_hash": {
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         },
-        "classification": { "enum": ["L1", "L2"] },
-        "discoverability": { "enum": ["public", "restricted", "hidden"] },
-        "snippet": { "type": "string", "maxLength": 2048 },
-        "access_status": {
-          "enum": ["owner", "direct", "granted", "pending", "requestable"]
+        "classification": {
+          "enum": [
+            "L1",
+            "L2"
+          ]
         },
-        "updated_at": { "type": "string", "format": "date-time" }
+        "discoverability": {
+          "enum": [
+            "public",
+            "restricted",
+            "hidden"
+          ]
+        },
+        "snippet": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "access_status": {
+          "enum": [
+            "owner",
+            "direct",
+            "granted",
+            "pending",
+            "requestable"
+          ]
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "matched_by": {
+          "enum": [
+            "keyword",
+            "semantic",
+            "both"
+          ],
+          "description": "提供 q 时返回匹配来源；未提供 q 时不返回。"
+        }
       }
     }
   }

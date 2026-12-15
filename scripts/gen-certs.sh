@@ -40,13 +40,15 @@ for bin in openssl; do
   command -v "$bin" >/dev/null 2>&1 || { echo "gen-certs: 缺少命令 $bin" >&2; exit 1; }
 done
 
-umask 077
-mkdir -p "$CERT_DIR"
+# 证书目录需可被容器内非 root 进程（uid 10001，gid=宿主机主组）遍历读取证书；
+# 目录 0755、证书 0644、私钥 0640（组可读，不 world-readable）。先建目录再收紧 umask。
+TMP_ROOT="$ROOT/tmp"
+mkdir -p "$TMP_ROOT" "$CERT_DIR"
 CERT_DIR="$(cd "$CERT_DIR" && pwd)"
+chmod 0755 "$CERT_DIR"
+umask 077
 
 # 临时工作目录放在仓库 tmp/ 下，避免依赖每次调用会失效的系统 /tmp。
-TMP_ROOT="$ROOT/tmp"
-mkdir -p "$TMP_ROOT"
 WORK="$(mktemp -d "$TMP_ROOT/gen-certs.XXXXXX")"
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -229,7 +231,7 @@ if [ "$need_ca" -eq 0 ]; then
 else
   issue_ca
   install_file "$WORK/ca.crt" "$CERT_DIR/ca.crt" 0644
-  install_file "$WORK/ca.key" "$CERT_DIR/ca.key" 0600
+  install_file "$WORK/ca.key" "$CERT_DIR/ca.key" 0640
   echo "gen-certs: 已生成 CA (365 天)"
 fi
 
@@ -240,7 +242,7 @@ fi
 if [ "$reissue_center" -eq 1 ]; then
   issue_leaf center "feedstock-center" "$CENTER_SAN_EXT"
   install_file "$WORK/center.crt" "$CERT_DIR/center.crt" 0644
-  install_file "$WORK/center.key" "$CERT_DIR/center.key" 0600
+  install_file "$WORK/center.key" "$CERT_DIR/center.key" 0640
   echo "gen-certs: 已签发 center 证书"
 fi
 
@@ -251,13 +253,18 @@ fi
 if [ "$reissue_connector" -eq 1 ]; then
   issue_leaf connector "feedstock-connector" "$CONNECTOR_SAN_EXT"
   install_file "$WORK/connector.crt" "$CERT_DIR/connector.crt" 0644
-  install_file "$WORK/connector.key" "$CERT_DIR/connector.key" 0600
+  install_file "$WORK/connector.key" "$CERT_DIR/connector.key" 0640
   echo "gen-certs: 已签发 connector 证书"
 fi
 
 if [ "$need_ca" -eq 0 ] && [ "$reissue_center" -eq 0 ] && [ "$reissue_connector" -eq 0 ]; then
   echo "gen-certs: 已有有效证书，复用（--force 可重建）"
 fi
+
+# 统一运行期权限：目录 0755、证书 0644、私钥 0640（容器内 center 以 uid 10001 + 宿主机主组读取）。
+chmod 0755 "$CERT_DIR"
+chmod 0644 "$CERT_DIR"/ca.crt "$CERT_DIR"/center.crt "$CERT_DIR"/connector.crt 2>/dev/null || true
+chmod 0640 "$CERT_DIR"/ca.key "$CERT_DIR"/center.key "$CERT_DIR"/connector.key 2>/dev/null || true
 
 echo "gen-certs: 证书目录 $CERT_DIR"
 echo "gen-certs: CA        $CERT_DIR/ca.crt  sha256=$(cert_fingerprint "$CERT_DIR/ca.crt")"

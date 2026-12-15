@@ -84,7 +84,7 @@ openssl verify -CAfile tmp/certs/ca.crt tmp/certs/center.crt tmp/certs/connector
 openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 ```
 
-脚本只输出路径与 SHA-256 指纹，不输出私钥内容。私钥文件权限 `0600`。
+脚本只输出路径与 SHA-256 指纹，不输出私钥内容。运行期权限：证书目录 `0755`、证书 `0644`、私钥 `0640`（属主为运行脚本的宿主机用户、属组为其主组；不 world-readable）。`center` 容器以非 root uid `10001` + 宿主机主组 `HOST_GID` 运行，因此能读取该私钥；`HOST_GID` 由 `dev-up.sh` 自动写入 `tmp/compose.env`（默认 `1000`）。
 
 ### 3.1 本机/浏览器信任组织 CA
 
@@ -132,7 +132,7 @@ bash scripts/dev-down.sh --volumes --purge
 | `center` | 构建 `docker/center.Dockerfile` | `${CENTER_PORT:-8443}:8443` | `center-data:/data`；`../tmp/certs:/certs:ro` | healthcheck 用中心二进制 `health --url https://127.0.0.1:8443/api/v1/health --ca /certs/ca.crt` |
 
 - 命名卷实际名为 `feedstock_pgdata`、`feedstock_center-data`（Compose 项目名 `feedstock`）。
-- 所有服务非 root 运行（center 运行用户 uid 10001）。
+- 所有服务非 root 运行（center 运行用户 uid `10001`；主组为 `HOST_GID`，用于读取 `tmp/certs` 下宿主机属主的 `0640` 私钥；`/data` 与 `/app` 属主为 `10001`，无需 root）。
 - `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。
 - 网络：自定义桥接网络 `feedstock`；仅 center 发布端口；db/embedding 仅容器网络内可达。
 - 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`.worktrees/`、`node_modules`、构建产物、证书/秘密等）。
@@ -171,6 +171,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `CENTER_PORT` | `8443` | center 宿主机发布端口（容器内固定 8443） |
+| `HOST_GID` | 运行 `dev-up.sh` 的用户主组（`id -g`，通常 `1000`） | center 容器主组（uid 固定 10001），使容器可读取 `tmp/certs` 下 `0640` 私钥；换用户/重跑 `gen-certs.sh` 后保持一致 |
 | `WEB_ORIGIN` | `https://localhost:${CENTER_PORT}` | 浏览器/Origin 校验基准；cookie 写接口带 `Origin` 时必须等于它；OAuth redirect_uri 固定为 `${WEB_ORIGIN}/oauth/callback` |
 | `JWT_SECRET` | 随机 64 hex（首次生成） | HS256 签名密钥，≥32 字符；必须保密；更换后旧 access token 失效 |
 | `ADMIN_USERNAME` | `admin` | 预置管理员用户名 |
@@ -436,6 +437,7 @@ cd web && npm run build
 | --- | --- | --- |
 | `dev-up.sh` 报 Docker 连接失败 | Docker 未启动/无权限；`$HOME/.docker` 只读导致 buildx 失败 | 启动 Docker；脚本已自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，手动命令时也设置该变量 |
 | 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对（旧脚本生成的 0700/0600），或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
 | health 正常但浏览器提示证书不受信任 | 未信任本地 CA / 用了旧 CA | 导入 `tmp/certs/ca.crt` 后重启浏览器；`--force` 重建过证书则重新导入 |
 | 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |

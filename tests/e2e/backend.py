@@ -99,6 +99,7 @@ class Ctx:
         self.origin = env_file_get("WEB_ORIGIN", self.base_url).rstrip("/")
         self.ca = CA_CERT
         self.stack = Stack(self.base_url, self.origin)
+        self.connector_port = 9443
         self.e2e = E2E_DIR
         self.input_dir = os.path.join(self.e2e, "input")
         self.req_dir = os.path.join(self.e2e, "requests")
@@ -661,7 +662,8 @@ def run(ctx: Ctx) -> int:
         expect_field(data, "pat", "admin PAT create")
         # 登录失败审计（admin 错误密码）。
         ev = expect_audit(ctx, ctx.c["admin"], "auth.login deny", action="auth.login", decision="deny")
-        expect_eq((ev.get("actor") or {}).get("id"), "admin", "auth.login deny actor")
+        expect_eq((ev.get("actor") or {}).get("id"), ctx.users["admin"]["user_id"], "auth.login deny actor 应为 admin 的 user_id")
+        expect_eq((ev.get("actor") or {}).get("type"), "user", "auth.login deny actor.type")
         expect("password" not in json.dumps(ev, ensure_ascii=False).lower(), "审计不得含密码字段")
 
     with suite.case("1.6", "admin 创建用户 alice/bob/charlie/dave（初始密码只返回一次、is_admin=false）"):

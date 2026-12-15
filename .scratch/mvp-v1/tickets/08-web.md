@@ -59,13 +59,14 @@
 
 ### 2026-12-15 · T08 implementer（impl-web）
 
-- **分支/提交**：分支 `t08-web`（worktree `.worktrees/08-web`，已 fast-forward 到含 T01 的 `integration/mvp-v1`）；实现提交 `7d4d657`（`feat(web): 实现管理与发现 SPA、下载校验与 Playwright 规格`）；本报告另提交。
+- **分支/提交**：分支 `t08-web`（worktree `.worktrees/08-web`，已 rebase 到含 T01/T02/T03/T04 的 `integration/mvp-v1`，当前 HEAD 基于 `75e90ac`）；实现提交 `6ab35ad`（`feat(web): 实现管理与发现 SPA、下载校验与 Playwright 规格`）、`3deec9c`（`fix(web): 改密仅使用登录会话 cookie，保留当前 session 以便改密后重新 PKCE`）、ticket 报告提交 `a82ebdc` 及本更新提交。
 - **状态**：`in-progress` —— Web 代码、构建、单元测试、Playwright 规格与 `run.sh` 已就绪；真实栈 Web E2E 尚未运行（`tmp/e2e/e2e-state.json` 尚不存在，T05/T06/T09 仍在并行实现），按 ticket 要求保持 `in-progress`，待栈就绪后实际运行并补齐结果再改 `done`。
 - **写入范围**：`web/`（含 `web/.gitignore`、`web/README.md`）、`tests/web/`、`docs/web.md`、本 ticket。未改后端/连接器/embedding/spec/平台脚本。
 
 #### 已完成与可独立验证的结果
 
 - `cd web && npm run typecheck`：通过（`tsc --noEmit`，strict，含 tests）。
+- 联调预检（对照已合入的 T03/T04 实现）：确认登录/改密/`auth/me`/OAuth token/Origin 校验、Cookie 属性、`is_admin`、连接器在线/撤销、审计范围与 `project.update`/`file.update` 动作、连接器本机接入请求与 `Content-Disposition` 文件名等与 Web 实现一致；发现并修复**主动改密**路径：`POST /auth/password` 若带 Bearer，T04 无法识别当前 session 会撤销全部 session，导致改密后重新 PKCE 失败——现改为仅用会话 cookie（`auth: false`），并加单测断言“即使内存有 token 也不附带 Bearer”。
 - `cd web && npm run test`：**65 项全部通过**（node:test + tsx）。覆盖：PKCE S256（RFC 7636 已知向量、verifier/state 长度与字符集、授权 URL、sessionStorage 只存/即删 verifier+state）、TokenStore（仅内存）、API 客户端（登录/PKCE 换 token/附带 Bearer+credentials/查询数组/204/错误解析、到期主动 refresh、401 单飞 refresh 重试、refresh 失败/停用/需改密处理、网络错误、logout 清理、不写 URL/存储）、下载流程（ticket→直连连接器 POST+Authorization Bearer ticket+credentials omit→SHA-256 校验→保存；hash 不一致不保存；ticket 错误/连接器 problem/离线/不可达/5xx/保存失败；Content-Disposition 文件名与路径清理；连接器 URL 只带 file_id）、表单校验（密码策略、改密、用户/组/PAT/用途/期限、标签、datetime-local→UTC）、格式化与状态映射、权限逻辑（编辑/撤销/审批/授权预校验/批量同密级/fetch_raw 仅 L2）。
 - `cd web && npm run build`：成功，产出 `web/dist`（`index.html` + `assets/index-*.js|css` + `favicon.svg`；JS ≈334 kB / gzip ≈97 kB，CSS ≈33 kB / gzip ≈7 kB）；`npm run check`（typecheck+test+build）全绿。
 - `tests/web` 静态检查：所有 `.cjs` 通过 `node --check`；`bash -n tests/web/run.sh` 通过；`run.sh` 在 `tmp/e2e/e2e-state.json` 缺失时实测输出「等待平台栈就绪」并以退出码 **2** 结束（不会伪造通过）。

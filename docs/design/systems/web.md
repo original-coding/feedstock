@@ -19,7 +19,7 @@ Web 只做交互和展示；所有授权、可见性、访问状态和业务规�
 
 - 采用 React + TypeScript + Vite 单页应用，与中心同源部署，静态资源由中心提供。
 - 登录使用 OAuth2 Authorization Code + PKCE；access token 只保存内存，refresh token 使用 HttpOnly、Secure、SameSite cookie，不使用 localStorage/sessionStorage 保存 token。刷新时按规则轮换。
-- 浏览器验收以 Chrome（自动化）为主，Edge 由人工验收；不专门适配移动端。详见 [ADR-0003](../../adr/0003-embedded-auth-and-web-session.md) 和 [ADR-0007](../../adr/0007-mvp-deployment-and-verification-scope.md)。
+- 浏览器验收以 Chrome（自动化）为主，Edge 由人工验收；不考虑移动端。详见 [ADR-0003](../../adr/0003-embedded-auth-and-web-session.md) 和 [ADR-0007](../../adr/0007-mvp-deployment-and-verification-scope.md)。
 - Web 允许直接下载原文，走与 API 调用方相同的流程：中心签发 ticket，浏览器直连连接器核销并取单文件。连接器不代理原文，中心不代理原文；浏览器需信任组织 CA，连接器需配置允许的 Web 来源。
 - Web 提供账户管理（用户、组、组 owner）、连接器管理（凭据申请/重置/状态）、PAT 管理、审计查询和审批待办。管理员可查看所有连接器并重置/撤销凭据，但界面不展示凭据明文和原文。
 - 管理员不能给自己授权，审批人不能因能审批而自动看到原文；所有按钮禁用或隐藏都必须由中心再次校验。

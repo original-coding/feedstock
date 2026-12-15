@@ -1,6 +1,6 @@
 # T17 独立演示部署：指定目录一键部署、与开发环节解耦
 
-> Status: in-progress
+> Status: done
 > Blocked by: 16
 > Branch: `t17-standalone-demo-deploy`（基于 `main` = `76dd560`）
 > 写入范围：`scripts/demo-deploy.sh`、`scripts/{lib,dev-up,dev-down,demo-up,demo-down}.sh`、`scripts/seed-demo.py`、`scripts/windows-demo-setup.ps1`、`docker/compose.yaml`、`docs/{demo-deploy,demo,deployment,README}.md`、`README.md`、`docs/design/worktrees.md`、`.scratch`；不改业务核心/契约/API。
@@ -33,3 +33,20 @@
 ## Comments
 
 （实现后填写）
+
+
+### 2026-12-15 · T17 implementer（lead）
+
+- 提交：`d2ff038`（独立演示部署 + 隔离参数化 + 文档）、`832d66e`（强制独立端口/项目 + 中断残留清理）、`14854f3`（Windows 引导入口参数修正）；均已在 `main` 并推送。
+- 隔离实现：
+  - `docker/compose.yaml` 项目名/网络名可配置；`scripts/lib.sh` `compose()` 传 `-p`；`dev-up.sh` 持久化 `COMPOSE_PROJECT_NAME`/`COMPOSE_NETWORK`/`CONNECTOR_CONTAINER_PREFIX`/`DEMO_CONNECTOR_PORTS`；`dev-down.sh` fallback 同步。
+  - `scripts/seed-demo.py` 连接器端口/容器前缀可配置，摘要/日志动态；`demo-up.sh` 连接器改为 Docker node 镜像内构建（不依赖宿主机 Node/npm）；`demo-down.sh` 仅停本部署记录的容器/前缀；开发内置演示容器前缀改为 `feedstock-dev-demo-connector-*`，独立演示为 `feedstock-demo-connector-*`。
+  - `scripts/demo-deploy.sh <target>`：`git archive` 提交快照（默认 `main`）→ 目标外目录；默认 `feedstock-demo` 项目/网络、端口 **8543 / 9543,9544**、镜像 `feedstock-demo-{center,embedding}:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`；**拒绝**开发默认端口 8443/9443/9444 与项目名 `feedstock`；支持已有演示部署原地重部署（含中断残留清理）、`--ref/--center-port/--connector-ports/--project-name/--no-build/--force`；生成 `deploy.env`、`bin/{demo-up,demo-down,demo-status,demo-logs}.sh`、`bin/windows-demo-setup.ps1`、`DEPLOY-INFO.md`、`.deploy/manifest`。
+  - `scripts/windows-demo-setup.ps1` 增加 `-CenterPort`/`-ConnectorPorts`（默认仍 8443/9443,9444）；目标目录生成带演示端口的 PowerShell 入口。
+- 实测（本机）：
+  - 开发内置演示（默认参数）：`bash scripts/demo-up.sh` 成功；连接器 `feedstock-dev-demo-connector-*`（9443/9444）；UI 冒烟 **23/23**。
+  - 独立部署：`bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo` 成功；**8543/9543,9544**；`bin/demo-status.sh` 健康；26 项 seed 自检全过；目标目录 UI 冒烟 **23/23**（26 张截图写入 `app/tmp/demo/screenshots`）。
+  - 隔离/并存：独立演示运行期间，在开发工作区执行 `bash scripts/e2e.sh --with-gates`（使用 8443/9443/9444、Compose 项目 `feedstock`，会重建 `feedstock-center:local` 并重置 `feedstock` 卷）：**全绿**（后端 60/60、Web 15/15、日志扫描 0、Go 全绿、契约/连接器/embedding/Web 门禁全绿）；E2E 后独立演示仍健康（`https://localhost:8543/api/v1/health` ok）、连接器在线、UI 冒烟再次 **23/23**。`docker inspect` 确认演示 center 仅挂载 `/home/lightning/work/feedstock-demo/app/tmp/certs/*` 与 `feedstock-demo_center-data`，连接器挂载目标 `app/`；镜像为 `feedstock-demo-*:<sha>`。
+  - 目标目录 `bin/demo-status.sh`、`bin/demo-logs.sh` 可用；重复部署（重部署）验证见下。
+- 文档：新增 `docs/demo-deploy.md`；`README.md`、`docs/README.md`、`docs/demo.md`、`docs/deployment.md`、`docs/design/worktrees.md` 已更新（独立演示 8543 vs 开发内置演示 8443、容器名/端口/路径）。
+- 备注：部署目录 `/home/lightning/work/feedstock-demo` 在开发仓库外；Windows 固定测试 CA 不变（指纹 `f32f76f3…e944a`），无需重装。

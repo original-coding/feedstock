@@ -71,7 +71,7 @@ flowchart LR
 
 ## 5. 工作流与并行推进
 
-已创建 6 个实现 worktree（`spec`、`center`、`connector`、`embedding`、`web`、`platform`）和设计 worktree。契约与设计先稳定，随后按系统并行；具体写入范围和集成顺序见 [worktrees.md](worktrees.md)。
+已创建 6 个实现 worktree（`spec`、`center`、`connector`、`embedding`、`web`、`platform`）。设计文档与 `spec` v1 已合入 `main`，实现 worktree 已变基；具体写入范围和集成顺序见 [worktrees.md](worktrees.md)。
 
 ## 6. 文档索引
 

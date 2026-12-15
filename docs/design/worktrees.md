@@ -19,7 +19,6 @@ feedstock MVP 的系统工作流需要并行推进，同时避免：
 
 | 工作流 | worktree 路径 | 分支 | 说明 |
 | --- | --- | --- | --- |
-| 技术设计 | `.worktrees/design` | `design/mvp-tech` | 设计文档与 ADR；已合入 `main`，评审结束后移除 |
 | 契约 | `.worktrees/spec` | `spec/mvp-v1` | 拥有 `spec/`、生成客户端、契约测试 |
 | 检索中心 | `.worktrees/center` | `feat/mvp-center` | 拥有中心服务和数据库迁移 |
 | 连接器 | `.worktrees/connector` | `feat/mvp-connector` | 拥有 TypeScript/Node 连接器 |
@@ -29,7 +28,7 @@ feedstock MVP 的系统工作流需要并行推进，同时避免：
 
 `.worktrees/` 不纳入版本控制；设计分支同时更新了 `.gitignore`。如果克隆环境还没有该忽略项，先在本地检查，避免把 worktree 目录提交进去。
 
-技术设计分支已合入 `main`；实现 worktree 仍在创建时的基线，待本轮评审结论确定后再变基。
+技术设计分支与 `spec` v1 已合入 `main`；实现 worktree 已变基到包含这些决策的 `main`。
 
 ## 3. 写入范围
 
@@ -52,17 +51,15 @@ feedstock MVP 的系统工作流需要并行推进，同时避免：
 ## 4. 依赖与集成顺序
 
 ```text
-design/mvp-tech
-        │ 评审确认并合入
-        ▼
-     main ◄──── spec/mvp-v1（契约、生成物、契约测试）
-      │                 │
+main（已含设计文档与 spec v1）
       ├── feat/mvp-center
       ├── feat/mvp-connector
       ├── feat/mvp-embedding
       ├── feat/mvp-web
-      └── chore/mvp-platform（可与 spec 并行）
+      └── chore/mvp-platform
 ```
+
+契约后续变更仍先由 `spec/mvp-v1` 分支完成，再合入 `main`，然后让实现分支变基。
 
 - `spec` 是其他实现工作流的前置。契约 v1 合入前，实现工作流只做不依赖接口的脚手架、构建配置和本地夹具。
 - `platform` 可以与 `spec` 并行准备 Compose、本地测试脚本和 E2E 环境。
@@ -112,7 +109,7 @@ git worktree add .worktrees/<name> -b <branch> main
 git worktree remove .worktrees/<name>
 ```
 
-设计分支 `design/mvp-tech` 已合入 `main`；本轮评审完成后移除其 worktree。其他 worktree 在对应工作完成并合入后移除。
+`design/mvp-tech` 已合入 `main` 并移除其 worktree；`spec/mvp-v1` 已合入 `main`，其 worktree 保留用于后续契约变更。其他 worktree 在对应工作完成并合入后移除。
 
 ## 7. 与其他并行工作的关系
 

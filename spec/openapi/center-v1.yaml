@@ -662,7 +662,7 @@ paths:
       security:
       - bearerAuth: []
       summary: 项目检索
-      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时由 search_mode 控制关键词、语义或混合匹配，默认 hybrid；结果按项目分页。hidden
+      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时由 search_mode 控制关键词、语义或混合匹配，默认 hybrid；结果按项目分页。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden
         资源及无可见文件的项目（所有者/管理员除外）不返回。
       parameters:
       - name: q

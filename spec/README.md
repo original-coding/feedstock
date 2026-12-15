@@ -68,6 +68,8 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 
 本轮不定义 MCP、检索 CLI、检索 SKILL、备份恢复和登录失败锁定；这些不在 MVP 契约内。连接器包内的本机接入 CLI 是 `connector-v1.yaml` 的客户端封装，不是检索表面。
 
+已知缺口：当前业务规则提到系统配置，但未定义配置项和操作；v1 不提供系统配置 API，待规则明确后补契约。
+
 ## 7. 校验方式
 
 - JSON Schema 文件按 JSON Schema 2020-12 校验输入/输出示例。

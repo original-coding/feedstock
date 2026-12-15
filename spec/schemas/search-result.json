@@ -113,6 +113,7 @@
         },
         "matched_files": {
           "type": "array",
+          "description": "提供 q 时为命中的可见文件；未提供 q 时为空数组。",
           "items": {
             "$ref": "#/$defs/matchedFile"
           }

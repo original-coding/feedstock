@@ -8,7 +8,8 @@
 #
 # 约定：
 #   - 只有 center 发布到宿主机（默认 ${CENTER_PORT:-8443}:8443）；db/embedding 仅在内部网络。
-#   - 证书来自 tmp/certs（只读挂载到 /certs）；tmp/certs 由 scripts/gen-certs.sh 生成。
+#   - 证书来自 tmp/certs；仅将 center 所需的 ca.crt/center.crt/center.key 只读挂载到 /certs
+#     （不整体挂载 certs 目录，避免 ca.key/connector.key 进入容器）；tmp/certs 由 scripts/gen-certs.sh 生成。
 #   - 数据卷：pgdata（PostgreSQL）、center-data（/data：admin 初始密码文件等）。
 #   - 构建上下文为仓库根目录，受根 .dockerignore 约束；镜像/代理参数可用环境变量覆盖。
 #   - 不打印/不注入任何秘密到镜像；JWT_SECRET 等只经 compose 运行时环境注入。
@@ -108,7 +109,9 @@ services:
       FEEDSTOCK_CLOCK_OFFSET: ${CLOCK_OFFSET:-0s}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
-      - ../tmp/certs:/certs:ro
+      - ../tmp/certs/ca.crt:/certs/ca.crt:ro
+      - ../tmp/certs/center.crt:/certs/center.crt:ro
+      - ../tmp/certs/center.key:/certs/center.key:ro
       - center-data:/data
     ports:
       - "${CENTER_PORT:-8443}:8443"

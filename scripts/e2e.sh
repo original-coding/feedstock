@@ -37,7 +37,7 @@ RUN_DIR="$ROOT/tmp/e2e-run"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 usage() {
-  sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 while [ $# -gt 0 ]; do

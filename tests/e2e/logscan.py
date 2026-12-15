@@ -4,11 +4,20 @@
 扫描对象：
   - `docker compose logs --no-color`（center / embedding / db 的全部日志）；
   - 连接器日志文件（tmp/e2e/connector.log）；
-  - 可选额外日志文件（如 tmp/dev-up.log）。
-扫描内容：
-  - 已知秘密字面量（来自 tmp/e2e/scan-secrets.json：密码、PAT、连接器凭据、ticket、
+  - 可选额外日志文件（如 tmp/dev-up.log、步骤日志、.browser-tmp/out/*.log）。
+秘密来源：
+  - 已知秘密字面量（tmp/e2e/scan-secrets.json：密码、PAT、连接器凭据、ticket、
     access/refresh token、原文标记、JWT_SECRET）；
-  - token 前缀模式（fspat_ / fsc_ / fst_）兜底检查。
+  - 可选额外秘密清单（--extra-secrets，JSON 格式同 scan-secrets.json）；
+  - Web 阶段夹具（自动读取 `tmp/e2e/web-e2e-setup.json` 或
+    `.browser-tmp/out/web-e2e-setup.json`，也可用 `--web-setup` 指定）：
+    测试用户初始密码、Web 夹具文件内容（raw markers）、Web 测试连接器配置中的
+    `credential`；Web 规格动态生成的合成密码（`NewPass-`/`ResetPass-`/`BlkPass-`）
+    另由兜底模式覆盖。
+兜底模式：
+  - token 前缀（fspat_ / fsc_ / fst_）；
+  - 通用 JWT 三段模式（`eyJ...`，不依赖已知字面量）；
+  - Web 阶段合成密码前缀（NewPass- / ResetPass- / BlkPass-）。
 
 输出：仅类别与命中数量；命中任何一类时退出码非 0。不写任何秘密明文。
 """
@@ -20,14 +29,24 @@ import os
 import re
 import subprocess
 import sys
+from collections import defaultdict
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
-# token 前缀兜底模式（已知秘密字面量之外的第二道检查）。
+# Web 阶段 setup 文件默认候选（按顺序找到即合并；不存在则跳过）。
+WEB_SETUP_CANDIDATES = [
+    os.path.join(ROOT, "tmp", "e2e", "web-e2e-setup.json"),
+    os.path.join(ROOT, ".browser-tmp", "out", "web-e2e-setup.json"),
+]
+
+# 兜底模式（已知秘密字面量之外的第二道检查）。
+# 通用 JWT 模式不依赖已知字面量：三段 base64url，头部以 eyJ（`{"` 的 base64url）开头。
 TOKEN_PATTERNS = {
     "pattern:fspat": re.compile(r"fspat_[A-Za-z0-9_-]{16,}"),
     "pattern:fsc": re.compile(r"fsc_[A-Za-z0-9_-]{16,}"),
     "pattern:fst": re.compile(r"fst_[A-Za-z0-9_-]{16,}"),
+    "pattern:jwt": re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"),
+    "pattern:webpass": re.compile(r"(?:NewPass|ResetPass|BlkPass)-[A-Za-z0-9_-]{2,}"),
 }
 
 CATEGORY_ORDER = [
@@ -39,6 +58,11 @@ CATEGORY_ORDER = [
     "access_tokens",
     "refresh_tokens",
     "raw_markers",
+    "pattern:fspat",
+    "pattern:fsc",
+    "pattern:fst",
+    "pattern:jwt",
+    "pattern:webpass",
 ]
 
 CATEGORY_LABELS = {
@@ -50,6 +74,11 @@ CATEGORY_LABELS = {
     "access_tokens": "access token 明文",
     "refresh_tokens": "refresh token 明文",
     "raw_markers": "原文样本标记",
+    "pattern:fspat": "fspat_ 前缀模式",
+    "pattern:fsc": "fsc_ 前缀模式",
+    "pattern:fst": "fst_ 前缀模式",
+    "pattern:jwt": "通用 JWT 三段模式（eyJ...）",
+    "pattern:webpass": "Web 阶段合成密码前缀（NewPass-/ResetPass-/BlkPass-）",
 }
 
 
@@ -74,15 +103,90 @@ def collect_compose_logs(env_file: str, compose_file: str) -> str:
     return proc.stdout
 
 
+def normalize_secret_map(raw: dict) -> dict[str, list[str]]:
+    """把 类别 -> 字符串/字符串列表 规范为长度 >= 6 的字符串列表（避免短串误报）。"""
+    out: dict[str, list[str]] = {}
+    for key, values in (raw or {}).items():
+        vals = values if isinstance(values, list) else [values]
+        out[key] = sorted({str(v) for v in vals if isinstance(v, str) and len(v) >= 6})
+    return out
+
+
 def load_secrets(path: str) -> dict[str, list[str]]:
     with open(path, "r", encoding="utf-8") as f:
         raw = json.load(f)
-    out: dict[str, list[str]] = {}
-    for key, values in raw.items():
-        vals = values if isinstance(values, list) else [values]
-        # 只扫描长度 >= 6 的字符串，避免用户名等非秘密短串误报。
-        out[key] = sorted({str(v) for v in vals if isinstance(v, str) and len(v) >= 6})
-    return out
+    if not isinstance(raw, dict):
+        raise ValueError("秘密清单根必须是 JSON 对象（类别 -> 字符串列表）")
+    return normalize_secret_map(raw)
+
+
+def merge_secrets(target: dict[str, list[str]], incoming: dict[str, list[str]]) -> None:
+    for cat, values in incoming.items():
+        merged = set(target.get(cat, [])) | set(values)
+        target[cat] = sorted(merged)
+
+
+def extract_web_setup_secrets(setup: dict) -> dict[str, list[str]]:
+    """从 Web E2E setup JSON 提取初始密码、夹具原文标记与测试连接器凭据（不返回 token）。"""
+    raw: dict[str, set[str]] = defaultdict(set)
+    run_id = setup.get("runId") if isinstance(setup.get("runId"), str) else ""
+
+    users = setup.get("users")
+    if isinstance(users, dict):
+        for u in users.values():
+            if not isinstance(u, dict):
+                continue
+            for key in ("initial_password", "password", "new_password"):
+                v = u.get(key)
+                if isinstance(v, str) and v:
+                    raw["passwords"].add(v)
+
+    projects = setup.get("projects")
+    if isinstance(projects, dict):
+        for p in projects.values():
+            if not isinstance(p, dict):
+                continue
+            for f in p.get("files") or []:
+                if not isinstance(f, dict):
+                    continue
+                content = f.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                # 整段夹具内容 + 含 runId 的正文行（漏出单行也能命中）；不收录通用 markdown 标题行。
+                raw["raw_markers"].add(content)
+                stripped = content.strip()
+                if stripped:
+                    raw["raw_markers"].add(stripped)
+                for line in content.splitlines():
+                    line = line.strip()
+                    if len(line) >= 12 and (not run_id or run_id in line):
+                        raw["raw_markers"].add(line)
+
+    connector = setup.get("connector")
+    if isinstance(connector, dict):
+        cfg_path = connector.get("config")
+        if isinstance(cfg_path, str) and cfg_path:
+            if not os.path.isabs(cfg_path):
+                cfg_path = os.path.join(ROOT, cfg_path)
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                except Exception as exc:  # noqa: BLE001
+                    raise ValueError(f"读取 Web 测试连接器配置失败: {type(exc).__name__}") from exc
+                if isinstance(cfg, dict):
+                    cred = cfg.get("credential")
+                    if isinstance(cred, str) and cred:
+                        raw["connector_credentials"].add(cred)
+
+    return normalize_secret_map({k: sorted(v) for k, v in raw.items()})
+
+
+def resolve_web_setup_paths(explicit: str | None) -> list[str]:
+    """返回要合并的 Web setup 文件；显式指定时只认该路径，否则按默认候选自动发现。"""
+    if explicit:
+        return [explicit]
+    return [p for p in WEB_SETUP_CANDIDATES if os.path.isfile(p)]
 
 
 def scan_text(text: str, secrets: dict[str, list[str]]) -> dict[str, int]:
@@ -119,6 +223,12 @@ def format_report(counts: dict[str, int]) -> list[str]:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="feedstock 敏感日志扫描（只输出类别/数量）")
     ap.add_argument("--secrets", default=os.path.join(ROOT, "tmp", "e2e", "scan-secrets.json"))
+    ap.add_argument("--extra-secrets", action="append", default=[], help="额外秘密清单 JSON（可重复；格式同 scan-secrets.json）")
+    ap.add_argument(
+        "--web-setup",
+        default=None,
+        help="Web E2E setup JSON（默认自动读取 tmp/e2e/web-e2e-setup.json 与 .browser-tmp/out/web-e2e-setup.json）",
+    )
     ap.add_argument("--connector-log", default=os.path.join(ROOT, "tmp", "e2e", "connector.log"))
     ap.add_argument("--extra-log", action="append", default=[])
     ap.add_argument("--env-file", default=os.path.join(ROOT, "tmp", "compose.env"))
@@ -131,7 +241,44 @@ def main(argv: list[str]) -> int:
         print(f"logscan: 未找到秘密清单 {args.secrets}（需先运行 E2E 生成）", file=sys.stderr)
         return 2
 
-    secrets = load_secrets(args.secrets)
+    try:
+        secrets = load_secrets(args.secrets)
+    except Exception as exc:  # noqa: BLE001
+        print(f"logscan: 读取秘密清单失败: {type(exc).__name__}", file=sys.stderr)
+        return 2
+    secret_sources = ["scan_secrets"]
+
+    for extra in args.extra_secrets:
+        if not os.path.isfile(extra):
+            print(f"logscan: 未找到额外秘密清单 {extra}", file=sys.stderr)
+            return 2
+        try:
+            merge_secrets(secrets, load_secrets(extra))
+        except Exception as exc:  # noqa: BLE001
+            print(f"logscan: 读取额外秘密清单失败: {type(exc).__name__}", file=sys.stderr)
+            return 2
+        secret_sources.append("extra_secrets")
+
+    web_setup_paths = resolve_web_setup_paths(args.web_setup)
+    if args.web_setup and not os.path.isfile(args.web_setup):
+        print("logscan: 未找到 --web-setup 指定的 Web setup 文件", file=sys.stderr)
+        return 2
+    web_loaded = 0
+    for wp in web_setup_paths:
+        try:
+            with open(wp, "r", encoding="utf-8") as f:
+                setup = json.load(f)
+            if not isinstance(setup, dict):
+                raise ValueError("setup 根必须是 JSON 对象")
+            merge_secrets(secrets, extract_web_setup_secrets(setup))
+            web_loaded += 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"logscan: 读取 Web setup 失败（{os.path.basename(wp)}）: {type(exc).__name__}", file=sys.stderr)
+            if args.web_setup:
+                return 2
+    if web_loaded:
+        secret_sources.append("web_setup")
+
     sources: list[tuple[str, str]] = []
 
     if not args.no_compose:
@@ -160,7 +307,11 @@ def main(argv: list[str]) -> int:
         merge_counts(total, c)
 
     print("敏感日志扫描结果（只显示类别/命中数，不显示内容）：")
-    print(f"  扫描来源: {', '.join(n for n, _ in sources)}；已知秘密类别 {len(secrets)} 类。")
+    print(
+        f"  扫描来源: {', '.join(n for n, _ in sources)}；"
+        f"已知秘密字面量 {sum(len(v) for v in secrets.values())} 条（{len(secrets)} 类），兜底模式 {len(TOKEN_PATTERNS)} 类；"
+        f"Web 夹具秘密来源: {'已合并' if web_loaded else '无'}（{', '.join(secret_sources)}）。"
+    )
     if total:
         for line in format_report(total):
             print(line)
@@ -168,7 +319,7 @@ def main(argv: list[str]) -> int:
             if c:
                 print(f"  来源 {name}: " + ", ".join(f"{k}={v}" for k, v in sorted(c.items())))
     else:
-        print("  [OK] 未命中任何已知秘密字面量或 token 前缀模式。")
+        print("  [OK] 未命中任何已知秘密字面量、token 前缀、通用 JWT 或 Web 合成密码模式。")
 
     if args.json_out:
         os.makedirs(os.path.dirname(args.json_out), exist_ok=True)
@@ -179,6 +330,10 @@ def main(argv: list[str]) -> int:
                     "counts": total,
                     "per_source": per_source,
                     "categories_scanned": sorted(secrets.keys()),
+                    "secret_counts": {k: len(v) for k, v in sorted(secrets.items())},
+                    "patterns_scanned": sorted(TOKEN_PATTERNS.keys()),
+                    "secret_sources": secret_sources,
+                    "web_setup_loaded": web_loaded > 0,
                     "passed": not total,
                 },
                 f,

@@ -108,7 +108,7 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 # 启动/重建（首次或代码更新后）
 bash scripts/dev-up.sh
 bash scripts/dev-up.sh --no-build          # 使用已有镜像，不重新构建
-CENTER_PORT=9443 bash scripts/dev-up.sh    # 改 center 宿主机端口（首次写入 compose.env；之后改 tmp/compose.env 并重跑）
+CENTER_PORT=8444 bash scripts/dev-up.sh    # 改 center 宿主机端口（首次写入 compose.env；之后改 tmp/compose.env 并重跑；连接器固定 9443，勿冲突）
 
 # 查看状态与日志（日志写 stdout，JSON/文本行；不输出秘密）
 docker compose --env-file tmp/compose.env -f docker/compose.yaml ps
@@ -129,7 +129,7 @@ bash scripts/dev-down.sh --volumes --purge
 | --- | --- | --- | --- | --- |
 | `db` | `pgvector/pgvector:pg16` | 不发布 | `pgdata:/var/lib/postgresql/data` | healthcheck `pg_isready` |
 | `embedding` | 构建 `src/embedding/Dockerfile` | 不发布 | 无（模型在镜像内） | healthcheck 由 python 调 `http://127.0.0.1:8080/healthz` |
-| `center` | 构建 `docker/center.Dockerfile` | `${CENTER_PORT:-8443}:8443` | `center-data:/data`；`../tmp/certs:/certs:ro` | healthcheck 用中心二进制 `health --url https://127.0.0.1:8443/api/v1/health --ca /certs/ca.crt` |
+| `center` | 构建 `docker/center.Dockerfile` | `${CENTER_PORT:-8443}:8443` | `center-data:/data`；仅 `ca.crt`/`center.crt`/`center.key` 只读挂载到 `/certs/`（不整体挂载 `tmp/certs`，`ca.key`/`connector.key` 不进入容器） | healthcheck 用中心二进制 `health --url https://127.0.0.1:8443/api/v1/health --ca /certs/ca.crt` |
 
 - 命名卷实际名为 `feedstock_pgdata`、`feedstock_center-data`（Compose 项目名 `feedstock`）。
 - 所有服务非 root 运行（center 运行用户 uid `10001`；主组为 `HOST_GID`，用于读取 `tmp/certs` 下宿主机属主的 `0640` 私钥；`/data` 与 `/app` 属主为 `10001`，无需 root）。
@@ -346,10 +346,10 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
   1. 初始 admin 登录/强制改密/密码策略/会话失效/重新登录/PKCE（access JWT claims、refresh 轮换、登出）、PAT 生命周期、登录失败审计；改密后当前与其他会话均失效、cookie 清除、旧会话不能 `/auth/me`、`/oauth/authorize`、取数；
   2. 用户/组/连接器/PAT（创建、权限边界、凭据重置/撤销、admin 保护）；
   3. 连接器启动、心跳、online、CORS 预检；
-  4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
+  4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级；失败后快照/文件/updated_at 与既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
   5. 第二项目 `研发知识库`（L1）、`管理员临时库`（admin 所有）、跨 owner/权限对比；
   6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；
-  7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=8d`）；
+  7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=192h`）；
   8. 越权拒绝（未授权 L2、hidden、管理端点、越权改摘要）与审计范围（bob/alice/admin）、字段完整、无敏感、只读、无下载回执；
   9. 连接器离线/恢复、重启数据保留、时钟恢复；
   10. 停用/启用（PAT/session/access/refresh 失效、已发 ticket 失败、重新启用后授权恢复）、管理员重置密码与强制改密、admin 不可停用；
@@ -401,8 +401,9 @@ cd web && npm run check                 # typecheck + 单测 + build
 - 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q`。
 - 日志扫描（`tests/e2e/logscan.py`）：
   - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
-  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配，并对 `fspat_`/`fsc_`/`fst_` 前缀做兜底模式匹配；
-  - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数。
+  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `tmp/e2e/web-e2e-setup.json` 或 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
+  - 兜底模式：`fspat_`/`fsc_`/`fst_` 前缀、通用 JWT 三段模式（`eyJ...`，不依赖已知字面量）、Web 阶段合成密码前缀（`NewPass-`/`ResetPass-`/`BlkPass-`）；
+  - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数、来源与扫描类别/模式。
 - 审计事件另在 E2E 中做全量敏感扫描（不得含任何秘密/原文/查询词）；审计查询本身不写审计，审计无更新/删除接口。
 - 错误响应遵循 `spec/errors.md`：`application/problem+json`，`detail` 不含原文、凭据或未脱敏个人信息；未知错误统一 `internal.error`，不泄露堆栈/内部路径。
 - 初始密码交付与 `tmp/e2e/*` 文件属于本地验收秘密：权限 `0600`，不提交、不贴日志/工单；验收结束后可 `bash scripts/dev-down.sh --volumes --purge` 清理。
@@ -452,7 +453,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 检索 semantic 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此） |
 | 检索结果为空/语义不命中 | `SEMANTIC_MIN_SCORE` 太高、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见 | 检查 q 与 `search_mode`、过滤条件 AND、项目 discoverability、授权；不同模型版本向量不比较 |
 | E2E 报“已有 e2e-state.json/非干净状态” | 之前跑过 E2E，数据卷未重置 | `bash scripts/e2e.sh`（默认重置）或 `bash scripts/e2e-backend.sh --fresh`；不要手工删 `tmp/e2e` 而不清数据库卷（admin 密码已改） |
-| 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（会停止 pid 文件与本 worktree connector.json 对应进程）或结束占用进程；再重试 |
+| 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（仅停止 pid 文件或 cmdline 确为 `server.js --config <本 worktree connector.json>` 的连接器进程，不误杀编辑器/tail）或结束占用进程；再重试 |
 | `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如 T04 并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |
 | 时钟偏移测试后状态异常 | `CLOCK_OFFSET` 未恢复 `0s` | 设回 `0s` 并 `up -d --no-build --no-deps --force-recreate center`（`e2e.sh`/`backend.py` 收尾会自动恢复） |
 | 重置后 admin 初始密码无效 | 数据卷仍存在（旧 admin 已改密）或 `tmp/compose.env` 中密码被改 | `--volumes` 重置数据卷，使 `ADMIN_INITIAL_PASSWORD` 在首次初始化时生效；或使用上次改密后的密码 |

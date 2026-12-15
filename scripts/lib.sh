@@ -141,26 +141,66 @@ connector_built() {
   [ -f "$ROOT/src/connector/dist/server.js" ] && [ -f "$ROOT/src/connector/dist/cli.js" ]
 }
 
-# 停止由 E2E / Web 测试启动的本机连接器（pid 文件 + 命令行含本 worktree connector.json 的进程兜底）。
+# 判断 pid 是否确为本 worktree E2E 连接器进程：argv 含 server.js 且 --config 指向
+# $E2E_DIR/connector.json（相对路径按该进程 cwd 解析）。避免误杀编辑器、tail 等仅命令行
+# 文本包含 connector.json 的进程，也避免 pid 复用误杀。
+is_e2e_connector_pid() {
+  local pid="$1" arg prev="" has_server=0 cfg="" cwd="" want
+  local -a argv=()
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  mapfile -d '' -t argv < "/proc/$pid/cmdline" 2>/dev/null || return 1
+  [ "${#argv[@]}" -gt 0 ] || return 1
+  for arg in "${argv[@]}"; do
+    case "$arg" in
+      server.js|*/server.js) has_server=1 ;;
+    esac
+    if [ "$prev" = "--config" ]; then
+      cfg="$arg"
+    fi
+    case "$arg" in
+      --config=*) cfg="${arg#--config=}" ;;
+    esac
+    prev="$arg"
+  done
+  [ "$has_server" -eq 1 ] && [ -n "$cfg" ] || return 1
+  want="$E2E_DIR/connector.json"
+  if [ "${cfg#/}" = "$cfg" ]; then
+    cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+    [ -n "$cwd" ] || return 1
+    cfg="$cwd/$cfg"
+  fi
+  cfg="$(readlink -f "$cfg" 2>/dev/null || printf '%s' "$cfg")"
+  want="$(readlink -f "$want" 2>/dev/null || printf '%s' "$want")"
+  [ "$cfg" = "$want" ]
+}
+
+# 停止由 E2E / Web 测试启动的本机连接器（pid 文件 + 精确 cmdline 匹配兜底）。
 stop_e2e_connector() {
   local pid
   if [ -f "$E2E_DIR/connector.pid" ]; then
     pid="$(cat "$E2E_DIR/connector.pid" 2>/dev/null || true)"
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$pid" 2>/dev/null || break
-        sleep 0.3
-      done
-      kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+      if is_e2e_connector_pid "$pid"; then
+        kill "$pid" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          kill -0 "$pid" 2>/dev/null || break
+          sleep 0.3
+        done
+        kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+      else
+        warn "connector.pid ($pid) 不是本 worktree 连接器进程，跳过（避免误杀）"
+      fi
     fi
     rm -f "$E2E_DIR/connector.pid"
   fi
-  # 兜底：命令行包含本 worktree 的 connector.json 配置绝对路径。
+  # 兜底：只匹配 argv 含 server.js 且 --config 指向本 worktree connector.json 的进程。
   local p
-  for p in $(pgrep -f "$E2E_DIR/connector.json" 2>/dev/null || true); do
+  for p in /proc/[0-9]*; do
+    p="${p#/proc/}"
     [ "$p" = "$$" ] && continue
-    kill "$p" 2>/dev/null || true
+    if is_e2e_connector_pid "$p"; then
+      kill "$p" 2>/dev/null || true
+    fi
   done
   sleep 0.3
 }

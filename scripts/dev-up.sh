@@ -8,7 +8,7 @@
 #   - 首次运行生成 tmp/compose.env（0600：随机 JWT_SECRET、随机 ADMIN_INITIAL_PASSWORD、库口令等）
 #     与 tmp/certs（组织 CA + center/connector 证书，见 scripts/gen-certs.sh）。
 #   - 重复运行复用已有 tmp/compose.env 中的密钥与初始密码；显式传入同名环境变量可覆盖单个值
-#     （例如 CENTER_PORT=9443 bash scripts/dev-up.sh 或 CLOCK_OFFSET=2m bash scripts/dev-up.sh）。
+#     （例如 CENTER_PORT=8444 bash scripts/dev-up.sh 或 CLOCK_OFFSET=2m bash scripts/dev-up.sh）。
 #   - 不打印密码明文；初始密码交付方式见脚本末尾输出与 docs/deployment.md。
 #   - 只有 center 发布到宿主机（默认 https://localhost:8443）；db/embedding 不发布端口。
 set -euo pipefail
@@ -22,7 +22,7 @@ CERTS=1
 TIMEOUT=240
 
 usage() {
-  sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
 }
 
 while [ $# -gt 0 ]; do

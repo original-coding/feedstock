@@ -1327,11 +1327,13 @@ def run(ctx: Ctx) -> int:
         expect_eq((r.data or {}).get("total"), 0, "非回环接入不应创建项目")
 
     # ----- 4.8 中心独立校验（绕过连接器直接调用中心协议） -----
-    with suite.case("4.8", "中心独立校验：非法结构/版本/算法/空列表/L3/L4/hash 不匹配/字段非法/密级变更；失败后快照不变"):
+    with suite.case(
+        "4.8",
+        "中心独立校验：非法结构/版本/算法/空列表/L3/L4/hash 不匹配/字段非法/密级变更；失败后快照/文件/updated_at 不变、已有 active 授权及 expires_at 不变且 bob 仍可取 ticket；结束撤销临时授权",
+    ):
         alice_cred = ctx.connectors["alice"]["credential"]
-        pid = ctx.projects["weekly"]["project_id"]
-        before = ctx.project_detail("weekly").data
-        before_files = {f["path"]: f["content_hash"] for f in before["files"]}
+        report_id = ctx.files["weekly"]["report"]["file_id"]
+        bob_id = ctx.users["bob"]["user_id"]
         # 基础合法清单（与当前快照一致）。
         proj = {"name": "运营周会", "summary": WEEKLY_SUMMARY, "tags": ["项目", "收入", "人员"]}
         base_files = [
@@ -1345,60 +1347,148 @@ def run(ctx: Ctx) -> int:
             expect_problem(r, want_status, want_code, label)
             return r
 
-        # 缺 schema_version。
-        m = manifest(proj, base_files)
-        m.pop("schema_version")
-        cingest(m, "center missing schema_version", 422, ("ingest.invalid_snapshot",))
-        # schema_version=2。
-        m = manifest(proj, base_files)
-        m["schema_version"] = "2"
-        cingest(m, "center schema_version 2", 422, "version.unsupported")
-        # 算法不支持。
-        m = manifest(proj, base_files)
-        m["snapshot_hash_algorithm"] = "sha256-jcs-v0"
-        cingest(m, "center bad algorithm", 422, "version.unsupported")
-        # 空列表。
-        m = manifest(proj, [])
-        cingest(m, "center empty files", 422, "ingest.empty_files")
-        # L3 / L4。
-        for cls in ("L3", "L4"):
+        grant_id: str | None = None
+        grant_revoked = False
+        try:
+            # 负向校验前先为 bob 建立 `收入/周报.md` 的有效 fetch_raw 授权（申请 → alice 批准），
+            # 用于验证失败接入不会改动已有授权；用例结束撤销，恢复 7.1 等后续用例的前置状态。
+            g = ctx.c["bob"].call(
+                "POST",
+                "/grants/create",
+                json_body={
+                    "resources": [{"type": "file", "id": report_id}],
+                    "subject": {"type": "user", "id": bob_id},
+                    "action": "fetch_raw",
+                    "purpose": "§4.8 失败接入不改变既有授权（临时，用例结束撤销）",
+                    "expires_in_days": 90,
+                },
+            )
+            expect_status(g, 201, label="4.8 bob apply fetch_raw")
+            gd = g.data or {}
+            grant_id = gd.get("grant_id")
+            expect(bool(grant_id), "4.8 申请缺少 grant_id")
+            expect_eq(gd.get("state"), "pending", "4.8 申请后状态 pending")
+            ap = ctx.c["alice"].call("POST", "/grants/approve", query={"grant_id": grant_id})
+            expect_status(ap, 200, label="4.8 alice approve fetch_raw")
+            ad = ap.data or {}
+            expect_eq(ad.get("state"), "active", "4.8 批准后 active")
+            grant_expires_before = ad.get("expires_at")
+            expect(bool(grant_expires_before), "4.8 active 授权缺少 expires_at")
+            ctx.grants["invariant_fetch"] = {"grant_id": grant_id, "state": ad.get("state"), "expires_at": grant_expires_before}
+            # 建立授权后 bob 即可取 ticket，作为失败前的基线（仅签发，不核销）。
+            baseline_ft = ctx.fetch_ticket(ctx.c["bob"], report_id)
+            expect_status(baseline_ft, 200, label="4.8 bob fetch-ticket baseline")
+            tb = baseline_ft.data or {}
+            expect_eq(tb.get("file_id"), report_id, "4.8 baseline ticket file_id")
+            expect_eq(tb.get("file_hash"), wx_report_hash2, "4.8 baseline ticket file_hash")
+            register_secret("tickets", tb.get("ticket", ""))
+
+            before = ctx.project_detail("weekly").data
+            before_files = {f["path"]: f["content_hash"] for f in before["files"]}
+            before_file_meta = {
+                f["path"]: (f.get("file_id"), f.get("content_hash"), f.get("classification"), f.get("summary"), f.get("updated_at"))
+                for f in before["files"]
+            }
+
+            # 缺 schema_version。
+            m = manifest(proj, base_files)
+            m.pop("schema_version")
+            cingest(m, "center missing schema_version", 422, ("ingest.invalid_snapshot",))
+            # schema_version=2。
+            m = manifest(proj, base_files)
+            m["schema_version"] = "2"
+            cingest(m, "center schema_version 2", 422, "version.unsupported")
+            # 算法不支持。
+            m = manifest(proj, base_files)
+            m["snapshot_hash_algorithm"] = "sha256-jcs-v0"
+            cingest(m, "center bad algorithm", 422, "version.unsupported")
+            # 空列表。
+            m = manifest(proj, [])
+            cingest(m, "center empty files", 422, "ingest.empty_files")
+            # L3 / L4。
+            for cls in ("L3", "L4"):
+                fs = json.loads(json.dumps(base_files))
+                fs[1]["classification"] = cls
+                m = manifest(proj, fs)
+                cingest(m, f"center {cls}", 422, "ingest.unsupported_classification")
+            # snapshot hash 不匹配。
+            m = manifest(proj, base_files)
+            m["snapshot_hash"] = "0" * 64
+            cingest(m, "center snapshot hash mismatch", 422, "ingest.hash_mismatch")
+            # 字段非法：路径 ../x、空 path。
             fs = json.loads(json.dumps(base_files))
-            fs[1]["classification"] = cls
+            fs[1]["path"] = "../escape.md"
             m = manifest(proj, fs)
-            cingest(m, f"center {cls}", 422, "ingest.unsupported_classification")
-        # snapshot hash 不匹配。
-        m = manifest(proj, base_files)
-        m["snapshot_hash"] = "0" * 64
-        cingest(m, "center snapshot hash mismatch", 422, "ingest.hash_mismatch")
-        # 字段非法：路径 ../x、空 path、tags 超过 128（center 上限）。
-        fs = json.loads(json.dumps(base_files))
-        fs[1]["path"] = "../escape.md"
-        m = manifest(proj, fs)
-        r = cingest(m, "center invalid path", 422, ("ingest.invalid_snapshot",))
-        expect(isinstance(r.data, dict) and isinstance(r.data.get("errors"), list) and len(r.data["errors"]) >= 1, "invalid_snapshot 应带 errors")
-        fs = json.loads(json.dumps(base_files))
-        fs[1]["path"] = "/abs/path.md"
-        m = manifest(proj, fs)
-        cingest(m, "center abs path", 422, ("ingest.invalid_snapshot",))
-        # 密级变更：已有文件 周报 从 L2 改成 L1（hash 合法、字段合法）→ classification_change。
-        fs = json.loads(json.dumps(base_files))
-        fs[0]["classification"] = "L1"
-        m = manifest(proj, fs)
-        cingest(m, "center classification change", 422, "ingest.classification_change")
-        # 全部失败后快照与文件不变。
-        after = ctx.project_detail("weekly").data
-        expect_eq(after.get("updated_at"), before.get("updated_at"), "负向中心校验后 updated_at 不应变化")
-        expect_eq({f["path"]: f["content_hash"] for f in after["files"]}, before_files, "负向中心校验后文件不应变化")
-        # 审计应有 ingest.submit deny（reason=错误码）。
-        denies = find_audit(ctx.audit_all(ctx.c["admin"], action="ingest.submit"), decision="deny")
-        expect(len(denies) >= 3, f"ingest.submit deny 审计数量不足（{len(denies)}）")
-        codes = {e.get("reason") for e in denies}
-        expect("ingest.classification_change" in codes, f"ingest.submit deny reason 缺少 classification_change，实际={sorted(codes)}")
+            r = cingest(m, "center invalid path", 422, ("ingest.invalid_snapshot",))
+            expect(isinstance(r.data, dict) and isinstance(r.data.get("errors"), list) and len(r.data["errors"]) >= 1, "invalid_snapshot 应带 errors")
+            fs = json.loads(json.dumps(base_files))
+            fs[1]["path"] = "/abs/path.md"
+            m = manifest(proj, fs)
+            cingest(m, "center abs path", 422, ("ingest.invalid_snapshot",))
+            # 密级变更：已有文件 周报 从 L2 改成 L1（hash 合法、字段合法）→ classification_change。
+            fs = json.loads(json.dumps(base_files))
+            fs[0]["classification"] = "L1"
+            m = manifest(proj, fs)
+            cingest(m, "center classification change", 422, "ingest.classification_change")
+
+            # 全部失败后快照不变：重新提交当前有效快照应判定为 unchanged 且 hash 与记录一致。
+            recheck = center_ingest(ctx, manifest(proj, base_files), pat=ctx.pat["alice"], token=alice_cred)
+            expect_status(recheck, 200, label="4.8 re-submit current snapshot after failures")
+            rd = recheck.data or {}
+            expect_eq(rd.get("status"), "unchanged", "负向中心校验后当前有效快照应仍为 unchanged")
+            expect_eq(rd.get("project_id"), ctx.projects["weekly"]["project_id"], "负向中心校验后 project_id 不应变化")
+            expect_eq(rd.get("snapshot_hash"), ctx.projects["weekly"]["snapshot_hash"], "负向中心校验后当前快照 hash 不应变化")
+            after = ctx.project_detail("weekly").data
+            expect_eq(after.get("updated_at"), before.get("updated_at"), "负向中心校验后 updated_at 不应变化")
+            expect_eq(after.get("project_summary"), before.get("project_summary"), "负向中心校验后项目摘要不应变化")
+            expect_eq(after.get("tags"), before.get("tags"), "负向中心校验后 tags 不应变化")
+            expect_eq({f["path"]: f["content_hash"] for f in after["files"]}, before_files, "负向中心校验后文件不应变化")
+            expect_eq(
+                {f["path"]: (f.get("file_id"), f.get("content_hash"), f.get("classification"), f.get("summary"), f.get("updated_at")) for f in after["files"]},
+                before_file_meta,
+                "负向中心校验后文件元数据（含 file_id/密级/摘要/updated_at）不应变化",
+            )
+            # 已有 active 授权保持不变：state=active、expires_at 不变。
+            gl = ctx.c["alice"].call("POST", "/grants/list", query={"state": "active", "resource_type": "file", "resource_id": report_id})
+            expect_status(gl, 200, label="4.8 grants/list active")
+            ga = [x for x in (gl.data or []) if x.get("grant_id") == grant_id]
+            expect_eq(len(ga), 1, "负向中心校验后既有授权应仍为 active")
+            expect_eq(ga[0].get("state"), "active", "负向中心校验后授权 state 应为 active")
+            expect_eq(ga[0].get("action"), "fetch_raw", "负向中心校验后授权 action 应为 fetch_raw")
+            expect_eq(ga[0].get("expires_at"), grant_expires_before, "负向中心校验后授权 expires_at 不应变化")
+            # bob 仍可成功签发 ticket。
+            ft = ctx.fetch_ticket(ctx.c["bob"], report_id)
+            expect_status(ft, 200, label="4.8 bob fetch-ticket after failures")
+            tk = ft.data or {}
+            expect_eq(tk.get("file_id"), report_id, "4.8 失败后 ticket file_id")
+            expect_eq(tk.get("file_hash"), wx_report_hash2, "4.8 失败后 ticket file_hash")
+            expect(tk.get("ticket", "").startswith("fst_") and len(tk["ticket"]) >= 32, "4.8 失败后 ticket 格式")
+            register_secret("tickets", tk["ticket"])
+            # 审计应有 ingest.submit deny（reason=错误码）。
+            denies = find_audit(ctx.audit_all(ctx.c["admin"], action="ingest.submit"), decision="deny")
+            expect(len(denies) >= 3, f"ingest.submit deny 审计数量不足（{len(denies)}）")
+            codes = {e.get("reason") for e in denies}
+            expect("ingest.classification_change" in codes, f"ingest.submit deny reason 缺少 classification_change，实际={sorted(codes)}")
+            expect("ingest.empty_files" in codes, f"ingest.submit deny reason 缺少 empty_files，实际={sorted(codes)}")
+
+            # 用例结束撤销临时授权，恢复 7.1 等后续用例的前置状态（bob 不再拥有 active fetch_raw）。
+            rv = ctx.c["alice"].call("POST", "/grants/revoke", query={"grant_id": grant_id})
+            expect_status(rv, 200, label="4.8 revoke temporary fetch_raw")
+            expect_eq((rv.data or {}).get("state"), "revoked", "4.8 临时授权撤销后应为 revoked")
+            grant_revoked = True
+            ctx.grants["invariant_fetch"]["state"] = "revoked"
+            expect_problem(ctx.fetch_ticket(ctx.c["bob"], report_id), 403, "access.denied", "4.8 撤销临时授权后 bob fetch-ticket")
+        finally:
+            if grant_id and not grant_revoked:
+                try:
+                    ctx.c["alice"].call("POST", "/grants/revoke", query={"grant_id": grant_id})
+                except Exception:  # noqa: BLE001
+                    pass
 
     # ======================================================================
     # 5. 第二个项目（研发知识库 L1）、管理员项目、中心不可用重试、高于项目最高密级、并发冲突
     # ======================================================================
-    with suite.case("5.1", "接入 `研发知识库`（L1，2 文件，省略新文件密级默认 L2? 不，显式 L1）→ created；最大密级 L1"):
+    with suite.case("5.1", "接入 `研发知识库`（L1，2 文件，显式 L1）→ created；最大密级 L1"):
         # 研发知识库：两个 L1 文件（显式 L1）；验证默认密级留给后续新文件（见 5.2 的 L2 高于最高密级）。
         files = [
             {"path": "规范/编码规范.md", "local_disk_path": "", "summary": "研发编码规范与代码评审要求", "content_hash": "", "classification": "L1"},

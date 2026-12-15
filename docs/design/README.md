@@ -28,7 +28,7 @@ MVP 不含 MCP、检索 CLI、检索 SKILL、备份恢复和登录失败锁定�
 | --- | --- | --- | --- | --- |
 | 契约 | `spec/`、生成客户端、契约测试 | 唯一事实源、协议兼容、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/` |
 | 检索中心 | 中心服务、PostgreSQL schema、HTTP API | 控制面：身份、授权、目录、检索、ticket、审计 | 保存原文、直连外部业务系统 | `src/core/`、`src/surfaces/http/` |
-| 连接器 | 三平台自包含包、本机存储 | 数据面：快照、原文、取数、状态上报、接入 CLI | 全局授权裁决、搜索 | `src/connector/` |
+| 连接器 | 三平台自包含安装包、本机存储 | 数据面：快照、原文、取数、状态上报、接入 CLI | 全局授权裁决、搜索 | `src/connector/` |
 | Embedding | Python 推理服务 | 文本向量、模型版本和内部 HTTP 接口 | 业务索引、授权和检索裁决 | `src/embedding/` |
 | Web | 浏览器管理台 | 交互与展示、调用中心 API | 业务裁决、原文持久化 | `web/` |
 | 平台 | Compose、测试脚本、E2E | 可重复部署与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/` |
@@ -50,7 +50,7 @@ flowchart LR
 
 | 主题 | 已确认 | 记录 |
 | --- | --- | --- |
-| 运行时 | 中心 Go/Linux；连接器 TypeScript/Node，三平台零运行时依赖自包含包 | [ADR-0001](../adr/0001-runtime-and-connector-delivery.md) |
+| 运行时 | 中心 Go/Linux；连接器 TypeScript/Node，三平台零运行时依赖自包含安装包 | [ADR-0001](../adr/0001-runtime-and-connector-delivery.md) |
 | 中心存储与检索 | PostgreSQL + pgvector，同库完成元数据、全文、向量、授权和审计；质量不达标再评估独立搜索服务 | [ADR-0002](../adr/0002-postgres-and-vector-search.md) |
 | 身份与 Web | 中心内嵌 OAuth2/OIDC；Web 为 React + TypeScript + Vite SPA；access 只放内存，refresh 放 HttpOnly cookie | [ADR-0003](../adr/0003-embedded-auth-and-web-session.md) |
 | 连接器 | 单端口统一 HTTPS、组织 CA、本地磁盘、内容寻址 blob + 不可变清单、仅本地接入 CLI | [ADR-0004](../adr/0004-connector-architecture.md) |
@@ -63,7 +63,7 @@ flowchart LR
 
 以下事项不阻塞契约草案和工程脚手架，但会阻塞对应实现或验收锁定：
 
-- Node 连接器的单可执行打包方案：零运行时依赖已确定，具体打包方式待调研验证。
+- 连接器自包含安装包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；安装/升级、服务化和代码签名仍需验证。
 - 中文关键词分词实现：在公开基准、真实业务语料和回归用例对比后再定；若 PostgreSQL 路线质量不达标，按 ADR 再评估独立搜索服务。
 - Embedding 模型：按相同分层基准对比后再定；模型版本必须随索引记录。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段先在 `spec` 草案中给出，评审时确认。

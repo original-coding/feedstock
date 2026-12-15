@@ -319,7 +319,7 @@ ca_sha256=$(sha256sum "$TARGET/app/docker/certs/test-ca.crt" | awk '{print $1}')
 EOF
 chmod 0644 "$TARGET/.deploy/manifest"
 
-TARGET_WIN="$(printf '%s' "$TARGET" | sed 's#/#\\\\#g')"
+TARGET_WIN="$(printf '%s' "$TARGET" | sed 's#/#\\#g')"
 WIN_PATH="\\\\wsl.localhost\\Ubuntu-22.04${TARGET_WIN}\\bin\\windows-demo-setup.ps1"
 cat >"$TARGET/DEPLOY-INFO.md" <<EOF
 # feedstock 独立演示部署

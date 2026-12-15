@@ -1,0 +1,1613 @@
+openapi: 3.1.0
+info:
+  title: feedstock center API
+  version: "1.0.0"
+  description: >
+    feedstock 中心控制面 API 与连接器到中心的协议（v1 草案）。
+    认证主体、cookie、ticket 和快照约定见 spec/auth.md、spec/canonicalization.md。
+servers:
+  - url: /api/v1
+    description: 中心 API 主版本前缀
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      security: []
+      summary: 网页登录
+      description: >
+        使用账号密码登录并建立 feedstock_session cookie。响应可能要求首次或重置后改密；
+        登录成功和失败均记录日志/审计，不记录密码。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录成功或需要先改密
+          headers:
+            Set-Cookie:
+              description: 设置或更新 feedstock_session
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      security:
+        - loginSession: []
+        - bearerAuth: []
+      summary: 修改密码
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChangeRequest'
+      responses:
+        '204':
+          description: 密码已修改
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      security:
+        - loginSession: []
+        - refreshCookie: []
+      summary: 退出登录
+      description: 清除登录会话并撤销当前 refresh token；access token 由客户端丢弃。
+      responses:
+        '204':
+          description: 已退出
+        default:
+          $ref: '#/components/responses/Problem'
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getCurrentUser
+      security:
+        - loginSession: []
+        - bearerAuth: []
+      summary: 当前登录用户
+      responses:
+        '200':
+          description: 当前用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
+  /oauth/authorize:
+    get:
+      tags: [Auth]
+      operationId: oauthAuthorize
+      security:
+        - loginSession: []
+      summary: OAuth2 Authorization Code + PKCE 授权
+      description: >
+        要求已通过 /auth/login 建立会话且已完成强制改密。
+        成功时 302 重定向到 redirect_uri，并携带 code 和 state。
+      parameters:
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            const: code
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            const: feedstock-web
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+        - name: code_challenge
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 43
+        - name: code_challenge_method
+          in: query
+          required: true
+          schema:
+            const: S256
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '302':
+          description: 授权码重定向
+          headers:
+            Location:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Problem'
+  /oauth/token:
+    post:
+      tags: [Auth]
+      operationId: oauthToken
+      security: []
+      summary: OAuth2 token 端点
+      description: >
+        支持 authorization_code 和 refresh_token。refresh token 从 HttpOnly cookie
+        feedstock_refresh 读取并在刷新时轮换；响应体只返回 access token。
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/AuthorizationCodeTokenRequest'
+                - $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: access token，响应头设置/轮换 refresh cookie
+          headers:
+            Set-Cookie:
+              description: 设置或轮换 feedstock_refresh
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /pats:
+    get:
+      tags: [PAT]
+      operationId: listPats
+      security:
+        - bearerAuth: []
+      summary: 当前用户的 personal access token
+      responses:
+        '200':
+          description: PAT 列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Pat'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [PAT]
+      operationId: createPat
+      security:
+        - bearerAuth: []
+      summary: 创建 PAT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatCreateRequest'
+      responses:
+        '201':
+          description: PAT 已创建；token 只返回一次
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatCreateResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /pats/{pat_id}:
+    delete:
+      tags: [PAT]
+      operationId: revokePat
+      security:
+        - bearerAuth: []
+      summary: 撤销 PAT
+      parameters:
+        - $ref: '#/components/parameters/PatId'
+      responses:
+        '204':
+          description: 已撤销
+        default:
+          $ref: '#/components/responses/Problem'
+  /users:
+    get:
+      tags: [Users]
+      operationId: listUsers
+      security:
+        - bearerAuth: []
+      summary: 用户列表（管理员）
+      responses:
+        '200':
+          description: 用户列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [Users]
+      operationId: createUser
+      security:
+        - bearerAuth: []
+      summary: 创建用户（管理员）
+      description: 服务端生成初始密码并只在响应中返回一次；用户首次登录必须修改。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+      responses:
+        '201':
+          description: 用户已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCreateResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /users/{user_id}:
+    get:
+      tags: [Users]
+      operationId: getUser
+      security:
+        - bearerAuth: []
+      summary: 查询用户
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 用户
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
+    patch:
+      tags: [Users]
+      operationId: patchUser
+      security:
+        - bearerAuth: []
+      summary: 修改用户（管理员）
+      description: 可修改显示名和启用状态；停用立即撤销网页会话、refresh token 和全部 PAT。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserPatch'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
+  /users/{user_id}/password-reset:
+    post:
+      tags: [Users]
+      operationId: resetUserPassword
+      security:
+        - bearerAuth: []
+      summary: 管理员重置密码
+      description: 生成新的初始密码并只返回一次；用户下次登录必须修改。
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 新密码只返回一次
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PasswordResetResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /groups:
+    get:
+      tags: [Groups]
+      operationId: listGroups
+      security:
+        - bearerAuth: []
+      summary: 用户组列表
+      responses:
+        '200':
+          description: 用户组列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Group'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [Groups]
+      operationId: createGroup
+      security:
+        - bearerAuth: []
+      summary: 创建用户组（管理员）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupCreateRequest'
+      responses:
+        '201':
+          description: 用户组已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        default:
+          $ref: '#/components/responses/Problem'
+  /groups/{group_id}:
+    get:
+      tags: [Groups]
+      operationId: getGroup
+      security:
+        - bearerAuth: []
+      summary: 查询用户组
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 用户组
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        default:
+          $ref: '#/components/responses/Problem'
+    patch:
+      tags: [Groups]
+      operationId: patchGroup
+      security:
+        - bearerAuth: []
+      summary: 修改用户组（管理员）
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupPatch'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Group'
+        default:
+          $ref: '#/components/responses/Problem'
+  /groups/{group_id}/members:
+    get:
+      tags: [Groups]
+      operationId: listGroupMembers
+      security:
+        - bearerAuth: []
+      summary: 查询组成员（管理员或组 owner）
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 组成员
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [Groups]
+      operationId: addGroupMember
+      security:
+        - bearerAuth: []
+      summary: 添加组成员（管理员或组 owner）
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GroupMemberRequest'
+      responses:
+        '204':
+          description: 已添加
+        default:
+          $ref: '#/components/responses/Problem'
+  /groups/{group_id}/members/{user_id}:
+    delete:
+      tags: [Groups]
+      operationId: removeGroupMember
+      security:
+        - bearerAuth: []
+      summary: 移除组成员（管理员或组 owner）
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '204':
+          description: 已移除
+        default:
+          $ref: '#/components/responses/Problem'
+  /connectors:
+    get:
+      tags: [Connectors]
+      operationId: listConnectors
+      security:
+        - bearerAuth: []
+      summary: 连接器列表
+      description: 普通用户只返回自己的连接器；管理员返回全部。
+      responses:
+        '200':
+          description: 连接器列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Connector'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [Connectors]
+      operationId: createConnector
+      security:
+        - bearerAuth: []
+      summary: 创建连接器并返回凭据
+      description: 凭据只在创建响应中显示一次。
+      responses:
+        '201':
+          description: 连接器已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorCreateResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /connectors/{connector_id}:
+    get:
+      tags: [Connectors]
+      operationId: getConnector
+      security:
+        - bearerAuth: []
+      summary: 查询连接器
+      parameters:
+        - $ref: '#/components/parameters/ConnectorId'
+      responses:
+        '200':
+          description: 连接器
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Connector'
+        default:
+          $ref: '#/components/responses/Problem'
+  /connectors/{connector_id}/credential/reset:
+    post:
+      tags: [Connectors]
+      operationId: resetConnectorCredential
+      security:
+        - bearerAuth: []
+      summary: 重置连接器凭据
+      description: 所有者或管理员可重置；新凭据只显示一次。
+      parameters:
+        - $ref: '#/components/parameters/ConnectorId'
+      responses:
+        '200':
+          description: 新凭据只显示一次
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorCredentialResetResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /connectors/{connector_id}/credential:
+    delete:
+      tags: [Connectors]
+      operationId: revokeConnectorCredential
+      security:
+        - bearerAuth: []
+      summary: 撤销连接器凭据
+      description: 所有者或管理员可撤销；撤销后连接器不能再上报、提交或核销 ticket。
+      parameters:
+        - $ref: '#/components/parameters/ConnectorId'
+      responses:
+        '204':
+          description: 已撤销
+        default:
+          $ref: '#/components/responses/Problem'
+  /projects/{project_id}:
+    get:
+      tags: [Projects]
+      operationId: getProject
+      security:
+        - bearerAuth: []
+      summary: 项目详情
+      description: 返回调用方可见的项目及文件；hidden 资源按访问规则处理。
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          description: 项目详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDetail'
+        default:
+          $ref: '#/components/responses/Problem'
+    patch:
+      tags: [Projects]
+      operationId: patchProject
+      security:
+        - bearerAuth: []
+      summary: 修改项目摘要、标签或 discoverability
+      description: 权限由服务端裁决；管理权不能修改密级、所有者、身份或 discoverability。
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectPatch'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectDetail'
+        default:
+          $ref: '#/components/responses/Problem'
+  /files/{file_id}:
+    patch:
+      tags: [Projects]
+      operationId: patchFile
+      security:
+        - bearerAuth: []
+      summary: 修改文件摘要或 discoverability
+      description: 权限由服务端裁决；不能修改密级、身份或路径。
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FilePatch'
+      responses:
+        '200':
+          description: 已修改
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FileDetail'
+        default:
+          $ref: '#/components/responses/Problem'
+  /search:
+    get:
+      tags: [Search]
+      operationId: searchProjects
+      security:
+        - bearerAuth: []
+      summary: 项目检索
+      description: >
+        返回调用方可见的项目卡片。精确条件使用 AND；q 使用关键词和语义混合检索。
+        结果按项目分页。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 2048
+        - name: connector_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: tag
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: classification
+          in: query
+          required: false
+          schema:
+            enum: [L1, L2]
+        - name: project_name
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+        - name: path
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 4096
+        - name: updated_from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: updated_to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: access_status
+          in: query
+          required: false
+          schema:
+            enum: [owner, direct, granted, pending, requestable]
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 20
+      responses:
+        '200':
+          description: 项目搜索结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchPage'
+        default:
+          $ref: '#/components/responses/Problem'
+  /grants:
+    get:
+      tags: [Grants]
+      operationId: listGrants
+      security:
+        - bearerAuth: []
+      summary: 授权列表
+      description: 结果按服务端权限范围过滤；可按状态、资源、主体和动作过滤。
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            enum: [pending, active, rejected, revoked, expired]
+        - name: resource_type
+          in: query
+          required: false
+          schema:
+            enum: [project, file]
+        - name: resource_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: subject_type
+          in: query
+          required: false
+          schema:
+            enum: [user, group]
+        - name: subject_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: action
+          in: query
+          required: false
+          schema:
+            enum: [view, fetch_raw, manage_grants]
+      responses:
+        '200':
+          description: 授权列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Grant'
+        default:
+          $ref: '#/components/responses/Problem'
+    post:
+      tags: [Grants]
+      operationId: createGrant
+      security:
+        - bearerAuth: []
+      summary: 提交访问申请或主动授权
+      description: >
+        普通用户可为自己申请；所有者和授权管理者可主动发起。批量 view/fetch_raw
+        只能选择同一密级资源；最终生成待审批授权，由所有者批准。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantCreateRequest'
+      responses:
+        '201':
+          description: 已创建待审批或已生效的授权记录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        default:
+          $ref: '#/components/responses/Problem'
+  /grants/{grant_id}/approve:
+    post:
+      tags: [Grants]
+      operationId: approveGrant
+      security:
+        - bearerAuth: []
+      summary: 所有者批准授权
+      parameters:
+        - $ref: '#/components/parameters/GrantId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantDecisionRequest'
+      responses:
+        '200':
+          description: 授权状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        default:
+          $ref: '#/components/responses/Problem'
+  /grants/{grant_id}/reject:
+    post:
+      tags: [Grants]
+      operationId: rejectGrant
+      security:
+        - bearerAuth: []
+      summary: 所有者拒绝申请
+      parameters:
+        - $ref: '#/components/parameters/GrantId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GrantDecisionRequest'
+      responses:
+        '200':
+          description: 授权状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        default:
+          $ref: '#/components/responses/Problem'
+  /grants/{grant_id}/revoke:
+    post:
+      tags: [Grants]
+      operationId: revokeGrant
+      security:
+        - bearerAuth: []
+      summary: 撤销授权或申请
+      description: 所有者、当前管理权持有者、个人受益人和管理员按规则可撤销。
+      parameters:
+        - $ref: '#/components/parameters/GrantId'
+      responses:
+        '200':
+          description: 授权状态已更新
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+        default:
+          $ref: '#/components/responses/Problem'
+  /files/{file_id}/fetch-ticket:
+    post:
+      tags: [Tickets]
+      operationId: requestFetchTicket
+      security:
+        - bearerAuth: []
+      summary: 请求取数 ticket
+      description: 中心实时检查用户、可见性和访问权；通过后签发 5 分钟一次性 ticket。
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      responses:
+        '200':
+          description: ticket 与连接器取数地址
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ticket'
+        default:
+          $ref: '#/components/responses/Problem'
+  /audit:
+    get:
+      tags: [Audit]
+      operationId: queryAudit
+      security:
+        - bearerAuth: []
+      summary: 查询审计
+      description: 结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。
+      parameters:
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: actor_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: resource_type
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: resource_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: decision
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: 审计事件页
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditPage'
+        default:
+          $ref: '#/components/responses/Problem'
+  /connector/heartbeat:
+    post:
+      tags: [Connector protocol]
+      operationId: connectorHeartbeat
+      security:
+        - connectorToken: []
+      summary: 连接器心跳
+      description: 连接器每 15 秒上报一次；中心按收到时间判断超过 1 分钟离线。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Heartbeat'
+      responses:
+        '204':
+          description: 已记录
+        default:
+          $ref: '#/components/responses/Problem'
+  /connector/ingest:
+    post:
+      tags: [Connector protocol]
+      operationId: connectorIngest
+      security:
+        - bearerAuth: []
+          connectorToken: []
+      summary: 连接器提交项目快照
+      description: >
+        需要用户 PAT 和连接器凭据。中心重算规范化快照 hash；相同快照幂等，
+        处理中返回冲突。中心只接收元数据，不接收原文。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SnapshotManifest'
+      responses:
+        '200':
+          description: 快照已创建、更新或未变化
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+  /connector/tickets/redeem:
+    post:
+      tags: [Connector protocol]
+      operationId: redeemTicket
+      security:
+        - connectorToken: []
+      summary: 连接器核销 ticket
+      description: >
+        连接器必须在返回数据前调用。中心再次检查用户、授权、可见性和文件 hash；
+        通过后 ticket 消费，连接器按响应中的项目/路径/hash 返回本地文件。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TicketRedemptionRequest'
+      responses:
+        '200':
+          description: 核销通过
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketRedemptionResponse'
+        default:
+          $ref: '#/components/responses/Problem'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: 用户 access token 或 PAT
+    connectorToken:
+      type: apiKey
+      in: header
+      name: X-Feedstock-Connector-Token
+      description: 连接器凭据
+    loginSession:
+      type: apiKey
+      in: cookie
+      name: feedstock_session
+      description: 网页登录会话
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: feedstock_refresh
+      description: OAuth refresh token cookie
+  parameters:
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    GroupId:
+      name: group_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ConnectorId:
+      name: connector_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    FileId:
+      name: file_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    GrantId:
+      name: grant_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PatId:
+      name: pat_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Problem:
+      description: Problem Details 错误响应
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+  schemas:
+    Problem:
+      $ref: '../schemas/problem.json'
+    SnapshotManifest:
+      $ref: '../schemas/snapshot-manifest.json'
+    Heartbeat:
+      $ref: '../schemas/heartbeat.json'
+    Ticket:
+      $ref: '../schemas/ticket.json'
+    TicketRedemptionRequest:
+      $ref: '../schemas/ticket-redemption-request.json'
+    TicketRedemptionResponse:
+      $ref: '../schemas/ticket-redemption.json'
+    AuditEvent:
+      $ref: '../schemas/audit-event.json'
+    SearchPage:
+      $ref: '../schemas/search-result.json'
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [username, password]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        password:
+          type: string
+          writeOnly: true
+          minLength: 8
+    LoginResponse:
+      type: object
+      additionalProperties: false
+      required: [password_change_required, user]
+      properties:
+        password_change_required:
+          type: boolean
+        user:
+          $ref: '#/components/schemas/User'
+    PasswordChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          writeOnly: true
+          minLength: 1
+        new_password:
+          type: string
+          writeOnly: true
+          pattern: '^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$'
+    PasswordResetResponse:
+      type: object
+      additionalProperties: false
+      required: [new_password]
+      properties:
+        new_password:
+          type: string
+          description: 只返回一次；用户下次登录必须修改
+    AuthorizationCodeTokenRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - grant_type
+        - code
+        - client_id
+        - redirect_uri
+        - code_verifier
+      properties:
+        grant_type:
+          const: authorization_code
+        code:
+          type: string
+          minLength: 1
+        client_id:
+          const: feedstock-web
+        redirect_uri:
+          type: string
+          format: uri
+        code_verifier:
+          type: string
+          minLength: 43
+    RefreshTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [grant_type, client_id]
+      properties:
+        grant_type:
+          const: refresh_token
+        client_id:
+          const: feedstock-web
+    TokenResponse:
+      type: object
+      additionalProperties: false
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          const: Bearer
+        expires_in:
+          type: integer
+          minimum: 1
+    UserRef:
+      type: object
+      additionalProperties: false
+      required: [user_id, display_name]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+          minLength: 1
+    User:
+      type: object
+      additionalProperties: false
+      required: [user_id, username, display_name, enabled, created_at]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        display_name:
+          type: string
+          minLength: 1
+        enabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    UserCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [username, display_name]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9_.-]+$'
+        display_name:
+          type: string
+          minLength: 1
+    UserCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [user, initial_password]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        initial_password:
+          type: string
+          description: 只返回一次；用户首次登录必须修改
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: string
+          minLength: 1
+        enabled:
+          type: boolean
+    Pat:
+      type: object
+      additionalProperties: false
+      required: [pat_id, name, created_at, expires_at]
+      properties:
+        pat_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+    PatCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          description: 默认 30 天
+    PatCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [pat, token]
+      properties:
+        pat:
+          $ref: '#/components/schemas/Pat'
+        token:
+          type: string
+          description: 只返回一次
+    Group:
+      type: object
+      additionalProperties: false
+      required: [group_id, name, owner, created_at]
+      properties:
+        group_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        owner:
+          $ref: '#/components/schemas/UserRef'
+        created_at:
+          type: string
+          format: date-time
+    GroupCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [name, owner_id]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        owner_id:
+          type: string
+          format: uuid
+    GroupPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+        owner_id:
+          type: string
+          format: uuid
+    GroupMemberRequest:
+      type: object
+      additionalProperties: false
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+    Connector:
+      type: object
+      additionalProperties: false
+      required: [connector_id, owner, online, created_at]
+      properties:
+        connector_id:
+          type: string
+          format: uuid
+        owner:
+          $ref: '#/components/schemas/UserRef'
+        online:
+          type: boolean
+        fetch_url:
+          type: string
+          format: uri
+        software_version:
+          type: string
+        disk_capacity_bytes:
+          type: integer
+          minimum: 0
+        disk_used_bytes:
+          type: integer
+          minimum: 0
+        last_seen_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    ConnectorCreateResponse:
+      type: object
+      additionalProperties: false
+      required: [connector, credential]
+      properties:
+        connector:
+          $ref: '#/components/schemas/Connector'
+        credential:
+          type: string
+          description: 连接器凭据，只返回一次
+    ConnectorCredentialResetResponse:
+      type: object
+      additionalProperties: false
+      required: [connector_id, credential]
+      properties:
+        connector_id:
+          type: string
+          format: uuid
+        credential:
+          type: string
+          description: 新连接器凭据，只返回一次
+    ProjectDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - project_id
+        - connector_id
+        - project_name
+        - project_summary
+        - tags
+        - project_max_classification
+        - owner
+        - discoverability
+        - updated_at
+        - connector_online
+        - files
+      properties:
+        project_id:
+          type: string
+          format: uuid
+        connector_id:
+          type: string
+          format: uuid
+        project_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        project_summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        tags:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+        project_max_classification:
+          enum: [L1, L2]
+        owner:
+          $ref: '#/components/schemas/UserRef'
+        discoverability:
+          enum: [public, restricted, hidden]
+        updated_at:
+          type: string
+          format: date-time
+        connector_online:
+          type: boolean
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/FileDetail'
+    FileDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - file_id
+        - path
+        - summary
+        - content_hash
+        - classification
+        - discoverability
+        - updated_at
+      properties:
+        file_id:
+          type: string
+          format: uuid
+        path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        content_hash:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        classification:
+          enum: [L1, L2]
+        discoverability:
+          enum: [public, restricted, hidden]
+        updated_at:
+          type: string
+          format: date-time
+    ProjectPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        project_summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        tags:
+          type: array
+          maxItems: 5
+          items:
+            type: string
+        discoverability:
+          enum: [public, restricted, hidden]
+    FilePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 4096
+        discoverability:
+          enum: [public, restricted, hidden]
+    ResourceRef:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          enum: [project, file]
+        id:
+          type: string
+          format: uuid
+    SubjectRef:
+      type: object
+      additionalProperties: false
+      required: [type, id]
+      properties:
+        type:
+          enum: [user, group]
+        id:
+          type: string
+          format: uuid
+    Grant:
+      type: object
+      additionalProperties: false
+      required:
+        - grant_id
+        - resources
+        - subject
+        - action
+        - state
+        - purpose
+        - created_at
+      properties:
+        grant_id:
+          type: string
+          format: uuid
+        resources:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ResourceRef'
+        subject:
+          $ref: '#/components/schemas/SubjectRef'
+        action:
+          enum: [view, fetch_raw, manage_grants]
+        state:
+          enum: [pending, active, rejected, revoked, expired]
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        decided_at:
+          type: string
+          format: date-time
+        decided_by:
+          $ref: '#/components/schemas/UserRef'
+    GrantCreateRequest:
+      type: object
+      additionalProperties: false
+      required: [resources, subject, action, purpose]
+      properties:
+        resources:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ResourceRef'
+        subject:
+          $ref: '#/components/schemas/SubjectRef'
+        action:
+          enum: [view, fetch_raw, manage_grants]
+        purpose:
+          type: string
+          minLength: 1
+          maxLength: 1024
+        expires_in_days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+    GrantDecisionRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        reason:
+          type: string
+          maxLength: 1024
+    AuditPage:
+      type: object
+      additionalProperties: false
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        page:
+          type: integer
+          minimum: 1
+        page_size:
+          type: integer
+          minimum: 1
+        total:
+          type: integer
+          minimum: 0
+    IngestResponse:
+      $ref: '../schemas/ingest-result.json'

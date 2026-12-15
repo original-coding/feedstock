@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/heartbeat.v1.json",
+  "title": "Connector heartbeat",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "fetch_url",
+    "software_version",
+    "disk_capacity_bytes",
+    "disk_used_bytes"
+  ],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "fetch_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https://"
+    },
+    "software_version": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "disk_capacity_bytes": { "type": "integer", "minimum": 0 },
+    "disk_used_bytes": { "type": "integer", "minimum": 0 }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/ingest-result.v1.json",
+  "title": "Ingest result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "status", "project_id", "snapshot_hash"],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "status": { "enum": ["created", "updated", "unchanged"] },
+    "project_id": { "type": "string", "format": "uuid" },
+    "snapshot_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

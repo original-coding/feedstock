@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/audit-event.v1.json",
+  "title": "Audit event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "occurred_at",
+    "actor",
+    "action",
+    "resource",
+    "decision",
+    "reason",
+    "request_id"
+  ],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "event_id": { "type": "string", "format": "uuid" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "enum": ["user", "connector", "system"] },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": [
+            "user",
+            "group",
+            "pat",
+            "connector",
+            "project",
+            "file",
+            "grant",
+            "ticket",
+            "session",
+            "catalog",
+            "system"
+          ]
+        },
+        "id": { "type": "string", "minLength": 1 },
+        "connector_id": { "type": "string", "format": "uuid" },
+        "project_id": { "type": "string", "format": "uuid" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 4096 }
+      }
+    },
+    "decision": {
+      "enum": ["allow", "deny", "pending", "recorded", "expired"]
+    },
+    "reason": { "type": "string" },
+    "request_id": { "type": "string", "minLength": 1 }
+  }
+}

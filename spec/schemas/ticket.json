@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/ticket.v1.json",
+  "title": "Fetch ticket response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "ticket",
+    "connector_url",
+    "expires_at",
+    "file_id",
+    "file_hash"
+  ],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "ticket": { "type": "string", "minLength": 32, "maxLength": 512 },
+    "connector_url": {
+      "type": "string",
+      "maxLength": 2048,
+      "pattern": "^https://"
+    },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "file_id": { "type": "string", "format": "uuid" },
+    "file_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

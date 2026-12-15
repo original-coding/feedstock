@@ -18,6 +18,8 @@
 
 ## 2. 网页登录与 OAuth2
 
+除 `/oauth/authorize` 按 OAuth2 标准使用浏览器 GET 跳转外，本契约的业务端点使用 POST；路径不含变量，ID 和过滤条件通过查询参数传递。
+
 ### 2.1 流程
 
 1. 用户通过 `POST /auth/login` 提交用户名和密码，服务端建立 `feedstock_session`。

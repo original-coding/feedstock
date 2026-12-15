@@ -1,54 +1,57 @@
 openapi: 3.1.0
 info:
   title: feedstock connector local API
-  version: "1.0.0"
-  description: >
-    连接器单端口 HTTPS API（v1 草案）。接入请求只接受本机直连；取数接口可跨设备访问，
-    必须持中心签发的一次性 ticket。连接器包内 CLI 只封装本机接入接口，不提供取数、
-    状态或远程管理命令。错误响应和认证约定见 spec/errors.md、spec/auth.md。
+  version: 1.0.0
+  description: '连接器单端口 HTTPS API（v1 草案）。接入请求只接受本机直连；取数接口可跨设备访问， 必须持中心签发的一次性 ticket。连接器包内
+    CLI 只封装本机接入接口，不提供取数、 状态或远程管理命令。错误响应和认证约定见 spec/errors.md、spec/auth.md。
+
+    '
 servers:
-  - url: /v1
-    description: 连接器本机 HTTPS 服务的 API 前缀
+- url: /v1
+  description: 连接器本机 HTTPS 服务的 API 前缀
 paths:
   /projects/ingest:
     post:
-      tags: [Ingest]
+      tags:
+      - Ingest
       operationId: ingestProject
       security:
-        - bearerAuth: []
-          connectorToken: []
+      - bearerAuth: []
+        connectorToken: []
       summary: 提交项目完整快照
-      description: >
-        仅接受本机回环直连。请求需要用户 PAT 和连接器凭据；CLI 从本机配置读取连接器凭据。
-        连接器校验输入、复制/下载缺失文件、校验内容 hash、生成规范化快照和快照 hash，
-        再提交中心。中心成功前不切换当前快照。
+      description: '仅接受本机回环直连。请求需要用户 PAT 和连接器凭据；CLI 从本机配置读取连接器凭据。 连接器校验输入、复制/下载缺失文件、校验内容
+        hash、生成规范化快照和快照 hash， 再提交中心。中心成功前不切换当前快照。
+
+        '
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '../schemas/ingest-request.json'
+              $ref: ../schemas/ingest-request.json
       responses:
         '200':
           description: 快照已创建、更新或未变化
           content:
             application/json:
               schema:
-                $ref: '../schemas/ingest-result.json'
+                $ref: ../schemas/ingest-result.json
         default:
           $ref: '#/components/responses/Problem'
-  /files/{file_id}/content:
-    get:
-      tags: [Fetch]
+  /files/content:
+    post:
+      tags:
+      - Fetch
       operationId: fetchFile
       security:
-        - ticketAuth: []
+      - ticketAuth: []
       summary: 凭 ticket 取单个完整文件
-      description: >
-        连接器先向中心核销 ticket，中心不通过时不返回数据。核销通过后流式返回单文件；
-        当前版本不支持项目 ZIP、断点续传或 HTTP Range。调用方负责按文件 hash 校验完整性。
+      description: '连接器先向中心核销 ticket，中心不通过时不返回数据。核销通过后流式返回单文件； 当前版本不支持项目 ZIP、断点续传或
+        HTTP Range。调用方负责按文件 hash 校验完整性。
+
+        '
       parameters:
-        - $ref: '#/components/parameters/FileId'
+      - $ref: '#/components/parameters/FileId'
       responses:
         '200':
           description: 文件字节流
@@ -77,7 +80,7 @@ components:
   parameters:
     FileId:
       name: file_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
@@ -88,4 +91,4 @@ components:
       content:
         application/problem+json:
           schema:
-            $ref: '../schemas/problem.json'
+            $ref: ../schemas/problem.json

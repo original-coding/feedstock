@@ -22,7 +22,7 @@
 ## 2. 基本约定
 
 - 传输：HTTPS；JSON 使用 UTF-8。时间使用 RFC 3339，统一 UTC。
-- 接口风格：REST/JSON；错误响应使用 `application/problem+json`。
+- 接口风格：HTTP/JSON。OAuth2 标准要求的 `/oauth/authorize` 保留 `GET`；其余业务端点统一使用 `POST`。路径只使用静态资源名和动作名，不包含路径变量；资源 ID 和过滤条件通过查询参数传递，请求体承载对象和快照数据。错误响应使用 `application/problem+json`。
 - ID：`user_id`、`group_id`、`connector_id`、`project_id`、`file_id`、`grant_id`、`pat_id` 使用服务端生成的 UUID 字符串；客户端不解析其内部结构。
 - 分页：`page` 从 1 开始，`page_size` 有上限；响应包含 `page`、`page_size`、`total`。
 - 所有请求/响应和日志都不得包含原文、凭据明文、token 明文或未脱敏个人信息。

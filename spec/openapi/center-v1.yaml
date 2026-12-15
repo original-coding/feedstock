@@ -1,23 +1,24 @@
 openapi: 3.1.0
 info:
   title: feedstock center API
-  version: "1.0.0"
-  description: >
-    feedstock 中心控制面 API 与连接器到中心的协议（v1 草案）。
-    认证主体、cookie、ticket 和快照约定见 spec/auth.md、spec/canonicalization.md。
+  version: 1.0.0
+  description: 'feedstock 中心控制面 API 与连接器到中心的协议（v1 草案）。 认证主体、cookie、ticket 和快照约定见 spec/auth.md、spec/canonicalization.md。
+
+    '
 servers:
-  - url: /api/v1
-    description: 中心 API 主版本前缀
+- url: /api/v1
+  description: 中心 API 主版本前缀
 paths:
   /auth/login:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: login
       security: []
       summary: 网页登录
-      description: >
-        使用账号密码登录并建立 feedstock_session cookie。响应可能要求首次或重置后改密；
-        登录成功和失败均记录日志/审计，不记录密码。
+      description: '使用账号密码登录并建立 feedstock_session cookie。响应可能要求首次或重置后改密； 登录成功和失败均记录日志/审计，不记录密码。
+
+        '
       requestBody:
         required: true
         content:
@@ -40,11 +41,12 @@ paths:
           $ref: '#/components/responses/Problem'
   /auth/password:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: changePassword
       security:
-        - loginSession: []
-        - bearerAuth: []
+      - loginSession: []
+      - bearerAuth: []
       summary: 修改密码
       requestBody:
         required: true
@@ -59,11 +61,12 @@ paths:
           $ref: '#/components/responses/Problem'
   /auth/logout:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: logout
       security:
-        - loginSession: []
-        - refreshCookie: []
+      - loginSession: []
+      - refreshCookie: []
       summary: 退出登录
       description: 清除登录会话并撤销当前 refresh token；access token 由客户端丢弃。
       responses:
@@ -72,12 +75,13 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
   /auth/me:
-    get:
-      tags: [Auth]
+    post:
+      tags:
+      - Auth
       operationId: getCurrentUser
       security:
-        - loginSession: []
-        - bearerAuth: []
+      - loginSession: []
+      - bearerAuth: []
       summary: 当前登录用户
       responses:
         '200':
@@ -90,48 +94,50 @@ paths:
           $ref: '#/components/responses/Problem'
   /oauth/authorize:
     get:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: oauthAuthorize
       security:
-        - loginSession: []
+      - loginSession: []
       summary: OAuth2 Authorization Code + PKCE 授权
-      description: >
-        要求已通过 /auth/login 建立会话且已完成强制改密。
-        成功时 302 重定向到 redirect_uri，并携带 code 和 state。
+      description: '要求已通过 /auth/login 建立会话且已完成强制改密。 成功时 302 重定向到 redirect_uri，并携带
+        code 和 state。
+
+        '
       parameters:
-        - name: response_type
-          in: query
-          required: true
-          schema:
-            const: code
-        - name: client_id
-          in: query
-          required: true
-          schema:
-            const: feedstock-web
-        - name: redirect_uri
-          in: query
-          required: true
-          schema:
-            type: string
-            format: uri
-        - name: code_challenge
-          in: query
-          required: true
-          schema:
-            type: string
-            minLength: 43
-        - name: code_challenge_method
-          in: query
-          required: true
-          schema:
-            const: S256
-        - name: state
-          in: query
-          required: true
-          schema:
-            type: string
-            minLength: 1
+      - name: response_type
+        in: query
+        required: true
+        schema:
+          const: code
+      - name: client_id
+        in: query
+        required: true
+        schema:
+          const: feedstock-web
+      - name: redirect_uri
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uri
+      - name: code_challenge
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 43
+      - name: code_challenge_method
+        in: query
+        required: true
+        schema:
+          const: S256
+      - name: state
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
       responses:
         '302':
           description: 授权码重定向
@@ -143,21 +149,23 @@ paths:
           $ref: '#/components/responses/Problem'
   /oauth/token:
     post:
-      tags: [Auth]
+      tags:
+      - Auth
       operationId: oauthToken
       security: []
       summary: OAuth2 token 端点
-      description: >
-        支持 authorization_code 和 refresh_token。refresh token 从 HttpOnly cookie
-        feedstock_refresh 读取并在刷新时轮换；响应体只返回 access token。
+      description: '支持 authorization_code 和 refresh_token。refresh token 从 HttpOnly
+        cookie feedstock_refresh 读取并在刷新时轮换；响应体只返回 access token。
+
+        '
       requestBody:
         required: true
         content:
           application/x-www-form-urlencoded:
             schema:
               oneOf:
-                - $ref: '#/components/schemas/AuthorizationCodeTokenRequest'
-                - $ref: '#/components/schemas/RefreshTokenRequest'
+              - $ref: '#/components/schemas/AuthorizationCodeTokenRequest'
+              - $ref: '#/components/schemas/RefreshTokenRequest'
       responses:
         '200':
           description: access token，响应头设置/轮换 refresh cookie
@@ -172,12 +180,13 @@ paths:
                 $ref: '#/components/schemas/TokenResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /pats:
-    get:
-      tags: [PAT]
+  /pats/list:
+    post:
+      tags:
+      - PAT
       operationId: listPats
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 当前用户的 personal access token
       responses:
         '200':
@@ -190,11 +199,13 @@ paths:
                   $ref: '#/components/schemas/Pat'
         default:
           $ref: '#/components/responses/Problem'
+  /pats/create:
     post:
-      tags: [PAT]
+      tags:
+      - PAT
       operationId: createPat
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 创建 PAT
       requestBody:
         required: true
@@ -211,26 +222,28 @@ paths:
                 $ref: '#/components/schemas/PatCreateResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /pats/{pat_id}:
-    delete:
-      tags: [PAT]
+  /pats/revoke:
+    post:
+      tags:
+      - PAT
       operationId: revokePat
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 撤销 PAT
       parameters:
-        - $ref: '#/components/parameters/PatId'
+      - $ref: '#/components/parameters/PatId'
       responses:
         '204':
           description: 已撤销
         default:
           $ref: '#/components/responses/Problem'
-  /users:
-    get:
-      tags: [Users]
+  /users/list:
+    post:
+      tags:
+      - Users
       operationId: listUsers
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 用户列表（管理员）
       responses:
         '200':
@@ -243,11 +256,13 @@ paths:
                   $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
+  /users/create:
     post:
-      tags: [Users]
+      tags:
+      - Users
       operationId: createUser
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 创建用户（管理员）
       description: 服务端生成初始密码并只在响应中返回一次；用户首次登录必须修改。
       requestBody:
@@ -265,15 +280,16 @@ paths:
                 $ref: '#/components/schemas/UserCreateResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /users/{user_id}:
-    get:
-      tags: [Users]
+  /users/detail:
+    post:
+      tags:
+      - Users
       operationId: getUser
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 查询用户
       parameters:
-        - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/UserId'
       responses:
         '200':
           description: 用户
@@ -283,15 +299,17 @@ paths:
                 $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
-    patch:
-      tags: [Users]
+  /users/update:
+    post:
+      tags:
+      - Users
       operationId: patchUser
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 修改用户（管理员）
       description: 可修改显示名和启用状态；停用立即撤销网页会话、refresh token 和全部 PAT。
       parameters:
-        - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/UserId'
       requestBody:
         required: true
         content:
@@ -307,16 +325,17 @@ paths:
                 $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
-  /users/{user_id}/password-reset:
+  /users/password-reset:
     post:
-      tags: [Users]
+      tags:
+      - Users
       operationId: resetUserPassword
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 管理员重置密码
       description: 生成新的初始密码并只返回一次；用户下次登录必须修改。
       parameters:
-        - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/UserId'
       responses:
         '200':
           description: 新密码只返回一次
@@ -326,12 +345,13 @@ paths:
                 $ref: '#/components/schemas/PasswordResetResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /groups:
-    get:
-      tags: [Groups]
+  /groups/list:
+    post:
+      tags:
+      - Groups
       operationId: listGroups
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 用户组列表
       responses:
         '200':
@@ -344,11 +364,13 @@ paths:
                   $ref: '#/components/schemas/Group'
         default:
           $ref: '#/components/responses/Problem'
+  /groups/create:
     post:
-      tags: [Groups]
+      tags:
+      - Groups
       operationId: createGroup
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 创建用户组（管理员）
       requestBody:
         required: true
@@ -365,15 +387,16 @@ paths:
                 $ref: '#/components/schemas/Group'
         default:
           $ref: '#/components/responses/Problem'
-  /groups/{group_id}:
-    get:
-      tags: [Groups]
+  /groups/detail:
+    post:
+      tags:
+      - Groups
       operationId: getGroup
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 查询用户组
       parameters:
-        - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/GroupId'
       responses:
         '200':
           description: 用户组
@@ -383,14 +406,16 @@ paths:
                 $ref: '#/components/schemas/Group'
         default:
           $ref: '#/components/responses/Problem'
-    patch:
-      tags: [Groups]
+  /groups/update:
+    post:
+      tags:
+      - Groups
       operationId: patchGroup
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 修改用户组（管理员）
       parameters:
-        - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/GroupId'
       requestBody:
         required: true
         content:
@@ -406,15 +431,16 @@ paths:
                 $ref: '#/components/schemas/Group'
         default:
           $ref: '#/components/responses/Problem'
-  /groups/{group_id}/members:
-    get:
-      tags: [Groups]
+  /groups/members/list:
+    post:
+      tags:
+      - Groups
       operationId: listGroupMembers
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 查询组成员（管理员或组 owner）
       parameters:
-        - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/GroupId'
       responses:
         '200':
           description: 组成员
@@ -426,14 +452,16 @@ paths:
                   $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
+  /groups/members/add:
     post:
-      tags: [Groups]
+      tags:
+      - Groups
       operationId: addGroupMember
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 添加组成员（管理员或组 owner）
       parameters:
-        - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/GroupId'
       requestBody:
         required: true
         content:
@@ -445,27 +473,29 @@ paths:
           description: 已添加
         default:
           $ref: '#/components/responses/Problem'
-  /groups/{group_id}/members/{user_id}:
-    delete:
-      tags: [Groups]
+  /groups/members/remove:
+    post:
+      tags:
+      - Groups
       operationId: removeGroupMember
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 移除组成员（管理员或组 owner）
       parameters:
-        - $ref: '#/components/parameters/GroupId'
-        - $ref: '#/components/parameters/UserId'
+      - $ref: '#/components/parameters/GroupId'
+      - $ref: '#/components/parameters/UserId'
       responses:
         '204':
           description: 已移除
         default:
           $ref: '#/components/responses/Problem'
-  /connectors:
-    get:
-      tags: [Connectors]
+  /connectors/list:
+    post:
+      tags:
+      - Connectors
       operationId: listConnectors
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 连接器列表
       description: 普通用户只返回自己的连接器；管理员返回全部。
       responses:
@@ -479,11 +509,13 @@ paths:
                   $ref: '#/components/schemas/Connector'
         default:
           $ref: '#/components/responses/Problem'
+  /connectors/create:
     post:
-      tags: [Connectors]
+      tags:
+      - Connectors
       operationId: createConnector
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 创建连接器并返回凭据
       description: 凭据只在创建响应中显示一次。
       responses:
@@ -495,15 +527,16 @@ paths:
                 $ref: '#/components/schemas/ConnectorCreateResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /connectors/{connector_id}:
-    get:
-      tags: [Connectors]
+  /connectors/detail:
+    post:
+      tags:
+      - Connectors
       operationId: getConnector
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 查询连接器
       parameters:
-        - $ref: '#/components/parameters/ConnectorId'
+      - $ref: '#/components/parameters/ConnectorId'
       responses:
         '200':
           description: 连接器
@@ -513,16 +546,17 @@ paths:
                 $ref: '#/components/schemas/Connector'
         default:
           $ref: '#/components/responses/Problem'
-  /connectors/{connector_id}/credential/reset:
+  /connectors/credential/reset:
     post:
-      tags: [Connectors]
+      tags:
+      - Connectors
       operationId: resetConnectorCredential
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 重置连接器凭据
       description: 所有者或管理员可重置；新凭据只显示一次。
       parameters:
-        - $ref: '#/components/parameters/ConnectorId'
+      - $ref: '#/components/parameters/ConnectorId'
       responses:
         '200':
           description: 新凭据只显示一次
@@ -532,31 +566,33 @@ paths:
                 $ref: '#/components/schemas/ConnectorCredentialResetResponse'
         default:
           $ref: '#/components/responses/Problem'
-  /connectors/{connector_id}/credential:
-    delete:
-      tags: [Connectors]
+  /connectors/credential/revoke:
+    post:
+      tags:
+      - Connectors
       operationId: revokeConnectorCredential
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 撤销连接器凭据
       description: 所有者或管理员可撤销；撤销后连接器不能再上报、提交或核销 ticket。
       parameters:
-        - $ref: '#/components/parameters/ConnectorId'
+      - $ref: '#/components/parameters/ConnectorId'
       responses:
         '204':
           description: 已撤销
         default:
           $ref: '#/components/responses/Problem'
-  /projects/{project_id}:
-    get:
-      tags: [Projects]
+  /projects/detail:
+    post:
+      tags:
+      - Projects
       operationId: getProject
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 项目详情
       description: 返回调用方可见的项目及文件；hidden 资源按访问规则处理。
       parameters:
-        - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ProjectId'
       responses:
         '200':
           description: 项目详情
@@ -566,15 +602,17 @@ paths:
                 $ref: '#/components/schemas/ProjectDetail'
         default:
           $ref: '#/components/responses/Problem'
-    patch:
-      tags: [Projects]
+  /projects/update:
+    post:
+      tags:
+      - Projects
       operationId: patchProject
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 修改项目摘要、标签或 discoverability
       description: 权限由服务端裁决；管理权不能修改密级、所有者、身份或 discoverability。
       parameters:
-        - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/ProjectId'
       requestBody:
         required: true
         content:
@@ -590,16 +628,17 @@ paths:
                 $ref: '#/components/schemas/ProjectDetail'
         default:
           $ref: '#/components/responses/Problem'
-  /files/{file_id}:
-    patch:
-      tags: [Projects]
+  /files/update:
+    post:
+      tags:
+      - Projects
       operationId: patchFile
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 修改文件摘要或 discoverability
       description: 权限由服务端裁决；不能修改密级、身份或路径。
       parameters:
-        - $ref: '#/components/parameters/FileId'
+      - $ref: '#/components/parameters/FileId'
       requestBody:
         required: true
         content:
@@ -616,84 +655,92 @@ paths:
         default:
           $ref: '#/components/responses/Problem'
   /search:
-    get:
-      tags: [Search]
+    post:
+      tags:
+      - Search
       operationId: searchProjects
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 项目检索
-      description: >
-        返回调用方可见的项目卡片。精确条件使用 AND；q 使用关键词和语义混合检索。
-        结果按项目分页。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+      description: '返回调用方可见的项目卡片。精确条件使用 AND；q 使用关键词和语义混合检索。 结果按项目分页。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+
+        '
       parameters:
-        - name: q
-          in: query
-          required: false
-          schema:
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 2048
+      - name: connector_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: tag
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
             type: string
-            maxLength: 2048
-        - name: connector_id
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-        - name: tag
-          in: query
-          required: false
-          schema:
-            type: array
-            items:
-              type: string
-        - name: classification
-          in: query
-          required: false
-          schema:
-            enum: [L1, L2]
-        - name: project_name
-          in: query
-          required: false
-          schema:
-            type: string
-            maxLength: 200
-        - name: path
-          in: query
-          required: false
-          schema:
-            type: string
-            maxLength: 4096
-        - name: updated_from
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-        - name: updated_to
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-        - name: access_status
-          in: query
-          required: false
-          schema:
-            enum: [owner, direct, granted, pending, requestable]
-        - name: page
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            default: 1
-        - name: page_size
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 20
+      - name: classification
+        in: query
+        required: false
+        schema:
+          enum:
+          - L1
+          - L2
+      - name: project_name
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+      - name: path
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 4096
+      - name: updated_from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: updated_to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: access_status
+        in: query
+        required: false
+        schema:
+          enum:
+          - owner
+          - direct
+          - granted
+          - pending
+          - requestable
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
       responses:
         '200':
           description: 项目搜索结果
@@ -703,47 +750,60 @@ paths:
                 $ref: '#/components/schemas/SearchPage'
         default:
           $ref: '#/components/responses/Problem'
-  /grants:
-    get:
-      tags: [Grants]
+  /grants/list:
+    post:
+      tags:
+      - Grants
       operationId: listGrants
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 授权列表
       description: 结果按服务端权限范围过滤；可按状态、资源、主体和动作过滤。
       parameters:
-        - name: state
-          in: query
-          required: false
-          schema:
-            enum: [pending, active, rejected, revoked, expired]
-        - name: resource_type
-          in: query
-          required: false
-          schema:
-            enum: [project, file]
-        - name: resource_id
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-        - name: subject_type
-          in: query
-          required: false
-          schema:
-            enum: [user, group]
-        - name: subject_id
-          in: query
-          required: false
-          schema:
-            type: string
-            format: uuid
-        - name: action
-          in: query
-          required: false
-          schema:
-            enum: [view, fetch_raw, manage_grants]
+      - name: state
+        in: query
+        required: false
+        schema:
+          enum:
+          - pending
+          - active
+          - rejected
+          - revoked
+          - expired
+      - name: resource_type
+        in: query
+        required: false
+        schema:
+          enum:
+          - project
+          - file
+      - name: resource_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: subject_type
+        in: query
+        required: false
+        schema:
+          enum:
+          - user
+          - group
+      - name: subject_id
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+      - name: action
+        in: query
+        required: false
+        schema:
+          enum:
+          - view
+          - fetch_raw
+          - manage_grants
       responses:
         '200':
           description: 授权列表
@@ -755,15 +815,17 @@ paths:
                   $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
+  /grants/create:
     post:
-      tags: [Grants]
+      tags:
+      - Grants
       operationId: createGrant
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 提交访问申请或主动授权
-      description: >
-        普通用户可为自己申请；所有者和授权管理者可主动发起。批量 view/fetch_raw
-        只能选择同一密级资源；最终生成待审批授权，由所有者批准。
+      description: '普通用户可为自己申请；所有者和授权管理者可主动发起。批量 view/fetch_raw 只能选择同一密级资源；最终生成待审批授权，由所有者批准。
+
+        '
       requestBody:
         required: true
         content:
@@ -779,15 +841,16 @@ paths:
                 $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
-  /grants/{grant_id}/approve:
+  /grants/approve:
     post:
-      tags: [Grants]
+      tags:
+      - Grants
       operationId: approveGrant
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 所有者批准授权
       parameters:
-        - $ref: '#/components/parameters/GrantId'
+      - $ref: '#/components/parameters/GrantId'
       requestBody:
         required: false
         content:
@@ -803,15 +866,16 @@ paths:
                 $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
-  /grants/{grant_id}/reject:
+  /grants/reject:
     post:
-      tags: [Grants]
+      tags:
+      - Grants
       operationId: rejectGrant
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 所有者拒绝申请
       parameters:
-        - $ref: '#/components/parameters/GrantId'
+      - $ref: '#/components/parameters/GrantId'
       requestBody:
         required: false
         content:
@@ -827,16 +891,17 @@ paths:
                 $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
-  /grants/{grant_id}/revoke:
+  /grants/revoke:
     post:
-      tags: [Grants]
+      tags:
+      - Grants
       operationId: revokeGrant
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 撤销授权或申请
       description: 所有者、当前管理权持有者、个人受益人和管理员按规则可撤销。
       parameters:
-        - $ref: '#/components/parameters/GrantId'
+      - $ref: '#/components/parameters/GrantId'
       responses:
         '200':
           description: 授权状态已更新
@@ -846,16 +911,17 @@ paths:
                 $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
-  /files/{file_id}/fetch-ticket:
+  /files/fetch-ticket:
     post:
-      tags: [Tickets]
+      tags:
+      - Tickets
       operationId: requestFetchTicket
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 请求取数 ticket
       description: 中心实时检查用户、可见性和访问权；通过后签发 5 分钟一次性 ticket。
       parameters:
-        - $ref: '#/components/parameters/FileId'
+      - $ref: '#/components/parameters/FileId'
       responses:
         '200':
           description: ticket 与连接器取数地址
@@ -865,67 +931,68 @@ paths:
                 $ref: '#/components/schemas/Ticket'
         default:
           $ref: '#/components/responses/Problem'
-  /audit:
-    get:
-      tags: [Audit]
+  /audit/query:
+    post:
+      tags:
+      - Audit
       operationId: queryAudit
       security:
-        - bearerAuth: []
+      - bearerAuth: []
       summary: 查询审计
       description: 结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。
       parameters:
-        - name: action
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: actor_id
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: resource_type
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: resource_id
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: decision
-          in: query
-          required: false
-          schema:
-            type: string
-        - name: from
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-        - name: to
-          in: query
-          required: false
-          schema:
-            type: string
-            format: date-time
-        - name: page
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            default: 1
-        - name: page_size
-          in: query
-          required: false
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 200
-            default: 50
+      - name: action
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: actor_id
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: resource_type
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: resource_id
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: decision
+        in: query
+        required: false
+        schema:
+          type: string
+      - name: from
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        required: false
+        schema:
+          type: string
+          format: date-time
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: page_size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
       responses:
         '200':
           description: 审计事件页
@@ -937,10 +1004,11 @@ paths:
           $ref: '#/components/responses/Problem'
   /connector/heartbeat:
     post:
-      tags: [Connector protocol]
+      tags:
+      - Connector protocol
       operationId: connectorHeartbeat
       security:
-        - connectorToken: []
+      - connectorToken: []
       summary: 连接器心跳
       description: 连接器每 15 秒上报一次；中心按收到时间判断超过 1 分钟离线。
       requestBody:
@@ -956,15 +1024,16 @@ paths:
           $ref: '#/components/responses/Problem'
   /connector/ingest:
     post:
-      tags: [Connector protocol]
+      tags:
+      - Connector protocol
       operationId: connectorIngest
       security:
-        - bearerAuth: []
-          connectorToken: []
+      - bearerAuth: []
+        connectorToken: []
       summary: 连接器提交项目快照
-      description: >
-        需要用户 PAT 和连接器凭据。中心重算规范化快照 hash；相同快照幂等，
-        处理中返回冲突。中心只接收元数据，不接收原文。
+      description: '需要用户 PAT 和连接器凭据。中心重算规范化快照 hash；相同快照幂等， 处理中返回冲突。中心只接收元数据，不接收原文。
+
+        '
       requestBody:
         required: true
         content:
@@ -982,14 +1051,16 @@ paths:
           $ref: '#/components/responses/Problem'
   /connector/tickets/redeem:
     post:
-      tags: [Connector protocol]
+      tags:
+      - Connector protocol
       operationId: redeemTicket
       security:
-        - connectorToken: []
+      - connectorToken: []
       summary: 连接器核销 ticket
-      description: >
-        连接器必须在返回数据前调用。中心再次检查用户、授权、可见性和文件 hash；
-        通过后 ticket 消费，连接器按响应中的项目/路径/hash 返回本地文件。
+      description: '连接器必须在返回数据前调用。中心再次检查用户、授权、可见性和文件 hash； 通过后 ticket 消费，连接器按响应中的项目/路径/hash
+        返回本地文件。
+
+        '
       requestBody:
         required: true
         content:
@@ -1029,49 +1100,49 @@ components:
   parameters:
     UserId:
       name: user_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     GroupId:
       name: group_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     ConnectorId:
       name: connector_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     ProjectId:
       name: project_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     FileId:
       name: file_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     GrantId:
       name: grant_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
         format: uuid
     PatId:
       name: pat_id
-      in: path
+      in: query
       required: true
       schema:
         type: string
@@ -1085,25 +1156,27 @@ components:
             $ref: '#/components/schemas/Problem'
   schemas:
     Problem:
-      $ref: '../schemas/problem.json'
+      $ref: ../schemas/problem.json
     SnapshotManifest:
-      $ref: '../schemas/snapshot-manifest.json'
+      $ref: ../schemas/snapshot-manifest.json
     Heartbeat:
-      $ref: '../schemas/heartbeat.json'
+      $ref: ../schemas/heartbeat.json
     Ticket:
-      $ref: '../schemas/ticket.json'
+      $ref: ../schemas/ticket.json
     TicketRedemptionRequest:
-      $ref: '../schemas/ticket-redemption-request.json'
+      $ref: ../schemas/ticket-redemption-request.json
     TicketRedemptionResponse:
-      $ref: '../schemas/ticket-redemption.json'
+      $ref: ../schemas/ticket-redemption.json
     AuditEvent:
-      $ref: '../schemas/audit-event.json'
+      $ref: ../schemas/audit-event.json
     SearchPage:
-      $ref: '../schemas/search-result.json'
+      $ref: ../schemas/search-result.json
     LoginRequest:
       type: object
       additionalProperties: false
-      required: [username, password]
+      required:
+      - username
+      - password
       properties:
         username:
           type: string
@@ -1116,7 +1189,9 @@ components:
     LoginResponse:
       type: object
       additionalProperties: false
-      required: [password_change_required, user]
+      required:
+      - password_change_required
+      - user
       properties:
         password_change_required:
           type: boolean
@@ -1125,7 +1200,9 @@ components:
     PasswordChangeRequest:
       type: object
       additionalProperties: false
-      required: [current_password, new_password]
+      required:
+      - current_password
+      - new_password
       properties:
         current_password:
           type: string
@@ -1134,11 +1211,12 @@ components:
         new_password:
           type: string
           writeOnly: true
-          pattern: '^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$'
+          pattern: ^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$
     PasswordResetResponse:
       type: object
       additionalProperties: false
-      required: [new_password]
+      required:
+      - new_password
       properties:
         new_password:
           type: string
@@ -1147,11 +1225,11 @@ components:
       type: object
       additionalProperties: false
       required:
-        - grant_type
-        - code
-        - client_id
-        - redirect_uri
-        - code_verifier
+      - grant_type
+      - code
+      - client_id
+      - redirect_uri
+      - code_verifier
       properties:
         grant_type:
           const: authorization_code
@@ -1169,7 +1247,9 @@ components:
     RefreshTokenRequest:
       type: object
       additionalProperties: false
-      required: [grant_type, client_id]
+      required:
+      - grant_type
+      - client_id
       properties:
         grant_type:
           const: refresh_token
@@ -1178,7 +1258,10 @@ components:
     TokenResponse:
       type: object
       additionalProperties: false
-      required: [access_token, token_type, expires_in]
+      required:
+      - access_token
+      - token_type
+      - expires_in
       properties:
         access_token:
           type: string
@@ -1190,7 +1273,9 @@ components:
     UserRef:
       type: object
       additionalProperties: false
-      required: [user_id, display_name]
+      required:
+      - user_id
+      - display_name
       properties:
         user_id:
           type: string
@@ -1201,7 +1286,12 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [user_id, username, display_name, enabled, created_at]
+      required:
+      - user_id
+      - username
+      - display_name
+      - enabled
+      - created_at
       properties:
         user_id:
           type: string
@@ -1221,20 +1311,24 @@ components:
     UserCreateRequest:
       type: object
       additionalProperties: false
-      required: [username, display_name]
+      required:
+      - username
+      - display_name
       properties:
         username:
           type: string
           minLength: 1
           maxLength: 64
-          pattern: '^[A-Za-z0-9_.-]+$'
+          pattern: ^[A-Za-z0-9_.-]+$
         display_name:
           type: string
           minLength: 1
     UserCreateResponse:
       type: object
       additionalProperties: false
-      required: [user, initial_password]
+      required:
+      - user
+      - initial_password
       properties:
         user:
           $ref: '#/components/schemas/User'
@@ -1253,7 +1347,11 @@ components:
     Pat:
       type: object
       additionalProperties: false
-      required: [pat_id, name, created_at, expires_at]
+      required:
+      - pat_id
+      - name
+      - created_at
+      - expires_at
       properties:
         pat_id:
           type: string
@@ -1274,7 +1372,8 @@ components:
     PatCreateRequest:
       type: object
       additionalProperties: false
-      required: [name]
+      required:
+      - name
       properties:
         name:
           type: string
@@ -1288,7 +1387,9 @@ components:
     PatCreateResponse:
       type: object
       additionalProperties: false
-      required: [pat, token]
+      required:
+      - pat
+      - token
       properties:
         pat:
           $ref: '#/components/schemas/Pat'
@@ -1298,7 +1399,11 @@ components:
     Group:
       type: object
       additionalProperties: false
-      required: [group_id, name, owner, created_at]
+      required:
+      - group_id
+      - name
+      - owner
+      - created_at
       properties:
         group_id:
           type: string
@@ -1315,7 +1420,9 @@ components:
     GroupCreateRequest:
       type: object
       additionalProperties: false
-      required: [name, owner_id]
+      required:
+      - name
+      - owner_id
       properties:
         name:
           type: string
@@ -1338,7 +1445,8 @@ components:
     GroupMemberRequest:
       type: object
       additionalProperties: false
-      required: [user_id]
+      required:
+      - user_id
       properties:
         user_id:
           type: string
@@ -1346,7 +1454,11 @@ components:
     Connector:
       type: object
       additionalProperties: false
-      required: [connector_id, owner, online, created_at]
+      required:
+      - connector_id
+      - owner
+      - online
+      - created_at
       properties:
         connector_id:
           type: string
@@ -1375,7 +1487,9 @@ components:
     ConnectorCreateResponse:
       type: object
       additionalProperties: false
-      required: [connector, credential]
+      required:
+      - connector
+      - credential
       properties:
         connector:
           $ref: '#/components/schemas/Connector'
@@ -1385,7 +1499,9 @@ components:
     ConnectorCredentialResetResponse:
       type: object
       additionalProperties: false
-      required: [connector_id, credential]
+      required:
+      - connector_id
+      - credential
       properties:
         connector_id:
           type: string
@@ -1397,17 +1513,17 @@ components:
       type: object
       additionalProperties: false
       required:
-        - project_id
-        - connector_id
-        - project_name
-        - project_summary
-        - tags
-        - project_max_classification
-        - owner
-        - discoverability
-        - updated_at
-        - connector_online
-        - files
+      - project_id
+      - connector_id
+      - project_name
+      - project_summary
+      - tags
+      - project_max_classification
+      - owner
+      - discoverability
+      - updated_at
+      - connector_online
+      - files
       properties:
         project_id:
           type: string
@@ -1429,11 +1545,16 @@ components:
           items:
             type: string
         project_max_classification:
-          enum: [L1, L2]
+          enum:
+          - L1
+          - L2
         owner:
           $ref: '#/components/schemas/UserRef'
         discoverability:
-          enum: [public, restricted, hidden]
+          enum:
+          - public
+          - restricted
+          - hidden
         updated_at:
           type: string
           format: date-time
@@ -1447,13 +1568,13 @@ components:
       type: object
       additionalProperties: false
       required:
-        - file_id
-        - path
-        - summary
-        - content_hash
-        - classification
-        - discoverability
-        - updated_at
+      - file_id
+      - path
+      - summary
+      - content_hash
+      - classification
+      - discoverability
+      - updated_at
       properties:
         file_id:
           type: string
@@ -1468,11 +1589,16 @@ components:
           maxLength: 4096
         content_hash:
           type: string
-          pattern: '^[a-f0-9]{64}$'
+          pattern: ^[a-f0-9]{64}$
         classification:
-          enum: [L1, L2]
+          enum:
+          - L1
+          - L2
         discoverability:
-          enum: [public, restricted, hidden]
+          enum:
+          - public
+          - restricted
+          - hidden
         updated_at:
           type: string
           format: date-time
@@ -1490,7 +1616,10 @@ components:
           items:
             type: string
         discoverability:
-          enum: [public, restricted, hidden]
+          enum:
+          - public
+          - restricted
+          - hidden
     FilePatch:
       type: object
       additionalProperties: false
@@ -1500,24 +1629,35 @@ components:
           minLength: 1
           maxLength: 4096
         discoverability:
-          enum: [public, restricted, hidden]
+          enum:
+          - public
+          - restricted
+          - hidden
     ResourceRef:
       type: object
       additionalProperties: false
-      required: [type, id]
+      required:
+      - type
+      - id
       properties:
         type:
-          enum: [project, file]
+          enum:
+          - project
+          - file
         id:
           type: string
           format: uuid
     SubjectRef:
       type: object
       additionalProperties: false
-      required: [type, id]
+      required:
+      - type
+      - id
       properties:
         type:
-          enum: [user, group]
+          enum:
+          - user
+          - group
         id:
           type: string
           format: uuid
@@ -1525,13 +1665,13 @@ components:
       type: object
       additionalProperties: false
       required:
-        - grant_id
-        - resources
-        - subject
-        - action
-        - state
-        - purpose
-        - created_at
+      - grant_id
+      - resources
+      - subject
+      - action
+      - state
+      - purpose
+      - created_at
       properties:
         grant_id:
           type: string
@@ -1544,9 +1684,17 @@ components:
         subject:
           $ref: '#/components/schemas/SubjectRef'
         action:
-          enum: [view, fetch_raw, manage_grants]
+          enum:
+          - view
+          - fetch_raw
+          - manage_grants
         state:
-          enum: [pending, active, rejected, revoked, expired]
+          enum:
+          - pending
+          - active
+          - rejected
+          - revoked
+          - expired
         purpose:
           type: string
           minLength: 1
@@ -1565,7 +1713,11 @@ components:
     GrantCreateRequest:
       type: object
       additionalProperties: false
-      required: [resources, subject, action, purpose]
+      required:
+      - resources
+      - subject
+      - action
+      - purpose
       properties:
         resources:
           type: array
@@ -1575,7 +1727,10 @@ components:
         subject:
           $ref: '#/components/schemas/SubjectRef'
         action:
-          enum: [view, fetch_raw, manage_grants]
+          enum:
+          - view
+          - fetch_raw
+          - manage_grants
         purpose:
           type: string
           minLength: 1
@@ -1594,7 +1749,11 @@ components:
     AuditPage:
       type: object
       additionalProperties: false
-      required: [items, page, page_size, total]
+      required:
+      - items
+      - page
+      - page_size
+      - total
       properties:
         items:
           type: array
@@ -1610,4 +1769,4 @@ components:
           type: integer
           minimum: 0
     IngestResponse:
-      $ref: '../schemas/ingest-result.json'
+      $ref: ../schemas/ingest-result.json

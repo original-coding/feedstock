@@ -2663,7 +2663,7 @@ def run(ctx: Ctx) -> int:
         expect_status(rv, 200, label="cleanup disable-test grant")
         expect_eq((rv.data or {}).get("state"), "revoked", "cleanup grant revoked")
 
-    with suite.case("10.2", "管理员重置 bob 密码：旧密码/旧会话/PAT 失效；新密码登录强制改密；弱密码拒绝；改密后可用；admin 不能被停用"):
+    with suite.case("10.2", "管理员重置 bob 密码：旧密码/旧会话失效、PAT 被强制改密拦截；新密码登录强制改密；弱密码拒绝；改密后可用；admin 不能被停用"):
         # 先建立 bob 会话与 PAT（当前已是 new_pat）。
         bob_sess, r = api_login(ctx, "bob", ctx.pw["bob"], "bob-before-reset")
         expect_status(r, 200, label="bob login before reset")

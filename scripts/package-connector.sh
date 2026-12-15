@@ -237,7 +237,7 @@ PY
 
   : >"$SMOKE_LOG"
   log "启动解压后的连接器（独立存储）..."
-  if [ -n "$WRAPPER" ] && "$WRAPPER" --help 2>&1 | grep -q 'serve'; then
+  if [ -n "$WRAPPER" ]; then
     "$WRAPPER" serve --config "$SMOKE_CFG" >>"$SMOKE_LOG" 2>&1 &
     SMOKE_PID=$!
   else

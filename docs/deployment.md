@@ -1,0 +1,488 @@
+# feedstock MVP 部署与验收手册
+
+> 适用版本：MVP（`integration/mvp-v1`）· 2026-12-15
+> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、连接器原生包安装、TLS 证书、验收脚本与运维注意事项。
+> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)。
+
+本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows/macOS 连接器与浏览器验收不在本轮自动化验证范围（见第 13 节）。
+
+---
+
+## 1. 前置条件
+
+| 依赖 | 要求 | 说明 |
+| --- | --- | --- |
+| 操作系统 | Linux（WSL2 可用）；本轮在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
+| Docker | Docker 29+，Compose v5（`docker compose` 插件） | 本机已有镜像：`pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
+| 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`python3`、`node`（≥20）、`npm` | `scripts/*.sh` 会自动加载仓库 `tmp/toolchain/env.sh`（若存在） |
+| 网络 | 首次构建需访问：`golang.google.cn`（Go 工具链）、`goproxy.cn`（Go 模块）、`registry.npmjs.org` 或 `registry.npmmirror.com`（npm）、`pypi.org`（Python 依赖）、`hf-mirror.com`（embedding 模型） | 全部可通过构建参数/环境变量覆盖；Docker Hub 直连不可达时使用本机已有基础镜像 |
+| 端口 | 宿主机仅需 `8443`（center）与 `9443`（连接器）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口（连接器仍为 9443） |
+| 浏览器（Web 验收） | Chrome/Edge + 信任组织 CA（见第 3 节） | 自动化用 Playwright + `ignoreHTTPSErrors`（仅测试） |
+
+> 说明：本仓库开发环境中工具链位于 `/home/lightning/work/feedstock/tmp/toolchain/env.sh`；在仓库根执行 `source tmp/toolchain/env.sh` 后即可使用 `go`/`node`/`npm`/`uv` 等。若系统已自带这些工具，可跳过。
+
+---
+
+## 2. 快速开始（干净部署）
+
+在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
+
+```bash
+source tmp/toolchain/env.sh           # 如尚未加载工具链
+bash scripts/dev-up.sh                # 生成 env/证书 → 构建镜像 → 启动 → 等健康
+```
+
+`dev-up.sh` 会：
+
+1. 生成/复用 `tmp/compose.env`（权限 `0600`）：随机 `JWT_SECRET`、随机 `ADMIN_INITIAL_PASSWORD`、数据库口令等；
+2. 生成/复用 `tmp/certs/` 下的组织 CA、中心与连接器证书（`scripts/gen-certs.sh`）；
+3. 执行 `docker compose --env-file tmp/compose.env -f docker/compose.yaml up -d --build`；
+4. 等待 `https://localhost:8443/api/v1/health` 返回 `200 {"status":"ok"}`（首次镜像构建可能数分钟，含 Go/Web/模型下载）。
+
+成功后输出访问地址、健康检查命令与 admin 初始密码来源（**不打印密码明文**）。
+
+验证：
+
+```bash
+curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
+# => {"status":"ok"}
+```
+
+首次干净部署之后，**必须**通过 `bash scripts/e2e.sh` 或手工流程完成 admin 首次改密（见第 5 节）。验收推荐直接跑第 8 节的一键脚本（它会重置数据卷并自动处理首次改密）。
+
+### 2.1 本机已预置镜像与构建来源
+
+`docker/compose.yaml` 默认使用本机已有镜像，不依赖 Docker Hub：
+
+- `db`：`pgvector/pgvector:pg16`
+- 构建阶段基础镜像：`node:20-slim`（Go 从 `golang.google.cn` 下载，Web 依赖用 npm）
+- 运行阶段：`node:20-slim`
+- embedding：`src/embedding/Dockerfile`（`python:3.12-slim` 基础，构建期经 `hf-mirror.com` 预下载模型）
+
+覆盖方式（写入 `tmp/compose.env` 或显式环境变量，见第 6 节）：`DB_IMAGE`、`NODE_IMAGE`、`RUNTIME_IMAGE`、`GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`、`UV_INDEX_URL`、`CENTER_IMAGE`、`EMBEDDING_IMAGE`、`EMBEDDING_DOCKERFILE`。
+
+---
+
+## 3. 证书与信任
+
+`scripts/gen-certs.sh` 生成 `tmp/certs/`：
+
+| 文件 | 用途 | SAN / 有效期 |
+| --- | --- | --- |
+| `ca.crt` / `ca.key` | 本地验收组织 CA | CA:TRUE；365 天 |
+| `center.crt` / `center.key` | 中心 HTTPS（8443） | `DNS:localhost, IP:127.0.0.1`；365 天 |
+| `connector.crt` / `connector.key` | 连接器 HTTPS（9443） | `DNS:localhost, IP:127.0.0.1` + 本机非回环 IPv4（自动检测）+ `EXTRA_SAN_IPS`；365 天 |
+
+常用命令：
+
+```bash
+bash scripts/gen-certs.sh                          # 幂等：已有有效证书直接复用；缺失/损坏/SAN 不含当前要求时只重签对应叶子
+bash scripts/gen-certs.sh --force                  # 重建 CA 与全部证书（已信任旧 CA 的浏览器/系统需重新导入）
+EXTRA_SAN_IPS="192.168.1.20,10.0.0.8" bash scripts/gen-certs.sh   # 追加连接器 SAN（跨设备访问/负向测试）
+openssl verify -CAfile tmp/certs/ca.crt tmp/certs/center.crt tmp/certs/connector.crt
+openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
+```
+
+脚本只输出路径与 SHA-256 指纹，不输出私钥内容。私钥文件权限 `0600`。
+
+### 3.1 本机/浏览器信任组织 CA
+
+- **命令行验收脚本**：`scripts/e2e-backend.sh` 与连接器客户端都通过 `--cacert tmp/certs/ca.crt` 信任 CA，无需修改系统证书。
+- **Chrome / Edge 人工验收（Linux）**：把 `tmp/certs/ca.crt` 导入系统/浏览器受信任根证书，例如：
+  - 系统级：`sudo cp tmp/certs/ca.crt /usr/local/share/ca-certificates/feedstock-local-ca.crt && sudo update-ca-certificates`（Debian/Ubuntu）；或
+  - Chrome/Edge 设置 → 隐私和安全 → 安全 → 管理证书 → 受信任的根证书颁发机构 → 导入 `ca.crt`，然后**重启浏览器**。
+  - 如使用 NSS 共享库（`~/.pki/nssdb`）：`certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n feedstock-local-ca -i tmp/certs/ca.crt`（`libnss3-tools`）。
+- **Edge 人工导入（Windows，若在本轮范围外按需验证）**：`certutil -addstore -user Root ca.crt` 或 `certmgr.msc` → 受信任的根证书颁发机构 → 导入。仅逐台机器手工导入，不能代替正式证书管理。
+- **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://localhost:9443`（或 `public_fetch_url`）；`connector.crt` 与 `center.crt` 由同一 CA 签发，因此浏览器信任该 CA 后两者都受信任。
+- **Playwright/自动化**：仅测试环境使用 `ignoreHTTPSErrors: true` 或 `--ignore-certificate-errors`；**不得**把忽略证书校验带入生产/人工验收结论。
+- 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS`），且防火墙放行 9443；见第 11 节。
+
+> 证书轮换：`--force` 会重建 CA，所有已信任旧 CA 的客户端/浏览器需重新导入；已签发的连接器/中心证书会同时更新。当前不支持在线轮换/CRL/OCSP。
+
+---
+
+## 4. Compose 管理
+
+```bash
+# 启动/重建（首次或代码更新后）
+bash scripts/dev-up.sh
+bash scripts/dev-up.sh --no-build          # 使用已有镜像，不重新构建
+CENTER_PORT=9443 bash scripts/dev-up.sh    # 改 center 宿主机端口（首次写入 compose.env；之后改 tmp/compose.env 并重跑）
+
+# 查看状态与日志（日志写 stdout，JSON/文本行；不输出秘密）
+docker compose --env-file tmp/compose.env -f docker/compose.yaml ps
+docker compose --env-file tmp/compose.env -f docker/compose.yaml logs --no-color -f center
+docker compose --env-file tmp/compose.env -f docker/compose.yaml logs --no-color --tail=100 embedding db
+
+# 停止（保留数据卷 pgdata、center-data；保留 tmp/ 下证书与 compose.env）
+bash scripts/dev-down.sh
+# 停止并删除数据卷（数据库与 /data 丢失；不可恢复）
+bash scripts/dev-down.sh --volumes
+# 停止、删除数据卷并清理 tmp/e2e 与 tmp/connector-package
+bash scripts/dev-down.sh --volumes --purge
+```
+
+服务与卷：
+
+| 服务 | 镜像/构建 | 端口 | 卷 | 说明 |
+| --- | --- | --- | --- | --- |
+| `db` | `pgvector/pgvector:pg16` | 不发布 | `pgdata:/var/lib/postgresql/data` | healthcheck `pg_isready` |
+| `embedding` | 构建 `src/embedding/Dockerfile` | 不发布 | 无（模型在镜像内） | healthcheck 由 python 调 `http://127.0.0.1:8080/healthz` |
+| `center` | 构建 `docker/center.Dockerfile` | `${CENTER_PORT:-8443}:8443` | `center-data:/data`；`../tmp/certs:/certs:ro` | healthcheck 用中心二进制 `health --url https://127.0.0.1:8443/api/v1/health --ca /certs/ca.crt` |
+
+- 命名卷实际名为 `feedstock_pgdata`、`feedstock_center-data`（Compose 项目名 `feedstock`）。
+- 所有服务非 root 运行（center 运行用户 uid 10001）。
+- `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。
+- 网络：自定义桥接网络 `feedstock`；仅 center 发布端口；db/embedding 仅容器网络内可达。
+- 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`.worktrees/`、`node_modules`、构建产物、证书/秘密等）。
+
+> 若 `$HOME/.docker` 不可写（只读 HOME 等），脚本会自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，避免 buildx 写活动时间失败。手动执行 `docker compose ...` 前可先 `export DOCKER_CONFIG=$PWD/tmp/docker-config`。
+
+---
+
+## 5. 初始 admin 密码交付与首次改密
+
+- `dev-up.sh` 生成 32 字节随机 `JWT_SECRET` 与随机 `ADMIN_INITIAL_PASSWORD` 并写入 `tmp/compose.env`（权限 `0600`）。该文件是本地验收的初始密码交付渠道，**不要提交到版本库或贴到聊天/工单**。
+- 中心首次启动时把初始密码写入容器内 `/data/admin-initial-password`（命名卷 `center-data`，权限 `0600`）；日志只记录路径，不打印密码。
+- 读取方式（按需，交付后建议清理）：
+
+```bash
+# 方式 A：查看本地 env 文件中的 ADMIN_INITIAL_PASSWORD（0600）
+grep '^ADMIN_INITIAL_PASSWORD=' tmp/compose.env
+
+# 方式 B：从容器数据卷读取
+docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat /data/admin-initial-password
+```
+
+- 首次登录：`POST /api/v1/auth/login`（或 Web `/login`）返回 `password_change_required: true`；此时除 `/auth/me`、`/auth/password`、`/auth/logout` 外，`/oauth/authorize` 等均返回 `403 auth.password_change_required`。必须先 `POST /api/v1/auth/password` 改密。
+- 密码策略：ASCII 可打印（`0x20–0x7E`）、≥8 位、同时包含字母与数字；弱密码返回 `422 validation.failed`。
+- 初始密码只在首次初始化 admin 时生效：已有数据卷时以改密后的密码为准；`admin` 不可被停用。
+- 生产/真实环境：初始密码应通过独立安全渠道（密码管理器/一次一密）交付一次，并由接收人立即改密；本地验收用 `tmp/compose.env` 仅用于自动化复现，不构成生产交付方案。
+
+---
+
+## 6. 环境变量表
+
+`tmp/compose.env` 由 `dev-up.sh` 生成/合并；优先级：**显式环境变量 > 已有 `tmp/compose.env` > 默认值**。可直接编辑该文件后重跑 `dev-up.sh` 或 `docker compose --env-file tmp/compose.env -f docker/compose.yaml up -d`。修改 `JWT_SECRET` 会使现有 access token 失效；修改 `CLOCK_OFFSET` 需重建 center 容器才生效（`dev-up.sh`/E2E 会重建）。
+
+### 6.1 端口、地址与密钥
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CENTER_PORT` | `8443` | center 宿主机发布端口（容器内固定 8443） |
+| `WEB_ORIGIN` | `https://localhost:${CENTER_PORT}` | 浏览器/Origin 校验基准；cookie 写接口带 `Origin` 时必须等于它；OAuth redirect_uri 固定为 `${WEB_ORIGIN}/oauth/callback` |
+| `JWT_SECRET` | 随机 64 hex（首次生成） | HS256 签名密钥，≥32 字符；必须保密；更换后旧 access token 失效 |
+| `ADMIN_USERNAME` | `admin` | 预置管理员用户名 |
+| `ADMIN_INITIAL_PASSWORD` | 随机（首次生成） | 仅首次初始化 admin 生效；须满足密码策略；为空时由中心随机生成 |
+| `ADMIN_PASSWORD_FILE` | `/data/admin-initial-password` | 初始密码文件路径（容器内，0600） |
+| `COOKIE_SECURE` | `true` | session/refresh cookie `Secure` 属性；本地 HTTPS 必须保持 true |
+| `JWT_ACCESS_TTL` / `REFRESH_TTL` / `SESSION_TTL` / `OAUTH_CODE_TTL` | `30m` / `8h` / `8h` / `2m` | token/session 有效期（Go duration 或秒数） |
+| `GRANT_PENDING_TTL` / `GRANT_DEFAULT_DAYS` | `168h`（7 天）/ `90` | 待审批有效期 / 授权默认天数（1–3650） |
+| `TICKET_TTL` / `CONNECTOR_OFFLINE_AFTER` | `5m` / `60s` | ticket 有效期 / 连接器离线阈值 |
+| `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`8d` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
+| `SEMANTIC_MIN_SCORE` | `0.45` | 语义检索余弦相似度阈值 |
+| `EMBEDDING_TIMEOUT` | `30s` | 中心调用 embedding 超时 |
+| `LOG_LEVEL` | `info` | 日志级别 |
+
+### 6.2 数据库与 embedding（仅内部网络）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `feedstock` / `feedstock` / `feedstock` | 本地验收默认口令；真实部署必须修改 |
+| `DATABASE_URL` | `postgres://feedstock:feedstock@db:5432/feedstock?sslmode=disable` | center → db 连接串（容器网络内） |
+| `EMBEDDING_URL` | `http://embedding:8080` | center → embedding 内部地址 |
+| `EMBEDDING_MODEL` / `EMBEDDING_MODEL_ID` / `EMBEDDING_MODEL_VERSION` | `BAAI/bge-small-zh-v1.5` / 同名 / `bge-small-zh-v1.5-1` | 模型与版本；`model_id+model_version` 随索引记录，不同模型向量不混用 |
+| `EMBEDDING_BACKEND` | `fastembed` | `deterministic` 仅测试用（固定 64 维）；验收需保持 `fastembed` 真实模型 |
+| `HF_ENDPOINT` | `https://hf-mirror.com` | 模型下载镜像（构建期预下载；运行期离线加载） |
+| `PIP_INDEX_URL` / `UV_INDEX_URL` | `https://pypi.org/simple` | 构建 embedding 镜像时的 Python 源 |
+
+### 6.3 构建与镜像
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像（本机已有） |
+| `NODE_IMAGE` / `RUNTIME_IMAGE` | `node:20-slim` | 构建阶段与运行阶段基础镜像 |
+| `CENTER_IMAGE` / `EMBEDDING_IMAGE` | `feedstock-center:local` / `feedstock-embedding:local` | 本地构建镜像名 |
+| `GO_DOWNLOAD_URL` | `https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz` | Go 工具链下载地址（Dockerfile 内） |
+| `GOPROXY` | `https://goproxy.cn,direct` | Go 模块代理（构建参数） |
+| `NPM_REGISTRY` / `NPM_REGISTRY_FALLBACK` | `https://registry.npmjs.org` / `https://registry.npmmirror.com` | Web/连接器 npm 源与回退源 |
+| `EMBEDDING_DOCKERFILE` | `src/embedding/Dockerfile` | embedding 镜像 Dockerfile 路径 |
+
+> 验收脚本用 `CLOCK_OFFSET` 修改 `tmp/compose.env` 并重建 center；**不要在共享环境/生产设置非零偏移**。
+
+---
+
+## 7. 连接器：打包、安装、配置与运行
+
+连接器在数据源机器上运行，单端口 HTTPS（默认 9443）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带 Node 运行时。**Linux 已实际验证；Windows/macOS 未验证**（见第 13 节）。
+
+### 7.1 构建与打包
+
+```bash
+bash scripts/package-connector.sh            # 构建 + 打包 + 解压验证 --help/--version
+bash scripts/package-connector.sh --smoke    # 额外用解压后的包启动连接器并对既有项目做一次真实接入（需已跑完后端 E2E）
+```
+
+- 打包由 `src/connector` 的 `npm run package` 完成（若该脚本缺失会回退为内置打包：`dist/` + Node 运行时 + wrapper + 示例配置 + README）。
+- 产物位于 `tmp/connector-package/feedstock-connector-<platform>.tar.gz`（平台形如 `linux-x86_64`），解压验证摘要写入 `tmp/connector-package/package-info.txt`（含大小、sha256、wrapper 路径、`--help`/`--version` 与可选冒烟结果；不含秘密）。
+- 包内 CLI 只提供 `ingest`（以及 `--help`/`--version`），不提供取数、状态或远端管理命令；服务进程由 `serve`（或 `node dist/server.js --config`）启动。
+- 解压后可执行文件与目录结构以 `package-info.txt` 为准；Linux 验证项包括：解压 → `--help`/`--version` → 启动连接器 → 中心显示 online → 用包内 CLI 完成一次 `unchanged` 接入 → 停止。
+
+### 7.2 安装与配置
+
+在数据源机器解压到固定目录（例如 `/opt/feedstock-connector`），准备配置 JSON（权限 `0600`，含凭据，勿提交）：
+
+```json
+{
+  "connector_id": "<中心创建连接器返回的 connector_id>",
+  "credential": "<创建/重置时只显示一次的 fsc_ 凭据>",
+  "center_url": "https://localhost:8443",
+  "ca_cert_file": "/abs/path/ca.crt",
+  "listen_host": "0.0.0.0",
+  "listen_port": 9443,
+  "tls_cert_file": "/abs/path/connector.crt",
+  "tls_key_file": "/abs/path/connector.key",
+  "public_fetch_url": "https://localhost:9443/v1/files/content",
+  "local_api_url": "https://127.0.0.1:9443",
+  "storage_dir": "/abs/path/storage",
+  "allowed_origins": ["https://localhost:8443"],
+  "software_version": "0.1.0",
+  "heartbeat_interval_ms": 15000
+}
+```
+
+要点：
+
+- `center_url`、`public_fetch_url` 必须为 `https://`；`ca_cert_file` 用于校验中心与本地 API 的 TLS（组织 CA）。`local_api_url` 可省略，默认 `https://127.0.0.1:<listen_port>`。
+- `public_fetch_url` 是调用方（浏览器/脚本）直连取数的地址，需对调用方可达；跨设备时填调用方可达的 IP/DNS，并让证书 SAN 包含该地址（见 3 节与第 11 节）。
+- `allowed_origins` 必须包含 Web 的 `WEB_ORIGIN`（默认 `https://localhost:8443`），否则浏览器下载会被 CORS 拦截。
+- `storage_dir` 保存内容寻址原文、快照清单与当前指针；**不自动清理历史内容**，需按运维策略规划磁盘。
+- 凭据轮换：在中心重置连接器凭据后，把新凭据写入配置并重启服务；旧凭据立即失效。撤销凭据后连接器离线且不能再接入/取数。
+
+### 7.3 启动与 CLI 接入
+
+```bash
+# 启动连接器服务（前台；生产建议 systemd 等托管）
+<包目录>/feedstock-connector serve --config /etc/feedstock/connector.json
+# 或（包内/源码构建产物）
+node dist/server.js --config /abs/connector.json
+
+# 本机接入（在连接器所在机器；PAT 建议放环境变量，不要写进命令历史/日志）
+export FEEDSTOCK_PAT='fspat_...'
+<包目录>/feedstock-connector ingest --config /etc/feedstock/connector.json --request /path/ingest-request.json
+# 或
+node dist/cli.js ingest --config /abs/connector.json --request /path/ingest-request.json
+```
+
+- 接入请求体形状见 `spec/schemas/ingest-request.json`：`schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`。
+- 接入接口只接受本机回环直连（`127.0.0.1`/`::1`）；不信任 `X-Forwarded-For`/`Forwarded`。
+- 连接器每 `heartbeat_interval_ms`（默认 15 秒）向中心上报；超过 1 分钟未上报中心标记离线，取数返回 `409 connector.offline`。
+- 本地存储采用 `blobs/sha256/<hash>` + 不可变 `manifests/<projectKey>/<snapshot_hash>.json` + `current/<projectKey>.json` + `pending/<projectKey>.json`；写入先 `tmp/` 校验再原子重命名；重启会按 `pending` 状态恢复或丢弃半成品，不产生额外版本。
+
+### 7.4 作为系统服务运行（Linux 示例）
+
+```ini
+# /etc/systemd/system/feedstock-connector.service
+[Unit]
+Description=feedstock connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=feedstock
+Group=feedstock
+ExecStart=/opt/feedstock-connector/feedstock-connector serve --config /etc/feedstock/connector.json
+Restart=on-failure
+RestartSec=3
+# 日志到 stdout/journald；不写秘密
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/feedstock-connector
+
+[Install]
+WantedBy=multi-user.target
+```
+
+- 配置、证书与私钥应限制为运行用户可读（`0600`）；`storage_dir` 指向可写目录。
+- 服务化与 systemd 单元未纳入本轮自动化验证；本轮验证以 Linux 前台进程 + 包的 `serve`/`ingest` 为准。Windows/macOS 的服务化（Windows Service / launchd）未验证。
+
+---
+
+## 8. 验收脚本
+
+所有脚本在仓库根运行，自动加载工具链与 `tmp/compose.env`；**不打印秘密**，失败诊断只输出状态码/code/request_id 或脱敏类别。产物在 `tmp/`（已 gitignore）。
+
+### 8.1 一键全量验收（推荐）
+
+```bash
+bash scripts/e2e.sh
+```
+
+流程：`dev-down --volumes --purge`（重置数据卷与 `tmp/e2e`，保留 `tmp/compose.env` 与证书）→ `dev-up.sh`（构建/启动/健康）→ 后端 E2E → 连接器打包+冒烟（若 `src/connector/package.json` 就绪）→ Web E2E（若 `tests/web/run.sh` 就绪）→ 日志敏感扫描 → 汇总。
+
+- 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
+- 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`。
+- 产物：`tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
+- 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
+
+### 8.2 后端 E2E（覆盖 notes 第 7 节 1–12 项）
+
+```bash
+bash scripts/e2e-backend.sh            # 干净栈 + 干净 E2E 状态；栈未起会自动 dev-up
+bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-up（推荐单独跑时用）
+```
+
+- 入口：`tests/e2e/backend.py`（Python 3 标准库；`ssl` 信任 `tmp/certs/ca.crt`）；`tests/e2e/e2e_common.py` 为公共工具，`tests/e2e/logscan.py` 为日志扫描，`tests/e2e/mint_pat.py` 供打包冒烟签发临时 PAT。
+- 使用真实 Compose 栈、真实 PostgreSQL、真实 embedding（`BAAI/bge-small-zh-v1.5`）与真实连接器（`src/connector/dist/server.js`；缺失时脚本自动 `npm ci/install + build`）。
+- 覆盖范围（对应 notes 第 7 节）：
+  1. 初始 admin 登录/强制改密/密码策略/会话失效/重新登录/PKCE（access JWT claims、refresh 轮换、登出）、PAT 生命周期、登录失败审计；
+  2. 用户/组/连接器/PAT（创建、权限边界、凭据重置/撤销、admin 保护）；
+  3. 连接器启动、心跳、online、CORS 预检；
+  4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
+  5. 第二项目 `研发知识库`（L1）、`管理员临时库`（admin 所有）、跨 owner/权限对比；
+  6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵；
+  7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销、组授权动态（离组即失效、重入恢复）、管理权（可管理普通授权、不可转授、不可改 discoverability、admin 强制撤销）、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=8d`）；
+  8. 越权拒绝（未授权 L2、hidden、管理端点、越权改摘要）与审计范围（bob/alice/admin）、字段完整、无敏感、只读、无下载回执；
+  9. 连接器离线/恢复、重启数据保留、时钟恢复；
+  10. 停用/启用（PAT/session/access/refresh 失效、已发 ticket 失败、重新启用后授权恢复）、管理员重置密码与强制改密、admin 不可停用；
+  11. 日志敏感扫描（compose logs + 连接器日志 + 审计事件；仅输出类别/数量）；
+  12. 写出 `tmp/e2e/e2e-state.json`、`tmp/e2e/connector.json`、`tmp/e2e/scan-secrets.json`、`tmp/e2e/report.json`。
+- 产物与权限：`e2e-state.json`、`connector.json`、`scan-secrets.json` 均 `0600`；`e2e-state.json` 含**当前有效**密码/凭据（供 Web E2E 复用），仅限本机验收，勿提交/外传。E2E 结束时连接器被停止，时钟恢复 `0s`，bob 无 active `fetch_raw`、项目均为 `public`（供 Web 自行申请/验证）。
+- 离线自检：`python3 tests/e2e/backend.py --self-test`（校验快照 hash 固定向量、PKCE、脱敏、时间解析，不接触栈）。
+
+### 8.3 Web E2E
+
+```bash
+bash tests/web/run.sh
+```
+
+读取 `tmp/e2e/e2e-state.json`；必要时用 `node src/connector/dist/server.js --config "$connector_config"` 启动连接器。Playwright 使用系统 Chrome + `ignoreHTTPSErrors`（仅测试），输出在 `.browser-tmp/out`。详见 `docs/web.md`。
+
+### 8.4 分项命令
+
+```bash
+# Go 中心/集成测试（T04 的 tests/center/run.sh 可自管临时库；或使用通用入口）
+bash scripts/test-db.sh                 # 起临时 pgvector（默认 55432）→ TEST_DATABASE_URL → go test ./...
+bash scripts/test-db.sh --keep          # 仅起库并打印连接串（并行测试可 --port 55433 --name ...）
+bash scripts/test-db.sh -- sh -c 'go test ./tests/center/...'
+bash tests/center/run.sh                # T04 提供的测试入口（见 tests/center/README.md）
+
+# 契约与生成物
+bash scripts/contract-check.sh
+
+# 连接器
+cd src/connector && npm test
+
+# embedding
+cd src/embedding && uv run pytest
+
+# Web 构建
+cd web && npm run build
+```
+
+> `scripts/test-db.sh` 默认端口 `55432` 与 `tests/center/run.sh` 一致；并行运行多个测试时请显式指定不同 `--port`/`--name`（如 `--port 55433`）。
+
+---
+
+## 9. 日志与最小披露
+
+- 所有服务日志写 stdout/stderr（Compose `json-file` 驱动），连接器日志为 JSON lines；不写请求体、Authorization/cookie、密码、PAT、连接器凭据、ticket 明文、原文内容、access/refresh token。
+- 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q`。
+- 日志扫描（`tests/e2e/logscan.py`）：
+  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志与步骤日志；
+  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配，并对 `fspat_`/`fsc_`/`fst_` 前缀做兜底模式匹配；
+  - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数。
+- 审计事件另在 E2E 中做全量敏感扫描（不得含任何秘密/原文/查询词）；审计查询本身不写审计，审计无更新/删除接口。
+- 错误响应遵循 `spec/errors.md`：`application/problem+json`，`detail` 不含原文、凭据或未脱敏个人信息；未知错误统一 `internal.error`，不泄露堆栈/内部路径。
+- 初始密码交付与 `tmp/e2e/*` 文件属于本地验收秘密：权限 `0600`，不提交、不贴日志/工单；验收结束后可 `bash scripts/dev-down.sh --volumes --purge` 清理。
+
+---
+
+## 10. 数据与备份风险（务必阅读）
+
+- **MVP 不提供备份与恢复**，也不提供数据删除入口/自动清理。`pgdata`（全部元数据、授权、审计、ticket）、`center-data`（`/data`）/`ADMIN_PASSWORD_FILE`、连接器 `storage_dir`（全部历史原文 blob 与清单）均需部署方自行承担丢失风险。
+- `bash scripts/dev-down.sh --volumes` 或 `bash scripts/e2e.sh` 的默认重置会**永久删除**上述数据卷与 `tmp/e2e`，不可恢复。
+- 连接器本地存储不自动清理历史 blob/清单；文件内容一旦接入会持续占用磁盘，需按运维策略规划容量/清理（清理属范围外，且可能破坏可恢复快照与取数）。
+- 密钥/凭据：`JWT_SECRET`、数据库口令、`ADMIN_INITIAL_PASSWORD`、PAT、连接器凭据仅存放于 `tmp/compose.env`、`/data`、配置 JSON、浏览器 cookie/内存或连接器配置中；泄漏后需按第 5/6/7 节轮换/撤销。MVP 无密钥管理服务、无在线证书轮换、无 token 撤销列表（access token 依赖 30 分钟 TTL + 每次请求查当前用户状态）。
+- 真实业务数据请勿直接用于共享验收环境；仓库与脚本仅使用合成夹具。
+
+---
+
+## 11. 端口、网络与跨设备取数
+
+- 宿主机对外：仅 `center` 的 `${CENTER_PORT:-8443}`（HTTPS）与连接器的 `9443`（HTTPS，单端口）。
+- `db`（5432）与 `embedding`（8080）不发布端口；仅在 Compose 内部网络 `feedstock` 内可达。不要在 Compose 中为它们添加 `ports`。
+- 连接器单端口同时承载：
+  - `POST /v1/projects/ingest`：本机接入，仅接受回环直连；需要用户 PAT + 连接器凭据；非回环来源一律 `403 access.denied`（不信任 `X-Forwarded-For`/`Forwarded`）。
+  - `POST /v1/files/content?file_id=`：跨设备取数；`Authorization: Bearer <ticket>`；连接器先向中心核销，中心二次校验通过后才流式返回原文；支持 CORS（`allowed_origins`）、`Content-Disposition`、`X-Feedstock-Content-Hash`；不支持 Range/多文件/ZIP；不回传下载结果。
+- 跨设备取数：
+  1. 连接器 `public_fetch_url` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443/v1/files/content`）；
+  2. 连接器证书 SAN 包含该 IP/DNS（`EXTRA_SAN_IPS` 或重签证书），调用方信任组织 CA；
+  3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
+  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性。
+- 反向代理/TLS 终止：本轮不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
+- 连接器 IP 白名单不在本轮范围；互联网暴露时请自行加网络层访问控制。
+
+---
+
+## 12. 故障排查
+
+| 现象 | 可能原因 | 处理 |
+| --- | --- | --- |
+| `dev-up.sh` 报 Docker 连接失败 | Docker 未启动/无权限；`$HOME/.docker` 只读导致 buildx 失败 | 启动 Docker；脚本已自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，手动命令时也设置该变量 |
+| 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
+| health 正常但浏览器提示证书不受信任 | 未信任本地 CA / 用了旧 CA | 导入 `tmp/certs/ca.crt` 后重启浏览器；`--force` 重建过证书则重新导入 |
+| 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |
+| 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
+| 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |
+| 非回环接入负向测试未按预期（返回 200） | 连接器监听在 127.0.0.1 或测试连的是回环；或证书 SAN 缺主机 IP | 确认 `listen_host: 0.0.0.0`、证书 SAN 含主机非回环 IP、测试连 `https://<主机IP>:9443`；重跑 `scripts/gen-certs.sh` |
+| 检索 semantic 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此） |
+| 检索结果为空/语义不命中 | `SEMANTIC_MIN_SCORE` 太高、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见 | 检查 q 与 `search_mode`、过滤条件 AND、项目 discoverability、授权；不同模型版本向量不比较 |
+| E2E 报“已有 e2e-state.json/非干净状态” | 之前跑过 E2E，数据卷未重置 | `bash scripts/e2e.sh`（默认重置）或 `bash scripts/e2e-backend.sh --fresh`；不要手工删 `tmp/e2e` 而不清数据库卷（admin 密码已改） |
+| 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（会停止 pid 文件与本 worktree connector.json 对应进程）或结束占用进程；再重试 |
+| `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如 T04 并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |
+| 时钟偏移测试后状态异常 | `CLOCK_OFFSET` 未恢复 `0s` | 设回 `0s` 并 `up -d --no-build --no-deps --force-recreate center`（`e2e.sh`/`backend.py` 收尾会自动恢复） |
+| 重置后 admin 初始密码无效 | 数据卷仍存在（旧 admin 已改密）或 `tmp/compose.env` 中密码被改 | `--volumes` 重置数据卷，使 `ADMIN_INITIAL_PASSWORD` 在首次初始化时生效；或使用上次改密后的密码 |
+
+---
+
+## 13. 已知限制与未完成项
+
+- **平台/环境**：仅 Linux（含 WSL2）验证；Windows/macOS 连接器安装、服务化、TLS、文件锁未验证。未接入 CI；验收由本地脚本驱动。
+- **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）。
+- **证书**：本地自建 CA；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。
+- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。
+- **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用/改密通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单。
+- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测。
+- **范围外**：MCP、检索 CLI/SKILL、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、系统配置管理 API/界面。
+- **本轮验证记录**：构建/运行耗时、用例统计与日志扫描结果见 `.scratch/mvp-v1/tickets/09-platform-e2e.md` 的 Comments 与 `docs/acceptance-record.md`（由 lead/T10 汇总）。
+
+---
+
+## 14. 常见运维命令速查
+
+```bash
+source tmp/toolchain/env.sh
+DC="docker compose --env-file tmp/compose.env -f docker/compose.yaml"
+
+bash scripts/dev-up.sh                     # 构建+启动+健康
+bash scripts/dev-down.sh                   # 停止（保留卷）
+bash scripts/dev-down.sh --volumes --purge # 停止并清数据卷/tmp/e2e/连接器包
+bash scripts/e2e.sh                        # 全量验收（会重置数据卷）
+bash scripts/e2e.sh --skip-web             # 仅后端+打包+日志扫描
+bash scripts/e2e-backend.sh --fresh        # 单独跑后端（先重置）
+bash scripts/package-connector.sh --smoke  # 连接器包 + 冒烟
+bash scripts/gen-certs.sh [--force]        # 证书
+bash scripts/test-db.sh                    # 临时 pgvector + go test
+
+$DC ps
+$DC logs --no-color -f center
+$DC exec center cat /data/admin-initial-password   # 初始密码（首次有效；勿外传）
+curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
+```

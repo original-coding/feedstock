@@ -1,0 +1,7 @@
+{
+  "schema_version": "1",
+  "ticket": "fst_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+  "connector_url": "https://localhost:9443/v1/files/content",
+  "file_id": "33333333-3333-4333-8333-333333333333",
+  "file_hash": "c68dcddcbdd73d85312ec946263f86779facac37fff43126409872b539bd74bc"
+}

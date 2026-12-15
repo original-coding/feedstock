@@ -92,6 +92,25 @@ paths:
                 $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
+  /health:
+    get:
+      tags:
+      - Ops
+      operationId: getHealth
+      security: []
+      summary: 健康检查
+      description: '无认证，用于容器/编排健康探针与运维检查；服务可用时返回 200，数据库不可用时返回 503 service.unavailable。不写入审计。
+
+        '
+      responses:
+        '200':
+          description: 服务可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          $ref: '#/components/responses/Problem'
   /oauth/authorize:
     get:
       tags:
@@ -109,11 +128,13 @@ paths:
         in: query
         required: true
         schema:
+          type: string
           const: code
       - name: client_id
         in: query
         required: true
         schema:
+          type: string
           const: feedstock-web
       - name: redirect_uri
         in: query
@@ -131,6 +152,7 @@ paths:
         in: query
         required: true
         schema:
+          type: string
           const: S256
       - name: state
         in: query
@@ -675,6 +697,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - hybrid
           - keyword
@@ -698,6 +721,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - L1
           - L2
@@ -729,6 +753,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - owner
           - direct
@@ -773,6 +798,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - pending
           - active
@@ -783,6 +809,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - project
           - file
@@ -796,6 +823,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - user
           - group
@@ -809,6 +837,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - view
           - fetch_raw
@@ -954,6 +983,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - auth.login
           - auth.logout
@@ -976,6 +1006,8 @@ paths:
           - search.execute
           - project.view
           - file.view
+          - project.update
+          - file.update
           - ticket.issue
           - ticket.redeem
           - grant.request
@@ -1003,6 +1035,7 @@ paths:
         in: query
         required: false
         schema:
+          type: string
           enum:
           - allow
           - deny
@@ -1200,6 +1233,16 @@ components:
   schemas:
     Problem:
       $ref: ../schemas/problem.json
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      properties:
+        status:
+          type: string
+          const: ok
+          description: 服务可用时为 ok；依赖不可用时返回 503 service.unavailable，不返回该结构。
     SnapshotManifest:
       $ref: ../schemas/snapshot-manifest.json
     Heartbeat:
@@ -1275,11 +1318,13 @@ components:
       - code_verifier
       properties:
         grant_type:
+          type: string
           const: authorization_code
         code:
           type: string
           minLength: 1
         client_id:
+          type: string
           const: feedstock-web
         redirect_uri:
           type: string
@@ -1295,8 +1340,10 @@ components:
       - client_id
       properties:
         grant_type:
+          type: string
           const: refresh_token
         client_id:
+          type: string
           const: feedstock-web
     TokenResponse:
       type: object
@@ -1309,6 +1356,7 @@ components:
         access_token:
           type: string
         token_type:
+          type: string
           const: Bearer
         expires_in:
           type: integer
@@ -1334,6 +1382,7 @@ components:
       - username
       - display_name
       - enabled
+      - is_admin
       - created_at
       properties:
         user_id:
@@ -1348,6 +1397,9 @@ components:
           minLength: 1
         enabled:
           type: boolean
+        is_admin:
+          type: boolean
+          description: 是否为全局管理员；仅用于界面提示，权限仍由服务端按当前数据裁决。
         created_at:
           type: string
           format: date-time
@@ -1588,12 +1640,14 @@ components:
           items:
             type: string
         project_max_classification:
+          type: string
           enum:
           - L1
           - L2
         owner:
           $ref: '#/components/schemas/UserRef'
         discoverability:
+          type: string
           enum:
           - public
           - restricted
@@ -1617,6 +1671,7 @@ components:
       - content_hash
       - classification
       - discoverability
+      - access_status
       - updated_at
       properties:
         file_id:
@@ -1634,14 +1689,25 @@ components:
           type: string
           pattern: ^[a-f0-9]{64}$
         classification:
+          type: string
           enum:
           - L1
           - L2
         discoverability:
+          type: string
           enum:
           - public
           - restricted
           - hidden
+        access_status:
+          type: string
+          enum:
+          - owner
+          - direct
+          - granted
+          - pending
+          - requestable
+          description: 调用者对该文件的访问状态，优先级为 owner > direct > granted > pending > requestable；服务端按当前用户、可见性与有效授权计算。
         updated_at:
           type: string
           format: date-time
@@ -1659,6 +1725,7 @@ components:
           items:
             type: string
         discoverability:
+          type: string
           enum:
           - public
           - restricted
@@ -1672,6 +1739,7 @@ components:
           minLength: 1
           maxLength: 4096
         discoverability:
+          type: string
           enum:
           - public
           - restricted
@@ -1684,6 +1752,7 @@ components:
       - id
       properties:
         type:
+          type: string
           enum:
           - project
           - file
@@ -1698,6 +1767,7 @@ components:
       - id
       properties:
         type:
+          type: string
           enum:
           - user
           - group
@@ -1727,11 +1797,13 @@ components:
         subject:
           $ref: '#/components/schemas/SubjectRef'
         action:
+          type: string
           enum:
           - view
           - fetch_raw
           - manage_grants
         state:
+          type: string
           enum:
           - pending
           - active
@@ -1770,6 +1842,7 @@ components:
         subject:
           $ref: '#/components/schemas/SubjectRef'
         action:
+          type: string
           enum:
           - view
           - fetch_raw

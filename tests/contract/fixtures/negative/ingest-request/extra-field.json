@@ -1,0 +1,28 @@
+{
+  "schema_version": "1",
+  "project": {
+    "name": "运营周会",
+    "summary": "公司级运营管理周会材料",
+    "tags": [
+      "收入",
+      "项目"
+    ]
+  },
+  "files": [
+    {
+      "path": "收入/周报.md",
+      "local_disk_path": "/srv/data/revenue-weekly.md",
+      "summary": "收入周报",
+      "content_hash": "c68dcddcbdd73d85312ec946263f86779facac37fff43126409872b539bd74bc",
+      "classification": "L2"
+    },
+    {
+      "path": "项目/计划.md",
+      "local_disk_path": "/srv/data/plan.md",
+      "summary": "项目计划",
+      "content_hash": "cd4ea86b9970bb75027415964654401a1e04e7b95c325051f505b555e419bac1",
+      "classification": "L1"
+    }
+  ],
+  "connector_id": "44444444-4444-4444-8444-444444444444"
+}

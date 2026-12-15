@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/embedding-response.v1.json",
+  "title": "Embedding response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "model_id",
+    "model_version",
+    "dimension",
+    "vectors"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1" },
+    "model_id": { "type": "string", "minLength": 1 },
+    "model_version": { "type": "string", "minLength": 1 },
+    "dimension": { "type": "integer", "minimum": 1 },
+    "vectors": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "description": "与请求 texts 等长且顺序一一对应；每个向量长度必须等于 dimension，且为 L2 归一化（单位范数）向量。跨字段长度与归一化约束由服务端实现与契约测试共同校验。",
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": { "type": "number" }
+      }
+    }
+  }
+}

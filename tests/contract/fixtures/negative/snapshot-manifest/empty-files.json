@@ -1,0 +1,14 @@
+{
+  "schema_version": "1",
+  "snapshot_hash_algorithm": "sha256-jcs-v1",
+  "snapshot_hash": "b3d7fdba5b5848d8c8de350546db737484f711d0249e725f1bde6ec4e2a34ad2",
+  "project": {
+    "name": "alpha",
+    "summary": "Alpha project",
+    "tags": [
+      "a",
+      "b"
+    ]
+  },
+  "files": []
+}

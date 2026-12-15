@@ -1,0 +1,9 @@
+{
+  "type": "urn:feedstock:error:internal.error",
+  "title": "Internal error",
+  "status": 500,
+  "detail": "An internal error occurred.",
+  "instance": "req_01JEMBED500",
+  "code": "internal.error",
+  "request_id": "req_01JEMBED500"
+}

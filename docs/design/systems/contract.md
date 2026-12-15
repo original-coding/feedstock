@@ -6,7 +6,7 @@
 
 `spec/` 是接入、接口和协议的**唯一事实源**，负责：
 
-- 中心 HTTP API、连接器本地 API、连接器与中心之间的协议。
+- 中心 HTTP API、连接器本地 API、embedding 内部 API、连接器与中心之间的协议。
 - 项目/文件描述、快照清单、ticket、审计事件和错误格式的 schema。
 - 字段命名、错误码、版本预留和示例。
 - 生成 Go 与 TypeScript 类型/客户端；`src/sdk/` 中的生成物不手工维护。
@@ -17,11 +17,12 @@
 ## 2. 已确认的契约选择
 
 - 接口：HTTP/JSON。OAuth2 标准要求的 authorize 保留 GET，其余业务端点统一 POST；路径不包含变量，资源 ID 和过滤条件通过查询参数传递，请求体承载对象和快照数据。使用 OpenAPI 3.1 描述 HTTP API。
-- 共享数据：JSON Schema 2020-12，供描述符、快照、审计事件等复用。
-- 客户端：由契约生成 Go 服务/客户端类型和 TypeScript 类型/客户端。
+- 共享数据：JSON Schema 2020-12，供描述符、快照、审计事件、embedding 等复用。
+- 客户端：由契约生成 Go 服务/客户端类型和 TypeScript 类型/客户端；生成命令与无漂移检查见 `src/sdk/README.md` 与 `scripts/contract-check.sh`。
 - 版本：API 路径带 `/api/v1`；payload 预留 `schema_version` 字段。MVP 只发布 v1，暂不展开跨版本兼容、旧版本窗口或兼容测试。
 - 描述符：MVP 只验收“按描述定位数据源和位置，再完成受控取数”；六类完整描述符是长期目标，不在本轮强制。
 - 连接器凭据动作：状态上报、接入提交、ticket 核销；不能用于搜索、授权、审批或单独读取原文。
+- 实现期补充（已落定）：`User.is_admin`、`FileDetail.access_status`、审计动作 `project.update`/`file.update`、中心 `GET /api/v1/health`、embedding 内部契约（`spec/openapi/embedding-v1.yaml`，仅内部网络、无认证）以及 `X-Request-Id` 约定；明细见 `spec/README.md` 第 8 节。
 
 详见 [ADR-0006](../../adr/0006-contract-and-descriptor-scope.md) 和 [ADR-0005](../../adr/0005-fetch-audit-and-connector-credentials.md)。
 
@@ -36,15 +37,16 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 
 这些字段来自 `docs/current.md` 的现有接入数据，不要求接入方额外填写结构、质量、适用场景等尚未定义的字段。后续扩展为可选字段或新版本时，按业务规则再定。
 
-## 4. 契约草案中待评审的默认值
+## 4. 契约细节（v1 实现基线）
 
-下列内容会进入契约，但属于“先起草、评审时确认”的契约级细节，不在本轮逐项锁定：
+下列细节已在 v1 实现基线中确定，写入 `spec/` 并由契约测试校验：
 
-- 内容 hash 和快照 hash 的算法标识、编码及规范化 JSON 规则；规范化快照的字段集合与排序必须与 `docs/current.md` 一致。
-- 错误响应模型、稳定错误码和请求 ID 字段；错误体不得包含原文、凭据、SQL、堆栈或未脱敏个人信息。
-- ticket 令牌形态和保存方式。设计目标是中心可实时裁决、一次性、5 分钟有效、绑定用户/连接器/文件/hash/动作；不得使用无法撤销的形式。
-- 审计事件字段与最小披露规则；取数审计只覆盖 ticket 操作。
-- 版本字段的存在和命名；MVP 不实现跨版本兼容行为。
+- 内容 hash 和快照 hash 的算法标识、编码及规范化 JSON 规则：`sha256-jcs-v1`（RFC 8785 JCS、SHA-256）；规范化快照的字段集合与排序与 `docs/current.md` 一致，固定向量见 `spec/fixtures/snapshot-hash-v1.json`。
+- 错误响应模型、稳定错误码、`X-Request-Id`/`request_id` 字段；错误体不得包含原文、凭据、SQL、堆栈或未脱敏个人信息（`spec/errors.md`）。
+- ticket 令牌形态和保存方式：不透明随机 token（如 `fst_` + 32 字节 base64url），中心只存哈希；一次性、5 分钟有效、绑定用户/连接器/文件/hash/动作（`spec/auth.md`）。
+- 审计事件字段与最小披露规则；取数审计只覆盖 ticket 操作（`spec/audit-actions.md`、`spec/schemas/audit-event.json`）。
+- 版本字段的存在和命名；MVP 不实现跨版本兼容行为（`spec/versioning.md`）。
+- Embedding 内部契约（`spec/openapi/embedding-v1.yaml`）：仅内部网络、无认证；默认模型 `BAAI/bge-small-zh-v1.5`；批量 1..64、每项文本 1..4096 字符、向量 L2 归一化；错误使用 `application/problem+json`。
 
 跨语言输入包括 Go 中心、TypeScript 连接器和 Web、Python embedding 服务；任何共享语义（尤其是快照规范化）都要有语言无关的测试向量。
 
@@ -52,19 +54,21 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 
 | 验收项 | 方式 | 通过标准 |
 | --- | --- | --- |
-| schema/OpenAPI 有效性 | 本地校验 | 无错误；引用可解析 |
-| 生成客户端 | 由契约生成 Go/TypeScript 产物并编译 | 生成物可编译；提交的生成物与契约无漂移 |
-| 跨语言 hash | 在中心、连接器（以及后续其他实现）运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
-| 正向/反向请求 | 契约测试 | 合法示例通过；空文件列表、L3/L4、错误字段、错误 hash 等被拒绝 |
-| 错误语义 | 契约测试 | 状态码和错误码稳定；错误体不泄露敏感信息 |
+| schema/OpenAPI 有效性 | `scripts/contract-check.sh`（`openapi-spec-validator` + `jsonschema` 2020-12） | 无错误；引用可解析；正/负例符合预期 |
+| 生成客户端 | `src/sdk/` 生成命令 + `scripts/contract-check.sh` 无漂移与编译检查 | Go `go build ./...`、TypeScript `tsc --noEmit` 通过；重新生成不产生 diff |
+| 跨语言 hash | 在中心（`go test ./src/core/canonical/`）、连接器（`npm test`）和 Python 契约测试中运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
+| 正向/反向请求 | 契约测试（`tests/contract/`） | 合法示例通过；空文件列表、L3/L4、错误字段、错误 hash 等被拒绝 |
+| 错误语义 | 契约测试 | 状态码和错误码稳定；错误体不泄露敏感信息；`X-Request-Id` 回显并用于 problem |
 | 连接器凭据动作 | 三类主体（网页用户、PAT、连接器凭据）的动作矩阵测试 | 连接器凭据不能搜索/授权/审批或单独取原文；未授权动作被拒绝 |
 | 结果可追溯 | 检索结果契约测试 | source id、locator、version/hash、freshness、policy 标记齐全 |
 | 协议流 | 中心与连接器集成测试 | 接入、幂等/冲突、心跳、ticket 签发与核销符合契约 |
 
-MVP 不做跨版本兼容验收；只验证当前 v1 契约本身。`spec` 草案评审时需要确认第 4 节的默认值和所有字段命名。
+MVP 不做跨版本兼容验收；只验证当前 v1 契约本身。
 
-## 6. 当前待验证/待评审
+## 6. 当前待验证与遗留
 
-- 内容 hash 算法、规范化 JSON 细节、错误模型、ticket 令牌形态、审计字段的最终定稿（在 `spec` 评审中确认）。
+- 真实业务语料上的 embedding 质量验收与资源配额/超时调优（当前模型对比与评测基于固定回归集）。
+- 各实现 ticket 的功能、集成与端到端验收（中心、连接器、embedding、Web、平台）。
 - 描述符长期字段扩展和老客户端兼容策略以后另行设计。
+- 系统配置 API 待业务规则明确后补契约。
 - MCP 表面不在本轮，相关协议不进入 v1。

@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "ticket", "file_id"],
   "properties": {
-    "schema_version": { "const": "1" },
+    "schema_version": { "type": "string", "const": "1" },
     "ticket": { "type": "string", "minLength": 32, "maxLength": 512 },
     "file_id": { "type": "string", "format": "uuid" }
   }

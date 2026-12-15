@@ -12,8 +12,8 @@
     "files"
   ],
   "properties": {
-    "schema_version": { "const": "1" },
-    "snapshot_hash_algorithm": { "const": "sha256-jcs-v1" },
+    "schema_version": { "type": "string", "const": "1" },
+    "snapshot_hash_algorithm": { "type": "string", "const": "sha256-jcs-v1" },
     "snapshot_hash": { "$ref": "#/$defs/sha256" },
     "project": { "$ref": "#/$defs/project" },
     "files": {
@@ -64,7 +64,7 @@
         },
         "content_hash": { "$ref": "#/$defs/sha256" },
         "summary": { "type": "string", "minLength": 1, "maxLength": 4096 },
-        "classification": { "enum": ["L1", "L2"] }
+        "classification": { "type": "string", "enum": ["L1", "L2"] }
       }
     }
   }

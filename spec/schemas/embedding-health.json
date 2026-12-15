@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/embedding-health.v1.json",
+  "title": "Embedding service health",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "model_id",
+    "model_version",
+    "dimension"
+  ],
+  "properties": {
+    "status": { "type": "string", "const": "ok" },
+    "model_id": { "type": "string", "minLength": 1 },
+    "model_version": { "type": "string", "minLength": 1 },
+    "dimension": { "type": "integer", "minimum": 1 }
+  }
+}

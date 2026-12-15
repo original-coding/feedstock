@@ -1,0 +1,42 @@
+{
+  "schema_version": "1",
+  "description": "合成中文回归集，用于对比候选 embedding 模型的语义召回、同义/简称、英文标识符/中英混合查询。非真实业务语料，不能替代领域验收。",
+  "documents": [
+    {"id": "income-weekly", "title": "收入周报", "text": "收入周报：本周回款、开票与收入确认进展，含逾期客户跟进。"},
+    {"id": "project-plan", "title": "项目计划", "text": "项目计划：Q3 里程碑、交付节点与人员安排。"},
+    {"id": "ops-weekly", "title": "运营周会纪要", "text": "运营周会纪要：本周收入、回款、人员安排与待办事项。"},
+    {"id": "people-roster", "title": "人员名单", "text": "人员名单：各部门成员、岗位与联系方式。"},
+    {"id": "hiring-guide", "title": "新员工入职指引", "text": "新员工入职指引：账号开通、设备领用与培训安排。"},
+    {"id": "expense-policy", "title": "财务报销", "text": "财务报销：差旅、交通与发票提交规范。"},
+    {"id": "comp-adjust", "title": "薪酬调整方案", "text": "薪酬调整方案：年度调薪、绩效奖金与晋升规则。"},
+    {"id": "api-gateway", "title": "服务网关", "text": "服务网关：API gateway 路由、鉴权与限流配置。"},
+    {"id": "k8s-platform", "title": "容器平台", "text": "容器平台：K8s 集群扩容、节点运维与资源配额。"},
+    {"id": "oncall-runbook", "title": "值班手册", "text": "值班手册：on-call 轮值、故障分级与升级流程。"},
+    {"id": "incident-review", "title": "线上故障复盘", "text": "线上故障复盘：响应变慢的排查步骤与改进项。"},
+    {"id": "okr-review", "title": "季度 OKR 复盘", "text": "季度 OKR 复盘：目标、关键结果与完成情况。"},
+    {"id": "vendor-procurement", "title": "采购与供应商", "text": "采购与供应商：合同、比价与对接人管理。"},
+    {"id": "sla-policy", "title": "服务等级协议", "text": "服务等级协议：SLA 指标、可用性承诺与赔偿条款。"},
+    {"id": "security-guide", "title": "安全合规", "text": "安全合规：数据分级、权限审批与审计要求。"},
+    {"id": "customer-support", "title": "客户支持流程", "text": "客户支持流程：工单受理、升级与回访。"}
+  ],
+  "queries": [
+    {"id": "q01", "query": "客户欠款什么时候能收回来", "category": "semantic", "relevant": ["income-weekly"]},
+    {"id": "q02", "query": "服务响应变慢怎么排查", "category": "semantic", "relevant": ["incident-review"]},
+    {"id": "q03", "query": "新同事入职要准备什么", "category": "semantic", "relevant": ["hiring-guide"]},
+    {"id": "q04", "query": "下周有哪些重要交付节点", "category": "semantic", "relevant": ["project-plan"]},
+    {"id": "q05", "query": "出差产生的费用怎么报销", "category": "semantic", "relevant": ["expense-policy"]},
+    {"id": "q06", "query": "谁负责对接外部供应商", "category": "semantic", "relevant": ["vendor-procurement"]},
+    {"id": "q07", "query": "数据权限审批", "category": "semantic", "relevant": ["security-guide"]},
+    {"id": "q08", "query": "回款", "category": "synonym", "relevant": ["income-weekly", "ops-weekly"]},
+    {"id": "q09", "query": "周会", "category": "synonym", "relevant": ["ops-weekly"]},
+    {"id": "q10", "query": "涨薪", "category": "synonym", "relevant": ["comp-adjust"]},
+    {"id": "q11", "query": "值班", "category": "synonym", "relevant": ["oncall-runbook"]},
+    {"id": "q12", "query": "工单", "category": "synonym", "relevant": ["customer-support"]},
+    {"id": "q13", "query": "API gateway", "category": "identifier", "relevant": ["api-gateway"]},
+    {"id": "q14", "query": "on-call", "category": "identifier", "relevant": ["oncall-runbook"]},
+    {"id": "q15", "query": "K8s 集群扩容", "category": "identifier", "relevant": ["k8s-platform"]},
+    {"id": "q16", "query": "OKR", "category": "identifier", "relevant": ["okr-review"]},
+    {"id": "q17", "query": "SLA", "category": "identifier", "relevant": ["sla-policy"]},
+    {"id": "q18", "query": "Q3 roadmap", "category": "identifier", "relevant": ["project-plan"]}
+  ]
+}

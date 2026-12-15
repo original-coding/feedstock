@@ -21,6 +21,7 @@ bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
 # 部署后：在部署目录内查看帮助与日常管理（自动读取本目录 deploy.env）
 cd /home/lightning/work/feedstock-demo
 ./demo.sh --help          # 当前访问地址 https://localhost:8543/、账号、版本、全部命令
+./demo.sh info            # 单独输出访问地址与演示账号（便于演示时查看/复制）
 ./demo.sh status
 ./demo.sh up
 ./demo.sh down --volumes --purge
@@ -38,6 +39,7 @@ cd /home/lightning/work/feedstock-demo
 | 命令 | 说明 | 常用选项 |
 | --- | --- | --- |
 | `deploy --dir <目录>` | 部署/更新独立演示环境（在开发仓库执行） | `--ref`、`--center-port`、`--connector-ports`、`--project-name`、`--no-build`、`--force` |
+| `info` | **单独输出访问地址与演示账号**（不含健康检查/日志；脚本或演示时随时查看） | `--dir <目录>` |
 | `status` | 访问地址、账号、版本、健康检查、容器状态 | `--dir <目录>` |
 | `up` | 重置演示数据并重启（CA 不变） | `--dir <目录>`、`--no-build` |
 | `down` | 停止演示环境 | `--dir <目录>`、`--volumes`、`--purge` |
@@ -108,6 +110,7 @@ bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo-b --center
 ```bash
 cd /home/lightning/work/feedstock-demo
 ./demo.sh --help          # 先看帮助：当前访问地址、账号、版本、命令
+./demo.sh info            # 只输出访问地址与演示账号
 ./demo.sh status          # 健康检查 + 容器状态
 ./demo.sh up              # 重置演示数据并重启（约 1–2 分钟）
 ./demo.sh down            # 停止（保留数据卷）

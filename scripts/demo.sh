@@ -160,6 +160,7 @@ feedstock 独立演示环境 — 单脚本部署与管理
   演示账号:
 $(print_accounts)
   CA 证书:    ${ca}（固定测试 CA；Windows 安装一次即可，无需重复安装）
+  账号/地址:  ./demo.sh info（单独输出访问地址与演示账号；脚本/演示时可随时查看）
   Windows:    ./demo.sh windows  （WSL 内调用 PowerShell 检查 CA 与端口；也可手动运行）
               ${ps_hint}
 
@@ -172,6 +173,8 @@ $(print_accounts)
                       --project-name <name>        Compose 项目/网络/镜像/连接器前缀，默认 feedstock-demo
                       --no-build                  复用已有镜像
                       --force                     允许写入非空且非既有演示部署的目录
+  info        单独输出访问地址与演示账号（便于演示时直接查看/复制；不含健康检查与日志）
+                选项: --dir <目录>
   status      查看部署状态、访问地址、账号、健康检查与容器
                 选项: --dir <目录>
   up          重置演示数据并重启（约 1-2 分钟；固定测试 CA 不变，无需重装信任）
@@ -192,6 +195,7 @@ $(print_accounts)
   # 2) 部署后的日常管理（目录内）
   cd /home/lightning/work/feedstock-demo
   ./demo.sh --help
+  ./demo.sh info
   ./demo.sh status
   ./demo.sh up
   ./demo.sh down --volumes --purge
@@ -424,6 +428,7 @@ EOF
 \`\`\`bash
 cd ${TARGET}
 ./demo.sh --help                          # 访问地址、账号、命令与选项
+./demo.sh info                            # 单独输出访问地址与演示账号
 ./demo.sh status                          # 健康检查 + 容器状态
 ./demo.sh up                              # 重置演示数据并重启（CA 不变）
 ./demo.sh down                            # 停止（保留数据卷）
@@ -466,6 +471,37 @@ feedstock 独立演示部署完成：
   部署文档   ${TARGET}/DEPLOY-INFO.md、${TARGET}/app/docs/demo-deploy.md
 EOF
   ok "独立演示部署完成"
+}
+
+cmd_info() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) TARGET_ARG="${2:?--dir 需要目录}"; shift 2 ;;
+      --dir=*) TARGET_ARG="${1#--dir=}"; shift ;;
+      -h|--help) print_help; exit 0 ;;
+      *) die "info 未知参数: $1（见 ./demo.sh --help）" ;;
+    esac
+  done
+  local target="" deployed=0 url="https://localhost:8543"
+  if [ -n "$TARGET_ARG" ]; then
+    [ -d "$TARGET_ARG" ] || die "部署目录不存在: $TARGET_ARG"
+    target="$(cd "$TARGET_ARG" && pwd -P)"
+    [ -f "$target/deploy.env" ] || die "目录不是独立演示部署（缺少 deploy.env）: $target"
+    deployed=1
+  elif [ -n "$SELF_TARGET" ]; then
+    target="$SELF_TARGET"
+    deployed=1
+  fi
+  if [ "$deployed" -eq 1 ]; then
+    load_target_env "$target"
+    url="$WEB_ORIGIN"
+  fi
+  printf '访问地址: %s/\n' "$url"
+  printf '演示账号:\n'
+  print_accounts | sed 's/^    /  /'
+  if [ "$deployed" -eq 0 ]; then
+    printf '(以上为默认值；在部署目录内运行 ./demo.sh info 或加 --dir <目录> 查看实际访问地址)\n' >&2
+  fi
 }
 
 cmd_status() {
@@ -638,6 +674,7 @@ case "$cmd" in
     print_help
     ;;
   deploy) cmd_deploy "$@" ;;
+  info) cmd_info "$@" ;;
   status) cmd_status "$@" ;;
   up) cmd_up "$@" ;;
   down) cmd_down "$@" ;;

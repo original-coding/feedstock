@@ -2,7 +2,7 @@
 
 [返回文档索引](README.md) · [独立演示部署](demo-deploy.md) · [部署与验收手册](deployment.md) · [当前业务规则](current.md)
 
-> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo`（`--help` 给出访问地址/账号/命令），部署到仓库外目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
+> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo`（`--help` 给出访问地址/账号/命令；`./demo.sh info` 单独输出访问地址与账号），部署到仓库外目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
 > 本文档描述的是**开发工作区内的演示**（`bash scripts/demo-up.sh`，默认 `https://localhost:8443/`、连接器 9443/9444），适合本地迭代/验收；它与开发栈共用默认端口和 Compose 项目 `feedstock`。
 
 > 适用范围：本机演示（Linux/WSL2 + Docker Compose + 系统 Chrome）。全部数据为合成示例，**不是真实业务数据**；固定演示密码仅用于本机演示，勿用于生产。

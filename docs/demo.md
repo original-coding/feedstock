@@ -2,7 +2,7 @@
 
 [返回文档索引](README.md) · [独立演示部署](demo-deploy.md) · [部署与验收手册](deployment.md) · [当前业务规则](current.md)
 
-> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：`bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo`，部署到仓库外目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
+> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo`（`--help` 给出访问地址/账号/命令），部署到仓库外目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
 > 本文档描述的是**开发工作区内的演示**（`bash scripts/demo-up.sh`，默认 `https://localhost:8443/`、连接器 9443/9444），适合本地迭代/验收；它与开发栈共用默认端口和 Compose 项目 `feedstock`。
 
 > 适用范围：本机演示（Linux/WSL2 + Docker Compose + 系统 Chrome）。全部数据为合成示例，**不是真实业务数据**；固定演示密码仅用于本机演示，勿用于生产。
@@ -31,7 +31,7 @@ bash scripts/demo-up.sh
 
 - 访问地址：**`https://localhost:8443/`**
 - 演示账号与固定密码见下表；**无需首次改密**（脚本已改密）。
-- 停止/重置：`bash scripts/demo-down.sh --volumes --purge`；重新准备：`bash scripts/demo-up.sh`。连接器容器日志：`docker logs feedstock-dev-demo-connector-zhangwei` / `docker logs feedstock-dev-demo-connector-wangqiang`（独立部署用其 `bin/demo-logs.sh connector-zhangwei 100`）。
+- 停止/重置：`bash scripts/demo-down.sh --volumes --purge`；重新准备：`bash scripts/demo-up.sh`。连接器容器日志：`docker logs feedstock-dev-demo-connector-zhangwei` / `docker logs feedstock-dev-demo-connector-wangqiang`（独立部署用其 `./demo.sh logs --service connector-zhangwei --lines 100`）。
 - 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；校验各账号登录、检索/待办/下载 hash 等，并把 26 张页面截图写到 `tmp/demo/screenshots/`，演示时可提前预览）。
 - 注意：`scripts/e2e.sh`、`scripts/dev-down.sh --volumes` 会重置数据，不要在演示环境上跑 E2E。
 
@@ -86,8 +86,7 @@ Import-Certificate -FilePath "C:\path\to\test-ca.crt" -CertStoreLocation Cert:\L
 
 - **Edge** 使用同一个 Windows 证书存储，安装后同样重启即可；**Firefox** 默认使用自己的证书库，如需可导入 `test-ca.crt` 或在 `about:config` 启用 `security.enterprise_roots.enabled`。
 - 如果之前安装过旧 CA（旧脚本生成的 `CN=feedstock local CA`，365 天），请先从“受信任的根证书颁发机构”删除它，再安装当前固定测试 CA（每个浏览器/系统只需这一次）。
-- **独立演示部署**（`docs/demo-deploy.md`）使用同一张固定测试 CA，只是端口不同（默认 center `8543`、connector `9543`/`9544`）；其目标目录已生成带端口的 `bin/windows-demo-setup.ps1`，直接运行即可检查/安装 CA 与端口：
-  `powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock-demo\bin\windows-demo-setup.ps1"`。
+- **独立演示部署**（`docs/demo-deploy.md`）使用同一张固定测试 CA，只是端口不同（默认 center `8543`、connector `9543`/`9544`）；在部署目录运行 `./demo.sh windows` 即可检查/安装 CA 与端口（或 `./demo.sh windows --print` 查看等价 PowerShell 命令）。
 - 移除测试 CA（演示结束后可选）：`Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' } | Remove-Item`。
 
 ### 2.3 Windows 访问 WSL2 中的演示服务
@@ -214,10 +213,10 @@ foreach ($p in 8443,9443,9444) {
 | Windows PowerShell 里 `curl.exe` 报 `CRYPT_E_NO_REVOCATION_CHECK` | 测试 CA 没有 CRL/OCSP，Schannel 默认吊销检查会失败；用 `Invoke-WebRequest` 或 `curl.exe --ssl-no-revoke`；不影响浏览器/演示系统 |
 | 为什么“设计和 WSL 有关”吗？ | 核心设计不变：浏览器仍直连连接器取数、中心不代理原文。WSL2 场景下 Windows 浏览器通过 `localhost`（WSL2 端口转发或 `netsh portproxy` 兜底）访问 8443/9443/9444；真正需要的是 Windows 信任测试 CA 与浏览器重启。真实部署时连接器在数据源机器上，`public_fetch_url` 用调用方可达的地址与对应 SAN 即可（见 deployment.md 第 11 节）。 |
 | 登录报密码错误 | 演示账号固定密码见上表；若环境被改动，执行 `bash scripts/demo-up.sh` 重置演示数据 |
-| 下载失败 / 连接器离线 | 确认连接器容器在运行（开发演示 `docker ps --filter name=feedstock-dev-demo-connector`；独立部署 `docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-dev-demo-connector-zhangwei` / `...-wangqiang`（独立部署用 `bin/demo-logs.sh`）；`bash scripts/demo-up.sh` 或独立部署的 `bin/demo-up.sh` 可重置演示数据并重启全部容器 |
+| 下载失败 / 连接器离线 | 确认连接器容器在运行（开发演示 `docker ps --filter name=feedstock-dev-demo-connector`；独立部署 `docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-dev-demo-connector-zhangwei` / `...-wangqiang`（独立部署用 `./demo.sh logs`）；`bash scripts/demo-up.sh` 或独立部署的 `./demo.sh up` 可重置演示数据并重启全部容器 |
 | 端口被占用（8443/9443/9444） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用 |
 | 想重新演示一遍 | `bash scripts/demo-up.sh`（会重置全部演示数据并重启连接器；约 1–2 分钟；**测试 CA 不变，无需重新安装信任**） |
-| 想保留当前演示数据只重启服务 | 不推荐手工拼装；直接 `bash scripts/demo-up.sh`（独立部署 `bin/demo-up.sh`）重置演示数据最省事。仅重启 Compose 可用 `bash scripts/dev-down.sh` + `bash scripts/dev-up.sh --no-build`（开发演示连接器容器随 Docker 保持/用 `docker start feedstock-dev-demo-connector-*` 恢复） |
+| 想保留当前演示数据只重启服务 | 不推荐手工拼装；直接 `bash scripts/demo-up.sh`（独立部署 `./demo.sh up`）重置演示数据最省事。仅重启 Compose 可用 `bash scripts/dev-down.sh` + `bash scripts/dev-up.sh --no-build`（开发演示连接器容器随 Docker 保持/用 `docker start feedstock-dev-demo-connector-*` 恢复） |
 | 演示结束 | `bash scripts/demo-down.sh --volumes --purge`（删除演示数据卷与 `tmp/demo`） |
 
 ## 7. 与验收环境的关系

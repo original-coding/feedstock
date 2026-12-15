@@ -95,8 +95,8 @@ conn_prefix="$(env_get CONNECTOR_CONTAINER_PREFIX || true)"; conn_prefix="${conn
 IFS=',' read -r conn_port_1 conn_port_2 _rest <<< "$conn_ports"
 project="$(compose_project_name)"
 if [ -f "$ROOT/../deploy.env" ] || [ "${FEEDSTOCK_DEPLOYED:-0}" = "1" ]; then
-  reset_hint="bash $(cd "$ROOT/.." && pwd)/bin/demo-up.sh"
-  stop_hint="bash $(cd "$ROOT/.." && pwd)/bin/demo-down.sh --volumes --purge"
+  reset_hint="$(cd "$ROOT/.." && pwd)/demo.sh up"
+  stop_hint="$(cd "$ROOT/.." && pwd)/demo.sh down --volumes --purge"
 else
   reset_hint="bash scripts/demo-up.sh"
   stop_hint="bash scripts/demo-down.sh --volumes --purge"

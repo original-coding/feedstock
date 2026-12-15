@@ -151,7 +151,7 @@ git worktree remove .worktrees/<NN>-<slug>
 当前状态（2026-12-15，最终清理后）：
 
 - `design/mvp-tech`、旧 6 个系统 worktree 与分支、T01–T16 的 ticket worktree 与分支均已清理；`main` 与 `integration/mvp-v1` 两个分支保留，全部实现已合入 `main`（`integration/mvp-v1` 作为历史保留，后续不再开发）。
-- 所有 `.worktrees/*`（含 `lead`、`review`、`demo`）已移除；当前只有主工作区 `/home/lightning/work/feedstock`（`main`）。开发内置演示从 `main` 运行 `bash scripts/demo-up.sh`；长期演示使用独立目录部署 `bash scripts/demo-deploy.sh <目录>`（见 `docs/demo-deploy.md`，不再需要 worktree）。
+- 所有 `.worktrees/*`（含 `lead`、`review`、`demo`）已移除；当前只有主工作区 `/home/lightning/work/feedstock`（`main`）。开发内置演示从 `main` 运行 `bash scripts/demo-up.sh`；长期演示使用单脚本 `bash scripts/demo.sh deploy --dir <目录>`（部署目录内用 `./demo.sh --help` 查看地址/账号/命令；见 `docs/demo-deploy.md`，不再需要 worktree）。
 - 验收记录、演示证据与截图保留在本地 `tmp/acceptance-evidence/`（未提交、已 gitignore）；窗口/分支历史可通过 git log 追溯。
 - `.worktrees/` 不纳入版本控制（根 `.gitignore` 已忽略）；后续迭代可按同样模式重新创建 worktree。
 

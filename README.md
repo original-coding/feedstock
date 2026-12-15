@@ -113,13 +113,15 @@ bash scripts/dev-down.sh --volumes # 结束并清理数据卷；加 --purge 同�
 **长期演示 / 与开发解耦（推荐）**：一键部署到仓库外的独立目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444、Compose 项目 `feedstock`）并存且互不影响；继续开发/跑 E2E 不会影响演示：
 
 ```bash
-bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo
-# 部署后：/home/lightning/work/feedstock-demo/bin/demo-status.sh | demo-up.sh | demo-down.sh
-# 访问 https://localhost:8543/ ；更新重部署：提交后重新执行 demo-deploy.sh
+bash scripts/demo.sh --help                         # 单脚本帮助：访问地址、账号、命令与选项
+bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
+# 部署后：cd /home/lightning/work/feedstock-demo && ./demo.sh --help | status | up | down | logs | windows
+# 访问 https://localhost:8543/ ；更新重部署：提交后重新执行 scripts/demo.sh deploy --dir <目录>
 ```
 
-- 隔离：目标目录 `app/` 为 `main` 提交快照；独立 Compose 项目/网络 `feedstock-demo`、端口 8543/9543/9544、镜像 `feedstock-demo-*:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`。部署只依赖 Docker/git/bash/openssl/curl/python3（不依赖开发 Go/Node/uv 工具链）。详见 [docs/demo-deploy.md](docs/demo-deploy.md)。
-- Windows：固定测试 CA 与端口检查脚本在 `<部署目录>/bin/windows-demo-setup.ps1`（同一 CA，无需重装信任）；打开 `https://localhost:8543/`，如之前开过旧页面请完全重启浏览器。
+- 单脚本：部署与日常管理都在 `scripts/demo.sh`（部署后在目标目录内为 `<目录>/demo.sh`）；访问地址、演示账号、端口、CA 与全部命令见 `--help`。
+- 隔离：目标目录 `app/` 为 `main` 提交快照；独立 Compose 项目/网络 `feedstock-demo`、端口 8543/9543,9544、镜像 `feedstock-demo-*:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`。部署只依赖 Docker/git/bash/openssl/curl/python3（不依赖开发 Go/Node/uv 工具链）。详见 [docs/demo-deploy.md](docs/demo-deploy.md)。
+- Windows：在部署目录运行 `./demo.sh windows`（同一固定测试 CA，无需重装信任）；打开 `https://localhost:8543/`，如之前开过旧页面请完全重启浏览器。
 
 **开发内置演示（本地迭代/验收）**：
 

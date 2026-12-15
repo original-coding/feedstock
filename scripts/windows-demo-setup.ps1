@@ -23,10 +23,10 @@
     -NoPortProxy       Skip portproxy changes even if a port is unreachable.
     -WslIp <ip>        Override auto-detected WSL IP (used only for portproxy fallback).
     -CenterPort <n>    Center port (default 8443; standalone demo deployment uses 8543).
-    -ConnectorPorts    Connector ports, comma-separated (default 9443,9444; standalone demo uses 9543,9544).
+    -ConnectorPorts <a,b>  Connector ports, comma-separated (default 9443,9444; standalone demo uses 9543,9544).
 
-  Standalone deployment wrapper (docs/demo-deploy.md) calls this script with the deployment's ports:
-    bin\windows-demo-setup.ps1
+  Standalone deployment (docs/demo-deploy.md): run `./demo.sh windows` in the deployment directory,
+  or call this script from Windows PowerShell with -CenterPort/-ConnectorPorts.
 
   The test CA is tracked at docker/certs/test-ca.crt (CN=feedstock Test CA, valid 20 years).
   You only need to run this once per Windows user; subsequent dev-up/demo-up/e2e runs

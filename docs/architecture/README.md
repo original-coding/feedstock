@@ -39,12 +39,17 @@
 | --- | --- |
 | `solution-architecture.png` | Agent 深度融合的多系统协同架构阅读稿，由 HTML 源稿导出 |
 | `solution-architecture.html` | Agent 深度融合的多系统协同架构 HTML 评审稿，可直接打开 |
+| `data-processing-flow.png` | 以治理 Agent、事项 Agent 为双中心、外围系统环绕的数据处理与知识供给链路阅读稿，由 HTML 源稿导出 |
 | `data-processing-flow.html` | 以治理 Agent、事项 Agent 为双中心、外围系统环绕的 HTML 数据处理与知识供给链路单图，标明治理 Agent 基于外部系统数据生产源文件/知识源、经 feedstock 向双 Agent 供给及按需跨域使用，以及各系统接入方式、能力与数据流转 |
 
 绘图流程：直接编辑 HTML；评审确认后从 HTML 导出 PNG，并在 README 与 roadmap 中引用。HTML 保留为可编辑源稿。
 
 旧版 MVP 技术架构图已移除；技术设计阶段再按新的业务流程重新输出。
 
-## 相关材料
+## 数据处理与知识供给链路
 
-- [数据处理链路：以双 Agent 为中心的系统交互与数据流](data-processing-flow.html)：一张 HTML 图以治理 Agent 和事项 Agent 为双中心，外围环绕人、源业务系统、feedstock 检索中心、feedstock 连接器、数据质量评估系统、流程编排执行引擎、模型网关与源文件/知识源；重点说明治理 Agent 基于外部系统数据生产源文件/知识源，经 feedstock 编目、授权和受控取数供双 Agent 使用（可按需跨域），以及控制元数据、治理产物、受控原文、实时业务数据、模型上下文和审批回执如何流动。
+![数据处理链路：以治理 Agent 和事项 Agent 为中心](data-processing-flow.png)
+
+可编辑源稿：[data-processing-flow.html](data-processing-flow.html)
+
+图示以治理 Agent 和事项 Agent 为双中心，外围环绕人、源业务系统、feedstock 检索中心、feedstock 连接器、数据质量评估系统、流程编排执行引擎、模型网关与源文件/知识源；重点说明治理 Agent 基于外部系统数据生产源文件/知识源，经 feedstock 编目、授权和受控取数供双 Agent 使用（可按需跨域），以及控制元数据、治理产物、受控原文、实时业务数据、模型上下文和审批回执如何流动。

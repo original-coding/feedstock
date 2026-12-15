@@ -118,7 +118,18 @@ function buildProjectDefs(runId) {
 function resolveConnectorServer() {
   const explicit = process.env.FEEDSTOCK_CONNECTOR_SERVER;
   const candidates = [explicit, path.join(env.REPO_ROOT, 'src', 'connector', 'dist', 'server.js'), CONNECTOR_FALLBACK].filter(Boolean);
-  for (const c of candidates) {
+  // 回退：并行 worktree 中已构建的连接器（如 T09 在 .worktrees/09-platform 构建）
+  const wtRoot = '/home/lightning/work/feedstock/.worktrees';
+  try {
+    if (fs.existsSync(wtRoot)) {
+      for (const name of fs.readdirSync(wtRoot)) {
+        candidates.push(path.join(wtRoot, name, 'src', 'connector', 'dist', 'server.js'));
+      }
+    }
+  } catch {
+    // 忽略：仅影响回退
+  }
+  for (const c of candidates.filter(Boolean)) {
     if (fs.existsSync(c)) return c;
   }
   throw new Error(

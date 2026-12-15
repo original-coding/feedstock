@@ -1,6 +1,6 @@
 # Web 管理与发现界面（T08）
 
-> 状态：已实现（构建/单元测试/本地 UI 冒烟通过；真实栈 Playwright E2E 待平台栈与 `tmp/e2e/e2e-state.json` 就绪后运行）
+> 状态：已实现并通过真实栈 Web E2E 验收（2026-12-15：**15 passed / 0 failed / 0 skipped**；T01–T06 中心 + T03 连接器 + 真实 embedding；详见第 6.6 节）
 > 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS，无重型 UI 库）；测试：`tests/web/`（Playwright + 系统 Chrome）
 > 相关规则：`docs/current.md` 第 2、7、8、9、10、11 节；`docs/design/systems/web.md`；`docs/design/acceptance.md` 4.1；`spec/openapi/center-v1.yaml`、`spec/auth.md`、`spec/errors.md`、`spec/audit-actions.md`；`notes/implementation.md` 第 6 节
 
@@ -182,12 +182,14 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 `run.sh` 行为：
 
-1. 读取 state（优先 `E2E_STATE`，其次当前 worktree 的 `tmp/e2e/e2e-state.json`，再回退主工作区 `/home/lightning/work/feedstock/tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
+1. 读取 state（优先 `E2E_STATE`；其次当前 worktree 的 `tmp/e2e/e2e-state.json`；再回退主工作区 `/home/lightning/work/feedstock/tmp/e2e/e2e-state.json` 与并行 worktree 中最新的 `.worktrees/*/tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
 2. 设置 `NODE_EXTRA_CA_CERTS`、`NODE_PATH`、可写 `HOME`、`E2E_*` 环境变量与产物目录 `.browser-tmp/out`。
 3. 校验中心可访问、且中心返回的 Web 入口与当前 `web/dist` 一致（防止测到旧界面）。
-4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径；worktree 无构建产物时回退主工作区 `src/connector/dist/server.js`），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
+4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径；worktree 无构建产物时依次回退主工作区 `src/connector/dist/server.js` 与并行 worktree 中已构建的 `.worktrees/*/src/connector/dist/server.js`），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
 5. 运行 Playwright（`global-setup` 创建唯一 runId 测试数据；`global-teardown` 清理测试连接器与 setup PAT）。
 6. 输出结果摘要（通过/失败/跳过数、耗时）与报告/截图路径；退出码即 Playwright 结果。
+
+> 在 T08 worktree（或任何尚未构建连接器的 worktree）运行前：先 `cd src/connector && npm ci && npm run build`，或设置 `FEEDSTOCK_CONNECTOR_SERVER` 指向已构建的 `server.js`。若 state 在 T09 的 worktree，可直接 `E2E_STATE=/home/lightning/work/feedstock/.worktrees/09-platform/tmp/e2e/e2e-state.json bash tests/web/run.sh`，或依赖上述 `.worktrees/*` 自动回退（实测可用）。
 
 产物（`.browser-tmp/out/`，不提交）：
 
@@ -230,11 +232,18 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤；8 字段完整；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
 | 错误/无权限/离线：普通用户 `/users` 无权限页、检索网络失败错误态与重试、启动刷新时网络失败离线态与恢复 | `06-users-groups-audit` |
 
-### 6.6 证据与判定
+### 6.6 证据与判定（2026-12-15 实测）
 
-- 通过标准：`run.sh` 退出码 0，JSON 报告 `stats.unexpected=0`；截图与报告路径记录在 `docs/acceptance-record.md`（由 lead/T10 汇总）与本 ticket Comments。
+- **运行命令**：`E2E_STATE=/home/lightning/work/feedstock/.worktrees/09-platform/tmp/e2e/e2e-state.json bash tests/web/run.sh`；另验证了不设 `E2E_STATE` 时自动回退到 `.worktrees/*/tmp/e2e/e2e-state.json` 同样全绿。
+- **环境**：T09 全栈（center/db/embedding healthy；`https://localhost:8443`；`CLOCK_OFFSET=0s`）；state 由 T09 后端 E2E 产出（59/59 全绿）；9443 空闲，`run.sh` 按 state 的 `connector_config` 启动状态连接器并等在线；`global-setup` 新建测试专用连接器（随机空闲端口）与 6 个唯一前缀项目、2 个测试用户；测试结束停连接器并撤销 setup PAT。
+- **结果**：**15 passed / 0 failed / 0 skipped / 0 flaky**，耗时约 76.8s，退出码 0；`web-e2e-report.json` 的 `stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
+- **首轮失败与修复**：T09 首次运行得到 12 passed / 1 failed / 2 skipped。唯一失败为测试断言 `waitToast('已移出')` 与 UI 文案 `已将 <显示名> 移出「组名」` 不连续匹配（后端 `group.member_remove` 实际成功、审计正常）；将断言改为 `'移出'` 后，serial 模式下被跳过的「审计」「错误/无权限/中心不可用」2 条恢复运行并通过；同时把硬编码显示名 `'Bob 分析'` 改为读取 state 的 `bob.display_name`（实际为“普通用户 Bob”）。未改 `web/src`，无需重建 center 镜像。
+- **产物路径**（`.browser-tmp/` 不提交）：`.worktrees/08-web/.browser-tmp/out/web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`、`screenshots/*.png`（57 张）、`downloads/`（下载字节校验夹具）、`playwright-artifacts/`（最终全绿时为空，仅失败时生成 trace/失败截图）。
+- **后端缺陷**：Web E2E 未发现后端缺陷；契约缺口按已知限制处理（见 8.2，lead 确认不扩接口）。
+- **T09 最终全量验收证据**：`scripts/e2e.sh`（重置 DB → 后端 E2E → 连接器打包 → Web E2E → 日志扫描）会在 T09 的 worktree 再跑一次 Web 并产出最终截图/报告（`.worktrees/09-platform/.browser-tmp/out/` 与 `tmp/e2e-run/`）；Web 侧 15/15 已独立实测通过。
+- 通过标准：`run.sh` 退出码 0，JSON 报告 `stats.unexpected=0`；截图/报告路径记录在 `docs/acceptance-record.md`（由 lead/T10 汇总）与 T08 ticket Comments。
 - 若栈暂时不可用：`run.sh` 退出码 2 并明确提示，不产生通过结论；可独立验证的部分为 `npm run check`（typecheck + 单元测试 + 构建）、`tests/web` 静态/语法检查与本文档。
-- 本地 UI 冒烟（开发期替代，不替代验收）：在真实栈就绪前，用临时假中心 + 真实 Chrome 跑通了登录/强制改密/PKCE/发现/管理/待办/授权下载/连接器/用户/组/审计/离线等 73 项界面断言（产物在 `.browser-tmp/out/smoke-*.png`，不提交）；该冒烟不纳入验收证据。
+- 本地 UI 冒烟（开发期替代，不替代验收）：真实栈就绪前，用临时假中心 + 真实 Chrome 跑通 73 项界面断言（产物在 `.browser-tmp/out/smoke-*.png`，不提交）；该冒烟不纳入验收证据。
 
 ## 7. Chrome / Edge 说明
 
@@ -271,7 +280,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 4. **`access_status` / `is_admin`**：为 T01 补充字段；Web 已按 notes 实现并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
 5. **审计事件 `project.update`/`file.update`**：由 T01 补充；Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 
-以上均不阻塞主流程；待真实栈联调后如发现后端行为与契约不一致，按 ticket Comments 记录并通知 lead 修复。
+以上均不阻塞主流程，并已在真实栈 Web E2E 的 15 个场景中验证可通过（前端已做降级/说明）；如后续发现后端行为与契约不一致，按 ticket Comments 记录并通知 lead 修复。
 
 ## 9. 安全与验收要点
 
@@ -282,6 +291,6 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ## 10. 遗留
 
-- **等待平台栈就绪后实际运行 `tests/web/run.sh`**：当前已完成 Web 构建、单元测试、本地假中心 UI 冒烟与 Playwright 规格编写；真实中心 + 连接器 + 真实 embedding 的 Web E2E 需在 T05/T06、T09 栈与 `tmp/e2e/e2e-state.json` 就绪后执行并补齐通过/失败数、截图与报告路径；如联调发现后端缺陷，将记录在本 ticket Comments 并通知 lead。
+- **T09 最终全量 `scripts/e2e.sh` 与验收记录**：Web 侧已独立实测 15/15 通过（见 6.6）；T09 将在其 worktree 重置 DB 后跑最终全量并产出 `tmp/e2e-run/` 与 `.browser-tmp/out/` 证据，由 lead/T10 汇总进 `docs/acceptance-record.md`。
 - Edge 人工验收与真实 CA 信任环境验收由人工按第 7 节执行（记录进验收记录）。
-- 上述契约缺口是否在后续版本扩展接口，由 lead/产品决定。
+- 上述契约缺口是否在后续版本扩展接口，由 lead/产品决定（当前按已知限制处理）。

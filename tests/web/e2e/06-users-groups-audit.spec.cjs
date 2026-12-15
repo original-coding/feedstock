@@ -143,7 +143,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await charliePage.getByTestId('group-remove-dialog').waitFor();
   await charliePage.getByTestId('confirm-btn').click();
   await charliePage.getByTestId('group-remove-dialog').waitFor({ state: 'detached', timeout: 15000 });
-  await ui.waitToast(charliePage, '已移出');
+  await ui.waitToast(charliePage, '移出'); // UI 文案：已将 <显示名> 移出「组名」
   await expect
     .poll(async () => charlieGroupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username }).count(), {
       timeout: 12000,
@@ -357,7 +357,7 @@ test('错误/无权限/中心不可用：普通用户 /users 无权限页、检�
   await page.getByTestId('offline-retry').click();
   await page.getByTestId('discover-page').waitFor({ timeout: 20000 });
   await page.getByTestId('project-card').first().waitFor({ timeout: 15000 });
-  await expect(page.getByTestId('current-user-name')).toContainText('Bob 分析');
+  await expect(page.getByTestId('current-user-name')).toContainText(bob.display_name);
 
   expect(errors, `控制台/页面错误：${errors.join(' | ')}`).toEqual([]);
   await ctx.close();

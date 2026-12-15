@@ -112,7 +112,7 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 - **命令行验收脚本**：`scripts/e2e-backend.sh`、连接器客户端与 E2E 都通过 `--cacert tmp/certs/ca.crt` 信任 CA，无需修改系统证书。
 - **Windows（Chrome / Edge）**：推荐直接运行仓库脚本（安装 `docker/certs/test-ca.crt` 到当前用户受信任根、检查 8443/9443/9444 从 Windows 可达、验证 Windows 侧 HTTPS）：
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"
+  powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"
   ```
   然后**完全重启浏览器**。手工步骤、PowerShell 命令、WSL2 端口转发与下载报错排查见 [demo.md](demo.md) 第 2 节。
 - **Linux（Chrome / Edge）**：把 `docker/certs/test-ca.crt` 导入系统/浏览器受信任根，例如：

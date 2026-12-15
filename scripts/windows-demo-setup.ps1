@@ -5,7 +5,7 @@
 .DESCRIPTION
   Run this from Windows PowerShell (default CA install does NOT need admin):
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"
 
   What it does:
     1. Installs docker\certs\test-ca.crt into the CURRENT USER's Trusted Root store

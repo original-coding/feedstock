@@ -21,7 +21,7 @@ feedstock MVP 的系统工作流需要并行推进，同时避免：
 
 - **集成分支**：`integration/mvp-v1`，从 `main`（`aee9825`）创建。T01–T11 的实现与文档提交均由 lead/merger 合入该分支；当前 tip 为 `dd9aebd`（T11 复核修复完成，基于 T10 的 `52b4b44`）。`main` 在集成分支创建后另有文档提交（`6195d74`、`9282c14`），尚未进入集成分支，最终合入 `main` 时由 lead 合并处理。
 - **ticket worktree/分支**：每个 ticket 一个 worktree `.worktrees/<NN>-<slug>`、分支 `t<NN>-<slug>`，从集成分支当前 tip 创建，提交后由 lead/merger 合入集成分支（使用 merge commit 保留各 ticket 历史，如 `1357e05`、`3ff67ee`、`8f55003`）。T01–T11 均已合入：T07 修复为 `f6554b6`、`b059c55`；T10 从 `b059c55` 创建 `.worktrees/10-acceptance-docs`（`t10-acceptance-docs`），提交 `6aedad3`、`52b4b44`（验收记录与文档收口）；T11 从 `52b4b44` 创建 `.worktrees/11-review-followup`（`t11-review-followup`），提交 `c38f3a8`、`dd9aebd`（评审复核遗留修复），合入后集成分支 tip=`dd9aebd`。T10 随后 fast-forward 到 `dd9aebd`，依据 T11 在同一代码树上的最终全量复跑证据更新验收记录（仅文档变更，提交位于 `dd9aebd` 之上，由 lead fast-forward 合入集成分支）。
-- **旧 6 个系统 worktree 已移除**：设计期规划的 `.worktrees/{spec,center,connector,embedding,web,platform}` 不再存在，由 ticket worktree 取代；旧分支 `spec/mvp-v1`、`feat/mvp-center`、`feat/mvp-connector`、`feat/mvp-embedding`、`feat/mvp-web`、`chore/mvp-platform` 仍保留在 `a3d9917` 作为历史，不再用于开发。
+- **旧 6 个系统 worktree 已移除**：设计期规划的 `.worktrees/{spec,center,connector,embedding,web,platform}` 不再存在，由 ticket worktree 取代；旧分支 `spec/mvp-v1`、`feat/mvp-center`、`feat/mvp-connector`、`feat/mvp-embedding`、`feat/mvp-web`、`chore/mvp-platform` 已在最终清理时删除（历史保留在 git 提交中），不再用于开发。
 - **当前 worktree**（验收与记录更新期间，2026-12-15）：`01-contract-sdk`、`02-embedding`、`03-connector`、`04-center-foundation`、`05-center-catalog`、`06-center-grants`、`07-integration-fixes`、`08-web`、`09-platform`、`10-acceptance-docs`（`dd9aebd` + 验收记录更新提交）、`11-review-followup`（`dd9aebd`）、`lead`（`integration/mvp-v1`）、`review`（detached）。实现 worktree 在验收期间保留以便复核；**交付清理时移除 worktree，分支与集成分支历史保留**（见第 6 节）。
 - **合并方式**：ticket 分支只合入 `integration/mvp-v1`，不直接合入 `main`；ticket 之间不互相合并。集成分支前进后，尚未完成的 ticket 可将集成分支 merge/rebase 进自己的分支（实际 T09 多次执行 `Merge branch 'integration/mvp-v1' into t09-platform`；T10 在 T11 合入后以 `--ff-only` 同步）。T10 记录更新提交由 lead fast-forward 合入后，集成分支 tip 为 T10 文档提交、代码树仍为 `dd9aebd`；最终由 lead 将集成分支合入 `main`。
 
@@ -148,12 +148,12 @@ git branch -d t<NN>-<slug>          # 可选；集成分支历史已保留
 git worktree remove .worktrees/<NN>-<slug>
 ```
 
-当前状态（2026-12-15）：
+当前状态（2026-12-15，最终清理后）：
 
-- `design/mvp-tech` 已合入 `main` 并移除其 worktree；旧 6 个系统 worktree 已移除，旧分支保留在 `a3d9917`。
-- T01–T11 的 ticket worktree（含 `10-acceptance-docs`、`11-review-followup`）与 `lead`、`review` 在验收与记录更新期间保留；交付后由 lead 统一清理（worktree 移除、分支/集成历史保留）。旧 `.worktrees/spec`、`.worktrees/center` 等路径不再使用。
-- 集成分支 tip 为 `dd9aebd`（T11 合入后）；T10 记录更新提交位于 `dd9aebd` 之上（仅文档），由 lead fast-forward 合入集成分支后 tip 前移、代码树不变；随后由 lead 合入 `main`。
-- `.worktrees/` 不纳入版本控制（根 `.gitignore` 已忽略）。
+- `design/mvp-tech`、旧 6 个系统 worktree 与分支、T01–T16 的 ticket worktree 与分支均已清理；`main` 与 `integration/mvp-v1` 两个分支保留，全部实现已合入 `main`（`integration/mvp-v1` 作为历史保留，后续不再开发）。
+- 所有 `.worktrees/*`（含 `lead`、`review`、`demo`）已移除；当前只有主工作区 `/home/lightning/work/feedstock`（`main`）。演示环境现在直接从 `main` 运行 `bash scripts/demo-up.sh`（不再需要单独 worktree）。
+- 验收记录、演示证据与截图保留在本地 `tmp/acceptance-evidence/`（未提交、已 gitignore）；窗口/分支历史可通过 git log 追溯。
+- `.worktrees/` 不纳入版本控制（根 `.gitignore` 已忽略）；后续迭代可按同样模式重新创建 worktree。
 
 ## 7. 与主工作区的关系
 

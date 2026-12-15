@@ -9,8 +9,7 @@ Web 管理台与后端就是验收通过的那一套（`integration/mvp-v1`）�
 ## 1. 一键准备
 
 ```bash
-cd /home/lightning/work/feedstock
-git checkout integration/mvp-v1
+cd /home/lightning/work/feedstock        # main 已包含演示脚本（亦可使用 integration/mvp-v1）
 source /home/lightning/work/feedstock/tmp/toolchain/env.sh   # 本机工具链（按实际环境）
 bash scripts/demo-up.sh
 ```
@@ -18,7 +17,7 @@ bash scripts/demo-up.sh
 `scripts/demo-up.sh` 会：
 
 1. 停止旧演示连接器、重置 `feedstock` Compose 数据卷（`pgdata`/`center-data`）与 `tmp/demo`；
-2. 构建并启动 Compose 栈（截至 `integration/mvp-v1` 的 center/embedding/db）；
+2. 构建并启动 Compose 栈（当前仓库代码的 center/embedding/db）；
 3. 构建连接器 `dist/`，通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
 4. 以 Docker 容器（`feedstock-demo-connector-zhangwei`、`feedstock-demo-connector-wangqiang`，host 网络、挂载本仓库同路径）启动两个连接器（张伟 `9443`、王强 `9444`）并等待中心显示在线；
 5. 做一轮 API 自检（检索可见性、访问状态、下载 hash、待办），写出：
@@ -48,7 +47,7 @@ bash scripts/demo-up.sh
 在 **Windows PowerShell** 中运行仓库自带脚本（普通权限即可；会自动安装固定测试 CA、检查 8443/9443/9444 端口、验证 Windows 侧 HTTPS；仅当端口不可达且以管理员运行时才添加 portproxy）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"
 ```
 
 看到 `[ok] test CA already trusted / installed`、`HTTPS center trusted`、`HTTPS connector :9443/:9444 trusted` 后，**完全关闭并重启 Chrome/Edge**，再打开 <https://localhost:8443/>。
@@ -60,7 +59,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.0
 ### 2.2 手动信任步骤（Chrome / Edge，当前用户）
 
 1. 在 Windows 资源管理器打开 CA 所在目录（按你的 WSL 发行版/仓库位置调整；本机为 `Ubuntu-22.04`）：
-   `\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\`
+   `\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\docker\certs\`
    或把 `test-ca.crt` 复制到 Windows 下载目录（WSL 中：`cp docker/certs/test-ca.crt /mnt/c/Users/<Windows用户名>/Downloads/feedstock-test-ca.crt`）。
 2. 双击 `test-ca.crt` → **安装证书** → 选择 **当前用户** → **将所有的证书都放入下列存储** → 浏览 → 选择 **受信任的根证书颁发机构** → 确定 → 下一步 → 完成 → 安全警告选 **是**。
 3. **完全重启 Chrome/Edge**（关闭所有窗口；必要时任务管理器结束残留进程，或访问 `chrome://restart` / `edge://restart`）。
@@ -69,7 +68,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.0
 PowerShell 等价命令（当前用户，无需管理员）：
 
 ```powershell
-$ca = "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\test-ca.crt"
+$ca = "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\docker\certs\test-ca.crt"
 Import-Certificate -FilePath $ca -CertStoreLocation Cert:\CurrentUser\Root
 # 验证
 Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' }

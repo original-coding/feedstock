@@ -618,18 +618,44 @@ def run(ctx: Ctx) -> int:
             r = change_password(ctx, admin_session, ctx.admin_initial_pw, weak)
             expect_problem(r, 422, "validation.failed", f"weak password {weak!r}")
 
-    with suite.case("1.4", "admin 改密：当前会话保留、其他会话失效、旧密码失效、新密码可重新登录"):
+    with suite.case("1.4", "admin 改密：当前与其他会话均失效、cookie 清除、旧会话不能 /auth/me、/oauth/authorize 与取数；旧密码失效、新密码可登录"):
         # 改密前再建立一个会话，用于验证“其他 session 被撤销”。
         other, r_other = api_login(ctx, "admin", ctx.admin_initial_pw, "admin-other")
         expect_status(r_other, 200, label="second admin session before change")
         r = change_password(ctx, admin_session, ctx.admin_initial_pw, ctx.pw["admin"])
         expect_status(r, 204, label="admin change password")
-        # 当前会话仍有效。
+        # 改密结束全部登录会话并清除两个 cookie（T07 A4）。
+        expect(admin_session.cookie("feedstock_session") is None, "改密后 feedstock_session cookie 应清除")
+        expect(admin_session.cookie("feedstock_refresh") is None, "改密后 feedstock_refresh cookie 应清除")
+        # 当前会话与另一会话均被撤销，不能继续调用 /auth/me。
         r_me = admin_session.call("POST", "/auth/me")
-        expect_status(r_me, 200, label="current session after change")
-        # 另一个会话被撤销。
+        expect_problem(r_me, 401, "auth.login_required", "current session after change")
         r_other_me = other.call("POST", "/auth/me")
-        expect_in(r_other_me.status, (401,), "other session after password change")
+        expect_problem(r_other_me, 401, "auth.login_required", "other session after password change")
+        # 旧会话不能 /oauth/authorize，也不能签发取数 ticket（认证先于资源校验）。
+        _verifier, challenge = pkce_pair()
+        r_old_auth = admin_session.call(
+            "GET",
+            "/oauth/authorize",
+            query={
+                "response_type": "code",
+                "client_id": "feedstock-web",
+                "redirect_uri": ctx.origin + "/oauth/callback",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "st-old-session",
+            },
+            follow=False,
+        )
+        expect_problem(r_old_auth, 401, "auth.login_required", "old session oauth after password change")
+        r_old_ticket = admin_session.call(
+            "POST", "/files/fetch-ticket", query={"file_id": "00000000-0000-4000-8000-000000000001"}
+        )
+        expect_problem(r_old_ticket, 401, "auth.login_required", "old session fetch-ticket after password change")
+        r_other_ticket = other.call(
+            "POST", "/files/fetch-ticket", query={"file_id": "00000000-0000-4000-8000-000000000001"}
+        )
+        expect_problem(r_other_ticket, 401, "auth.login_required", "other session fetch-ticket after password change")
         # 旧密码失效。
         _, r_old = api_login(ctx, "admin", ctx.admin_initial_pw, "admin-oldpw")
         expect_problem(r_old, 401, "auth.invalid_credentials", "admin old password")
@@ -725,9 +751,32 @@ def run(ctx: Ctx) -> int:
             # 弱密码拒绝。
             rw = change_password(ctx, s, ctx.initial_pw[key], "abcdefgh")
             expect_problem(rw, 422, "validation.failed", f"{key} weak password")
-            # 改密成功。
+            # 改密成功：全部会话结束并清除 cookie；旧会话不能 /auth/me、/oauth/authorize、取数。
             rc = change_password(ctx, s, ctx.initial_pw[key], ctx.pw[key])
             expect_status(rc, 204, label=f"{key} change password")
+            expect(s.cookie("feedstock_session") is None, f"{key} 改密后 session cookie 应清除")
+            expect(s.cookie("feedstock_refresh") is None, f"{key} 改密后 refresh cookie 应清除")
+            r_old_me = s.call("POST", "/auth/me")
+            expect_problem(r_old_me, 401, "auth.login_required", f"{key} old session me")
+            _v2, ch2 = pkce_pair()
+            r_old_oauth = s.call(
+                "GET",
+                "/oauth/authorize",
+                query={
+                    "response_type": "code",
+                    "client_id": "feedstock-web",
+                    "redirect_uri": ctx.origin + "/oauth/callback",
+                    "code_challenge": ch2,
+                    "code_challenge_method": "S256",
+                    "state": "st-old-session",
+                },
+                follow=False,
+            )
+            expect_problem(r_old_oauth, 401, "auth.login_required", f"{key} old session oauth")
+            r_old_ticket = s.call(
+                "POST", "/files/fetch-ticket", query={"file_id": "00000000-0000-4000-8000-000000000001"}
+            )
+            expect_problem(r_old_ticket, 401, "auth.login_required", f"{key} old session fetch-ticket")
             # 改密后旧密码失效、新密码可登录。
             _, r_old = api_login(ctx, key, ctx.initial_pw[key], f"{key}-old")
             expect_problem(r_old, 401, "auth.invalid_credentials", f"{key} old password")
@@ -1863,8 +1912,31 @@ def run(ctx: Ctx) -> int:
         expect("研发知识库" not in card_names(ctx.search(ctx.c["bob"])), "hidden 项目不应出现在 bob 检索")
         expect_problem(ctx.project_detail("research", ctx.c["bob"]), 404, "resource.not_found", "bob detail hidden project")
         expect_status(ctx.project_detail("research", ctx.c["alice"]), 200, label="owner detail hidden")
-        expect_status(ctx.project_detail("research", ctx.c["admin"]), 200, label="admin detail hidden")
+        rd_admin = ctx.project_detail("research", ctx.c["admin"])
+        expect_status(rd_admin, 200, label="admin detail hidden")
         expect("研发知识库" in card_names(ctx.search(ctx.c["admin"])), "admin 检索应可见 hidden 项目（owner/admin 例外）")
+        # T07 A1：hidden 阻断非 owner 取数（含 admin 可见的 L1 描述符）；owner 仍可取；admin 的状态为 requestable。
+        coding_id = ctx.files["research"]["coding"]["file_id"]
+        expect_eq(
+            file_map(rd_admin.data)["规范/编码规范.md"].get("access_status"),
+            "requestable",
+            "admin 对 hidden L1 文件的 access_status 应为 requestable",
+        )
+        r_admin_ft = ctx.fetch_ticket(ctx.c["admin"], coding_id)
+        expect_problem(r_admin_ft, 403, "access.denied", "admin fetch-ticket hidden L1")
+        expect_audit(
+            ctx,
+            ctx.c["admin"],
+            "ticket.issue deny admin hidden L1",
+            action="ticket.issue",
+            decision="deny",
+            actor_id=ctx.users["admin"]["user_id"],
+            resource_id=coding_id,
+            reason="hidden",
+        )
+        r_owner_ft = ctx.fetch_ticket(ctx.c["alice"], coding_id)
+        expect_status(r_owner_ft, 200, label="owner fetch-ticket hidden L1")
+        register_secret("tickets", r_owner_ft.data["ticket"])
         # 5) 恢复 restricted：旧 view 授权（未撤销）重新生效 → bob 可见。
         r = ctx.c["alice"].call("POST", "/projects/update", query={"project_id": research_id}, json_body={"discoverability": "restricted"})
         expect_status(r, 200, label="restore research restricted")
@@ -2144,6 +2216,22 @@ def run(ctx: Ctx) -> int:
         rup = ctx.c["alice"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"discoverability": "hidden"})
         expect_status(rup, 200, label="hide report file")
         expect_eq((rup.data or {}).get("discoverability"), "hidden", "file discoverability hidden")
+        # T07 A1：hidden 时 owner 仍可取原文；admin 非 owner 不可取（即使描述符可见）。
+        r_owner_hidden = ctx.fetch_ticket(ctx.c["alice"], report_id)
+        expect_status(r_owner_hidden, 200, label="owner fetch-ticket hidden L2")
+        register_secret("tickets", r_owner_hidden.data["ticket"])
+        r_admin_hidden = ctx.fetch_ticket(ctx.c["admin"], report_id)
+        expect_problem(r_admin_hidden, 403, "access.denied", "admin fetch-ticket hidden L2")
+        expect_audit(
+            ctx,
+            ctx.c["admin"],
+            "ticket.issue deny admin hidden L2",
+            action="ticket.issue",
+            decision="deny",
+            actor_id=ctx.users["admin"]["user_id"],
+            resource_id=report_id,
+            reason="hidden",
+        )
         # bob 检索：项目仍在（L1 文件可见），但周报不出现/不命中。
         s = ctx.search(ctx.c["bob"], q="收入", search_mode="keyword")
         expect_status(s, 200, label="search while report hidden")
@@ -2258,7 +2346,7 @@ def run(ctx: Ctx) -> int:
         # 组 owner charlie 不因身份获得资源访问（L2 原文）。
         expect_problem(ctx.fetch_ticket(ctx.c["charlie"], report_id), 403, "access.denied", "group owner charlie L2 access")
 
-    with suite.case("7.10", "批量/权限创建校验：fetch_raw 对 L1 拒绝；混合密级批量 422；跨 owner 批量 422；普通用户不能申请 manage_grants/为他人申请；owner 为自己申请 422/403"):
+    with suite.case("7.10", "批量/权限创建校验：fetch_raw 对 L1 拒绝；混合密级批量与混合密级项目级授权 422；跨 owner 批量 422；普通用户不能申请 manage_grants/为他人申请；owner 为自己申请 422/403"):
         ops_gid = ctx.groups["ops"]["group_id"]
         # fetch_raw 对 L1（bob 申请 计划）。
         r = ctx.c["bob"].call(
@@ -2281,6 +2369,30 @@ def run(ctx: Ctx) -> int:
             json_body={"resources": [{"type": "file", "id": report_id}, {"type": "file", "id": plan_id}], "subject": {"type": "user", "id": bob_id}, "action": "view", "purpose": "混合密级 view 批量", "expires_in_days": 10},
         )
         expect_problem(r, 422, "validation.failed", "batch view mixed classification")
+        # T07 A3：混合密级项目（运营周会含 L2 周报 + L1 计划/名单）不能用项目级 view/fetch_raw 一笔覆盖。
+        weekly_id = ctx.projects["weekly"]["project_id"]
+        for action in ("view", "fetch_raw"):
+            r = ctx.c["alice"].call(
+                "POST",
+                "/grants/create",
+                json_body={
+                    "resources": [{"type": "project", "id": weekly_id}],
+                    "subject": {"type": "user", "id": bob_id},
+                    "action": action,
+                    "purpose": "混合密级项目级授权（应拒绝）",
+                    "expires_in_days": 10,
+                },
+            )
+            expect_problem(r, 422, "validation.failed", f"mixed classification project-level {action}")
+        expect_audit(
+            ctx,
+            ctx.c["alice"],
+            "grant mixed project deny audit",
+            action="grant.create",
+            decision="deny",
+            actor_id=alice_id,
+            reason="mixed_classification",
+        )
         # 跨 owner 批量：alice 的周报 + admin 的临时说明（admin 项目为 public，alice 可见）。
         admin_file_id = ctx.files["admin"]["note"]["file_id"]
         r = ctx.c["alice"].call(
@@ -2312,7 +2424,7 @@ def run(ctx: Ctx) -> int:
         )
         expect_problem(r, 404, "resource.not_found", "grant on nonexistent resource")
 
-    with suite.case("7.11", "管理权：alice 授予 bob 项目级 manage_grants（L2 需审批）；bob 可管理普通授权/改摘要但不可改 discoverability、不可转授管理权；admin 强制撤销后 bob 失权"):
+    with suite.case("7.11", "管理权：alice 授予 bob 项目级 manage_grants（L2 需审批）；bob 可管理普通授权/改摘要但不可改 discoverability、不可转授管理权；admin 强制撤销后 bob 失权；文件级 manage_grants 只管理该文件授权、不可改摘要"):
         weekly_id = ctx.projects["weekly"]["project_id"]
         # 授予 manage_grants（项目级，L2 项目 → pending）。
         g = ctx.c["alice"].call(
@@ -2386,6 +2498,59 @@ def run(ctx: Ctx) -> int:
         )
         expect_problem(r, (403, 404), ("access.denied", "resource.not_found"), "bob create grant after manage revoke")
 
+        # T07 A2：文件级 manage_grants 只能管理该文件授权，不可更新文件摘要/discoverability。
+        fg = ctx.c["alice"].call(
+            "POST",
+            "/grants/create",
+            json_body={
+                "resources": [{"type": "file", "id": roster_id}],
+                "subject": {"type": "user", "id": charlie_id},
+                "action": "manage_grants",
+                "purpose": "文件级委托管理（验收）",
+                "expires_in_days": 30,
+            },
+        )
+        expect_status(fg, 201, label="create file-level manage_grants")
+        fgd = fg.data or {}
+        fgid = fgd.get("grant_id")
+        expect_eq(fgd.get("state"), "active", "L1 文件级 manage_grants 自动生效")
+        g3 = ctx.c["charlie"].call(
+            "POST",
+            "/grants/create",
+            json_body={
+                "resources": [{"type": "file", "id": roster_id}],
+                "subject": {"type": "user", "id": bob_id},
+                "action": "view",
+                "purpose": "文件管理者代授权（验收）",
+                "expires_in_days": 10,
+            },
+        )
+        expect_status(g3, 201, label="file manager create ordinary grant")
+        g3id = (g3.data or {}).get("grant_id")
+        r = ctx.c["charlie"].call("POST", "/files/update", query={"file_id": roster_id}, json_body={"summary": "文件管理者修改摘要（应拒绝）"})
+        expect_problem(r, 403, "access.denied", "file manager patch file summary")
+        expect_audit(
+            ctx,
+            ctx.c["alice"],
+            "file.update deny file manager",
+            action="file.update",
+            decision="deny",
+            actor_id=charlie_id,
+            resource_id=roster_id,
+            reason="access.denied",
+        )
+        r = ctx.c["charlie"].call("POST", "/files/update", query={"file_id": roster_id}, json_body={"discoverability": "hidden"})
+        expect_problem(r, 403, "access.denied", "file manager patch file discoverability")
+        rd_roster = ctx.project_detail("weekly", ctx.c["alice"])
+        roster = file_map(rd_roster.data)["人员/名单.md"]
+        expect_eq(roster.get("summary"), "项目人员名单与分工安排", "文件管理者未修改摘要")
+        expect_eq(roster.get("discoverability"), "public", "文件管理者未修改 discoverability")
+        # 文件管理者仍可管理该文件普通授权：可撤销自己发起的 pending 授权；owner 撤销文件管理权。
+        rv = ctx.c["charlie"].call("POST", "/grants/revoke", query={"grant_id": g3id})
+        expect_status(rv, 200, label="file manager revoke ordinary grant on file")
+        rv = ctx.c["alice"].call("POST", "/grants/revoke", query={"grant_id": fgid})
+        expect_status(rv, 200, label="owner revoke file-level manage_grants")
+
     with suite.case("7.12", "admin 约束：admin 不能读 L2 原文（403+审计）；不能给自己授权；不能审批自己为受益人的申请；owner 可拒绝申请（grant.reject deny）"):
         # admin 无 grant 取 L2 周报 → 403 access.denied。
         r = ctx.fetch_ticket(ctx.c["admin"], report_id)
@@ -2419,7 +2584,10 @@ def run(ctx: Ctx) -> int:
         expect_status(rj, 200, label="alice reject")
         expect_eq((rj.data or {}).get("state"), "rejected", "reject 后 state")
         expect_eq(((rj.data or {}).get("decided_by") or {}).get("user_id"), alice_id, "reject decided_by")
-        expect_audit(ctx, ctx.c["alice"], "grant.reject", action="grant.reject", decision="deny", resource_id=agid)
+        rej_ev = expect_audit(ctx, ctx.c["alice"], "grant.reject", action="grant.reject", decision="deny", resource_id=agid)
+        # T07 A5：审批自由文本只落授权记录 decision_reason，审计 reason 固定机器码，不得出现用户文本。
+        expect_eq(rej_ev.get("reason"), "rejected", "grant.reject 审计 reason 应为机器码 rejected")
+        expect("验收拒绝" not in (rej_ev.get("reason") or ""), "grant.reject 审计 reason 不得包含自由文本")
         # 拒绝后 admin 仍不能取 L2。
         expect_problem(ctx.fetch_ticket(ctx.c["admin"], report_id), 403, "access.denied", "admin after rejected grant")
         # 非 owner 不能拒绝（bob 尝试拒绝自己的？用新建 pending 申请测试 charlie 不能审批/拒绝）。
@@ -2435,6 +2603,69 @@ def run(ctx: Ctx) -> int:
         rv = ctx.c["bob"].call("POST", "/grants/revoke", query={"grant_id": g2id})
         expect_status(rv, 200, label="bob withdraw own request")
         expect_eq((rv.data or {}).get("state"), "revoked", "申请人撤回后 revoked")
+
+    with suite.case("7.12b", "非 owner（含持有效 fetch_raw 授权的 admin）对 hidden 文件不可取：owner 可取；admin 403+deny 审计；恢复 public 后授权重新生效"):
+        # alice 给 admin 发起 fetch_raw 并批准（public 时有效）。
+        g = ctx.c["alice"].call(
+            "POST",
+            "/grants/create",
+            json_body={
+                "resources": [{"type": "file", "id": report_id}],
+                "subject": {"type": "user", "id": admin_id},
+                "action": "fetch_raw",
+                "purpose": "管理员取数授权（hidden 阻断验证）",
+                "expires_in_days": 10,
+            },
+        )
+        expect_status(g, 201, label="create fetch_raw for admin")
+        agid2 = (g.data or {}).get("grant_id")
+        ap = ctx.c["alice"].call("POST", "/grants/approve", query={"grant_id": agid2})
+        expect_status(ap, 200, label="approve fetch_raw for admin")
+        r_pub = ctx.fetch_ticket(ctx.c["admin"], report_id)
+        expect_status(r_pub, 200, label="admin fetch-ticket public with grant")
+        register_secret("tickets", r_pub.data["ticket"])
+        # 隐藏 周报：admin 仍可看描述符但 access_status=requestable，且不可取；owner 仍可取。
+        rup = ctx.c["alice"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"discoverability": "hidden"})
+        expect_status(rup, 200, label="hide report for admin hidden test")
+        rd_admin = ctx.project_detail("weekly", ctx.c["admin"])
+        expect_status(rd_admin, 200, label="admin detail hidden report")
+        fm_admin = file_map(rd_admin.data)
+        expect("收入/周报.md" in fm_admin, "admin 应可见 hidden 文件描述符")
+        expect_eq(fm_admin["收入/周报.md"].get("access_status"), "requestable", "admin 持授权但 hidden 时 access_status=requestable")
+        before_admin_hidden = len(
+            find_audit(
+                ctx.audit_all(ctx.c["admin"], action="ticket.issue", decision="deny"),
+                action="ticket.issue",
+                decision="deny",
+                actor_id=admin_id,
+                resource_id=report_id,
+                reason="hidden",
+            )
+        )
+        r_admin_ft = ctx.fetch_ticket(ctx.c["admin"], report_id)
+        expect_problem(r_admin_ft, 403, "access.denied", "admin fetch-ticket hidden L2 with active grant")
+        after_admin_hidden = len(
+            find_audit(
+                ctx.audit_all(ctx.c["admin"], action="ticket.issue", decision="deny"),
+                action="ticket.issue",
+                decision="deny",
+                actor_id=admin_id,
+                resource_id=report_id,
+                reason="hidden",
+            )
+        )
+        expect_eq(after_admin_hidden, before_admin_hidden + 1, "admin hidden with grant 应新增一条 ticket.issue deny（reason=hidden）")
+        r_owner_ft = ctx.fetch_ticket(ctx.c["alice"], report_id)
+        expect_status(r_owner_ft, 200, label="owner fetch-ticket hidden report")
+        register_secret("tickets", r_owner_ft.data["ticket"])
+        # 恢复 public：旧授权重新生效，admin 可取；随后撤销授权清理状态。
+        rup2 = ctx.c["alice"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"discoverability": "public"})
+        expect_status(rup2, 200, label="restore report public after admin hidden test")
+        r_admin_ft2 = ctx.fetch_ticket(ctx.c["admin"], report_id)
+        expect_status(r_admin_ft2, 200, label="admin fetch-ticket after restore")
+        register_secret("tickets", r_admin_ft2.data["ticket"])
+        rv = ctx.c["alice"].call("POST", "/grants/revoke", query={"grant_id": agid2})
+        expect_status(rv, 200, label="revoke admin fetch grant after hidden test")
 
     with suite.case("7.13", "待审批授权 7 天过期（CLOCK_OFFSET=192h）：批准返回 409 grant.expired/invalid_state 并写 grant.expire 审计；恢复时钟"):
         # bob 申请 fetch_raw 周报（pending）。

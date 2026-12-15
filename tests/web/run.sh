@@ -9,6 +9,7 @@
 #
 # 前置：
 #   - tmp/e2e/e2e-state.json（T09 后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
+#     查找顺序：E2E_STATE → 当前 worktree tmp/e2e → 主工作区 tmp/e2e → 主工作区 .worktrees/*/tmp/e2e
 #   - 中心服务（同源提供当前 worktree 的 web/dist）与连接器构建产物 src/connector/dist/server.js
 #   - 全局 Playwright：/opt/dsh-e2e/node_modules（@playwright/test 1.64）；系统 Chrome：/opt/google/chrome/chrome
 # 行为：
@@ -21,9 +22,27 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# 环境脚本（工具链 PATH/npm cache 等）；缺失时继续使用当前 PATH
-ENV_SH="${FEEDSTOCK_ENV_SH:-/home/lightning/work/feedstock/tmp/toolchain/env.sh}"
-if [ -f "$ENV_SH" ]; then
+# 主工作区根（从 git common dir 推导；主工作区运行时 MAIN_REPO == REPO_ROOT）。
+# 回退查找 state / 连接器构建产物时只使用相对 MAIN_REPO 的路径，不硬编码绝对路径（T07 B7）。
+GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
+if [ -n "$GIT_COMMON_DIR" ]; then
+  MAIN_REPO="$(cd "$REPO_ROOT" && cd "$(dirname "$GIT_COMMON_DIR")" && pwd)"
+else
+  MAIN_REPO="$REPO_ROOT"
+fi
+
+# 环境脚本（工具链 PATH/npm cache 等）：显式 FEEDSTOCK_ENV_SH 优先；否则当前 worktree，
+# 再回退主工作区；均缺失时继续使用当前 PATH。
+if [ -n "${FEEDSTOCK_ENV_SH:-}" ]; then
+  ENV_SH="$FEEDSTOCK_ENV_SH"
+elif [ -f "$REPO_ROOT/tmp/toolchain/env.sh" ]; then
+  ENV_SH="$REPO_ROOT/tmp/toolchain/env.sh"
+elif [ -f "$MAIN_REPO/tmp/toolchain/env.sh" ]; then
+  ENV_SH="$MAIN_REPO/tmp/toolchain/env.sh"
+else
+  ENV_SH=""
+fi
+if [ -n "$ENV_SH" ] && [ -f "$ENV_SH" ]; then
   # shellcheck disable=SC1090
   source "$ENV_SH"
 fi
@@ -37,16 +56,16 @@ mkdir -p "$OUT_DIR" "$HOME_DIR"
 # ---------- 1. 读取 state ----------
 STATE_FILE="${E2E_STATE:-}"
 if [ -z "$STATE_FILE" ]; then
-  for candidate in "$REPO_ROOT/tmp/e2e/e2e-state.json" "/home/lightning/work/feedstock/tmp/e2e/e2e-state.json"; do
+  for candidate in "$REPO_ROOT/tmp/e2e/e2e-state.json" "$MAIN_REPO/tmp/e2e/e2e-state.json"; do
     if [ -f "$candidate" ]; then
       STATE_FILE="$candidate"
       break
     fi
   done
 fi
-# 回退：并行 worktree 中的最新 state（例如 T09 在 .worktrees/09-platform 运行后端 E2E）
-if [ -z "$STATE_FILE" ]; then
-  STATE_FILE="$(ls -t /home/lightning/work/feedstock/.worktrees/*/tmp/e2e/e2e-state.json 2>/dev/null | head -n 1 || true)"
+# 回退：并行 worktree 中的最新 state（相对主仓库根 $MAIN_REPO/.worktrees/*）
+if [ -z "$STATE_FILE" ] && [ -d "$MAIN_REPO/.worktrees" ]; then
+  STATE_FILE="$(ls -t "$MAIN_REPO"/.worktrees/*/tmp/e2e/e2e-state.json 2>/dev/null | head -n 1 || true)"
 fi
 if [ -z "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ]; then
   cat >&2 <<'MSG'
@@ -137,16 +156,16 @@ if node "$SCRIPT_DIR/helpers/connector-online.cjs" >/dev/null 2>&1; then
 else
   CONNECTOR_SERVER="${FEEDSTOCK_CONNECTOR_SERVER:-}"
   if [ -z "$CONNECTOR_SERVER" ]; then
-    for candidate in "$REPO_ROOT/src/connector/dist/server.js" "/home/lightning/work/feedstock/src/connector/dist/server.js"; do
+    for candidate in "$REPO_ROOT/src/connector/dist/server.js" "$MAIN_REPO/src/connector/dist/server.js"; do
       if [ -f "$candidate" ]; then
         CONNECTOR_SERVER="$candidate"
         break
       fi
     done
   fi
-  # 回退：并行 worktree 中已构建的连接器（如 T09 在 .worktrees/09-platform 构建）
-  if [ -z "$CONNECTOR_SERVER" ]; then
-    CONNECTOR_SERVER="$(ls -t /home/lightning/work/feedstock/.worktrees/*/src/connector/dist/server.js 2>/dev/null | head -n 1 || true)"
+  # 回退：并行 worktree 中已构建的连接器（相对主仓库根 $MAIN_REPO/.worktrees/*）
+  if [ -z "$CONNECTOR_SERVER" ] && [ -d "$MAIN_REPO/.worktrees" ]; then
+    CONNECTOR_SERVER="$(ls -t "$MAIN_REPO"/.worktrees/*/src/connector/dist/server.js 2>/dev/null | head -n 1 || true)"
   fi
   if [ -z "$CONNECTOR_CONFIG" ] || [ ! -f "$CONNECTOR_CONFIG" ]; then
     echo "[web-e2e] 状态连接器离线，且 e2e-state.json 的 connector_config 不存在：${CONNECTOR_CONFIG:-<empty>}" >&2

@@ -108,6 +108,11 @@ test('effectiveAccessStatus 优先使用服务端字段，缺失时按 owner/L1 
   assert.equal(effectiveAccessStatus({ ...base }, 'owner', 'owner'), 'owner');
   assert.equal(effectiveAccessStatus({ ...base, classification: 'L1' }, 'me', 'owner'), 'direct');
   assert.equal(effectiveAccessStatus({ ...base }, 'me', 'owner'), 'requestable');
+  // hidden 非 owner（含 admin 可见的 hidden L1）：服务端返回 requestable，优先于 L1 降级（T07 A1）。
+  assert.equal(
+    effectiveAccessStatus({ ...base, classification: 'L1', access_status: 'requestable' }, 'me', 'owner'),
+    'requestable',
+  );
 });
 
 test('用户/组/主体显示：已知用户显示姓名+用户名，未知回退缩写 ID', () => {

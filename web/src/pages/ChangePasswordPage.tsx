@@ -40,7 +40,7 @@ export function ChangePasswordPage() {
     try {
       await changePassword(current, next);
       setRedirecting(true);
-      // changePassword 成功后 AuthProvider 触发 PKCE 整页跳转
+      // changePassword 成功后 AuthProvider 会用新密码重新登录并触发 PKCE 整页跳转
     } catch (err) {
       if (err instanceof ApiError && err.code === 'auth.invalid_credentials') {
         setCurrentError('当前密码不正确，请重新输入');
@@ -77,7 +77,7 @@ export function ChangePasswordPage() {
             你正在使用初始密码或管理员重置后的密码。为保护账号与数据安全，必须先修改密码才能继续使用系统。
           </InlineAlert>
         ) : (
-          <p className="auth-desc">修改密码后需要重新登录；当前登录会话会被保留并重新走 PKCE 授权。</p>
+          <p className="auth-desc">修改密码后当前登录会话与全部 refresh token 会被撤销；系统将用新密码自动重新登录，并重新走 PKCE 授权回到应用。</p>
         )}
         {redirecting ? (
           <InlineAlert kind="info" testId="change-password-redirecting">

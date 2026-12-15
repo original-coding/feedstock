@@ -111,15 +111,16 @@ type passwordChangeRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
-// handleChangePassword 实现 POST /auth/password：保留当前 session（若以 session 认证），
-// 撤销其他 session 与全部 refresh token；成功/失败均写 auth.password_change 审计
-// （reason 不含密码）。新密码策略违反 → 422；当前密码错误 → 401 auth.invalid_credentials。
+// handleChangePassword 实现 POST /auth/password：撤销全部登录会话（含当前）与全部 refresh
+// token，并清除 feedstock_session / feedstock_refresh cookie（spec/auth.md 2.2、T07 A4）；
+// 用户需用新密码重新登录。成功/失败均写 auth.password_change 审计（reason 不含密码）。
+// 新密码策略违反 → 422；当前密码错误 → 401 auth.invalid_credentials。
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if aerr := s.checkOrigin(r); aerr != nil {
 		s.writeProblem(w, r, aerr)
 		return
 	}
-	user, sess, aerr := s.authenticate(r)
+	user, _, aerr := s.authenticate(r)
 	if aerr != nil {
 		s.writeAudit(r, audit.Event{
 			Actor:    actorUser(nil),
@@ -157,12 +158,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		s.writeProblem(w, r, apperr.Validation(fields...))
 		return
 	}
-	var keep *uuid.UUID
-	if sess != nil {
-		id := sess.SessionID
-		keep = &id
-	}
-	if aerr := s.auth.ChangePassword(r.Context(), user, req.CurrentPassword, req.NewPassword, keep); aerr != nil {
+	if aerr := s.auth.ChangePassword(r.Context(), user, req.CurrentPassword, req.NewPassword); aerr != nil {
 		reason := "invalid_current_password"
 		if aerr.Code == apperr.CodeValidationFailed {
 			reason = "weak_password"
@@ -182,6 +178,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		Resource: audit.Resource{Type: "user", ID: user.UserID.String()},
 		Decision: model.DecisionAllow, Reason: "ok",
 	})
+	// 改密结束当前登录会话：显式让浏览器过期两个 cookie（即使本次用 Bearer 认证也清理）。
+	s.clearSessionCookie(w)
+	s.clearRefreshCookie(w)
 	s.writeNoContent(w)
 }
 

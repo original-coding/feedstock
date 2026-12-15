@@ -105,15 +105,18 @@ func FileAccessStatus(user *model.User, project *model.Project, file *model.File
 func AccessSummary(user *model.User, project *model.Project, files []model.File, grants *UserGrants) string
 ```
 
-- `CanFetchRaw`：先过 `CanSeeFile`（不可见 → false）；owner → true；L1 → true（可见即可取；
-  admin 非 owner 也可取可见的 L1，包括 hidden L1）；L2 → 仅 owner 或有效 `fetch_raw`
-  授权（文件级或项目级）；**admin 不因管理员身份获得 L2 原文**。
-  hidden 项目/文件对非 owner/admin 不可见，因此也不会通过 `CanSeeFile`（旧授权不能取原文）；
-  恢复可见后旧授权重新生效。
-- `FileAccessStatus` 顺序：`owner` → `direct`（非 owner 且 `classification='L1'` 且文件对调用者
-  可见）→ `granted`（存在命中该文件的有效 `fetch_raw`）→ `pending`（存在命中该文件、未超过
-  待审批期的 `fetch_raw`）→ `requestable`。常量：`AccessOwner/AccessDirect/AccessGranted/
-  AccessPending/AccessRequestable`。只应对可见文件展示；对不可见文件返回值无展示意义。
+- `CanFetchRaw`：先过 `CanSeeFile`（不可见 → false）；owner → true；**非 owner 且项目或文件
+  hidden → false（含 admin 与持有效 `fetch_raw` 授权者；`docs/current.md` 3.4、T07 A1）**；
+  非 hidden 时 L1 → true（可见即可取；admin 非 owner 可取可见的非 hidden L1）；L2 → 仅 owner
+  或有效 `fetch_raw` 授权（文件级或项目级）；**admin 不因管理员身份获得 L2 原文**。
+  hidden 对非 owner 阻断原文（即使描述符对 admin 可见、或旧授权仍保留）；恢复可见后旧授权
+  重新生效；owner 始终可取自己的 hidden 文件。
+- `FileAccessStatus` 顺序：`owner` → **非 owner 且项目/文件 hidden → `requestable`** → `direct`
+  （非 owner、非 hidden、`classification='L1'` 且文件对调用者可见）→ `granted`（非 hidden，
+  存在命中该文件的有效 `fetch_raw`）→ `pending`（非 hidden，存在命中该文件、未超过待审批期
+  的 `fetch_raw`）→ `requestable`。常量：`AccessOwner/AccessDirect/AccessGranted/
+  AccessPending/AccessRequestable`。对 hidden 非 owner（含 admin 可见的 hidden 描述符与持
+  授权者）不得返回 `direct`/`granted`。
 - `AccessSummary`：`files` 为“考虑中的文件集合”（有 q 时为匹配到的可见文件，无 q 时为调用者
   可见的 present 文件），由调用方过滤可见性后传入。空集合 → `requestable`；全部状态 ∈
   {owner,direct,granted} → `direct`；至少一个 ∈ → `partial`；否则 `requestable`。
@@ -138,9 +141,10 @@ func CanChangeFileDiscoverability(user *model.User, project *model.Project) bool
 - `CanUpdateProject`：owner/admin，或有效项目级 `manage_grants`（hidden 除外）→ 可改
   `project_summary` / `tags`。**discoverability 只能由 `CanChangeProjectDiscoverability`
   （owner/admin）修改**；T05 在 handler 中同时检查两项，并给出 403 审计。
-- `CanUpdateFile`：owner/admin，或有效项目级/文件级 `manage_grants`（hidden 除外）→ 可改
-  `summary`；`present=false` 的文件对所有人返回 false（不可见）。discoverability 仅
-  `CanChangeFileDiscoverability`（owner/admin）可改。
+- `CanUpdateFile`：owner/admin，或有效**项目级** `manage_grants`（hidden 除外）→ 可改
+  `summary`；**文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（T07 A2、
+  `docs/current.md` 8.4）**；`present=false` 的文件对所有人返回 false（不可见）。
+  discoverability 仅 `CanChangeFileDiscoverability`（owner/admin）可改。
 - 管理权持有者不能修改密级、所有者、资源身份或 discoverability（T05/T06 保证请求 schema
   不提供这些字段；discoverability 用上面的 CanChange* 判定）。
 - 组授权 `manage_grants`：成员可管理普通授权（`CanManage*` 返回 true），但 T06 必须禁止
@@ -169,10 +173,10 @@ HTTP 层 `Server` 提供 `s.loadGrants(ctx, user)`（见 `src/surfaces/http/help
 
 - `CanSeeProject` 的规则 4 中“任一 present 文件”由 `LoadUserGrants` 过滤 absent 文件资源
   保证；因此 `CanSeeProject` 不需要额外文件列表参数（与 ticket 签名一致）。
-- admin 对 hidden L1 的原文访问：按 notes 3.1（owner/admin 可见 hidden）与 3.2（L1 通过可见性
-  检查即可 `fetch_raw`）实现为可读；admin 无 L2 默认原文权限。`docs/current.md` 3.4 中
-  “hidden 阻断非所有者取数”与 notes 3.2 的 L1 例外存在措辞张力，本实现以 notes 3.2 的显式
-  L1 规则为准，并在测试矩阵中固定。
+- admin 对 hidden L1 的原文访问：T07 A1 起以 `docs/current.md` 3.4 为准——hidden 对任何密级都
+  阻断非所有者取数；admin 仍可查看 hidden 描述符（检索/详情），但不能取原文（含 L1、含持有
+  有效授权）；owner 仍可取自己的 hidden 文件。`FileAccessStatus` 对 hidden 非 owner 统一返回
+  `requestable`。
 - `HasActiveGrant/HasPendingGrant` 对 `fileID != nil` 会匹配项目级授权；若调用方只想要文件级
   授权（例如 T06 判断“文件级 manage_grants”），请遍历 `grant.Resources` 自行限定
   `ResourceType=="file"`——`CanManageFileGrants` 已按“项目级或文件级”正确实现，无需额外判断。

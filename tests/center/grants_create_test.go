@@ -24,10 +24,12 @@ type t06World struct {
 	eve     model.User // 无关普通用户
 	conn    model.Connector
 	cred    string
-	alpha   model.Project // L2 public，owner=alice
+	alpha   model.Project // L2 public，owner=alice；混合密级（含 L1/L2 文件）
 	fL2     model.File    // L2 public
 	fL1     model.File    // L1 public
 	fRest   model.File    // L2 restricted（项目 public）
+	uniform model.Project // L2 public，owner=alice；全部文件同密级 L2（项目级授权正例）
+	fUni    model.File    // L2 public
 	secret  model.Project // L2 restricted，owner=alice
 	fSecret model.File    // L2 restricted
 	vault   model.Project // L2 hidden，owner=alice
@@ -61,6 +63,9 @@ func t06NewWorld(t *testing.T) *t06World {
 	w.fL2 = h.SeedFile(SeedFileSpec{ProjectID: w.alpha.ProjectID, Path: "reports/q.md", Classification: "L2", Discoverability: "public"})
 	w.fL1 = h.SeedFile(SeedFileSpec{ProjectID: w.alpha.ProjectID, Path: "docs/readme.md", Classification: "L1", Discoverability: "public"})
 	w.fRest = h.SeedFile(SeedFileSpec{ProjectID: w.alpha.ProjectID, Path: "reports/restricted.md", Classification: "L2", Discoverability: "restricted"})
+
+	w.uniform = h.SeedProject(SeedProjectSpec{ConnectorID: w.conn.ConnectorID, OwnerID: w.alice.UserID, Name: "uniform", MaxClassification: "L2", Discoverability: "public"})
+	w.fUni = h.SeedFile(SeedFileSpec{ProjectID: w.uniform.ProjectID, Path: "data/raw.md", Classification: "L2", Discoverability: "public"})
 
 	w.secret = h.SeedProject(SeedProjectSpec{ConnectorID: w.conn.ConnectorID, OwnerID: w.alice.UserID, Name: "secret", MaxClassification: "L2", Discoverability: "restricted"})
 	w.fSecret = h.SeedFile(SeedFileSpec{ProjectID: w.secret.ProjectID, Path: "secret.md", Classification: "L2", Discoverability: "restricted"})
@@ -251,8 +256,8 @@ func TestGrantCreateProactive(t *testing.T) {
 		t.Errorf("grant.create audit project_id=%q", ev.Resource.ProjectID)
 	}
 
-	// owner 主动发起 fetch_raw（L2）→ pending。
-	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID)}, t06UserSubject(w.bob.UserID), "fetch_raw", "project raw", nil)
+	// owner 主动发起 fetch_raw（L2，全项目同密级）→ pending。
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.uniform.ProjectID)}, t06UserSubject(w.bob.UserID), "fetch_raw", "project raw", nil)
 	res.ExpectStatus(t, http.StatusCreated)
 
 	// owner 为自己申请（任何动作）→ 422 validation.failed（所有者不需要授权）。
@@ -425,22 +430,22 @@ func TestGrantCreateBatchRules(t *testing.T) {
 		t.Errorf("resources order=%+v", g.Resources)
 	}
 
-	// 项目资源（L2）与文件资源（L2）可混合，顺序保持。
-	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID), t06Res("file", w.fL2.FileID)},
+	// 同密级项目（uniform 全部 L2）与同密级文件资源可混合，顺序保持。
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.uniform.ProjectID), t06Res("file", w.fL2.FileID)},
 		t06UserSubject(w.bob.UserID), "view", "batch project+file", nil)
 	res.ExpectStatus(t, http.StatusCreated)
 	g = t06DecodeGrant(t, res)
-	if len(g.Resources) != 2 || g.Resources[0].Type != "project" || g.Resources[0].ID != w.alpha.ProjectID.String() ||
+	if len(g.Resources) != 2 || g.Resources[0].Type != "project" || g.Resources[0].ID != w.uniform.ProjectID.String() ||
 		g.Resources[1].Type != "file" || g.Resources[1].ID != w.fL2.FileID.String() {
 		t.Errorf("project+file resources=%+v", g.Resources)
 	}
 
 	// 三资源顺序保持（L2）。
-	res = h.t06CreateGrant(alice, []map[string]string{t06Res("file", w.fL2.FileID), t06Res("project", w.alpha.ProjectID), t06Res("file", w.fRest.FileID)},
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("file", w.fL2.FileID), t06Res("project", w.uniform.ProjectID), t06Res("file", w.fRest.FileID)},
 		t06UserSubject(w.bob.UserID), "view", "batch order", nil)
 	res.ExpectStatus(t, http.StatusCreated)
 	g = t06DecodeGrant(t, res)
-	wantOrder := []string{w.fL2.FileID.String(), w.alpha.ProjectID.String(), w.fRest.FileID.String()}
+	wantOrder := []string{w.fL2.FileID.String(), w.uniform.ProjectID.String(), w.fRest.FileID.String()}
 	if len(g.Resources) != 3 {
 		t.Fatalf("resources len=%d", len(g.Resources))
 	}
@@ -459,10 +464,34 @@ func TestGrantCreateBatchRules(t *testing.T) {
 		t.Errorf("mixed classification deny audit count=%d want %d", cnt, beforeDeny+1)
 	}
 
-	// 项目（max L2）+ 项目内 L1 文件 → 混合密级 422。
+	// 混合密级项目本身（alpha 含 L1/L2 文件）作为项目级 view/fetch_raw 资源 → 422 mixed_classification。
+	// 修复 T07 A3：项目级普通授权不得一笔覆盖混合密级项目，需按密级拆成多笔（manage_grants 不受限）。
+	beforeDeny = t06CountAudits(h, audit.ActionGrantCreate, model.DecisionDeny, "mixed_classification", w.alice.UserID.String(), "")
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID)},
+		t06UserSubject(w.bob.UserID), "view", "mixed project only", nil)
+	res.ExpectProblem(t, http.StatusUnprocessableEntity, "validation.failed")
+	if cnt := t06CountAudits(h, audit.ActionGrantCreate, model.DecisionDeny, "mixed_classification", w.alice.UserID.String(), ""); cnt != beforeDeny+1 {
+		t.Errorf("mixed project-only view deny audit count=%d want %d", cnt, beforeDeny+1)
+	}
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID)},
+		t06UserSubject(w.bob.UserID), "fetch_raw", "mixed project fetch_raw", nil)
+	res.ExpectProblem(t, http.StatusUnprocessableEntity, "validation.failed")
+	if cnt := t06CountAudits(h, audit.ActionGrantCreate, model.DecisionDeny, "mixed_classification", w.alice.UserID.String(), ""); cnt != beforeDeny+2 {
+		t.Errorf("mixed project-only fetch_raw deny audit count=%d want %d", cnt, beforeDeny+2)
+	}
+
+	// 项目（max L2，混合密级）+ 项目内 L1 文件 → 混合密级 422。
 	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID), t06Res("file", w.fL1.FileID)},
 		t06UserSubject(w.bob.UserID), "view", "mixed project+file", nil)
 	res.ExpectProblem(t, http.StatusUnprocessableEntity, "validation.failed")
+
+	// 混合密级项目的 manage_grants 不受批量同密级限制（按 project_max_classification 审批）。
+	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID)},
+		t06UserSubject(w.bob.UserID), "manage_grants", "mixed project manage", nil)
+	res.ExpectStatus(t, http.StatusCreated)
+	if g := t06DecodeGrant(t, res); g.State != "pending" {
+		t.Errorf("mixed project manage_grants state=%q want pending (L2)", g.State)
+	}
 
 	// fetch_raw 对 L1 项目/文件 → 422。
 	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.docs.ProjectID)}, t06UserSubject(w.bob.UserID), "fetch_raw", "raw l1 project", nil)

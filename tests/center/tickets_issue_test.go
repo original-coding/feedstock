@@ -120,8 +120,10 @@ func TestFetchTicketIssue(t *testing.T) {
 	}
 	res = h.t06RequestTicket(alice, fHiddenL1.FileID)
 	res.ExpectStatus(t, http.StatusOK)
-	res = h.t06RequestTicket(dave, fHiddenL1.FileID) // admin 非 owner 可读 hidden L1（policy）
-	res.ExpectStatus(t, http.StatusOK)
+	// admin 非 owner：hidden 阻断取数（含 L1 描述符可见的情况；T07 A1）。
+	res = h.t06RequestTicket(dave, fHiddenL1.FileID)
+	res.ExpectProblem(t, http.StatusForbidden, "access.denied")
+	t06AuditByTicketIssueDeny(t, h, w.dave.UserID.String(), fHiddenL1.FileID.String(), "hidden")
 	res = h.t06RequestTicket(bob, fHiddenL1.FileID)
 	res.ExpectProblem(t, http.StatusNotFound, "resource.not_found")
 	t06AuditByTicketIssueDeny(t, h, w.bob.UserID.String(), fHiddenL1.FileID.String(), "hidden")

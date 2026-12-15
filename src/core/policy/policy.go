@@ -321,12 +321,23 @@ func CanSeeFile(user *model.User, project *model.Project, file *model.File, gran
 		model.ActionView, model.ActionFetchRaw, model.ActionManageGrants)
 }
 
+// hiddenForNonOwner 判断文件是否因 hidden 对调用者阻断原文（非 owner 一律阻断，含 admin
+// 与持有效授权者；owner 不受限）。docs/current.md 3.4：hidden 对任何密级都阻断非所有者
+// 访问和取数；owner/admin 可查看描述符，但 admin 没有默认原文权限。
+func hiddenForNonOwner(user *model.User, project *model.Project, file *model.File) bool {
+	if IsOwner(user, project) {
+		return false
+	}
+	return project.Discoverability == model.DiscoverabilityHidden || file.Discoverability == model.DiscoverabilityHidden
+}
+
 // CanFetchRaw 判断调用者是否可以获取文件原文。
 //
-// 规则（notes 3.2）：
+// 规则（docs/current.md 3.4、notes 3.2、ticket T07 A1）：
 //   - 先通过可见性检查（不可见一律 false）；
 //   - owner 可取任意自己的文件（含 L2、hidden）；
-//   - L1：通过可见性检查后即可取（admin 非 owner 也可取可见的 L1，包括 hidden L1 描述符）；
+//   - 非 owner：项目或文件 hidden → 一律 false（含 admin 与持有效 fetch_raw 授权者）；
+//   - L1：通过可见性检查且非 hidden 即可取（admin 非 owner 可取可见的 L1）；
 //   - L2：仅 owner 或存在命中该文件的有效 fetch_raw 授权（文件级或项目级）；
 //     admin 不因管理员身份获得 L2 原文权限。
 func CanFetchRaw(user *model.User, project *model.Project, file *model.File, grants *UserGrants) bool {
@@ -339,23 +350,31 @@ func CanFetchRaw(user *model.User, project *model.Project, file *model.File, gra
 	if IsOwner(user, project) {
 		return true
 	}
+	if hiddenForNonOwner(user, project, file) {
+		return false
+	}
 	if file.Classification == model.ClassificationL1 {
 		return true
 	}
 	return HasActiveGrant(activeGrants(grants), project.ProjectID, &file.FileID, model.ActionFetchRaw)
 }
 
-// FileAccessStatus 计算调用者对单个文件的访问状态（notes 3.2）：
+// FileAccessStatus 计算调用者对单个文件的访问状态（docs/current.md 3.4、notes 3.2、T07 A1）：
 //
-//	owner > direct(L1 且可见的非 owner) > granted(有效 fetch_raw) > pending(待审批 fetch_raw) > requestable
+//	owner > direct(L1 且可见且非 hidden 的非 owner) > granted(有效 fetch_raw 且非 hidden)
+//	      > pending(待审批 fetch_raw 且非 hidden) > requestable
 //
-// 调用方只应对可见文件展示该值；对不可见文件会得到 requestable 或基于授权的状态。
+// 非 owner 对 hidden 文件（含 admin 可见的 hidden 描述符、持有效授权的非 owner）一律返回
+// requestable，不得给出 direct/granted（原文被 hidden 阻断）。
 func FileAccessStatus(user *model.User, project *model.Project, file *model.File, grants *UserGrants) string {
 	if user == nil || project == nil || file == nil {
 		return AccessRequestable
 	}
 	if IsOwner(user, project) {
 		return AccessOwner
+	}
+	if hiddenForNonOwner(user, project, file) {
+		return AccessRequestable
 	}
 	if file.Classification == model.ClassificationL1 && CanSeeFile(user, project, file, grants) {
 		return AccessDirect
@@ -446,9 +465,10 @@ func CanUpdateProject(user *model.User, project *model.Project, grants *UserGran
 }
 
 // CanUpdateFile 判断调用者是否可以更新文件摘要（files/update 的 summary）。
-// owner/admin 可以；有效项目级 manage_grants 或命中该文件的有效文件级 manage_grants
-// 可以（hidden 项目/文件除外）；已移出快照（present=false）的文件对所有人不可更新。
-// 修改 discoverability 仅限 owner/admin，见 CanChangeFileDiscoverability。
+//
+// 规则（docs/current.md 4/8.4、T07 A2）：仅 owner/admin 或有效**项目级** manage_grants 可以；
+// 文件级 manage_grants 只能管理该文件授权，不能修改文件摘要（hidden 项目/文件除外，且
+// 已移出快照的文件对所有人不可更新）。修改 discoverability 仅限 owner/admin。
 func CanUpdateFile(user *model.User, project *model.Project, file *model.File, grants *UserGrants) bool {
 	if user == nil || project == nil || file == nil {
 		return false
@@ -462,7 +482,7 @@ func CanUpdateFile(user *model.User, project *model.Project, file *model.File, g
 	if project.Discoverability == model.DiscoverabilityHidden || file.Discoverability == model.DiscoverabilityHidden {
 		return false
 	}
-	return HasActiveGrant(activeGrants(grants), project.ProjectID, &file.FileID, model.ActionManageGrants)
+	return HasActiveGrant(activeGrants(grants), project.ProjectID, nil, model.ActionManageGrants)
 }
 
 // CanChangeProjectDiscoverability 判断调用者是否可以修改项目 discoverability：

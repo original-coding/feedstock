@@ -157,6 +157,10 @@ FROM users WHERE user_id = $1 FOR SHARE`, t.UserID).Scan(
 		return deny(apperr.FromCode(apperr.CodeTicketInvalid), reason)
 	}
 	if !policy.CanFetchRaw(&user, &fp.Project, &fp.File, ug) {
+		if !policy.IsOwner(&user, &fp.Project) &&
+			(fp.Project.Discoverability == model.DiscoverabilityHidden || fp.File.Discoverability == model.DiscoverabilityHidden) {
+			return deny(apperr.FromCode(apperr.CodeTicketInvalid), reasonHidden)
+		}
 		return deny(apperr.FromCode(apperr.CodeTicketInvalid), reasonRevokedGrant)
 	}
 

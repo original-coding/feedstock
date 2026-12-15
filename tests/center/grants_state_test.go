@@ -2,6 +2,7 @@ package center
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,9 @@ func TestGrantApproveReject(t *testing.T) {
 	if row.State != "active" || row.DecidedBy == nil || *row.DecidedBy != w.alice.UserID || row.DecidedAt == nil {
 		t.Errorf("approved row=%+v", row)
 	}
+	if row.DecisionReason != nil {
+		t.Errorf("approve without reason must keep decision_reason NULL, got %q", *row.DecisionReason)
+	}
 	if row.PendingExpiresAt == nil || !row.PendingExpiresAt.Equal(t0.Add(7*24*time.Hour)) {
 		t.Errorf("pending_expires_at should stay at creation+7d, got %v", row.PendingExpiresAt)
 	}
@@ -108,7 +112,7 @@ func TestGrantApproveReject(t *testing.T) {
 	r.ExpectProblem(t, http.StatusConflict, "grant.invalid_state")
 	t06RequireAudit(t, h, audit.ActionGrantReject, model.DecisionDeny, "grant.invalid_state", w.alice.UserID.String(), g1.GrantID)
 
-	// ---- 2) 拒绝：非 owner 403；owner 拒绝后 rejected，带 reason；终态不可再操作。
+	// ---- 2) 拒绝：非 owner 403；owner 拒绝后 rejected，请求 reason 落 decision_reason，审计 reason 固定 rejected；终态不可再操作。
 	g2 := w.t06CreatePending(t, alice, t06Res("file", w.fL2.FileID), t06UserSubject(w.bob.UserID), "view", "browse", nil)
 	g2ID := uuid.MustParse(g2.GrantID)
 	r = h.t06Reject(bob, g2ID, nil)
@@ -128,7 +132,15 @@ func TestGrantApproveReject(t *testing.T) {
 	if h.t06HasPendingGrant(w.bob.UserID, w.alpha.ProjectID, &w.fL2.FileID, model.ActionView) {
 		t.Errorf("rejected grant must not appear as pending")
 	}
-	t06RequireAudit(t, h, audit.ActionGrantReject, model.DecisionDeny, "not needed", w.alice.UserID.String(), g2.GrantID)
+	rejRow := h.t06GrantRow(g2ID)
+	if rejRow.DecisionReason == nil || *rejRow.DecisionReason != "not needed" {
+		t.Errorf("reject request reason must be stored in decision_reason, got %+v", rejRow.DecisionReason)
+	}
+	// 审计 reason 固定机器码 rejected，绝不写入用户自由文本。
+	rejAudit := t06RequireAudit(t, h, audit.ActionGrantReject, model.DecisionDeny, "rejected", w.alice.UserID.String(), g2.GrantID)
+	if strings.Contains(rejAudit.Reason, "not needed") {
+		t.Errorf("grant.reject audit reason leaked free text: %q", rejAudit.Reason)
+	}
 	r = h.t06Reject(alice, g2ID, nil)
 	r.ExpectProblem(t, http.StatusConflict, "grant.invalid_state")
 	r = h.t06Approve(alice, g2ID, nil)
@@ -158,7 +170,7 @@ func TestGrantApproveReject(t *testing.T) {
 
 	// ---- 4) pending 7 天过期（Clock 注入）：7d-1s 仍可批准；恰好 7d 过期并写 grant.expire。
 	h.Advance(7*24*time.Hour - time.Second)
-	g3 := w.t06CreatePending(t, alice, t06Res("project", w.alpha.ProjectID), t06UserSubject(w.bob.UserID), "fetch_raw", "edge", nil)
+	g3 := w.t06CreatePending(t, alice, t06Res("project", w.uniform.ProjectID), t06UserSubject(w.bob.UserID), "fetch_raw", "edge", nil)
 	h.Advance(7*24*time.Hour - time.Second)
 	r = h.t06Approve(alice, uuid.MustParse(g3.GrantID), nil)
 	r.ExpectStatus(t, http.StatusOK)
@@ -270,7 +282,15 @@ func TestGrantApproveReject(t *testing.T) {
 	}
 	r = h.t06Approve(alice, pendingID, map[string]any{"reason": "  approved by owner  "})
 	r.ExpectStatus(t, http.StatusOK)
-	t06RequireAudit(t, h, audit.ActionGrantApprove, model.DecisionAllow, "approved by owner", w.alice.UserID.String(), pending.GrantID)
+	appRow := h.t06GrantRow(pendingID)
+	if appRow.DecisionReason == nil || *appRow.DecisionReason != "approved by owner" {
+		t.Errorf("approve request reason must be trimmed and stored in decision_reason, got %+v", appRow.DecisionReason)
+	}
+	// 审计 reason 固定为机器码 ok，不写请求自由文本。
+	appAudit := t06RequireAudit(t, h, audit.ActionGrantApprove, model.DecisionAllow, "ok", w.alice.UserID.String(), pending.GrantID)
+	if strings.Contains(appAudit.Reason, "approved by owner") {
+		t.Errorf("grant.approve audit reason leaked free text: %q", appAudit.Reason)
+	}
 }
 
 // TestGrantRevokePermissions 覆盖撤销权限矩阵：admin/owner/manager/创建者/受益人，

@@ -22,12 +22,12 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | 路由 | 页面 | 主要能力 | 数据来源（中心 API，均为 POST） |
 | --- | --- | --- | --- |
 | `/login` | 登录 | 账号密码登录；错误提示（凭据错误、停用、校验）；登录成功后按需进入强制改密或 PKCE 授权 | `POST /auth/login`、`/oauth/authorize` |
-| `/change-password` | 改密（强制/主动） | 首次登录或管理员重置后强制改密；密码策略前端预校验 + 服务端 422 字段错误；改密后保留会话并重新走 PKCE；可退出登录 | `POST /auth/password`、`/oauth/authorize` |
+| `/change-password` | 改密（强制/主动） | 首次登录或管理员重置后强制改密；密码策略前端预校验 + 服务端 422 字段错误；改密后撤销全部会话，用新密码重新登录并重新走 PKCE；可退出登录 | `POST /auth/password`、`POST /auth/login`、`/oauth/authorize` |
 | `/oauth/callback` | OAuth 回调 | 校验 `state` 与 PKCE verifier、换 access token、调用 `/auth/me`、清理 URL 后进入 `/discover`；失败展示错误并清理一次性状态 | `POST /oauth/token`、`/auth/me` |
 | `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片（连接器、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
-| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示）；授权、申请、撤销入口；资源授权列表；无删除入口；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
+| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；无删除入口；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
 | `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
-| `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限） | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
+| `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/pats` | PAT | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；撤销；期限 1–3650 天 | `POST /pats/list|create|revoke` |
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
@@ -65,8 +65,9 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 ### 3.3 强制改密
 
 - 首次登录或管理员重置后：`POST /auth/password`（`current_password`、`new_password`）；前端预校验密码策略（ASCII 可打印、≥8 位、同时含字母与数字）并展示服务端 `422` 字段错误；当前密码错误给出「当前密码不正确」。
-- 改密成功后服务端保留当前登录会话并撤销全部 refresh token；SPA 立即重新走 PKCE 获取新的 access/refresh（用户无需再次输入密码）。
-- 已登录用户可在顶部「修改密码」主动改密，流程相同（改密后重新 PKCE 登录）。
+- 改密成功后服务端撤销**全部**登录会话（含当前）与全部 refresh token，并清除 `feedstock_session`/`feedstock_refresh` cookie（T07 A4；`spec/auth.md` 2.2：登录会话在改密时结束）。
+- SPA 随后用 `username + new_password` 自动 `POST /auth/login` 建立新 session，再继续 PKCE 获取新的 access/refresh（用户无需再次输入密码）；若自动重新登录失败则清空本地态、提示并跳 `/login`。
+- 已登录用户可在顶部「修改密码」主动改密，流程相同（改密 → 重新登录 → PKCE 回到应用）。旧会话在改密后不能访问 `/auth/me`、`/oauth/authorize`、取数等任何需要认证的端点。
 
 ### 3.4 登出与停用
 
@@ -84,7 +85,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 ### 4.1 流程
 
-1. 用户点击文件「下载」（仅 `access_status` 为 `owner` / `direct` / `granted` 时展示；`pending` 显示「审批中」，`requestable` 显示「申请访问」）。
+1. 用户点击文件「下载」（仅 `access_status` 为 `owner` / `direct` / `granted` 时展示；`pending` 显示「审批中」，`requestable` 显示「申请访问」）。hidden 文件对非 owner（含 admin）由服务端返回 `requestable`，因此只显示「申请访问」而不会显示下载（owner 仍为 `owner` 可下载；T07 A1）。
 2. `POST /api/v1/files/fetch-ticket?file_id=<uuid>`（Bearer access token）→ `{ticket, connector_url, expires_at, file_id, file_hash}`。
 3. 浏览器直连连接器：`POST <connector_url>?file_id=<uuid>`，请求头 `Authorization: Bearer <ticket>`；`credentials: 'omit'`，不带中心 Cookie；ticket 不放入 URL。连接器先向中心核销 ticket，再流式返回单文件。
 4. 读取 `arrayBuffer`；用 WebCrypto `crypto.subtle.digest('SHA-256', buffer)` 计算十六进制摘要，与 `ticket.file_hash` 比较。
@@ -182,14 +183,14 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 `run.sh` 行为：
 
-1. 读取 state（优先 `E2E_STATE`；其次当前 worktree 的 `tmp/e2e/e2e-state.json`；再回退主工作区 `/home/lightning/work/feedstock/tmp/e2e/e2e-state.json` 与并行 worktree 中最新的 `.worktrees/*/tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
+1. 读取 state（优先 `E2E_STATE`；其次当前 worktree 的 `tmp/e2e/e2e-state.json`；再回退主工作区 `tmp/e2e/e2e-state.json` 与主工作区下最新的 `.worktrees/*/tmp/e2e/e2e-state.json`）。主工作区根由 `git rev-parse --git-common-dir` 推导，不硬编码绝对路径（T07 B7）；缺 state → 退出码 2。
 2. 设置 `NODE_EXTRA_CA_CERTS`、`NODE_PATH`、可写 `HOME`、`E2E_*` 环境变量与产物目录 `.browser-tmp/out`。
 3. 校验中心可访问、且中心返回的 Web 入口与当前 `web/dist` 一致（防止测到旧界面）。
-4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径；worktree 无构建产物时依次回退主工作区 `src/connector/dist/server.js` 与并行 worktree 中已构建的 `.worktrees/*/src/connector/dist/server.js`），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
+4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径；worktree 无构建产物时依次回退主工作区 `src/connector/dist/server.js` 与主工作区下已构建的 `.worktrees/*/src/connector/dist/server.js`，均为相对仓库根的路径），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
 5. 运行 Playwright（`global-setup` 创建唯一 runId 测试数据；`global-teardown` 清理测试连接器与 setup PAT）。
 6. 输出结果摘要（通过/失败/跳过数、耗时）与报告/截图路径；退出码即 Playwright 结果。
 
-> 在 T08 worktree（或任何尚未构建连接器的 worktree）运行前：先 `cd src/connector && npm ci && npm run build`，或设置 `FEEDSTOCK_CONNECTOR_SERVER` 指向已构建的 `server.js`。若 state 在 T09 的 worktree，可直接 `E2E_STATE=/home/lightning/work/feedstock/.worktrees/09-platform/tmp/e2e/e2e-state.json bash tests/web/run.sh`，或依赖上述 `.worktrees/*` 自动回退（实测可用）。
+> 在尚未构建连接器的 worktree 运行前：先 `cd src/connector && npm ci && npm run build`，或设置 `FEEDSTOCK_CONNECTOR_SERVER` 指向已构建的 `server.js`。若 state 在其他 worktree，可显式 `E2E_STATE=<path>/tmp/e2e/e2e-state.json bash tests/web/run.sh`，或依赖上述基于主仓库根的 `.worktrees/*` 自动回退（无需硬编码绝对路径）。
 
 产物（`.browser-tmp/out/`，不提交）：
 
@@ -224,8 +225,8 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | 管理员重置密码后强制改密；停用用户立即失效（已登录页面后续 API/刷新回登录 + PAT/access 失效）；重新启用；预置 admin 不可停用 | `01-auth` |
 | PAT 创建（只显示一次）、多命名/期限、列表不显示明文、撤销后 API 立即失效 | `02-pat-connectors` |
 | 连接器创建/重置/撤销（凭据只显示一次与状态）、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
-| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404 | `03-discover` |
-| 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、无删除入口、委托管理权边界（管理者只能改摘要/标签，API 403 改 discoverability，未授权项目 403） | `04-manage` |
+| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取 | `03-discover` |
+| 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、无删除入口、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
 | 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回 | `05-grant-download` |
 | 连接器离线：发现离线标记、下载失败展示 problem（`connector.offline`）且不触发保存、API 409 | `05-grant-download` |
 | 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按 UUID 添加）；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
@@ -234,7 +235,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ### 6.6 证据与判定（2026-12-15 实测）
 
-- **运行命令**：`E2E_STATE=/home/lightning/work/feedstock/.worktrees/09-platform/tmp/e2e/e2e-state.json bash tests/web/run.sh`；另验证了不设 `E2E_STATE` 时自动回退到 `.worktrees/*/tmp/e2e/e2e-state.json` 同样全绿。
+- **运行命令**：`bash tests/web/run.sh`（不设 `E2E_STATE`，自动使用当前 worktree 或主工作区 `tmp/e2e/e2e-state.json` / `.worktrees/*/tmp/e2e/e2e-state.json`；T07 起回退路径均相对主仓库根解析，不硬编码绝对路径）。
 - **环境**：T09 全栈（center/db/embedding healthy；`https://localhost:8443`；`CLOCK_OFFSET=0s`）；state 由 T09 后端 E2E 产出（59/59 全绿）；9443 空闲，`run.sh` 按 state 的 `connector_config` 启动状态连接器并等在线；`global-setup` 新建测试专用连接器（随机空闲端口）与 6 个唯一前缀项目、2 个测试用户；测试结束停连接器并撤销 setup PAT。
 - **结果**：**15 passed / 0 failed / 0 skipped / 0 flaky**，耗时约 76.8s，退出码 0；`web-e2e-report.json` 的 `stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
 - **首轮失败与修复**：T09 首次运行得到 12 passed / 1 failed / 2 skipped。唯一失败为测试断言 `waitToast('已移出')` 与 UI 文案 `已将 <显示名> 移出「组名」` 不连续匹配（后端 `group.member_remove` 实际成功、审计正常）；将断言改为 `'移出'` 后，serial 模式下被跳过的「审计」「错误/无权限/中心不可用」2 条恢复运行并通过；同时把硬编码显示名 `'Bob 分析'` 改为读取 state 的 `bob.display_name`（实际为“普通用户 Bob”）。未改 `web/src`，无需重建 center 镜像。
@@ -267,7 +268,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - **下载为单文件、无断点续传/Range/ZIP**（与服务端范围一致）；大文件需整块读入内存做 SHA-256 校验后再保存。
 - **自动刷新**：token 过期/401 时刷新；无后台定时刷新（页面空闲超过 access TTL 后的首个请求会触发 refresh）。
 - **下载结果不回传**：成功/失败仅前端 Toast 展示；不写回审计（中心只记录 ticket 签发/核销）。
-- **错误提示**：`describeError` 对已知 code 映射中文；未知 code 回退服务端 `detail`，可能为英文；`validation.failed` 会拼接字段消息。
+- **错误提示**：`describeError` 对已知 code 映射中文；未知 code 回退服务端 `detail`，可能为英文；`validation.failed` 会拼接字段消息（如混合密级项目级授权由服务端返回字段 `resources` 的英文消息，弹窗直接展示）。
 
 ### 8.2 契约缺口（不擅自扩接口；已记录 ticket Comments 通知 lead）
 
@@ -284,10 +285,10 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ## 9. 安全与验收要点
 
-- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；普通用户添加组成员 → 403；隐藏项目详情/文件 ticket → 404；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403。UI 隐藏/禁用仅作体验。
+- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；普通用户添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
-- 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因并进入审计。
+- 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（T07 A5 起只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
 
 ## 10. 遗留
 

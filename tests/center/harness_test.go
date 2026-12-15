@@ -617,6 +617,8 @@ func (h *Harness) AdminClient() *Client {
 			"new_password":     h.AdminPassword,
 		})
 		res.ExpectStatus(h.T, http.StatusNoContent)
+		// 改密结束全部登录会话（T07 A4）：必须用新密码重新登录后才能走 OAuth。
+		c = h.LoginSession(HarnessAdminUsername, h.AdminPassword)
 		code, verifier, _ := h.OAuthCode(c)
 		h.OAuthExchange(c, code, verifier)
 		return c

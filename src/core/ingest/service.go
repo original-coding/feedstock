@@ -253,7 +253,7 @@ func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Con
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rollbackAndFail := func(projectID *uuid.UUID, reason string, retErr error, pubErr error) (*Result, error) {
+	rollbackAndFail := func(projectID *uuid.UUID, reason string, _ error, pubErr error) (*Result, error) {
 		_ = tx.Rollback(ctx)
 		s.auditFailure(ctx, actor, connectorID, auditName, projectID, reason)
 		return nil, pubErr

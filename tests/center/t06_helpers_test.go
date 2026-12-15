@@ -273,6 +273,7 @@ type t06GrantRow struct {
 	ExpiresAt        *time.Time
 	DecidedAt        *time.Time
 	DecidedBy        *uuid.UUID
+	DecisionReason   *string
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 }
@@ -281,9 +282,9 @@ func (h *Harness) t06GrantRow(grantID uuid.UUID) t06GrantRow {
 	h.T.Helper()
 	var r t06GrantRow
 	err := h.Pool.QueryRow(context.Background(), `
-SELECT state, created_by, requested_days, pending_expires_at, expires_at, decided_at, decided_by, created_at, updated_at
+SELECT state, created_by, requested_days, pending_expires_at, expires_at, decided_at, decided_by, decision_reason, created_at, updated_at
 FROM grants WHERE grant_id = $1`, grantID).
-		Scan(&r.State, &r.CreatedBy, &r.RequestedDays, &r.PendingExpiresAt, &r.ExpiresAt, &r.DecidedAt, &r.DecidedBy, &r.CreatedAt, &r.UpdatedAt)
+		Scan(&r.State, &r.CreatedBy, &r.RequestedDays, &r.PendingExpiresAt, &r.ExpiresAt, &r.DecidedAt, &r.DecidedBy, &r.DecisionReason, &r.CreatedAt, &r.UpdatedAt)
 	if err != nil {
 		h.T.Fatalf("load grant row %s: %v", grantID, err)
 	}

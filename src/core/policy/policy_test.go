@@ -154,6 +154,9 @@ func TestCanSeeFileMatrix(t *testing.T) {
 	}
 
 	empty := func(f *fixture) *UserGrants { return &UserGrants{} }
+	adminFetchFile := func(f *fixture) *UserGrants {
+		return &UserGrants{Active: []Grant{grantOnFile(model.ActionFetchRaw, model.SubjectTypeUser, f.admin.UserID, f.proj, f.file, model.ClassificationL2)}}
+	}
 	viewFile := func(f *fixture) *UserGrants {
 		return &UserGrants{Active: []Grant{grantOnFile(model.ActionView, model.SubjectTypeUser, f.normal.UserID, f.proj, f.file, model.ClassificationL2)}}
 	}
@@ -184,10 +187,12 @@ func TestCanSeeFileMatrix(t *testing.T) {
 		{"owner restricted L1", func(f *fixture) *model.User { return f.owner }, empty, "restricted", "restricted", "L1", true, true, true, "owner"},
 		{"owner hidden L2", func(f *fixture) *model.User { return f.owner }, empty, "hidden", "hidden", "L2", true, true, true, "owner"},
 		{"owner hidden L1", func(f *fixture) *model.User { return f.owner }, empty, "hidden", "hidden", "L1", true, true, true, "owner"},
-		// admin：描述符全可见；L1 可取；L2 无授权不可取
+		// admin：描述符全可见；非 hidden 的可见 L1 可取；L2 无授权不可取；hidden 一律不可取（含 L1 与持授权）
 		{"admin public L2", func(f *fixture) *model.User { return f.admin }, empty, "hidden", "public", "L2", true, true, false, "requestable"},
-		{"admin hidden L1", func(f *fixture) *model.User { return f.admin }, empty, "hidden", "hidden", "L1", true, true, true, "direct"},
-		{"admin hidden L2 with fetch grant", func(f *fixture) *model.User { return f.admin }, empty, "hidden", "hidden", "L2", true, true, false, "requestable"},
+		{"admin hidden L1", func(f *fixture) *model.User { return f.admin }, empty, "hidden", "hidden", "L1", true, true, false, "requestable"},
+		{"admin hidden L2 with fetch grant", func(f *fixture) *model.User { return f.admin }, adminFetchFile, "hidden", "hidden", "L2", true, true, false, "requestable"},
+		{"admin hidden project public L1", func(f *fixture) *model.User { return f.admin }, empty, "hidden", "public", "L1", true, true, false, "requestable"},
+		{"admin public project hidden L1 with fetch grant", func(f *fixture) *model.User { return f.admin }, adminFetchFile, "public", "hidden", "L1", true, true, false, "requestable"},
 		// 普通用户 public/public
 		{"normal public L1", func(f *fixture) *model.User { return f.normal }, empty, "public", "public", "L1", true, true, true, "direct"},
 		{"normal public L2", func(f *fixture) *model.User { return f.normal }, empty, "public", "public", "L2", true, true, false, "requestable"},
@@ -206,9 +211,9 @@ func TestCanSeeFileMatrix(t *testing.T) {
 		{"normal restricted project restricted L2 view project", func(f *fixture) *model.User { return f.normal }, viewProj, "restricted", "restricted", "L2", true, true, false, "requestable"},
 		{"normal restricted project public L2 manage project", func(f *fixture) *model.User { return f.normal }, mgProj, "restricted", "public", "L2", true, true, false, "requestable"},
 		{"normal restricted project public L1 manage project", func(f *fixture) *model.User { return f.normal }, mgProj, "restricted", "public", "L1", true, true, true, "direct"},
-		// hidden 阻断非 owner/admin，即使有旧授权；恢复可见后授权生效（另一行）
-		{"normal hidden project L1 with fetch grant", func(f *fixture) *model.User { return f.normal }, fetchFile, "hidden", "public", "L1", true, false, false, "granted"},
-		{"normal public project hidden L2 with fetch grant", func(f *fixture) *model.User { return f.normal }, fetchFile, "public", "hidden", "L2", true, false, false, "granted"},
+		// hidden 阻断非 owner（含 admin 与持有效授权者）；恢复可见后授权生效（另一行）；状态不得为 direct/granted
+		{"normal hidden project L1 with fetch grant", func(f *fixture) *model.User { return f.normal }, fetchFile, "hidden", "public", "L1", true, false, false, "requestable"},
+		{"normal public project hidden L2 with fetch grant", func(f *fixture) *model.User { return f.normal }, fetchFile, "public", "hidden", "L2", true, false, false, "requestable"},
 		{"normal public project hidden L1 with grant", func(f *fixture) *model.User { return f.normal }, viewFile, "public", "hidden", "L1", true, false, false, "requestable"},
 		// pending
 		{"normal restricted L2 pending fetch", func(f *fixture) *model.User { return f.normal }, pendingFetch, "restricted", "restricted", "L2", true, false, false, "pending"},
@@ -309,6 +314,9 @@ func TestAccessSummary(t *testing.T) {
 		}()}}, SummaryRequestable},
 		{"restricted L1 visible via grant is direct", f.normal, []model.File{l1rest}, &UserGrants{Active: []Grant{grantOnFile(model.ActionView, model.SubjectTypeUser, f.normal.UserID, f.proj, &l1rest, model.ClassificationL1)}}, SummaryDirect},
 		{"restricted L1 not visible", f.normal, []model.File{l1rest}, &UserGrants{}, SummaryRequestable},
+		{"admin hidden L1 requestable", f.admin, []model.File{*f.hidL1}, &UserGrants{}, SummaryRequestable},
+		{"admin hidden L2 with grant not accessible", f.admin, []model.File{*f.hidL2}, &UserGrants{Active: []Grant{grantOnFile(model.ActionFetchRaw, model.SubjectTypeUser, f.admin.UserID, f.proj, f.hidL2, model.ClassificationL2)}}, SummaryRequestable},
+		{"owner hidden direct", f.owner, []model.File{*f.hidL1, *f.hidL2}, &UserGrants{}, SummaryDirect},
 	}
 	for _, tc := range tests {
 		if got := AccessSummary(tc.user, f.proj, tc.files, tc.grants); got != tc.want {
@@ -345,7 +353,7 @@ func TestManagementAndUpdate(t *testing.T) {
 	if CanChangeProjectDiscoverability(f.normal, f.proj) || CanChangeFileDiscoverability(f.normal, f.proj) {
 		t.Error("manager must not change discoverability")
 	}
-	// 文件级 manage_grants：不能管理项目级授权/更新项目；可管理该文件与更新该文件。
+	// 文件级 manage_grants：不能管理项目级授权/更新项目/更新文件摘要；只能管理该文件授权。
 	if CanManageProjectGrants(f.normal, f.proj, fileMG) {
 		t.Error("file manager must not manage project grants")
 	}
@@ -355,8 +363,8 @@ func TestManagementAndUpdate(t *testing.T) {
 	if CanUpdateProject(f.normal, f.proj, fileMG) {
 		t.Error("file manager must not update project")
 	}
-	if !CanUpdateFile(f.normal, f.proj, file, fileMG) {
-		t.Error("file manager should update file")
+	if CanUpdateFile(f.normal, f.proj, file, fileMG) {
+		t.Error("file manager must not update file summary; only project-level manage_grants may update content")
 	}
 	// 其他文件不被文件级管理权覆盖。
 	otherFile := *f.pubL1

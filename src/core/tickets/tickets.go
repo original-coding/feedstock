@@ -315,6 +315,11 @@ func (s *Service) Issue(ctx context.Context, actor *model.User, fileID uuid.UUID
 		return denyIssue(apperr.FromCode(apperr.CodeResourceNotFound), visibleReason(fp))
 	}
 	if !policy.CanFetchRaw(actor, &fp.Project, &fp.File, ug) {
+		// 非 owner 对 hidden 文件（含 admin 可见的 hidden 描述符、持有效授权者）一律阻断取数。
+		if !policy.IsOwner(actor, &fp.Project) &&
+			(fp.Project.Discoverability == model.DiscoverabilityHidden || fp.File.Discoverability == model.DiscoverabilityHidden) {
+			return denyIssue(apperr.FromCode(apperr.CodeAccessDenied), reasonHidden)
+		}
 		return denyIssue(apperr.FromCode(apperr.CodeAccessDenied), reasonL2RequiresGrant)
 	}
 

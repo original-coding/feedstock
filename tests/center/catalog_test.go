@@ -249,8 +249,8 @@ func TestProjectDetailVisibilityAndAccessStatus(t *testing.T) {
 		t.Errorf("admin visible files=%v want %v", t05FilePaths(detail.Files), wantOwnerPaths)
 	}
 	statuses = t05FileStatuses(detail.Files)
-	// L1 可见即可取（direct）；L2 非 owner 且无 fetch_raw → requestable。
-	if statuses["a-pub-l1.md"] != "direct" || statuses["c-res-l1.md"] != "direct" || statuses["d-hid-l1.md"] != "direct" {
+	// 非 hidden 的可见 L1 可取（direct）；hidden 对非 owner（含 admin）阻断取数，状态一律 requestable。
+	if statuses["a-pub-l1.md"] != "direct" || statuses["c-res-l1.md"] != "direct" || statuses["d-hid-l1.md"] != "requestable" {
 		t.Errorf("admin L1 access_status mismatch: %v", statuses)
 	}
 	if statuses["b-pub-l2.md"] != "requestable" || statuses["e-hid-l2.md"] != "requestable" {
@@ -815,17 +815,18 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("rejected discoverability update changed file: %+v", f)
 	}
 
-	// ---- 文件级 manage_grants：可改已授权文件摘要；不能改未授权文件 ----
+	// ---- 文件级 manage_grants：只能管理该文件授权，不能修改文件摘要（T07 A2）----
 	h.Advance(time.Second)
-	t3 := h.Now()
 	res = t05PostUpdate(eveC, path(f1.FileID), map[string]any{"summary": "eve 修改"})
-	res.ExpectStatus(t, 200)
-	res.Decode(t, &detail)
-	if detail.Summary != "eve 修改" || detail.AccessStatus != "direct" || !detail.UpdatedAt.Equal(t3) {
-		t.Errorf("file manager update mismatch: %+v", detail)
+	res.ExpectProblem(t, 403, "access.denied")
+	if a := t05LastAudit(t, h, "file.update"); a.Decision != "deny" || a.Reason != "access.denied" || a.ActorID != eve.UserID.String() {
+		t.Errorf("file manager update deny audit unexpected: %+v", a)
 	}
-	if h.Embedder.CallCount() != 3 {
-		t.Errorf("file manager summary update must embed; calls=%d", h.Embedder.CallCount())
+	if f := h.t05FileByPath(proj.ProjectID, "f1.md"); f.Summary != "dave 修改" {
+		t.Errorf("file manager must not change summary: %q", f.Summary)
+	}
+	if h.Embedder.CallCount() != 2 {
+		t.Errorf("file manager update must not embed; calls=%d", h.Embedder.CallCount())
 	}
 	h.Advance(time.Second)
 	res = t05PostUpdate(eveC, path(f2.FileID), map[string]any{"summary": "eve 改 F2"})
@@ -843,7 +844,7 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.Discoverability != "hidden" || detail.AccessStatus != "owner" || !detail.UpdatedAt.Equal(t4) {
 		t.Errorf("owner discoverability update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 3 {
+	if h.Embedder.CallCount() != 2 {
 		t.Errorf("discoverability-only update must not embed; calls=%d", h.Embedder.CallCount())
 	}
 
@@ -864,7 +865,7 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.Summary != "隐藏文件新摘要" || detail.AccessStatus != "owner" || !detail.UpdatedAt.Equal(t5) {
 		t.Errorf("owner hidden file update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 4 {
+	if h.Embedder.CallCount() != 3 {
 		t.Errorf("owner hidden file summary update must embed; calls=%d", h.Embedder.CallCount())
 	}
 	h.Advance(time.Second)
@@ -890,13 +891,13 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 
 	// ---- 无实际变化：200、updated_at 不变、不重嵌入、写 allow ----
 	h.Advance(time.Second)
-	res = t05PostUpdate(aliceC, path(f1.FileID), map[string]any{"summary": "eve 修改"})
+	res = t05PostUpdate(aliceC, path(f1.FileID), map[string]any{"summary": "dave 修改"})
 	res.ExpectStatus(t, 200)
 	res.Decode(t, &detail)
-	if detail.Summary != "eve 修改" || !detail.UpdatedAt.Equal(t3) {
+	if detail.Summary != "dave 修改" || !detail.UpdatedAt.Equal(t2) {
 		t.Errorf("no-op file update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 4 {
+	if h.Embedder.CallCount() != 3 {
 		t.Errorf("no-op file update must not embed; calls=%d", h.Embedder.CallCount())
 	}
 	if a := t05LastAudit(t, h, "file.update"); a.Decision != "allow" {

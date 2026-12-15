@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   canApproveGrant,
   canEditFile,
+  canManageGrantsForResource,
   canEditProject,
   canGrantResources,
   canRevokeGrant,
@@ -73,7 +74,17 @@ test('canEditProject：owner/admin 可改摘要/标签/discoverability；项目�
   assert.deepEqual(canEditProject(pendingManager, bob, project, NOW), { summaryTags: false, discoverability: false });
 });
 
-test('canEditFile：owner/admin 全量；项目级/文件级管理权只可改摘要', () => {
+test('文件级 manage_grants 仍可管理该文件授权，但不能改文件摘要（T07 A2）', () => {
+  const project = { project_id: PROJECT_ID, owner: { user_id: alice.user_id } };
+  const fileGrant = grant({ resources: [{ type: 'file', id: FILE_ID }], subject: { type: 'user', id: bob.user_id } });
+  assert.equal(canManageGrantsForResource([fileGrant], bob, project, { type: 'file', id: FILE_ID }, NOW), true);
+  assert.deepEqual(canEditFile([fileGrant], bob, project, { file_id: FILE_ID, classification: 'L2' }, NOW), {
+    summaryTags: false,
+    discoverability: false,
+  });
+});
+
+test('canEditFile：owner/admin 全量；仅项目级管理权可改摘要（文件级管理权不可改文件摘要）', () => {
   const project = { project_id: PROJECT_ID, owner: { user_id: alice.user_id } };
   const file = { file_id: FILE_ID, classification: 'L2' as const };
   assert.deepEqual(canEditFile([], admin, project, file, NOW), { summaryTags: true, discoverability: true });
@@ -81,10 +92,11 @@ test('canEditFile：owner/admin 全量；项目级/文件级管理权只可改�
   assert.deepEqual(canEditFile([], bob, project, file, NOW), { summaryTags: false, discoverability: false });
   const projectManager = [grant({ subject: { type: 'user', id: bob.user_id } })];
   assert.deepEqual(canEditFile(projectManager, bob, project, file, NOW), { summaryTags: true, discoverability: false });
+  // T07 A2：文件级 manage_grants 只能管理该文件授权，不能修改文件摘要。
   const fileManager = [
     grant({ resources: [{ type: 'file', id: FILE_ID }], subject: { type: 'user', id: bob.user_id } }),
   ];
-  assert.deepEqual(canEditFile(fileManager, bob, project, file, NOW), { summaryTags: true, discoverability: false });
+  assert.deepEqual(canEditFile(fileManager, bob, project, file, NOW), { summaryTags: false, discoverability: false });
   const otherFileManager = [
     grant({ resources: [{ type: 'file', id: OTHER_FILE_ID }], subject: { type: 'user', id: bob.user_id } }),
   ];

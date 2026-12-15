@@ -14,7 +14,36 @@ import (
 	"github.com/original-coding/feedstock/src/core/audit"
 	"github.com/original-coding/feedstock/src/core/model"
 	"github.com/original-coding/feedstock/src/core/policy"
+	"github.com/original-coding/feedstock/src/core/store"
 )
+
+// projectMixedClassification 判断项目对普通批量授权而言是否为混合密级：
+// 取项目下文件记录（含已移出快照但保留的文件记录）的 classification 集合，并并入
+// project_max_classification（项目固定最高密级代表的密级空间）；集合大小 > 1 即为混合密级。
+// 已移出快照的文件重新出现时沿用原 file_id 与密级，项目级普通授权会覆盖它，因此不能只按
+// 当前 present 文件判断。项目无文件记录时仅含 project_max_classification，不算混合。
+func projectMixedClassification(ctx context.Context, q store.DBTX, proj *model.Project) (bool, error) {
+	if proj == nil {
+		return false, nil
+	}
+	rows, err := q.Query(ctx, `SELECT DISTINCT classification FROM files WHERE project_id = $1`, proj.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	classes := map[string]bool{proj.ProjectMaxClassification: true}
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return false, err
+		}
+		classes[c] = true
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return len(classes) > 1, nil
+}
 
 // validateCreate 校验 GrantCreateRequest 的结构与字段约束，返回生效天数与字段错误。
 // 资源/受益人/角色的业务规则在 Create 中按顺序判定。
@@ -171,8 +200,14 @@ func (s *Service) Create(ctx context.Context, actor *model.User, req CreateReque
 				}
 				return denied(apperr.FromCode(apperr.CodeResourceNotFound), proj.ProjectID, reason)
 			}
+			mixed, err := projectMixedClassification(ctx, tx, proj)
+			if err != nil {
+				s.logError("load project file classifications failed", err)
+				return nil, apperr.FromCode(apperr.CodeInternalError)
+			}
 			resolved = append(resolved, resolvedResource{
 				Ref: ref, Project: proj, Classification: proj.ProjectMaxClassification,
+				ProjectMixedClassification: mixed,
 			})
 		case model.ResourceTypeFile:
 			file, err := loadFile(ctx, tx, ref.ID)
@@ -287,6 +322,18 @@ func (s *Service) Create(ctx context.Context, actor *model.User, req CreateReque
 	}
 
 	// 4) 批量密级与 fetch_raw 仅 L2（manage_grants 不受批量同密级限制）。
+	// 项目级 view/fetch_raw 资源还要求项目自身不是混合密级（docs/current.md 8.4、T07 A3）：
+	// 项目当前文件存在多种密级时需按密级拆成多笔授权，不能用一个项目资源一笔覆盖。
+	if req.Action != model.ActionManageGrants {
+		for _, r := range resolved {
+			if r.Ref.Type == model.ResourceTypeProject && r.ProjectMixedClassification {
+				return denied(apperr.Validation(apperr.FieldError{
+					Field:   "resources",
+					Message: "project contains files of multiple classifications; split view/fetch_raw grants by classification",
+				}), r.Project.ProjectID, "mixed_classification")
+			}
+		}
+	}
 	allSameClass := true
 	allL1 := true
 	allL2 := true

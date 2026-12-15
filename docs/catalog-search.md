@@ -48,8 +48,9 @@
 ## 4. 目录（`src/core/catalog`）
 
 - **项目详情**：`CanSeeProject` 且（owner/admin 或至少一个 `CanSeeFile` 的当前快照文件）→ 200；否则 404（不存在不写审计，不可见但存在写 `project.view` deny，reason `hidden`/`not_visible`/`no_visible_files`）。返回文件仅 `present=true` 且 `fileVisible`（owner/admin 含 hidden），按 path 升序，`access_status` 由 `policy.FileAccessStatus` 计算；`connector_online` 用 `connectors.Online` 与注入时钟。成功写 `project.view` allow + 每个可见文件 `file.view` allow。
+  - **hidden 与原文（T07 A1）**：hidden 对任何密级都阻断非 owner 取数（含 admin 与持有效授权者）；owner 仍可取自己的 hidden 文件；admin 仍可在详情/检索看到 hidden 描述符。`FileAccessStatus` 对 hidden 非 owner（含 admin 可见的 hidden L1、持 `fetch_raw` 授权的非 owner）一律返回 `requestable`，不会给出 `direct`/`granted`；hidden 文件不参与 `access_summary` 的可获取计数（admin 的 hidden 项目汇总为 `requestable`）。
 - **项目/文件 patch**：
-  - 权限：owner/admin 可改 summary/tags/discoverability；有效项目级 `manage_grants` 可改项目 summary/tags，有效项目级或文件级 `manage_grants` 可改文件 summary；`CanChange*Discoverability` 仅 owner/admin。管理权同时提交 discoverability 与其他字段时整次 403、不部分生效。
+  - 权限：owner/admin 可改 summary/tags/discoverability；有效项目级 `manage_grants` 可改项目 summary/tags；**文件 summary 仅 owner/admin 或有效项目级 `manage_grants` 可改，文件级 `manage_grants` 只能管理该文件授权、不能修改文件摘要（T07 A2）**；`CanChange*Discoverability` 仅 owner/admin。管理权同时提交 discoverability 与其他字段时整次 403、不部分生效。
   - 不可见/已移除/不存在 → 404；可见但无权 → 403；均写 `project.update`/`file.update` deny 审计。字段校验失败也写 deny（`validation.failed`）。
   - 摘要实际变化才重嵌入单条摘要（轮换当前模型向量）；失败 503 且不落库。仅 tags/discoverability 变化不重嵌入。`updated_at` 仅在有效变化时更新；无实际变化返回 200 并写 allow 审计。
   - patch 的 tags 排序后保存（保留重复）；`project_summary`/`summary` 1..4096 码点且不含 NUL；tags ≤128、每项 1..64 码点非空；discoverability 枚举校验；未知字段/null/类型错误/空对象 → `422 validation.failed`。
@@ -57,7 +58,7 @@
 
 ## 5. 检索（`src/core/search`）
 
-- 可见性：先 `CanSeeProject`；owner/admin 可见其可见项目（含 hidden 文件）；其他用户还要求至少一个 `CanSeeFile` 的当前快照文件，否则不返回。移除文件不参与。`access_status`/`access_summary` 全部调用 `policy`。
+- 可见性：先 `CanSeeProject`；owner/admin 可见其可见项目（含 hidden 文件）；其他用户还要求至少一个 `CanSeeFile` 的当前快照文件，否则不返回。移除文件不参与。`access_status`/`access_summary` 全部调用 `policy`；hidden 对非 owner（含 admin）的 `access_status` 为 `requestable`、`access_summary` 为 `requestable`（T07 A1）。
 - 无 q（未提供或 `TrimSpace` 后为空）：忽略 `search_mode`；`matched_files=[]`，不返回 `matched_by`/`snippet`；按 `updated_at` 倒序、`project_id` 升序。
 - 有 q：`keyword` 按空白切分并小写，所有 token 都是文本（小写）子串；`semantic` 取查询向量，余弦相似度 `>= Config.SemanticMinScore` 视为命中，只比较同 `model_id+model_version` 且维度一致的向量；`hybrid` = keyword 或 semantic。项目相关度 = max(项目摘要匹配分, 命中文件匹配分)；keyword 记 1.0、semantic 记余弦、both 记 `1.0+余弦+0.5`；排序相关度降序 → `updated_at` 降序 → `project_id` 升序。`matched_files` 按相关度降序、path 升序；`snippet` 为摘要前 200 个 rune（超出加 `…`）。
 - 过滤（AND，可见性之后）：`connector_id` 精确；`tag` 按值计数全部包含（允许重复）；`project_name` 精确；`classification` 存在可见文件该密级；`path` 为可见文件路径子串（大小写敏感）；`updated_from`/`updated_to` 闭区间作用于项目 `updated_at`；`access_status` 至少一个“考虑中的文件”为该状态。
@@ -78,7 +79,7 @@
 - `go test ./src/core/canonical/`：两个跨语言固定向量 + 排序/转义/键序/空集合/非法 UTF-8 单测。
 - `tests/center/run.sh`（`PG_PORT=55433` 避免与 T06 并行冲突）：
   - `ingest_test.go`：创建/更新/幂等/版本/移除恢复、L1 项目最高密级与密级变更、权限矩阵（owner/admin/项目管理者/文件管理者/普通/跨连接器/hidden）、校验顺序与全部错误码、嵌入批量 64+7 与失败回滚（项目/文件/版本/授权/向量不变、新项目不创建）、advisory lock 409、并发同快照、认证组合、审计 allow/deny 与 request_id。
-  - `catalog_test.go`：详情可见性与 access_status 矩阵（public/restricted/hidden/移除/无可见文件/owner/admin/授权/pending）、审计；项目与文件 patch 权限矩阵、重嵌入成功/失败、无变化、校验；连接器在线/离线。
+  - `catalog_test.go`：详情可见性与 access_status 矩阵（public/restricted/hidden/移除/无可见文件/owner/admin/授权/pending；hidden 非 owner 一律 requestable）、审计；项目与文件 patch 权限矩阵（文件级 manage_grants 不可改文件摘要）、重嵌入成功/失败、无变化、校验；连接器在线/离线。
   - `search_test.go` / `search_modes_test.go` / `search_validation_test.go`：无 q 排序/分页/全部过滤 AND/可见性/owner-admin 例外/离线标记；keyword/semantic/hybrid、相关度排序、matched_by、snippet、access_summary、阈值边界（`>=`）、模型/版本/维度隔离、嵌入不可用 503；参数严格校验与 search.execute 审计。
 - `go vet ./...`、`gofmt -l src tests`；根目录 `go test ./...`（`tests/center/run.sh -count=1 ./...`）。
 - 跨语言契约门禁：`bash scripts/contract-check.sh`（含 `go test ./src/core/canonical/`）。

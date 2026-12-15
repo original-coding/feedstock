@@ -154,8 +154,8 @@ export class ApiClient {
   }
 
   async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    // 只用登录会话 cookie（不附带 Bearer）：服务端据此保留“当前 session”并撤销其他 session/refresh，
-    // 改密成功后 SPA 才能用同一会话重新走 PKCE。若带 Bearer，服务端无法识别当前 session，会撤销全部 session。
+    // 只用登录会话 cookie（不附带 Bearer）：服务端撤销全部 session/refresh 并清除 cookie；
+    // 成功后由 AuthProvider 用新密码重新 POST /auth/login 建立新会话，再继续 PKCE（T07 A4）。
     await this.request<void>('/auth/password', {
       body: { current_password: currentPassword, new_password: newPassword },
       auth: false,

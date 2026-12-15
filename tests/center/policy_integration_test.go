@@ -31,6 +31,7 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 	dave := h.SeedUser("dave", "Dave")          // 动态组成员
 	eve := h.SeedUser("eve", "Eve")             // 项目级 manage_grants
 	frank := h.SeedUser("frank", "Frank")       // 项目级 fetch_raw + pending
+	grace := h.SeedUser("grace", "Grace")       // 文件级 manage_grants（仅 rRestL2）
 
 	conn, _ := h.SeedConnector(alice.UserID)
 	pub := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "pub", Discoverability: "public"})
@@ -107,8 +108,16 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: frank.UserID, Action: "fetch_raw", State: "pending",
 		Resources: []SeedGrantResourceSpec{{Type: "file", ProjectID: pub.ProjectID, FileID: &pubL2.FileID}}})
 
+	// grace：文件级 manage_grants on rRestL2（可管理该文件授权，不可更新文件摘要）。
+	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: grace.UserID, Action: "manage_grants", State: "active",
+		Resources: []SeedGrantResourceSpec{{Type: "file", ProjectID: rest.ProjectID, FileID: &rRestL2.FileID}}})
+
+	// admin：即使对 hidden 文件持有有效 fetch_raw 授权，也不能取原文（授权记录保留）。
+	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: admin.UserID, Action: "fetch_raw", State: "active",
+		Resources: []SeedGrantResourceSpec{{Type: "file", ProjectID: rest.ProjectID, FileID: &rHidL2.FileID}}})
+
 	users := map[string]model.User{
-		"owner": alice, "admin": admin, "bob": bob, "charlie": charlie, "dave": dave, "eve": eve, "frank": frank,
+		"owner": alice, "admin": admin, "bob": bob, "charlie": charlie, "dave": dave, "eve": eve, "frank": frank, "grace": grace,
 	}
 	grants := map[string]*policy.UserGrants{}
 	for name, u := range users {
@@ -172,9 +181,9 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 		{"charlie", pub, restL2, true, false, "requestable"},
 		{"eve", pub, restL2, false, false, "requestable"},
 		{"frank", pub, restL2, false, false, "requestable"},
-		// Ppub：hidden 文件（仅 owner/admin 可见）
+		// Ppub：hidden 文件（仅 owner/admin 可见；非 owner 一律不可取，含 admin 与持授权）
 		{"owner", pub, hidL1, true, true, "owner"},
-		{"admin", pub, hidL1, true, true, "direct"},
+		{"admin", pub, hidL1, true, false, "requestable"},
 		{"bob", pub, hidL1, false, false, "requestable"},
 		{"charlie", pub, hidL1, false, false, "requestable"},
 		{"owner", pub, hidL2, true, true, "owner"},
@@ -212,15 +221,15 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 		{"charlie", rest, rRestL2, true, true, "granted"},
 		{"eve", rest, rRestL2, true, false, "requestable"},
 		{"frank", rest, rRestL2, true, true, "granted"},
+		// hidden 文件：admin 即使持有有效 fetch_raw 授权也不可取；非 owner 状态不得为 direct/granted。
 		{"owner", rest, rHidL2, true, true, "owner"},
 		{"admin", rest, rHidL2, true, false, "requestable"},
-		// hidden 文件不可见；访问状态仅对可见文件展示（此处按有效 fetch_raw 授权字面计算为 granted）。
-		{"charlie", rest, rHidL2, false, false, "granted"},
+		{"charlie", rest, rHidL2, false, false, "requestable"},
 		{"eve", rest, rHidL2, false, false, "requestable"},
-		{"frank", rest, rHidL2, false, false, "granted"},
-		// Phid：hidden 项目（有 view 授权也不能解除隐藏）
+		{"frank", rest, rHidL2, false, false, "requestable"},
+		// Phid：hidden 项目（有 view 授权也不能解除隐藏）；admin 可见描述符但不可取（含 L1）。
 		{"owner", hid, hPubL1, true, true, "owner"},
-		{"admin", hid, hPubL1, true, true, "direct"},
+		{"admin", hid, hPubL1, true, false, "requestable"},
 		{"bob", hid, hPubL1, false, false, "requestable"},
 		{"charlie", hid, hPubL1, false, false, "requestable"},
 		{"owner", hid, hL2, true, true, "owner"},
@@ -290,6 +299,7 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 		{"bob", pub, restL2, false, false, false, false, false},       // 仅 view + pending
 		{"frank", rest, rRestL2, false, false, false, false, false},   // fetch_raw 不产生管理权
 		{"owner", pub, absent, true, true, true, false, true},         // 已移除文件 owner 也不可更新（不可见）
+		{"grace", rest, rRestL2, false, true, false, false, false},    // 文件级 manage_grants：只管理该文件授权，不可更新摘要
 	}
 	for _, r := range mgRows {
 		u := users[r.user]
@@ -337,6 +347,13 @@ func TestPolicyMatrixWithDatabaseGrants(t *testing.T) {
 	// bob 对 hidden 项目的 view 授权仍在 Active 中（授权保留），但被 hidden 规则阻断。
 	if !policy.HasActiveGrant(grants["bob"].Active, hid.ProjectID, nil, model.ActionView) {
 		t.Error("hidden project grant should still be loaded (record retained)")
+	}
+	// admin 对 hidden 文件的 fetch_raw 授权仍加载，但 CanFetchRaw 被 hidden 阻断。
+	if !policy.HasActiveGrant(grants["admin"].Active, rest.ProjectID, &rHidL2.FileID, model.ActionFetchRaw) {
+		t.Error("admin hidden-file fetch grant should still be loaded (record retained)")
+	}
+	if policy.CanFetchRaw(&admin, &rest, &rHidL2, grants["admin"]) {
+		t.Error("admin must not fetch hidden file even with active fetch_raw grant")
 	}
 	// charlie：两个组的授权并集。
 	if !policy.HasActiveGrant(grants["charlie"].Active, pub.ProjectID, nil, model.ActionView) {

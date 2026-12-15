@@ -455,7 +455,7 @@ func (s *Service) RevokeAllCredentialsForUser(ctx context.Context, userID uuid.U
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := revokeSessionsExcept(ctx, tx, userID, nil, now); err != nil {
+	if err := revokeAllSessions(ctx, tx, userID, now); err != nil {
 		return err
 	}
 	if err := revokeAllRefresh(ctx, tx, userID, now); err != nil {

@@ -264,14 +264,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string): Promise<void> => {
+      const username = pendingUser?.username ?? user?.username;
       await api.changePassword(currentPassword, newPassword);
-      // 改密会撤销全部 refresh token；保留当前登录会话，重新走 PKCE 获取新的 access/refresh。
+      // 改密结束全部登录会话并撤销全部 refresh token（服务端同时过期两个 cookie，T07 A4）。
       api.clearSession();
+      clearSessionHint();
       setUser(null);
       setPendingUser(null);
-      await beginPkceLogin();
+      if (!username) {
+        setStatus('anonymous');
+        notify('密码已修改，请使用新密码重新登录', 'info');
+        navigate('/login', { replace: true });
+        return;
+      }
+      try {
+        // 用新密码重新 POST /auth/login 建立新 session，再继续 PKCE 获取新的 access/refresh
+        // （强制改密与账号页主动改密走同一路径，成功后回到应用）。
+        const response = await api.login(username, newPassword);
+        setSessionHint();
+        if (response.password_change_required) {
+          setPendingUser(response.user);
+          setStatus('password_change');
+          navigate('/change-password', { replace: true });
+          return;
+        }
+        setPendingUser(null);
+        await beginPkceLogin();
+      } catch (err) {
+        // 重新登录失败：清空本地态并回登录页，由用户用新密码手动登录。
+        clearSessionHint();
+        setUser(null);
+        setPendingUser(null);
+        setStatus('anonymous');
+        notify('密码已修改，但自动重新登录失败；请使用新密码重新登录', 'error', { persist: true });
+        navigate('/login', { replace: true });
+      }
     },
-    [api, beginPkceLogin],
+    [api, beginPkceLogin, navigate, notify, pendingUser, user],
   );
 
   const logout = useCallback(async (): Promise<void> => {

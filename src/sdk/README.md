@@ -35,7 +35,7 @@
 - OpenAPI 版本标记从 3.1.0 改为 3.0.3（仅用于生成；`spec/` 保持 3.1）。
 - 外部 `$ref: ../schemas/<name>.json` 内联为 `components.schemas` 组件；`$defs` 展平为 `<Component><Def>` 命名组件并重写引用（如 `SearchPageMatchedFile`、`SnapshotManifestProject`）。
 - OpenAPI 3.1 的 `const` 转为单值 `enum`；`enum` 补齐字符串 `type`（`spec/` 中已显式声明）。
-- 打包结果写到 `tmp/sdk-gen/<name>.bundled.json`（不提交）；生成前校验所有残留 `$ref` 都指向 `#/components/...`，遇到不支持的远程引用或未解析引用会直接失败。
+- 打包结果写到 `tmp/.sdk-gen/<name>.bundled.json`（不提交）；生成前校验所有残留 `$ref` 都指向 `#/components/...`，遇到不支持的远程引用或未解析引用会直接失败。
 
 TypeScript 侧不需要打包，`openapi-typescript` 直接读取 OpenAPI 3.1 与外部 schema。
 
@@ -43,7 +43,7 @@ TypeScript 侧不需要打包，`openapi-typescript` 直接读取 OpenAPI 3.1 �
 
 ```bash
 # 1) 准备环境（本机工具链；合并后的仓库同样适用）
-source /home/lightning/work/feedstock/tmp/toolchain/env.sh
+source tmp/toolchain/env.sh
 
 # 2) 安装生成依赖（node_modules 不入库）
 cd src/sdk
@@ -61,7 +61,7 @@ npm run typecheck
 ```
 
 - `npm run gen`：调用 `scripts/gen.mjs`，写入 `ts/*.d.ts` 与 `go/*/types.gen.go`。
-- `npm run check`：同一脚本加 `--check`，在 `tmp/sdk-gen/` 重新生成并比较；任何文件不一致会列出路径并以非零退出，提示运行 `npm run gen`。
+- `npm run check`：同一脚本加 `--check`，在 `tmp/.sdk-gen/` 重新生成并比较；任何文件不一致会列出路径并以非零退出，提示运行 `npm run gen`。
 - 统一入口：仓库根执行 `bash scripts/contract-check.sh`，其中包含 `npm run check`、`npm run typecheck`、`cd src/sdk/go && go build ./...`，以及 Python 契约测试与跨语言快照向量测试。
 - `src/sdk/go/go.mod`/`go.sum` 是手写维护的模块文件（不属于生成物）；生成脚本只写 `types.gen.go`。
 - 重新生成需要 Go 工具链与 npm 依赖；若 `go run ...@v2.4.1` 首次下载失败，先确认已 `source` 上面的环境（`GOPROXY=https://goproxy.cn,direct`）。

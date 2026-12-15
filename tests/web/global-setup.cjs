@@ -11,7 +11,7 @@ const { spawn } = require('node:child_process');
 const env = require('./helpers/env.cjs');
 const api = require('./helpers/api.cjs');
 
-const CONNECTOR_FALLBACK = '/home/lightning/work/feedstock/src/connector/dist/server.js';
+const CONNECTOR_FALLBACK = path.join(env.MAIN_REPO, 'src', 'connector', 'dist', 'server.js');
 
 function buildProjectDefs(runId) {
   return [
@@ -118,8 +118,8 @@ function buildProjectDefs(runId) {
 function resolveConnectorServer() {
   const explicit = process.env.FEEDSTOCK_CONNECTOR_SERVER;
   const candidates = [explicit, path.join(env.REPO_ROOT, 'src', 'connector', 'dist', 'server.js'), CONNECTOR_FALLBACK].filter(Boolean);
-  // 回退：并行 worktree 中已构建的连接器（如 T09 在 .worktrees/09-platform 构建）
-  const wtRoot = '/home/lightning/work/feedstock/.worktrees';
+  // 回退：并行 worktree 中已构建的连接器（相对主仓库根的 .worktrees/*，不硬编码绝对路径）
+  const wtRoot = env.WORKTREES_DIR;
   try {
     if (fs.existsSync(wtRoot)) {
       for (const name of fs.readdirSync(wtRoot)) {

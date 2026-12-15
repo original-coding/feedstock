@@ -185,17 +185,22 @@ func TestAdminBootstrapFileAndFirstLogin(t *testing.T) {
 	})
 	wrongCur.ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthInvalidCredentials)
 
-	// 正确改密：204；当前会话保留；可继续 OAuth。
+	// 正确改密：204；全部登录会话结束并清除两个 cookie（spec/auth.md 2.2、T07 A4）。
 	ok := c.PostJSON("/api/v1/auth/password", map[string]string{
 		"current_password": HarnessAdminInitialPassword,
 		"new_password":     HarnessAdminPassword,
 	})
 	ok.ExpectStatus(t, http.StatusNoContent)
-	c.Me().ExpectStatus(t, http.StatusOK)
+	assertCookieCleared(t, ok.Cookie("feedstock_session"), "feedstock_session")
+	assertCookieCleared(t, ok.Cookie("feedstock_refresh"), "feedstock_refresh")
 
-	// 改密后 OAuth 可用；旧密码失效、新密码可登录。
-	code, v, _ := h.OAuthCode(c)
-	h.OAuthExchange(c, code, v)
+	// 旧会话（当前会话）不能继续访问 /auth/me、/oauth/authorize 与取数。
+	c.Me().ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	verifier2, _, state2 := h.PKCE()
+	c.Get(h.AuthorizeURL(verifier2, state2)).ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	c.Post("/api/v1/files/fetch-ticket?file_id=00000000-0000-4000-8000-000000000001").ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+
+	// 旧密码失效、新密码可登录；新会话可继续 OAuth。
 	if _, err := os.Stat(h.Cfg.AdminPasswordFile); err != nil {
 		t.Errorf("admin password file should remain for delivery: %v", err)
 	}
@@ -210,6 +215,8 @@ func TestAdminBootstrapFileAndFirstLogin(t *testing.T) {
 	if lr2.PasswordChangeRequired {
 		t.Error("after changing password, password_change_required must be false")
 	}
+	code, v, _ := h.OAuthCode(newClient)
+	h.OAuthExchange(newClient, code, v)
 
 	// 审计：auth.login allow/deny、auth.password_change allow/deny。
 	logins := h.AuditEvents(audit.ActionAuthLogin)
@@ -897,17 +904,23 @@ func TestRefreshRequiresNotPasswordChangeAndReissuesAfterReset(t *testing.T) {
 	if !lr.PasswordChangeRequired {
 		t.Error("login after admin reset must require password change")
 	}
-	c2.PostJSON("/api/v1/auth/password", map[string]string{
+	changeRes := c2.PostJSON("/api/v1/auth/password", map[string]string{
 		"current_password": resetBody.NewPassword, "new_password": "AliceNewPass1",
-	}).ExpectStatus(t, http.StatusNoContent)
-	code2, verifier2, _ := h.OAuthCode(c2)
-	h.OAuthExchange(c2, code2, verifier2)
-	c2.Me().ExpectStatus(t, http.StatusOK)
+	})
+	changeRes.ExpectStatus(t, http.StatusNoContent)
+	assertCookieCleared(t, changeRes.Cookie("feedstock_session"), "feedstock_session")
+	// 改密结束当前会话：旧会话 401，必须用新密码重新登录后再 OAuth。
+	c2.Me().ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	c3 := h.NewClient()
+	c3.Login("alice", "AliceNewPass1").ExpectStatus(t, http.StatusOK)
+	code2, verifier2, _ := h.OAuthCode(c3)
+	h.OAuthExchange(c3, code2, verifier2)
+	c3.Me().ExpectStatus(t, http.StatusOK)
 }
 
-// ---------------- 改密撤销其他会话/refresh ----------------
+// ---------------- 改密撤销全部会话/refresh ----------------
 
-func TestChangePasswordRevokesOtherSessionsAndRefresh(t *testing.T) {
+func TestChangePasswordRevokesAllSessionsAndRefresh(t *testing.T) {
 	h := NewHarness(t)
 	h.SeedUser("alice", "Alice")
 
@@ -923,6 +936,9 @@ func TestChangePasswordRevokesOtherSessionsAndRefresh(t *testing.T) {
 	s2.Login("alice", HarnessUserPassword).ExpectStatus(t, http.StatusOK)
 	code2, verifier2, _ := h.OAuthCode(s2)
 	_, r2 := h.OAuthExchangeFull(s2, code2, verifier2)
+	if r2 == "" {
+		t.Fatal("missing refresh r2")
+	}
 
 	// 用 s1 的 session 改密（清掉 Bearer，走 cookie）。
 	s1.Token = ""
@@ -931,14 +947,20 @@ func TestChangePasswordRevokesOtherSessionsAndRefresh(t *testing.T) {
 		"new_password":     "AliceNewPass1",
 	})
 	changeRes.ExpectStatus(t, http.StatusNoContent)
+	assertCookieCleared(t, changeRes.Cookie("feedstock_session"), "feedstock_session")
+	assertCookieCleared(t, changeRes.Cookie("feedstock_refresh"), "feedstock_refresh")
 
-	// 当前 session 保留；其他 session 撤销。
-	s1.Me().ExpectStatus(t, http.StatusOK)
+	// 当前 session 与其他 session 全部撤销；不能 /auth/me、/oauth/authorize、取数。
+	s1.Me().ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
 	s2.Token = ""
 	s2.Me().ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	verifier3, _, state3 := h.PKCE()
+	s1.Get(h.AuthorizeURL(verifier3, state3)).ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	s2.Get(h.AuthorizeURL(verifier3, state3)).ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+	s1.Post("/api/v1/files/fetch-ticket?file_id=00000000-0000-4000-8000-000000000001").ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
 
 	// 全部 refresh 撤销。
-	for i, rt := range []string{r1, r2} {
+	for _, rt := range []string{r1, r2} {
 		res := h.NewClient().Do(http.MethodPost, "/api/v1/oauth/token", strings.NewReader(url.Values{
 			"grant_type": {"refresh_token"}, "client_id": {auth.OAuthClientID},
 		}.Encode()), map[string]string{
@@ -946,11 +968,14 @@ func TestChangePasswordRevokesOtherSessionsAndRefresh(t *testing.T) {
 			"Cookie":       "feedstock_refresh=" + rt,
 		})
 		res.ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthTokenInvalid)
-		_ = i
 	}
-	// 旧密码失效，新密码可登录。
+	// 旧密码失效，新密码可登录；新会话可重新 OAuth。
 	h.NewClient().Login("alice", HarnessUserPassword).ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthInvalidCredentials)
-	h.NewClient().Login("alice", "AliceNewPass1").ExpectStatus(t, http.StatusOK)
+	newClient := h.NewClient()
+	newClient.Login("alice", "AliceNewPass1").ExpectStatus(t, http.StatusOK)
+	code4, verifier4, _ := h.OAuthCode(newClient)
+	h.OAuthExchange(newClient, code4, verifier4)
+	newClient.Me().ExpectStatus(t, http.StatusOK)
 }
 
 // ---------------- PAT ----------------

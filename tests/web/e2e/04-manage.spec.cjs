@@ -211,6 +211,50 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   await expect(bobPage.getByTestId(`download-${weeklyReport.file_id}`)).toHaveCount(0);
   await ui.shot(bobPage, 'manage-08-bob-p1-no-edit');
 
+  // ---- T07 A2：文件级 manage_grants 可管理该文件授权，但不出现在可编辑 UI；服务端也拒绝改摘要 ----
+  const aliceToken = await api.loginAs(state, 'alice');
+  const fileManage = await api.apiPost(state.base_url, aliceToken.accessToken, '/grants/create', {
+    body: {
+      resources: [{ type: 'file', id: weeklyReport.file_id }],
+      subject: { type: 'user', id: bob.user_id },
+      action: 'manage_grants',
+      purpose: `WebE2E 文件级委托管理验证 ${setup.runId}`,
+      expires_in_days: 10,
+    },
+  });
+  expect(fileManage.status).toBe(201);
+  const fileManageId = fileManage.body?.grant_id;
+  const fileManageApprove = await api.apiPost(state.base_url, aliceToken.accessToken, '/grants/approve', {
+    query: { grant_id: fileManageId },
+  });
+  expect(fileManageApprove.status).toBe(200);
+  expect(fileManageApprove.body?.state).toBe('active');
+  // bob 重新进入 P1：无项目编辑/项目授权入口、文件行无编辑入口；文件详情无编辑按钮但有授权按钮。
+  await bobPage.reload({ waitUntil: 'domcontentloaded' });
+  await bobPage.getByTestId('manage-page').waitFor();
+  await bobPage.getByTestId(`tree-project-${p1.project_id}`).click();
+  await bobPage.getByTestId('project-detail').waitFor({ timeout: 15000 });
+  await expect(bobPage.getByTestId('edit-project-btn')).toHaveCount(0);
+  await expect(bobPage.getByTestId('grant-project-btn')).toHaveCount(0);
+  await expect(bobPage.getByTestId(`edit-file-row-${weeklyReport.file_id}`)).toHaveCount(0);
+  await bobPage.getByTestId(`tree-file-${weeklyReport.file_id}`).click();
+  await bobPage.getByTestId('file-detail').waitFor({ timeout: 15000 });
+  await expect(bobPage.getByTestId('edit-file-btn')).toHaveCount(0);
+  await expect(bobPage.getByTestId('grant-file-btn')).toBeVisible();
+  await ui.shot(bobPage, 'manage-09-file-manager-no-edit');
+  // 服务端裁决：文件管理者直接 API 改摘要 → 403。
+  const fileUpdate = await api.apiPost(state.base_url, bobToken.accessToken, '/files/update', {
+    query: { file_id: weeklyReport.file_id },
+    body: { summary: '文件管理者越权改摘要' },
+  });
+  expect(fileUpdate.status).toBe(403);
+  expect(fileUpdate.body?.code).toBe('access.denied');
+  // 清理：owner 撤销文件级管理权。
+  const fileManageRevoke = await api.apiPost(state.base_url, aliceToken.accessToken, '/grants/revoke', {
+    query: { grant_id: fileManageId },
+  });
+  expect(fileManageRevoke.status).toBe(200);
+
   expect(aliceErrors, `alice 页控制台错误：${aliceErrors.join(' | ')}`).toEqual([]);
   expect(bobErrors, `bob 页控制台错误：${bobErrors.join(' | ')}`).toEqual([]);
   await bobCtx.close();

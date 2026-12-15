@@ -80,15 +80,17 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 
 ### 3.2 原文访问与访问状态
 
-- L1：通过可见性检查后即可 `fetch_raw`（owner/admin 直接取；非 owner 需要 public 或 restricted+有效授权，见可见性）。
-- L2：owner（项目所有者）或存在命中该文件的有效 `fetch_raw` 授权（文件级或项目级）；admin 不因管理员身份获得 L2 原文。
+- **hidden 阻断（T07 A1，以 `docs/current.md:60` 为准）**：项目或文件为 `hidden` 时，非所有者一律不能取原文（含 admin 与持有有效 `fetch_raw` 授权者）；owner 仍可取自己的 hidden 文件；admin 仍可查看 hidden 描述符（检索/详情）。旧授权保留，恢复可见后重新生效。
+- L1：通过可见性检查且非 hidden 后即可 `fetch_raw`（owner 直接取；admin 非 owner 可取可见的非 hidden L1；非 owner 需要 public 或 restricted+有效授权，见可见性）。
+- L2：owner（项目所有者）或存在命中该文件的有效 `fetch_raw` 授权（文件级或项目级），且非 hidden；admin 不因管理员身份获得 L2 原文。
 - **文件 `access_status`**（对调用者）：
   1. `owner`：调用者是项目所有者。
-  2. `direct`：非 owner 且 `classification='L1'`（文件对调用者可见）。
-  3. `granted`：存在命中该文件的有效 `fetch_raw` 授权。
-  4. `pending`：不存在上述，但存在命中该文件、状态 `pending` 且未超过 7 天待审批期的 `fetch_raw` 授权（主体命中调用者）。
-  5. `requestable`：其他。
-  - 顺序即优先级（owner > direct > granted > pending > requestable）。
+  2. 非 owner 且项目/文件为 `hidden` → `requestable`（原文被 hidden 阻断，不得给出 `direct`/`granted`；含 admin 可见的 hidden L1 与持有效授权的非 owner）。
+  3. `direct`：非 owner、非 hidden、`classification='L1'` 且文件对调用者可见。
+  4. `granted`：非 hidden，存在命中该文件的有效 `fetch_raw` 授权。
+  5. `pending`：不存在上述，但非 hidden，且存在命中该文件、状态 `pending` 且未超过 7 天待审批期的 `fetch_raw` 授权（主体命中调用者）。
+  6. `requestable`：其他。
+  - 顺序即优先级（owner > hidden 阻断 > direct > granted > pending > requestable）。
 - **access_summary**（项目卡片）：对“考虑中的文件集合”计算；有 `q` 且 `matched_files` 非空时用 `matched_files`，否则用调用者可见的 `present` 文件。全部状态 ∈ {owner,direct,granted} → `direct`；至少一个 ∈ {owner,direct,granted} → `partial`；否则 `requestable`。集合为空（如 owner 的已清空项目）→ `requestable`。
 
 ### 3.3 检索语义
@@ -131,6 +133,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 - 惰性过期：读写与策略评估把超期记录视为过期；`Grant` 列表/审批/撤销前把到期记录持久化更新为 `expired`，并写 `grant.expire` 审计（actor `system`/`scheduler`，decision `expired`，resource grant，project_id 取首个资源项目）。后台每 10 秒扫一次到期记录。策略评估本身可只按时间判断，不强制写库。
 - 创建（`POST /grants/create`）：
   - 资源全部存在且 `present`（文件）；不允许项目/文件混合跨 owner：所有资源必须属于同一 owner，否则 `422 validation.failed`。batch `view`/`fetch_raw` 的所有资源分类（项目取 `project_max_classification`，文件取 `classification`）必须相同，否则 `422 validation.failed`；`manage_grants` 不做同密级限制。
+  - **混合密级项目（T07 A3，`docs/current.md:159-160`）**：`view`/`fetch_raw` 的资源含项目时，若该项目文件记录集合（含已移出快照但保留的文件记录）存在多种 `classification`（或与 `project_max_classification` 不一致），整笔 `422 validation.failed`（field `resources`，审计 reason `mixed_classification`）；混合密级项目需按密级拆成多笔文件级授权。项目文件全同密级时允许（`fetch_raw` 仍需 L2；`view` 任意统一密级）。`manage_grants` 不受限，按 `project_max_classification` 走审批。
   - `fetch_raw` 授权只接受 L2 资源（项目 `project_max_classification=L2` 或文件 `classification=L2`）；L1 资源申请 `fetch_raw` → `422 validation.failed`（L1 不需要）。`view` 可用于任意资源。
   - 创建者身份判定：
     - `owner/admin` 或对该批资源都有有效 `manage_grants`（项目级或对应文件级）→ 主动发起；但**受益人不能是创建者本人或其所在组**（admin/owner/管理者给自己或自己所在组授权）→ `403 access.denied`。
@@ -138,7 +141,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
     - `manage_grants` 只能由 owner 或 admin 发起（管理者不能转授）→ 否则 `403 access.denied`。
     - 创建时 `pending`；**例外**：`manage_grants` 且全部资源分类为 L1（按当前密级审批规则无需审批）→ 直接 `active`（`decided_at=now`、`decided_by=创建者`、`expires_at=now+days`），审计 decision `allow`；其余 `manage_grants` 仍 `pending`，由 owner 批准。
   - 普通授权（view/fetch_raw）即使创建者是 owner/manager 也先 `pending`，需 owner 批准后生效。
-- 批准/拒绝（`/grants/approve`、`/grants/reject`）：仅 `pending`；仅资源 owner 可操作；approver 不得是受益人（user 本人或组内成员）→ `403 access.denied`；非 owner → `403 access.denied`。pending 已过期 → 持久化 `expired` + `grant.expire` 审计，返回 `409 grant.expired`。非 pending → `409 grant.invalid_state`。批准后 `active`，`expires_at=now+requested_days`，写 `decided_at/by`；拒绝 → `rejected`，写 `decided_at/by`；审计 `grant.approve` allow / `grant.reject` deny。
+- 批准/拒绝（`/grants/approve`、`/grants/reject`）：仅 `pending`；仅资源 owner 可操作；approver 不得是受益人（user 本人或组内成员）→ `403 access.denied`；非 owner → `403 access.denied`。pending 已过期 → 持久化 `expired` + `grant.expire` 审计，返回 `409 grant.expired`。非 pending → `409 grant.invalid_state`。批准后 `active`，`expires_at=now+requested_days`，写 `decided_at/by`；拒绝 → `rejected`，写 `decided_at/by`；审计 `grant.approve` allow / `grant.reject` deny。请求中的可选 `reason`（trim 后 ≤1024 rune）只写入 `grants.decision_reason`（空则为 NULL），**不进入审计**；审计 `reason` 固定机器码：approve 为 `ok`，reject 为 `rejected`（T07 A5）。
 - 撤销（`/grants/revoke`）：仅 `pending`/`active`；过期先持久化并返回 `409 grant.expired`（或已终态 → `409 grant.invalid_state`）。允许的操作者：
   - admin（任意）；
   - owner（全部资源）；
@@ -180,14 +183,14 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 
 - 用户：admin 创建（生成符合策略的初始密码，只在创建响应返回一次，`password_change_required=true`）；`users/update` 改 `display_name`/`enabled`；停用立即撤销全部 session、refresh、PAT（保留授权，重新启用后生效）；禁止停用系统预置 `admin`。`users/password-reset` 生成新初始密码并置 `password_change_required=true`、撤销 session/refresh。`users/detail`、`users/list` 仅 admin。`is_admin` 在响应中返回。
 - 密码：仅 ASCII 可打印（`\x20-\x7E`），≥8 位，至少字母+数字；哈希用 bcrypt。登录失败不锁定；失败/成功均写审计与日志（不含密码）。登录请求 `username` 不存在或密码错 → `401 auth.invalid_credentials`；密码正确但停用 → `403 auth.account_disabled`。
-- Session：随机 32B token，只存哈希；约 8h；cookie `feedstock_session`，`Path=/api/v1; HttpOnly; Secure; SameSite=Strict`。改密保留当前 session、撤销其他 session 与全部 refresh；登出撤销当前 session 与 refresh。
+- Session：随机 32B token，只存哈希；约 8h；cookie `feedstock_session`，`Path=/api/v1; HttpOnly; Secure; SameSite=Strict`。**改密（T07 A4，`spec/auth.md:43`）撤销全部 session（含当前）与全部 refresh，并清除 `feedstock_session`/`feedstock_refresh` cookie（Set-Cookie 过期）；用户须用新密码重新登录建立新 session；PAT 不因改密撤销**；登出撤销当前 session 与 refresh。
 - OAuth：Authorization Code + PKCE S256，client `feedstock-web`，redirect_uri 固定为 `WEB_ORIGIN + "/oauth/callback"`，code 一次性、约 2 分钟；access JWT HS256 `iss/aud/sub/iat/exp/jti`（约 30 分钟），不包含角色/密级；refresh 不透明随机 token 约 8h、只存哈希、每次刷新轮换，旧 refresh 立即失效；refresh 存 cookie `feedstock_refresh`（`Path=/api/v1; HttpOnly; Secure; SameSite=Strict`），响应体只返回 access token。`/oauth/authorize` 需要有效 session 且 `password_change_required=false`，否则 `401 auth.login_required` / `403 auth.password_change_required`。`/oauth/token` 支持 `authorization_code` 与 `refresh_token`（form-urlencoded）；code/verifier/refresh 无效/过期分别用 `auth.token_invalid`/`auth.token_expired`；用户停用 `403 auth.account_disabled` 并撤销；要求改密 `403 auth.password_change_required`。建议用 `github.com/go-oauth2/oauth2/v4` 实现协议状态机（PKCE 已支持），自定义 AccessGenerate 签发 JWT、自定义 TokenStore 落 PostgreSQL（refresh 哈希、按用户撤销）；若该库集成成本过高，记录原因后可采用等价实现，但必须覆盖全部协议与安全用例。
 - cookie 认证的写接口（login/logout/password/oauth token）如果带 `Origin` 头，必须等于 `WEB_ORIGIN`，否则 `403 auth.forbidden`。
 - PAT：`fspat_` + 32B base64url；只返回一次；默认 30 天（1..3650）；`list` 只返回未撤销 token（含过期？过期仍可列出但不可用；含 `last_used_at` 可选）；`revoke` 仅本人且仅自己的 PAT（否则 404）；用 PAT 调用时更新 `last_used_at`；过期/撤销/停用 → `401 auth.token_expired` / `auth.token_invalid` / `403 auth.account_disabled`。
 - 组：admin 只能通过 `/groups/create` 创建并指定 owner；owner 可管理成员（加/删）；admin 也可管理成员、改名称/owner；`groups/list` 任意登录用户可见（返回 id/name/owner/created_at）；`groups/detail` 任意登录用户？——为便于选择，任意登录用户可读；`groups/members/list` 仅 admin 或该组 owner；`members/add`/`remove` 仅 admin 或 owner。组 owner 不自动成为成员；组 owner 不自动获得资源访问权。
 - 连接器：任何启用用户可创建多个；仅 owner/admin 可 detail/reset/revoke；普通用户 list 只返回自己的，admin 返回全部；`online` = 凭据未撤销且 `last_seen_at` 在 60 秒内；`fetch_url` 来自最近心跳；重置凭据使旧凭据立即失效（并保留在线状态直到下一次心跳？重置后旧连接器已无法证明身份，`online` 仅由 credential 活跃 + last_seen 判断，凭据活跃且 last_seen 未超时则仍显示 online，直到超时；E2E 不依赖此细节）；撤销凭据使 `online=false`；管理员不能查看凭据明文；凭据格式 `fsc_` + 32B base64url，只存哈希。
 - 心跳：仅连接器凭据；校验 schema 与字段（`fetch_url` 必须 https）；更新 last_seen/fetch_url/software_version/disk_*；204。无审计。
-- 项目/文件 patch：`projects/update`：owner/admin 可改 `project_summary`、`tags`、`discoverability`；有效项目级 `manage_grants` 可改 `project_summary`、`tags`，不可改 `discoverability`；其他 → 403/404。`files/update`：owner/admin 可改 `summary`、`discoverability`；有效项目级或文件级 `manage_grants` 可改 `summary`，不可改 `discoverability`。改摘要需先成功重算 embedding，失败 `503` 且不落库。不可见 → `404`；可见但无权 → `403`。摘要变更后更新文件/项目 embedding 与 `updated_at`。审计 `project.update`/`file.update`。
+- 项目/文件 patch：`projects/update`：owner/admin 可改 `project_summary`、`tags`、`discoverability`；有效项目级 `manage_grants` 可改 `project_summary`、`tags`，不可改 `discoverability`；其他 → 403/404。`files/update`（T07 A2，`docs/current.md:101,163`）：owner/admin 可改 `summary`、`discoverability`；**仅有效项目级 `manage_grants` 可改 `summary`，不可改 `discoverability`；文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（也不出现在可编辑 UI）**。改摘要需先成功重算 embedding，失败 `503` 且不落库。不可见 → `404`；可见但无权 → `403`。摘要变更后更新文件/项目 embedding 与 `updated_at`。审计 `project.update`/`file.update`。
 - 资源 404/403：所有按 ID 访问的资源先做存在性 + 可见性检查；owner/admin 对 hidden 可见。
 
 ### 3.9 错误码映射速查
@@ -275,7 +278,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 ## 6. Web（T08）约定
 
 - React 18 + TypeScript + Vite SPA；`web/` 下 `package.json`、`vite.config.ts`、`src/`；产物 `web/dist`，由中心同源提供（`base: '/'`）。不引入重型 UI 库；可用简洁手写 CSS。不持久化 token 到 localStorage/sessionStorage（仅 PKCE verifier/state 可放 sessionStorage）；access token 只在内存；refresh 只在 HttpOnly cookie。
-- 认证流：`POST /api/v1/auth/login`（credentials include）→ 若 `password_change_required` 进改密页（`POST /api/v1/auth/password`，成功后继续）→ 生成 PKCE verifier/challenge（S256）与 state，整页跳转 `GET /api/v1/oauth/authorize?...` → 中心 302 到 `/oauth/callback?code=&state=` → SPA 校验 state，`POST /api/v1/oauth/token`（form-urlencoded，credentials include）换 access token（仅内存）→ `POST /api/v1/auth/me`。启动/401 时用 `grant_type=refresh_token` 刷新；失败回登录页。登出调用 `POST /api/v1/auth/logout`。
+- 认证流：`POST /api/v1/auth/login`（credentials include）→ 若 `password_change_required` 进改密页（`POST /api/v1/auth/password`，服务端撤销全部 session/refresh 并清除 cookie；**改密成功后 SPA 用 `username + new_password` 重新 `POST /auth/login` 建立新 session**，失败回 `/login`）→ 生成 PKCE verifier/challenge（S256）与 state，整页跳转 `GET /api/v1/oauth/authorize?...` → 中心 302 到 `/oauth/callback?code=&state=` → SPA 校验 state，`POST /api/v1/oauth/token`（form-urlencoded，credentials include）换 access token（仅内存）→ `POST /api/v1/auth/me`。账号页主动改密走同一“改密 → 重新登录 → PKCE 回应用”流程。启动/401 时用 `grant_type=refresh_token` 刷新；失败回登录页。登出调用 `POST /api/v1/auth/logout`。
 - 页面（hash 或 history 路由均可，中心 SPA fallback 支持；用 history 路由 + 服务端 fallback）：
   - `/login`、`/change-password`、`/oauth/callback`。
   - `/discover`：搜索框、模式（hybrid/keyword/semantic）、过滤（连接器、tag、密级、project_name、path、更新时间、access_status）、分页；项目卡片展示全部约定字段、命中文件（摘要、密级、访问状态、matched_by、snippet）、离线标记；操作：申请访问、下载（owner/direct/granted）、查看详情。

@@ -182,6 +182,7 @@ func (s *Service) expireOne(ctx context.Context, grantID uuid.UUID, now time.Tim
 // Approve 实现 POST /grants/approve：仅资源 owner 可批准，且审批人不得是受益人；
 // pending 已过期 → 持久化 expired + 409 grant.expired；非 pending → 409 grant.invalid_state。
 // 批准后 active，expires_at = now + requested_days，写 decided_at/by 与 grant.approve 审计。
+// 请求 reason 只写入 grants.decision_reason；审计 reason 固定机器码 "ok"（T07 A5）。
 func (s *Service) Approve(ctx context.Context, actor *model.User, grantID uuid.UUID, reason string) (*Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -196,7 +197,8 @@ func (s *Service) Approve(ctx context.Context, actor *model.User, grantID uuid.U
 
 // Reject 实现 POST /grants/reject：仅资源 owner 可拒绝，且审批人不得是受益人；
 // pending 已过期 → 持久化 expired + 409 grant.expired；非 pending → 409 grant.invalid_state。
-// 拒绝后 rejected，写 decided_at/by 与 grant.reject（decision=deny）审计。
+// 拒绝后 rejected，写 decided_at/by 与 grant.reject（decision=deny）审计；请求 reason 只写入
+// grants.decision_reason，审计 reason 固定机器码 "rejected"（T07 A5）。
 func (s *Service) Reject(ctx context.Context, actor *model.User, grantID uuid.UUID, reason string) (*Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -279,16 +281,18 @@ func (s *Service) decide(ctx context.Context, actor *model.User, grantID uuid.UU
 	if approve {
 		newExpires := now.Add(time.Duration(g.RequestedDays) * 24 * time.Hour)
 		if _, err := tx.Exec(ctx, `
-UPDATE grants SET state = 'active', decided_at = $2, decided_by = $3, updated_at = $2, expires_at = $4
-WHERE grant_id = $1`, grantID, now, actor.UserID, newExpires); err != nil {
+UPDATE grants SET state = 'active', decided_at = $2, decided_by = $3, updated_at = $2, expires_at = $4,
+                  decision_reason = NULLIF($5, '')
+WHERE grant_id = $1`, grantID, now, actor.UserID, newExpires, userReason); err != nil {
 			s.logError("approve grant update failed", err)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
 	} else {
 		if _, err := tx.Exec(ctx, `
 UPDATE grants SET state = 'rejected', decided_at = $2, decided_by = $3, updated_at = $2,
-                  expires_at = COALESCE(expires_at, pending_expires_at)
-WHERE grant_id = $1`, grantID, now, actor.UserID); err != nil {
+                  expires_at = COALESCE(expires_at, pending_expires_at),
+                  decision_reason = NULLIF($4, '')
+WHERE grant_id = $1`, grantID, now, actor.UserID, userReason); err != nil {
 			s.logError("reject grant update failed", err)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
@@ -299,11 +303,12 @@ WHERE grant_id = $1`, grantID, now, actor.UserID); err != nil {
 		s.logError("reload decided grant failed", err)
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
+	// 审计 reason 必须为机器可读码：审批自由文本只落 grants.decision_reason，绝不进审计。
 	decision := model.DecisionAllow
-	reason := reasonOr(userReason, "ok")
+	reason := "ok"
 	if !approve {
 		decision = model.DecisionDeny
-		reason = reasonOr(userReason, "rejected")
+		reason = "rejected"
 	}
 	if s.audit != nil {
 		if err := s.audit.WriteWith(ctx, tx, audit.Event{

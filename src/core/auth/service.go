@@ -199,11 +199,11 @@ FROM login_sessions WHERE token_hash = $1`, HashToken(rawToken)).
 	return &sess, nil
 }
 
-// revokeSessionsExcept 撤销用户所有未撤销会话；keepID 非 nil 时保留该会话（改密保留当前会话）。
-func revokeSessionsExcept(ctx context.Context, q store.DBTX, userID uuid.UUID, keepID *uuid.UUID, now time.Time) error {
+// revokeAllSessions 撤销用户全部未撤销登录会话（改密、停用、重置等场景）。
+func revokeAllSessions(ctx context.Context, q store.DBTX, userID uuid.UUID, now time.Time) error {
 	_, err := q.Exec(ctx, `
 UPDATE login_sessions SET revoked_at = $2
-WHERE user_id = $1 AND revoked_at IS NULL AND ($3::uuid IS NULL OR session_id <> $3)`, userID, now, keepID)
+WHERE user_id = $1 AND revoked_at IS NULL`, userID, now)
 	return err
 }
 
@@ -395,9 +395,11 @@ func (s *Service) AuthenticateBearer(ctx context.Context, raw string) (*model.Us
 // ChangePassword 校验当前密码并修改为新密码：
 //   - 新密码必须满足策略（否则 422 validation.failed，field=new_password）；
 //   - 当前密码错误 → 401 auth.invalid_credentials；
-//   - 成功后清除 password_change_required，保留 keepSessionID 对应的当前会话，
-//     撤销其他所有会话与全部 refresh token（notes 3.8；PAT 不撤销）。
-func (s *Service) ChangePassword(ctx context.Context, user *model.User, currentPassword, newPassword string, keepSessionID *uuid.UUID) *apperr.Error {
+//   - 成功后清除 password_change_required，撤销**全部**登录会话（含当前）与全部 refresh
+//     token（spec/auth.md 2.2：登录会话在改密时结束；T07 A4）；PAT 维持现状不撤销。
+//     调用方（HTTP 层）负责清除 feedstock_session / feedstock_refresh cookie；用户需用新密码
+//     重新登录后建立新会话。
+func (s *Service) ChangePassword(ctx context.Context, user *model.User, currentPassword, newPassword string) *apperr.Error {
 	if fields := ValidatePasswordPolicy(newPassword); len(fields) > 0 {
 		return apperr.Validation(fields...)
 	}
@@ -422,7 +424,7 @@ UPDATE users SET password_hash = $2, password_change_required = false, updated_a
 		s.logger.Error("update password failed", "error", err.Error())
 		return apperr.FromCode(apperr.CodeInternalError)
 	}
-	if err := revokeSessionsExcept(ctx, tx, user.UserID, keepSessionID, now); err != nil {
+	if err := revokeAllSessions(ctx, tx, user.UserID, now); err != nil {
 		s.logger.Error("revoke sessions failed", "error", err.Error())
 		return apperr.FromCode(apperr.CodeInternalError)
 	}

@@ -7,7 +7,7 @@
 // TypeScript: openapi-typescript 7.13.0 reads the OpenAPI 3.1 specs directly.
 // Go: oapi-codegen v2.4.1 cannot read OpenAPI 3.1 or external $ref/$defs, so
 // scripts/bundle-openapi.mjs first produces a deterministic OpenAPI 3.0.3
-// bundle under tmp/sdk-gen/ and oapi-codegen generates types from that bundle.
+// bundle under tmp/.sdk-gen/ (dot-dir so Go tooling ignores it) and oapi-codegen generates types from that bundle.
 // Tool versions are pinned in package.json and in OAPI_CODEGEN below.
 
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const SDK_DIR = resolve(SCRIPT_DIR, '..');
 const ROOT = resolve(SDK_DIR, '..', '..');
 const SPEC_DIR = join(ROOT, 'spec');
-const TMP_DIR = join(ROOT, 'tmp', 'sdk-gen');
+const TMP_DIR = join(ROOT, 'tmp', '.sdk-gen');
 const CHECK = process.argv.includes('--check');
 
 const OAPI_CODEGEN =
@@ -58,7 +58,7 @@ function runOapiCodegen(args) {
   if (result.error) {
     throw new Error(
       `无法运行 oapi-codegen (${OAPI_CODEGEN}): ${result.error.message}\n` +
-        '请先 source /home/lightning/work/feedstock/tmp/toolchain/env.sh 并确认 go 与网络可用。',
+        '请先 source tmp/toolchain/env.sh（或仓库根 tmp/toolchain/env.sh）并确认 go 与网络可用。',
     );
   }
   if (result.status !== 0) {

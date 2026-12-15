@@ -107,20 +107,27 @@ export function canEditProject(
 }
 
 /**
- * 文件编辑权限：owner/admin 可改摘要/discoverability；项目级或文件级有效 manage_grants 仅可改摘要。
+ * 文件编辑权限：owner/admin 可改摘要/discoverability；仅**项目级**有效 manage_grants 可改摘要。
+ * 文件级 manage_grants 只能管理该文件授权，不能修改文件摘要（docs/current.md 8.4、T07 A2）。
  */
 export function canEditFile(
   grants: GrantView[],
   user: UserLike | null | undefined,
   project: ProjectLike,
-  file: FileLike,
+  _file: FileLike,
   now: number = Date.now(),
 ): EditPermissions {
   if (!user) return { summaryTags: false, discoverability: false };
   if (isAdminUser(user) || project.owner.user_id === user.user_id) {
     return { summaryTags: true, discoverability: true };
   }
-  const summaryTags = hasActiveManageGrant(grants, { type: 'file', id: file.file_id }, project.project_id, now);
+  // 仅项目级 manage_grants 覆盖文件编辑；文件级 manage_grants 不授予内容更新权。
+  const summaryTags = hasActiveManageGrant(
+    grants,
+    { type: 'project', id: project.project_id },
+    project.project_id,
+    now,
+  );
   return { summaryTags, discoverability: false };
 }
 

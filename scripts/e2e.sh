@@ -14,7 +14,7 @@
 #   --keep-data 不重置数据卷（要求当前为干净验收状态；已有 E2E 产物时后端会报错）。
 #   --fail-fast 后端首个失败即停止；Web 失败后仍执行日志检查。
 #   --with-gates 追加代码门禁：Go 测试（临时 PG，PG_PORT=${GATES_PG_PORT:-55439}）→
-#                contract-check（并清理 tmp/sdk-gen）→ embedding pytest → web check。
+#                contract-check（并清理 tmp/.sdk-gen）→ embedding pytest → web check。
 #
 # 退出码：0 全绿；1 任一步失败；2 前置/结构性失败。
 # 产物：tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
@@ -307,8 +307,8 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 7. 可选代码门禁（--with-gates）：先 Go 测试，再 contract-check（清理 tmp/sdk-gen），
-#    再 embedding pytest 与 web check。顺序固定，避免 contract-check 的 tmp/sdk-gen 干扰 go test。
+# 7. 可选代码门禁（--with-gates）：先 Go 测试，再 contract-check（清理 tmp/.sdk-gen），
+#    再 embedding pytest 与 web check。顺序固定，避免 contract-check 的临时目录干扰 go test。
 # ---------------------------------------------------------------------------
 if [ "$WITH_GATES" -eq 1 ]; then
   if run_step "Go 测试（tests/center/run.sh；临时 PG 端口 ${GATES_PG_PORT}）" "$RUN_DIR/go-test.log" -- env PG_PORT="$GATES_PG_PORT" bash "$ROOT/tests/center/run.sh" -count=1 ./...; then
@@ -318,14 +318,14 @@ if [ "$WITH_GATES" -eq 1 ]; then
     OVERALL=1
   fi
 
-  # contract-check 会生成 tmp/sdk-gen（可能干扰后续 go test）与 src/sdk/node_modules（gitignore）；跑完清理 tmp/sdk-gen。
+  # contract-check 生成 tmp/.sdk-gen（点目录，Go 工具忽略）与 src/sdk/node_modules（gitignore）；跑完清理临时目录。
   if run_step "contract-check（契约/生成物/跨语言向量）" "$RUN_DIR/contract-check.log" -- bash "$ROOT/scripts/contract-check.sh"; then
     record_step "gates:contract-check" "OK" "$(cat "$RUN_DIR/.last_secs")" "契约+生成物+向量全绿"
   else
     record_step "gates:contract-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/contract-check.log"
     OVERALL=1
   fi
-  rm -rf "$ROOT/tmp/sdk-gen"
+  rm -rf "$ROOT/tmp/.sdk-gen" "$ROOT/tmp/sdk-gen"
 
   if run_step "embedding pytest（含真实模型）" "$RUN_DIR/embedding-test.log" -- bash -c 'cd "$1" && uv run pytest -q' _ "$ROOT/src/embedding"; then
     record_step "gates:embedding" "OK" "$(cat "$RUN_DIR/.last_secs")" "pytest 全绿"

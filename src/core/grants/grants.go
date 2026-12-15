@@ -128,6 +128,9 @@ type resolvedResource struct {
 	Project        *model.Project
 	File           *model.File // 仅文件级资源非 nil
 	Classification string
+	// ProjectMixedClassification 仅项目级资源使用：项目当前 present 文件集合含多种密级
+	// （或与 project_max_classification 不一致），普通批量 view/fetch_raw 不得一笔覆盖。
+	ProjectMixedClassification bool
 }
 
 // grantRecord 是服务内部加载的完整授权记录（含资源、审批人显示名与 owner 信息）。
@@ -239,14 +242,6 @@ func userActor(u *model.User) audit.Actor {
 
 func systemActor() audit.Actor {
 	return audit.Actor{Type: model.ActorTypeSystem, ID: schedulerActorID}
-}
-
-func reasonOr(raw, def string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return def
-	}
-	return raw
 }
 
 // deny 写入 best-effort 拒绝审计（失败重试一次并记录日志，不改变响应）。

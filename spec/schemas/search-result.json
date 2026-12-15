@@ -13,6 +13,7 @@
   ],
   "properties": {
     "schema_version": {
+      "type": "string",
       "const": "1"
     },
     "items": {
@@ -84,6 +85,7 @@
           }
         },
         "project_max_classification": {
+          "type": "string",
           "enum": [
             "L1",
             "L2"
@@ -119,6 +121,7 @@
           }
         },
         "access_summary": {
+          "type": "string",
           "enum": [
             "direct",
             "partial",
@@ -160,12 +163,14 @@
           "pattern": "^[a-f0-9]{64}$"
         },
         "classification": {
+          "type": "string",
           "enum": [
             "L1",
             "L2"
           ]
         },
         "discoverability": {
+          "type": "string",
           "enum": [
             "public",
             "restricted",
@@ -177,6 +182,7 @@
           "maxLength": 2048
         },
         "access_status": {
+          "type": "string",
           "enum": [
             "owner",
             "direct",
@@ -190,6 +196,7 @@
           "format": "date-time"
         },
         "matched_by": {
+          "type": "string",
           "enum": [
             "keyword",
             "semantic",

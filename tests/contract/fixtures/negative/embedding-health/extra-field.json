@@ -1,0 +1,7 @@
+{
+  "status": "ok",
+  "model_id": "BAAI/bge-small-zh-v1.5",
+  "model_version": "bge-small-zh-v1.5-1",
+  "dimension": 512,
+  "schema_version": "1"
+}

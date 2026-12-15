@@ -6,9 +6,9 @@
   "additionalProperties": false,
   "required": ["schema_version", "user_id", "action", "file"],
   "properties": {
-    "schema_version": { "const": "1" },
+    "schema_version": { "type": "string", "const": "1" },
     "user_id": { "type": "string", "format": "uuid" },
-    "action": { "const": "fetch_raw" },
+    "action": { "type": "string", "const": "fetch_raw" },
     "file": {
       "type": "object",
       "additionalProperties": false,

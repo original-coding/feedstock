@@ -36,6 +36,8 @@
 | `search.execute` | 用户执行检索 | `catalog` | allow / deny |
 | `project.view` | 用户查看项目详情 | `project` | allow / deny |
 | `file.view` | 用户查看文件描述符 | `file` | allow / deny |
+| `project.update` | 所有者/管理员修改项目摘要、标签或 discoverability，或项目管理者修改摘要/标签（成功 allow、失败 deny） | `project` | allow / deny |
+| `file.update` | 所有者/管理员修改文件摘要或 discoverability，或管理者修改摘要（成功 allow、失败 deny） | `file` | allow / deny |
 | `ticket.issue` | 中心签发取数 ticket | `file` | allow / deny |
 | `ticket.redeem` | 连接器向中心核销 ticket | `file` | allow / deny |
 | `grant.request` | 用户为自己申请访问 | `grant` | pending |

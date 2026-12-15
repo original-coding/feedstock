@@ -1,0 +1,19 @@
+{
+  "type": "urn:feedstock:error:validation.failed",
+  "title": "Validation failed",
+  "status": 422,
+  "detail": "One or more fields are invalid.",
+  "instance": "req_01JVALIDATION",
+  "code": "validation.failed",
+  "request_id": "req_01JVALIDATION",
+  "errors": [
+    {
+      "field": "texts",
+      "message": "must contain 1 to 64 items"
+    },
+    {
+      "field": "texts[0]",
+      "message": "must be at most 4096 characters"
+    }
+  ]
+}

@@ -12,7 +12,7 @@
 
 可编辑源稿：[打开 HTML 架构图](architecture/solution-architecture.html)。
 
-数据处理链路单图：[打开 HTML 数据处理链路图](architecture/data-processing-flow.html)。
+数据处理链路单图：[打开 PNG 数据处理链路图](architecture/data-processing-flow.png) · [打开 HTML 源稿](architecture/data-processing-flow.html)。
 
 ## 实施原则
 

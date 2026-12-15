@@ -1,6 +1,6 @@
 # T20 检索修正：项目名称/标签纳入检索文本 + 默认语义阈值校准 0.60
 
-> Status: in-progress
+> Status: done
 > Blocked by: 19
 > 分支：`t20-search-name-tags`（基于 `main`）
 > 写入范围：`src/core/{model,ingest,catalog,search,app}`、`docker/compose.yaml`、`scripts/{dev-up.sh,demo-ui-smoke.cjs}`、`tests/center`、`docs/*`、`.scratch`。
@@ -33,3 +33,22 @@
 ## Comments
 
 （实现后填写）
+
+
+### 2026-12-15 · T20 implementer（lead）
+
+- 提交：`e0da9cb`（fix(search)：项目名称/标签纳入检索文本，默认语义阈值 0.60；含测试/文档/冒烟更新）；已推送 `main`。
+- 根因证据（演示数据实测）：
+  - 旧项目向量仅摘要：`招聘数据` 下 `数据治理规范` 0.571 > `招聘面试题库` 0.530（摘要不含“招聘”，名称/标签未索引）；9/12 项目向量、14/29 文件向量 ≥0.45；叠加文件命中后返回 11 个项目（仅 `销售培训资料` 未命中）。
+  - `数据治理规范` 命中文件为 `规范/质量检查.md`（摘要“数据质量检查规则与问题上报流程”）。
+- 改动：
+  - `model.ProjectSearchText(name, summary, tags)` = 名称 + 标签（空格）+ 摘要；ingest 项目向量、catalog 项目向量（摘要或标签变化均重算）、search keyword 项目匹配统一使用；文件仍用文件摘要。
+  - 默认 `SEMANTIC_MIN_SCORE` 0.45→0.60（`DefaultSemanticMinScore`、compose、dev-up 默认；env 可覆盖）。
+  - 单元测试：ingest/catalog 文本与标签重嵌入断言更新；新增 `TestSearchKeywordMatchesProjectNameAndTags`；E2E `LONG_REPORT_SUMMARY` 调整为 >200 rune 且聚焦收入/回款的长摘要（212 rune；`回款` 0.662、`收入周报` 0.677），保持 snippet 截断与语义断言兼容默认阈值 0.60。
+  - `scripts/demo-ui-smoke.cjs` +3 断言（23→26）：语义 `招聘数据` 首位=招聘面试题库、不含数据治理规范；关键词 `招聘` 命中招聘面试题库。
+  - 文档/规范/notes 同步：`docs/current.md`、`docs/design/systems/{center,contract}.md`、`docs/catalog-search.md`、`docs/deployment.md`、`docs/embedding-eval.md`、`docs/acceptance-record.md`、`docs/demo.md`、`.scratch/mvp-v1/notes/implementation.md`；明确升级需重建旧项目向量（重新接入或 patch 摘要/标签），短词/标识符建议 hybrid/keyword。
+- 实测：
+  - `PG_PORT=55439 bash tests/center/run.sh -count=1 ./...` 全绿（含新增名称/标签关键词测试）。
+  - `SEMANTIC_MIN_SCORE=0.60 bash scripts/e2e.sh --with-gates` **全绿**：后端 60/60、连接器打包冒烟 ok、Web 15/15、日志扫描 0、Go 全绿、契约/生成物/向量全绿、embedding 全绿、Web 门禁全绿；期间独立演示（8543/9543,9544）保持健康。
+  - 独立演示重部署 `main@e0da9cb4f` 到 `/home/lightning/work/feedstock-demo`：`./demo.sh info/status` 正常；`./demo.sh windows` 端口/CA/HTTPS 全 OK；UI 冒烟 **26/26** 通过（含：语义 `招聘数据` 实际仅=招聘面试题库；关键词 `招聘` 命中招聘面试题库）；8543/9543,9544 独立运行，开发端口空闲。
+- 取舍/注意：语义模式现在为高精度（0.60），短词 `收入`/`差旅`/`预算` 纯语义可能低于阈值，请用默认 hybrid 或 keyword（文档/演示动线已提示）；真实语料需重新标定阈值；升级旧数据需重建项目向量。

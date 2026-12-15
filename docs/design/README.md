@@ -56,7 +56,7 @@ flowchart LR
 | 连接器 | 单端口统一 HTTPS、组织 CA、本地磁盘、内容寻址 blob + 不可变清单、仅本地接入 CLI | [ADR-0004](../adr/0004-connector-architecture.md) |
 | 取数审计 | 连接器不回传下载结果；中心只审计 ticket 操作；连接器凭据只做状态、接入、ticket 核销 | [ADR-0005](../adr/0005-fetch-audit-and-connector-credentials.md) |
 | 契约与描述符 | OpenAPI 3.1 + JSON Schema；v1 和 schema_version 预留；MVP 只需定位与取数 | [ADR-0006](../adr/0006-contract-and-descriptor-scope.md) |
-| 部署与验证 | 只用 Docker Compose；本地脚本验收；Windows/macOS 冒烟；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
+| 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期只验证 Linux；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
 
 ## 4. 尚未定稿的技术事项

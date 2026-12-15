@@ -16,7 +16,7 @@
 
 ## 2. 已确认的契约选择
 
-- 接口：REST/JSON，使用 OpenAPI 3.1 描述 HTTP API。
+- 接口：HTTP/JSON。OAuth2 标准要求的 authorize 保留 GET，其余业务端点统一 POST；路径不包含变量，资源 ID 和过滤条件通过查询参数传递，请求体承载对象和快照数据。使用 OpenAPI 3.1 描述 HTTP API。
 - 共享数据：JSON Schema 2020-12，供描述符、快照、审计事件等复用。
 - 客户端：由契约生成 Go 服务/客户端类型和 TypeScript 类型/客户端。
 - 版本：API 路径带 `/api/v1`；payload 预留 `schema_version` 字段。MVP 只发布 v1，暂不展开跨版本兼容、旧版本窗口或兼容测试。

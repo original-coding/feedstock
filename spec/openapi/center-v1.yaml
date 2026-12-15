@@ -843,7 +843,7 @@ paths:
               $ref: '#/components/schemas/GrantCreateRequest'
       responses:
         '201':
-          description: 已创建待审批或已生效的授权记录
+          description: 已创建待审批授权记录
           content:
             application/json:
               schema:
@@ -1748,6 +1748,8 @@ components:
           type: integer
           minimum: 1
           maximum: 3650
+          default: 90
+          description: 请求的授权有效期，默认 90 天；待审批记录本身 7 天过期由服务端处理。
     GrantDecisionRequest:
       type: object
       additionalProperties: false

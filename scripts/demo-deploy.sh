@@ -83,6 +83,9 @@ docker info >/dev/null 2>&1 || die "无法连接 Docker daemon；请确认 Docke
 if ! [[ "$PROJECT_NAME" =~ ^[a-z0-9][a-z0-9_.-]*$ ]]; then
   die "--project-name 只能使用小写字母、数字、.、_、-，且以字母/数字开头: $PROJECT_NAME"
 fi
+if [ "$PROJECT_NAME" = "feedstock" ]; then
+  die "--project-name 不能使用开发栈保留的 feedstock；请使用独立项目名（默认 feedstock-demo）"
+fi
 if ! [[ "$CENTER_PORT" =~ ^[0-9]+$ ]] || [ "$CENTER_PORT" -lt 1 ] || [ "$CENTER_PORT" -gt 65535 ]; then
   die "--center-port 非法: $CENTER_PORT"
 fi
@@ -105,6 +108,15 @@ CONNECTOR_PORT_1="${_cports[0]}"
 CONNECTOR_PORT_2="${_cports[1]}"
 unset _p _cports
 CONNECTOR_PORTS="${CONNECTOR_PORT_1},${CONNECTOR_PORT_2}"
+# 强制与开发默认端口隔离（开发栈/E2E 固定使用 8443/9443/9444）。
+for _p in "$CENTER_PORT" "$CONNECTOR_PORT_1" "$CONNECTOR_PORT_2"; do
+  case "$_p" in
+    8443|9443|9444)
+      die "演示部署必须使用独立端口，不能使用开发栈默认端口 $_p（开发栈/E2E 使用 8443/9443/9444）；请使用默认 8543/9543,9544 或其他空闲端口"
+      ;;
+  esac
+done
+unset _p
 
 # ---- 目标目录校验 ---------------------------------------------------------
 ROOT_REAL="$(cd "$ROOT" && pwd -P)"
@@ -124,7 +136,7 @@ fi
 
 # 既有演示部署（有 deploy.env + bin/demo-down.sh）允许原地重部署；其他非空目录需 --force。
 EXISTING_DEPLOY=0
-if [ -f "$TARGET/deploy.env" ] && [ -f "$TARGET/bin/demo-down.sh" ]; then
+if [ -f "$TARGET/deploy.env" ]; then
   EXISTING_DEPLOY=1
 elif [ -n "$(ls -A "$TARGET" 2>/dev/null || true)" ] && [ "$FORCE" -ne 1 ]; then
   die "目标目录非空且不是既有演示部署: $TARGET（如确认覆盖请加 --force，或换一个空目录）"
@@ -142,10 +154,23 @@ EMBEDDING_IMAGE="${PROJECT_NAME}-embedding:${COMMIT_SHORT}"
 CONNECTOR_PREFIX="${PROJECT_NAME}-connector"
 WEB_ORIGIN="https://localhost:${CENTER_PORT}"
 
-# 若存在旧部署，先停止它（其数据卷/连接器容器一并清理；演示数据会重置）。
+# 若存在旧部署（含上次中断的半成品部署），先停止它（其数据卷/连接器容器一并清理；演示数据会重置）。
 if [ "$EXISTING_DEPLOY" -eq 1 ]; then
   log "停止目标目录中的旧演示部署..."
-  bash "$TARGET/bin/demo-down.sh" --volumes --purge >/dev/null 2>&1 || warn "旧演示部署停止返回非零（继续部署，稍后仍会检查端口/容器）"
+  if [ -f "$TARGET/bin/demo-down.sh" ]; then
+    bash "$TARGET/bin/demo-down.sh" --volumes --purge >/dev/null 2>&1 || warn "旧演示部署停止返回非零（继续部署，稍后仍会检查端口/容器）"
+  elif [ -f "$TARGET/app/scripts/demo-down.sh" ]; then
+    (
+      set -a
+      # shellcheck disable=SC1091
+      source "$TARGET/deploy.env"
+      set +a
+      export FEEDSTOCK_DEPLOYED=1 FEEDSTOCK_SKIP_TOOLCHAIN=1
+      bash "$TARGET/app/scripts/demo-down.sh" --volumes --purge
+    ) >/dev/null 2>&1 || warn "旧演示部署（中断残留）停止返回非零（继续部署，稍后仍会检查端口/容器）"
+  else
+    warn "目标目录存在旧 deploy.env 但缺少停止脚本；将尝试直接替换 app/ 并继续"
+  fi
 fi
 
 # 端口占用检查（避免与开发栈/其他演示冲突；只检查 listen）。

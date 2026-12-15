@@ -17,6 +17,7 @@ bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo
 
 - 目标目录**必须在开发仓库之外**（推荐 `/home/lightning/work/feedstock-demo`）；不存在会自动创建，已有本工具的演示部署会原地更新，其他非空目录需 `--force`。
 - 默认从 **`main` 的已提交快照**部署（`git archive`），不包含开发工作区未提交改动；可用 `--ref <branch|tag|commit>` 指定提交。
+- **端口/项目强制隔离**：演示端口不能是开发栈/E2E 默认的 `8443/9443/9444`，项目名不能是 `feedstock`；默认 `8543/9543,9544` 与 `feedstock-demo`，与开发栈并存不冲突。
 - 部署完成后演示栈与两个连接器保持运行，访问地址默认 **`https://localhost:8543/`**。
 - 演示账号不变：`admin / DemoAdmin123`；`zhangwei / lina / wangqiang / chenjing` 均为 `DemoUser123`。
 
@@ -25,9 +26,9 @@ bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
 | `--ref <git-ref>` | `main` | 部署的提交；只取已提交内容 |
-| `--center-port <port>` | `8543` | 演示中心 HTTPS 端口（开发栈默认 8443） |
-| `--connector-ports <a,b>` | `9543,9544` | 两个连接器宿主机端口（开发栈默认 9443,9444） |
-| `--project-name <name>` | `feedstock-demo` | Compose 项目/网络/连接器前缀/镜像前缀；同机多套演示可各用一个 |
+| `--center-port <port>` | `8543` | 演示中心 HTTPS 端口（**禁止使用开发默认 8443**；脚本会拒绝） |
+| `--connector-ports <a,b>` | `9543,9544` | 两个连接器宿主机端口（**禁止使用开发默认 9443/9444**；脚本会拒绝） |
+| `--project-name <name>` | `feedstock-demo` | Compose 项目/网络/连接器前缀/镜像前缀；同机多套演示可各用一个；**禁止使用开发保留的 `feedstock`** |
 | `--no-build` | 关 | 复用已有镜像（同一提交且已构建过时更快） |
 | `--force` | 关 | 允许写入非空且非既有演示部署的目录（谨慎） |
 

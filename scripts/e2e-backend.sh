@@ -81,6 +81,14 @@ if [ "$FRESH" -eq 0 ] && [ -f "$E2E_DIR/e2e-state.json" ]; then
   die "检测到已有 E2E 产物 tmp/e2e/e2e-state.json；请使用 --fresh（会重置数据卷），或先 bash scripts/dev-down.sh --volumes --purge"
 fi
 
+# 正常时钟是 E2E 前置；若环境文件残留非零 CLOCK_OFFSET，先归零（--skip-dev-up 由外层负责）。
+if [ -f "$ENV_FILE" ] && [ "$(clock_offset)" != "0s" ]; then
+  if [ "$FRESH" -eq 1 ] || [ "$SKIP_DEV_UP" -eq 0 ]; then
+    log "重置残留 CLOCK_OFFSET=$(clock_offset) 为 0s"
+    env_set CLOCK_OFFSET "0s" "$ENV_FILE"
+  fi
+fi
+
 if [ "$SKIP_DEV_UP" -eq 0 ]; then
   if wait_center_health 3; then
     ok "复用已运行且健康的 Compose 栈"

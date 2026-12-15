@@ -50,6 +50,7 @@ from e2e_common import (  # noqa: E402
     Suite,
     connector_download,
     connector_http,
+    connector_problem,
     expect,
     expect_eq,
     expect_field,
@@ -1610,7 +1611,7 @@ def run(ctx: Ctx) -> int:
         expect(all(it.get("matched_files") == [] for it in r2.data["items"]), "空白 q 不应返回 matched_files")
         expect(all("matched_by" not in f for it in r2.data["items"] for f in it.get("matched_files", [])), "无 q 不返回 matched_by")
 
-    with suite.case("6.2", "无 q 检索（bob）：public 项目可见、restricted 的 管理员临时库 不可见；access_summary/access_status 正确（L2=requestable、L1=direct）"):
+    with suite.case("6.2", "无 q 检索（bob）：public 项目可见；access_summary/access_status 正确（L2=requestable、L1=direct）"):
         # 管理员临时库 是公开的（public）；先按当前公开状态校验 bob 可见 3 个。
         r = ctx.search(ctx.c["bob"])
         expect_status(r, 200, label="search no q bob")
@@ -1735,11 +1736,11 @@ def run(ctx: Ctx) -> int:
         expect_eq(card_names(r), [], "tag 不存在应 AND 为空")
         r = ctx.search(ctx.c["alice"], tag="研发")
         expect_eq(card_names(r), ["研发知识库"], "tag=研发")
-        # classification：L2→运营周会；L1→研发知识库+管理员临时库。
+        # classification：按“存在一个可见 present 文件该密级”过滤；运营周会同时含 L2 与 L1 文件。
         r = ctx.search(ctx.c["alice"], classification="L2")
         expect_eq(card_names(r), ["运营周会"], "classification=L2")
         r = ctx.search(ctx.c["alice"], classification="L1")
-        expect_eq(set(card_names(r)), {"研发知识库", "管理员临时库"}, "classification=L1")
+        expect_eq(set(card_names(r)), {"运营周会", "研发知识库", "管理员临时库"}, "classification=L1（运营周会含 L1 文件）")
         # project_name 精确。
         r = ctx.search(ctx.c["alice"], project_name="研发知识库")
         expect_eq(card_names(r), ["研发知识库"], "project_name 精确")
@@ -1767,9 +1768,12 @@ def run(ctx: Ctx) -> int:
         expect_eq(card_names(r), [], "updated_from 未来应为空")
         r = ctx.search(ctx.c["alice"], updated_to="2000-01-01T00:00:00Z")
         expect_eq(card_names(r), [], "updated_to 过去应为空")
-        # access_status（alice 为全部项目 owner → owner 匹配全部；requestable/granted 不匹配）。
+        # access_status：alice 是 运营周会/研发知识库 的 owner；管理员临时库 owner 是 admin，
+        # 其 L1 public 文件对 alice 为 direct。
         r = ctx.search(ctx.c["alice"], access_status="owner")
-        expect_eq(set(card_names(r)), {"运营周会", "研发知识库", "管理员临时库"}, "alice access_status=owner")
+        expect_eq(set(card_names(r)), {"运营周会", "研发知识库"}, "alice access_status=owner")
+        r = ctx.search(ctx.c["alice"], access_status="direct")
+        expect_eq(set(card_names(r)), {"管理员临时库"}, "alice access_status=direct（管理员临时库 L1 public）")
         r = ctx.search(ctx.c["alice"], access_status="requestable")
         expect_eq(card_names(r), [], "alice access_status=requestable 应为空")
         # 组合 AND：tag=研发 + classification=L1 + path=规范/ → 研发知识库。
@@ -1804,9 +1808,9 @@ def run(ctx: Ctx) -> int:
         expect_eq(len(p2.data["items"]), 1, "page2 数量")
         expect_eq(card_names(p1) + card_names(p2), full_names, "分页拼接应与完整列表一致")
         expect_eq(card_names(p3), [], "越界页应为空")
-        # 过滤后总数：classification=L1 → total=2。
-        f1 = ctx.search(ctx.c["alice"], classification="L1", page=1, page_size=1)
-        expect_eq(f1.data.get("total"), 2, "过滤后 total")
+        # 过滤后总数：classification=L2 → total=1（仅运营周会）；page_size=1 仅 1 条。
+        f1 = ctx.search(ctx.c["alice"], classification="L2", page=1, page_size=1)
+        expect_eq(f1.data.get("total"), 1, "过滤后 total")
         expect_eq(len(f1.data["items"]), 1, "过滤后 page 数量")
 
     with suite.case("6.7", "restricted/hidden 可见性：restricted 下 bob 不可见；owner 授予 view（pending→active）后可见；hidden 阻断（含 active 授权）；恢复 restricted 后旧授权生效；撤销后不可见；恢复 public"):
@@ -1891,7 +1895,7 @@ def run(ctx: Ctx) -> int:
         # L2 未授权。
         r = ctx.fetch_ticket(ctx.c["bob"], report_id)
         expect_problem(r, 403, "access.denied", "bob unauthorized L2 fetch-ticket")
-        ev = expect_audit(ctx, ctx.c["admin"], "ticket.issue deny L2", action="ticket.issue", decision="deny", actor_id=bob_id)
+        ev = expect_audit(ctx, ctx.c["admin"], "ticket.issue deny L2", action="ticket.issue", decision="deny", actor_id=bob_id, resource_id=report_id)
         expect_eq((ev.get("resource") or {}).get("id"), report_id, "ticket.issue deny resource")
         # L1 计划直接取数。
         r1 = ctx.fetch_ticket(ctx.c["bob"], plan_id)
@@ -2180,12 +2184,17 @@ def run(ctx: Ctx) -> int:
         # 新 ticket 403。
         ft = ctx.fetch_ticket(ctx.c["bob"], report_id)
         expect_problem(ft, 403, "access.denied", "revoked grant fetch-ticket")
-        # 检索 access_status 回到 requestable；access_summary=partial。
+        # 检索 access_status 回到 requestable。
+        # 有 q：考虑集合为 matched_files（仅周报）→ 全部 requestable → access_summary=requestable；
+        # 无 q：考虑集合为全部可见文件（周报 requestable + L1 direct）→ partial。
         s = ctx.search(ctx.c["bob"], q="收入", search_mode="keyword")
         card = card_by_name(s, "运营周会")
         mf = mfiles(card)
         expect_eq(mf["收入/周报.md"].get("access_status"), "requestable", "撤销后 access_status")
-        expect_eq(card.get("access_summary"), "partial", "撤销后 access_summary=partial")
+        expect_eq(card.get("access_summary"), "requestable", "撤销后（有 q，仅周报命中）access_summary")
+        s_noq = ctx.search(ctx.c["bob"])
+        card_noq = card_by_name(s_noq, "运营周会")
+        expect_eq(card_noq.get("access_summary"), "partial", "撤销后（无 q）access_summary=partial")
         # 旧 ticket 对应审计 deny（ticket.redeem）。
         evs = find_audit(ctx.audit_all(ctx.c["admin"], action="ticket.redeem"), decision="deny", resource_id=report_id)
         expect(len(evs) >= 1, "撤销后旧 ticket 核销应有 deny 审计")
@@ -2299,9 +2308,9 @@ def run(ctx: Ctx) -> int:
         r = ctx.c["bob"].call(
             "POST",
             "/grants/create",
-            json_body={"resources": [{"type": "file", "id": "00000000-0000-0000-0000-000000000000"}], "subject": {"type": "user", "id": bob_id}, "action": "fetch_raw", "purpose": "不存在资源", "expires_in_days": 10},
+            json_body={"resources": [{"type": "file", "id": "11111111-1111-4111-8111-111111111111"}], "subject": {"type": "user", "id": bob_id}, "action": "fetch_raw", "purpose": "不存在资源", "expires_in_days": 10},
         )
-        expect_problem(r, (404, 422), ("resource.not_found", "validation.failed"), "grant on nonexistent resource")
+        expect_problem(r, 404, "resource.not_found", "grant on nonexistent resource")
 
     with suite.case("7.11", "管理权：alice 授予 bob 项目级 manage_grants（L2 需审批）；bob 可管理普通授权/改摘要但不可改 discoverability、不可转授管理权；admin 强制撤销后 bob 失权"):
         weekly_id = ctx.projects["weekly"]["project_id"]
@@ -2427,7 +2436,7 @@ def run(ctx: Ctx) -> int:
         expect_status(rv, 200, label="bob withdraw own request")
         expect_eq((rv.data or {}).get("state"), "revoked", "申请人撤回后 revoked")
 
-    with suite.case("7.13", "待审批授权 7 天过期（CLOCK_OFFSET=8d）：批准返回 409 grant.expired 并写 grant.expire 审计；恢复时钟"):
+    with suite.case("7.13", "待审批授权 7 天过期（CLOCK_OFFSET=192h）：批准返回 409 grant.expired/invalid_state 并写 grant.expire 审计；恢复时钟"):
         # bob 申请 fetch_raw 周报（pending）。
         g = ctx.c["bob"].call(
             "POST",
@@ -2437,23 +2446,30 @@ def run(ctx: Ctx) -> int:
         expect_status(g, 201, label="create pending grant for expiry")
         pgid = (g.data or {}).get("grant_id")
         expect_eq((g.data or {}).get("state"), "pending", "过期验证申请 pending")
-        # 时钟推进 8 天（> 7 天待审批有效期）。
-        ctx.stack.set_clock_offset("8d")
-        ap = ctx.c["alice"].call("POST", "/grants/approve", query={"grant_id": pgid})
-        expect_problem(ap, 409, "grant.expired", "approve expired pending grant")
-        # 审计：grant.expire（decision expired）。
-        evs = find_audit(ctx.audit_all(ctx.c["alice"], action="grant.expire"), resource_id=pgid)
-        expect(len(evs) >= 1, "缺少 grant.expire 审计")
-        expect_eq(evs[-1].get("decision"), "expired", "grant.expire decision")
-        # 列表中状态为 expired。
-        gl = ctx.c["alice"].call("POST", "/grants/list", query={"state": "expired"})
-        expect_status(gl, 200, label="grants/list expired")
-        expect(any(x.get("grant_id") == pgid for x in (gl.data or [])), "expired 列表应含过期申请")
-        # 恢复时钟 0。
-        ctx.stack.set_clock_offset("0s")
-        ctx.wait_connector_online("alice", True, timeout=40)
+        # 时钟推进 8 天（192h > 7 天待审批有效期；Go duration 不支持 d 单位）。
+        # 注意：center 启动时后台过期扫描（启动即扫 + 每 10s）可能已把 pending 持久化为 expired，
+        # 此时 approve 返回 409 grant.invalid_state（非 pending）；若尚未扫描则由 approve 惰性过期返回
+        # 409 grant.expired。两种情况都要求持久化 expired + grant.expire 审计，不能继续批准。
+        ctx.stack.set_clock_offset("192h")
+        try:
+            ap = ctx.c["alice"].call("POST", "/grants/approve", query={"grant_id": pgid})
+            expect_problem(ap, 409, ("grant.expired", "grant.invalid_state"), "approve expired pending grant")
+            # 审计：grant.expire（decision expired）。
+            evs = find_audit(ctx.audit_all(ctx.c["alice"], action="grant.expire"), resource_id=pgid)
+            expect(len(evs) >= 1, "缺少 grant.expire 审计")
+            expect_eq(evs[-1].get("decision"), "expired", "grant.expire decision")
+            # 列表中状态为 expired（不是 active）。
+            gl = ctx.c["alice"].call("POST", "/grants/list", query={"state": "expired"})
+            expect_status(gl, 200, label="grants/list expired")
+            expect(any(x.get("grant_id") == pgid for x in (gl.data or [])), "expired 列表应含过期申请")
+            gl_active = ctx.c["alice"].call("POST", "/grants/list", query={"state": "active"})
+            expect(not any(x.get("grant_id") == pgid for x in (gl_active.data or [])), "过期申请不应出现在 active 列表")
+        finally:
+            # 恢复时钟 0；即使断言失败也保证后续用例时钟正确。
+            ctx.stack.set_clock_offset("0s")
+            ctx.wait_connector_online("alice", True, timeout=40)
         # 确认数据仍在。
-        expect_status(ctx.project_detail("weekly"), 200, label="weekly after 8d clock restore")
+        expect_status(ctx.project_detail("weekly"), 200, label="weekly after 192h clock restore")
 
     # ======================================================================
     # 8. 越权与审计范围/字段/无敏感/只读
@@ -2470,7 +2486,7 @@ def run(ctx: Ctx) -> int:
         # bob 可见但无权修改周报摘要 → 403 access.denied + file.update deny。
         r = ctx.c["bob"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"summary": "越权修改摘要"})
         expect_problem(r, 403, "access.denied", "bob patch file summary")
-        ev = expect_audit(ctx, ctx.c["admin"], "file.update deny", action="file.update", decision="deny", actor_id=bob_id)
+        ev = expect_audit(ctx, ctx.c["admin"], "file.update deny", action="file.update", decision="deny", actor_id=bob_id, resource_id=report_id)
         expect_eq((ev.get("resource") or {}).get("id"), report_id, "file.update deny resource")
         # bob 改项目摘要/标签/discoverability → 403。
         for body in ({"project_summary": "越权改摘要"}, {"tags": ["x"]}, {"discoverability": "hidden"}):
@@ -2478,7 +2494,7 @@ def run(ctx: Ctx) -> int:
             expect_problem(r, 403, "access.denied", f"bob patch project {list(body)}")
         # 不可见资源：bob 访问 alice 的 研发知识库（当前 public，可见；改访问隐藏测试已在 6.7 覆盖）。
         # 此处验证不存在的资源 404。
-        r = ctx.c["bob"].call("POST", "/projects/detail", query={"project_id": "00000000-0000-0000-0000-000000000000"})
+        r = ctx.c["bob"].call("POST", "/projects/detail", query={"project_id": "11111111-1111-4111-8111-111111111111"})
         expect_problem(r, 404, "resource.not_found", "bob detail nonexistent project")
         # bob 访问 alice 连接器详情/重置 → 403/404。
         r = ctx.c["bob"].call("POST", "/connectors/credential/revoke", query={"connector_id": ctx.connectors["alice"]["connector_id"]})
@@ -2676,13 +2692,16 @@ def run(ctx: Ctx) -> int:
         expect(bool(new_pw), "password-reset 缺少 new_password")
         register_secret("passwords", new_pw)
         expect_audit(ctx, ctx.c["admin"], "user.password_reset", action="user.password_reset", resource_id=bob_id)
-        # 旧密码失效；旧 session 失效；旧 PAT 失效。
+        # 旧密码失效；旧 session 失效；旧 PAT 因强制改密被拦截（/auth/me 例外，允许返回当前用户）。
         _, r_old = api_login(ctx, "bob", ctx.pw["bob"], "bob-reset-old")
         expect_problem(r_old, 401, "auth.invalid_credentials", "bob old password after reset")
         r_sess = bob_sess.call("POST", "/auth/me")
         expect_in(r_sess.status, (401, 403), "bob session after reset")
-        r_pat = ctx.c["bob"].call("POST", "/auth/me")
-        expect_in(r_pat.status, (401, 403), "bob PAT after reset")
+        r_me = ctx.c["bob"].call("POST", "/auth/me")
+        expect_status(r_me, 200, label="bob PAT /auth/me allowed during forced change")
+        r_pat = ctx.c["bob"].call("POST", "/connectors/list")
+        expect_in(r_pat.status, (401, 403), "bob PAT on non-exempt endpoint after reset")
+        expect_in(r_pat.code, ("auth.password_change_required", "auth.token_invalid", "auth.account_disabled"), "bob PAT code after reset")
         # 新密码登录：强制改密。
         s_new, r_new = api_login(ctx, "bob", new_pw, "bob-reset-new")
         expect_status(r_new, 200, label="bob login with reset password")

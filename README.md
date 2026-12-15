@@ -25,23 +25,35 @@
 
 ## 目标布局
 
-实现尚未开始，按下列结构落地；调整目录时同步更新本节。
+本节按 MVP 实际落地结构调整；与初始布局的差异见本节末尾，调整目录时同步更新本节。
 
 ```
-GLOSSARY.md      领域术语表
-.agents/skills/  本项目专用 SKILL
-spec/            数据接入标准、描述符 schema、错误码与版本策略
+AGENTS.md        指向 README.md 的符号链接（仓库约定与入口）
+.agents/skills/  项目专用 SKILL 预留目录（MVP 未新增）
+spec/            数据接入标准：OpenAPI、JSON Schema、错误码、审计动作、固定向量
 src/             实现源码
-  core/          目录索引、检索、策略裁决、上下文包组装
-  surfaces/      协议适配层；MVP 为 http/，cli/ 与 mcp/ 后续再建
-  connector/     连接器（TypeScript/Node）
-  embedding/     feedstock 自有 embedding 服务（Python）
-  sdk/           面向接入方与调用方的 SDK
-web/             管理与发现界面（React/TypeScript）
-tests/           契约测试与端到端测试
-docker/          Docker 构建材料（Dockerfile、compose、入口脚本）
-docs/            业务规则、接入指南、架构草案
+  cmd/center/    中心可执行入口（migrate / serve / health）
+  core/          中心核心：账户、组、连接器、目录、接入、检索、授权、ticket、审计、策略等
+  surfaces/http/ HTTP 协议适配层（MVP 唯一表面；cli/、mcp/ 后续再建）
+  sdk/           面向接入方与调用方的 SDK（Go/TS 生成物与无漂移检查）
+  connector/     连接器（TypeScript/Node；含本机接入 CLI 与打包脚本）
+  embedding/     feedstock 自有 embedding 服务（Python/FastAPI + fastembed）
+web/             管理与发现界面（React + TypeScript + Vite SPA，由中心同源提供）
+docker/          Compose、center Dockerfile、入口脚本
+scripts/         证书、启动/停止、验收、连接器打包与测试库脚本
+tests/           契约、中心、连接器、embedding、后端 E2E 与 Web Playwright 测试
+docs/            业务规则、部署与实现文档、技术设计、ADR、验收记录
 ```
+
+与初始布局的差异：
+
+- 新增 `src/cmd/center/` 作为中心可执行入口；`src/core/` 按领域拆成多个包（`auth`、`catalog`、`ingest`、`search`、`grants`、`tickets`、`policy`、`audit` 等）。
+- `src/surfaces/` 在 MVP 只落地 `http/`；检索 CLI 与 MCP 表面不在本轮范围，未建 `cli/`、`mcp/`。
+- `web/` 为 React 18 + TypeScript + Vite 手写 CSS 的 SPA（无重型 UI 库），构建产物 `web/dist` 由中心同源提供；Playwright 规格在 `tests/web/`。
+- 平台能力落在 `docker/`（`compose.yaml`、`center.Dockerfile`、`center-entrypoint.sh`）、`scripts/` 与 `tests/e2e/`；embedding 镜像由 `src/embedding/Dockerfile` 构建。
+- `spec/` 实际分为 `openapi/`、`schemas/`、`fixtures/`；`tests/` 按契约、中心、连接器、embedding、后端 E2E、Web 分组。
+- 初始布局中的 `GLOSSARY.md` 尚未单独建立（按 `docs/agents/domain.md` 约定可缺省；术语与业务规则以 `docs/current.md` 与 `docs/design/` 为准）；`.agents/skills/` 目前仅有占位文件，MVP 未新增专用 SKILL。
+- 实现期 worktree/分支模式（集成分支 + 每 ticket worktree）见 [docs/design/worktrees.md](docs/design/worktrees.md)。
 
 ## 接入标准必须回答的问题
 
@@ -65,9 +77,80 @@ docs/            业务规则、接入指南、架构草案
 
 ## 命令与验证
 
-工具链尚未引入。首次搭建时把 build、lint、typecheck、test、契约测试命令写进本节；验收测试由本地脚本驱动，如果后续接入 CI，CI 与本地命令保持一致。
+### 前置环境
 
-在命令就位前，全量验收以行为为准：契约测试通过；HTTP 有一条成功检索；至少一条越权请求被拒绝并留下审计记录。日常迭代按改动范围选择测试，未修改的行为不重复验证；异常和边界用例在有关联改动或全量验收时运行。MCP 表面进入范围时再增加对应验收。
+| 依赖 | 要求 | 说明 |
+| --- | --- | --- |
+| 操作系统 | Linux（WSL2 可用） | 本轮在 Ubuntu 22.04 / WSL2 验证；Windows/macOS 连接器未验证 |
+| Go | 1.23+（验证 1.23.6） | 中心与 Go 测试 |
+| Node / npm | Node 20 或 22（验证 22.22.2） | 连接器、Web、SDK 生成物 |
+| Python / uv | Python 3.12（embedding；由 uv 管理）、uv | embedding 与契约测试（`contract-check.sh` 优先用 uv 建 `tmp/contract-venv`） |
+| Docker + Compose | Docker 29+、Compose v5（`docker compose`） | 真实开发/验收栈（db/embedding/center）；本机已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| 其他 | `openssl`、`curl`、`tar`、`python3` | 证书、验收脚本、打包 |
+| 浏览器（Web E2E） | 系统 Chrome + 全局 Playwright（本机 `/opt/dsh-e2e/node_modules`） | 仅 Web 界面验收；Edge 人工验收见 [docs/web.md](docs/web.md) 第 7 节 |
+| 端口 | 8443（center）、9443（连接器）；`db`/`embedding` 不发布 | 同一时间只运行一个 `feedstock` Compose 项目 |
+
+- 工具链：本仓库开发环境的 Go/Node/uv 与镜像源位于主工作区 `tmp/toolchain/env.sh`；在 bash 中先 `source` 它（worktree 内脚本会自动回退加载主工作区该文件）。系统已自带上述工具时可跳过。
+- 首次构建需要网络（Go 模块、npm、PyPI、embedding 模型）；镜像、代理与模型下载参数见 [docs/deployment.md](docs/deployment.md) 第 2.1、6.3 节。
+- 所有验收状态写在仓库内 `tmp/`、`.browser-tmp/`（已 gitignore），不依赖系统 `/tmp`。
+
+### 本地验收快速路径
+
+```bash
+source /home/lightning/work/feedstock/tmp/toolchain/env.sh   # 如本机尚未加载工具链（路径按实际环境调整）
+bash scripts/dev-up.sh             # 生成 env/证书 → 构建镜像 → 启动 → 等健康（https://localhost:8443）
+bash scripts/e2e.sh --with-gates   # 全量验收：重置 → 后端 E2E → 连接器打包 → Web E2E → 日志扫描 → 代码门禁
+bash scripts/dev-down.sh --volumes # 结束并清理数据卷；加 --purge 同时清理 tmp/e2e 与连接器包
+```
+
+- **`scripts/e2e.sh` 默认重置 `feedstock` Compose 项目**：删除 `pgdata`、`center-data` 数据卷与 `tmp/e2e`（保留 `tmp/compose.env` 与 `tmp/certs`）；不要在有价值数据上运行。运行前确保 8443/9443 空闲，同一台机器不要并行跑多个栈。
+- `--with-gates` 追加代码门禁：Go 测试（临时 PG 默认 55439）→ `contract-check.sh`（含连接器测试）→ embedding pytest → Web `npm run check`。仅做行为验收时可省略 `--with-gates`；其余开关与失败诊断见 [docs/deployment.md](docs/deployment.md) 第 8.1 节。
+- 产物：`tmp/e2e-run/summary.log`（各阶段 passed/耗时、日志扫描、连接器包）、`tmp/e2e-run/*.log`、`tmp/e2e/report.json`、`tmp/e2e/logscan.json`、`.browser-tmp/out/`、`tmp/connector-package/`。本次实测见 [docs/acceptance-record.md](docs/acceptance-record.md)。
+- `tmp/e2e/e2e-state.json` 等文件含当前有效密码/凭据（权限 0600），仅限本机验收，不提交、不外传。
+
+### 分项命令
+
+```bash
+# 契约与生成物（先于 go test ./... 运行也不会因 tmp/.sdk-gen 干扰；跑完可 rm -rf tmp/.sdk-gen）
+bash scripts/contract-check.sh
+
+# Go 中心/集成测试（自管临时 pgvector，默认 55432；并行时用 PG_PORT 指定不同端口）
+bash tests/center/run.sh -count=1 ./...
+PG_PORT=55439 bash tests/center/run.sh -count=1 ./...
+bash scripts/test-db.sh                 # 等价通用入口：临时 pgvector + go test ./...
+
+# 后端 E2E（要求干净栈/干净 E2E 状态；--fresh 先重置）
+bash scripts/e2e-backend.sh --fresh
+bash scripts/e2e-backend.sh --skip-dev-up   # 栈已由 dev-up 启动时
+
+# 连接器、embedding、Web
+cd src/connector && npm test            # pretest 先构建；含固定快照向量
+cd src/embedding && uv run pytest       # 含真实模型用例；首次先 uv run python -m feedstock_embedding.predownload
+cd web && npm run check                 # typecheck + 单测 + build
+
+# Web E2E（需栈运行且已有 tmp/e2e/e2e-state.json；否则退出码 2，不伪造通过）
+bash tests/web/run.sh
+
+# 连接器打包 + 解压验证 + 冒烟（冒烟需后端 E2E 产出的 state）
+bash scripts/package-connector.sh --smoke
+```
+
+- 环境变量、证书信任、故障排查与各脚本细节见 [docs/deployment.md](docs/deployment.md)；Web 测试细节见 [docs/web.md](docs/web.md) 第 6 节。
+- 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen`（点目录，不被 `go test ./...` 扫描），因此可以先跑契约检查再跑 Go 测试；`scripts/e2e.sh --with-gates` 已固定“先 Go 后 contract-check 并清理临时目录”的顺序。
+- 日常迭代只跑与改动相关的测试；全量测试、异常边界与完整门禁在集成节点或全量验收时执行（[docs/design/acceptance.md](docs/design/acceptance.md) 第 6 节）。
+
+### 范围边界（不承诺）
+
+MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单。Windows/macOS 连接器、Edge 人工验收、真实 CA 浏览器信任与 systemd 服务化未完成；真实业务语料检索验收（L5）未完成，不宣称领域检索验收通过。详见 [docs/acceptance-record.md](docs/acceptance-record.md) 的未完成项与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+
+## 文档索引
+
+完整索引见 [docs/README.md](docs/README.md)。常用入口：
+
+- 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
+- 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
+- 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
+- 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)
 
 ## 约定
 
@@ -78,7 +161,7 @@ docs/            业务规则、接入指南、架构草案
 
 ## 技术设计
 
-技术设计已开始。已确认的架构决策记录在 `docs/adr/`，系统划分、技术选项和验收方式见 `docs/design/`。当前 MVP 的业务范围以 `docs/current.md` 为准。
+技术设计见 [docs/design/](docs/design/README.md)，已确认的架构决策记录在 [docs/adr/](docs/adr/)，当前 MVP 的业务范围以 [docs/current.md](docs/current.md) 为准；本次验收结论与未完成项见 [docs/acceptance-record.md](docs/acceptance-record.md)。
 
 ## Agent skills
 
@@ -92,4 +175,4 @@ Five canonical roles using the default label strings. See `docs/agents/triage-la
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md`, current business rules in `docs/current.md`, and ADRs in `docs/adr/`. See `docs/agents/domain.md`.
+Single-context: current business rules in `docs/current.md`, system design in `docs/design/`, and ADRs in `docs/adr/`. Root `GLOSSARY.md` 尚未建立（缺失时按 `docs/agents/domain.md` 静默跳过；术语以 `docs/current.md` 与 `docs/design/` 为准）。See `docs/agents/domain.md`.

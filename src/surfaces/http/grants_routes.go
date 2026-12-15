@@ -2,9 +2,12 @@ package http
 
 import "net/http"
 
-// registerGrantRoutes 是 T06 的注入点：/grants/list、/grants/create、/grants/approve、
-// /grants/reject、/grants/revoke 由 T06 在本函数中注册。T04 保持空实现，不删本函数。
+// registerGrantRoutes 注册 T06 授权端点：列表、创建、批准、拒绝、撤销。
+// 全部要求用户认证（JWT/PAT/session）；可见性/原文/管理权限由 src/core/policy 裁决。
 func registerGrantRoutes(mux *http.ServeMux, s *Server) {
-	_ = mux
-	_ = s
+	mux.HandleFunc("POST "+APIPrefix+"/grants/list", s.handleGrantsList)
+	mux.HandleFunc("POST "+APIPrefix+"/grants/create", s.handleGrantCreate)
+	mux.HandleFunc("POST "+APIPrefix+"/grants/approve", s.handleGrantApprove)
+	mux.HandleFunc("POST "+APIPrefix+"/grants/reject", s.handleGrantReject)
+	mux.HandleFunc("POST "+APIPrefix+"/grants/revoke", s.handleGrantRevoke)
 }

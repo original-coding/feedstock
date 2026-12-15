@@ -2,9 +2,10 @@ package http
 
 import "net/http"
 
-// registerTicketRoutes 是 T06 的注入点：/files/fetch-ticket、/connector/tickets/redeem
-// 由 T06 在本函数中注册。T04 保持空实现，不删本函数。
+// registerTicketRoutes 注册 T06 取数端点：
+//   - POST /files/fetch-ticket：用户认证（JWT/PAT/session），签发一次性 ticket；
+//   - POST /connector/tickets/redeem：仅连接器凭据（X-Feedstock-Connector-Token）。
 func registerTicketRoutes(mux *http.ServeMux, s *Server) {
-	_ = mux
-	_ = s
+	mux.HandleFunc("POST "+APIPrefix+"/files/fetch-ticket", s.handleFetchTicket)
+	mux.HandleFunc("POST "+APIPrefix+"/connector/tickets/redeem", s.handleTicketRedeem)
 }

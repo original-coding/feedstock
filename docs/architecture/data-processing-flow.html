@@ -48,13 +48,13 @@
       -webkit-print-color-adjust: exact;
     }
 
-    body { min-width: 1680px; }
+    body { min-width: 2040px; }
 
     a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
 
     .canvas {
-      width: 1680px;
+      width: 2040px;
       margin: 0 auto;
       padding: 42px 60px 34px;
       background:
@@ -81,7 +81,7 @@
     }
 
     .lede {
-      max-width: 1320px;
+      max-width: 1580px;
       margin: 9px 0 0;
       color: var(--body);
       font-size: 12.5px;
@@ -138,7 +138,7 @@
       display: flex;
       align-items: stretch;
       gap: 7px;
-      width: 1560px;
+      width: 1920px;
       margin: 14px 0 16px;
       padding: 9px 11px;
       border: 1px solid var(--line);
@@ -215,8 +215,8 @@
 
     .diagram-shell {
       position: relative;
-      width: 1560px;
-      height: 1120px;
+      width: 1920px;
+      height: 1260px;
       border: 1px solid var(--line);
       border-radius: 20px;
       background: var(--white);
@@ -247,13 +247,13 @@
     }
 
     .orbit-outer {
-      width: 1470px;
-      height: 1010px;
+      width: 1820px;
+      height: 1140px;
     }
 
     .orbit-inner {
-      width: 820px;
-      height: 530px;
+      width: 1000px;
+      height: 620px;
       border-color: #ece7fb;
     }
 
@@ -261,8 +261,8 @@
       position: absolute;
       inset: 0;
       z-index: 1;
-      width: 1560px;
-      height: 1120px;
+      width: 1920px;
+      height: 1260px;
       pointer-events: none;
     }
 
@@ -315,10 +315,74 @@
       border-color: var(--green-line);
     }
 
+    .node.teal {
+      --accent: var(--teal);
+      --card-bg: linear-gradient(155deg, #f7feff 0%, #ecfeff 100%);
+      border-color: var(--teal-line);
+    }
+
     .node.slate {
       --accent: var(--slate);
       --card-bg: var(--slate-soft);
       border-color: var(--slate-line);
+    }
+
+    .biz-examples {
+      background: linear-gradient(155deg, #f8fffb 0%, #f0fdf4 100%);
+    }
+
+    .biz-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+      margin-top: 9px;
+    }
+
+    .biz-card {
+      padding: 8px 9px 9px;
+      border: 1px solid color-mix(in srgb, var(--green) 18%, white);
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.8);
+    }
+
+    .biz-card h4 {
+      margin: 0;
+      color: var(--ink);
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    .biz-meta {
+      display: inline-block;
+      margin-top: 4px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--green) 10%, white);
+      color: var(--green);
+      font-size: 7.3px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+
+    .biz-card p {
+      margin: 5px 0 0;
+      color: var(--body);
+      font-size: 8.3px;
+      line-height: 1.4;
+    }
+
+    .biz-card p b {
+      color: var(--green);
+      font-weight: 800;
+    }
+
+    .biz-note {
+      margin: 8px 0 0;
+      padding-top: 6px;
+      border-top: 1px dashed var(--green-line);
+      color: var(--muted);
+      font-size: 7.8px;
+      line-height: 1.4;
     }
 
     .node-kicker {
@@ -561,8 +625,8 @@
 
     .bridge-badge {
       position: absolute;
-      left: 780px;
-      top: 502px;
+      left: 950px;
+      top: 618px;
       z-index: 5;
       display: flex;
       align-items: center;
@@ -581,11 +645,11 @@
 
     .cross-domain-zone {
       position: absolute;
-      left: 1254px;
-      top: 812px;
+      left: 1526px;
+      top: 908px;
       z-index: 1;
-      width: 300px;
-      height: 278px;
+      width: 348px;
+      height: 332px;
       border: 1.5px dashed var(--teal);
       border-radius: 20px;
       background: rgba(236, 254, 255, 0.42);
@@ -594,8 +658,8 @@
 
     .cross-domain-badge {
       position: absolute;
-      left: 1266px;
-      top: 789px;
+      left: 1538px;
+      top: 880px;
       z-index: 3;
       display: inline-flex;
       align-items: center;
@@ -680,7 +744,7 @@
 
     .footer-band {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) 520px;
+      grid-template-columns: minmax(0, 1fr) 600px;
       gap: 22px;
       align-items: center;
       margin-top: 18px;
@@ -738,9 +802,10 @@
     <header class="page-head">
       <div class="eyebrow">AGENT-CENTERED DATA PROCESSING &amp; FLOW</div>
       <h1>以 Agent 为中心的数据治理与知识供给链路</h1>
-      <p class="lede">治理 Agent 基于外部系统数据治理并生产源文件/知识源，登记描述符、口径、质量规则与策略到 feedstock；治理 Agent 和事项 Agent 都通过 feedstock 检索、授权并受控使用这些资产，使用过程可按需跨域。事项 Agent 再结合外部系统实时数据完成具体事项，并把反馈、冲突与缺口回流治理；原始数据始终留在源域。</p>
+      <p class="lede">治理 Agent 基于企业微信、禅道等外部业务系统数据治理并生产源文件/知识源，登记描述符、口径、质量规则与策略到 feedstock；治理 Agent 和事项 Agent 通过 Agent 资产管理分发平台加载所需 SKILL / MCP / API，并经 feedstock 检索、授权与受控取数使用这些资产，使用过程可按需跨域。事项 Agent 再结合外部系统实时数据完成具体事项、审批后写回，并把反馈、冲突与缺口回流治理；原始数据始终留在源域。</p>
       <div class="flow-legend">
         <span class="flow-chip"><i class="swatch-violet"></i>Agent 协同闭环</span>
+        <span class="flow-chip"><i class="swatch-teal"></i>能力资产 / 分发</span>
         <span class="flow-chip"><i class="swatch-blue"></i>目录 / 检索 / 授权</span>
         <span class="flow-chip"><i class="swatch-green dash"></i>受控原文直连</span>
         <span class="flow-chip"><i class="swatch-green dot"></i>实时业务数据 / 写回</span>
@@ -757,7 +822,7 @@
       <div class="reading-label">核心链路</div>
       <div class="reading-step">
         <b>01</b>
-        <div><div class="t">治理 Agent 生产知识资产</div><div class="d">基于外部系统数据，治理生成源文件 / 知识源与描述符</div></div>
+        <div><div class="t">治理 Agent 生产知识资产</div><div class="d">基于企业微信、禅道等外部数据，治理生成源文件 / 知识源与描述符</div></div>
       </div>
       <div class="reading-arrow">→</div>
       <div class="reading-step step-2">
@@ -767,12 +832,12 @@
       <div class="reading-arrow">→</div>
       <div class="reading-step step-3">
         <b>03</b>
-        <div><div class="t">双 Agent 受控使用</div><div class="d">可按需跨域；治理 Agent 与事项 Agent 均经 feedstock 取用</div></div>
+        <div><div class="t">双 Agent 受控使用</div><div class="d">经能力平台加载 SKILL / MCP，再按需跨域经 feedstock 取数</div></div>
       </div>
       <div class="reading-arrow">→</div>
       <div class="reading-step step-4">
         <b>04</b>
-        <div><div class="t">执行、写回与反馈</div><div class="d">事项 Agent 结合实时数据处理，审批写回并回流治理</div></div>
+        <div><div class="t">执行、写回与反馈</div><div class="d">事项 Agent 结合实时业务数据处理，审批后写回并回流治理</div></div>
       </div>
     </section>
 
@@ -781,7 +846,7 @@
       <div class="orbit orbit-inner"></div>
       <div class="cross-domain-zone"></div>
 
-      <svg class="wires" viewBox="0 0 1560 1120" aria-hidden="true">
+      <svg class="wires" viewBox="0 0 1920 1260" aria-hidden="true">
         <defs>
           <marker id="arr-violet" viewBox="0 0 10 10" refX="8.4" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
             <path d="M 0 0 L 10 5 L 0 10 z" fill="#6d28d9"/>
@@ -807,99 +872,105 @@
         </defs>
 
         <!-- 系统间后台链路 1：连接器 ↔ 检索中心（描述符 / ticket 核销） -->
-        <path d="M 140 634 L 140 798 L 438 798 L 438 984 L 470 984" fill="none" stroke="#ffffff" stroke-width="5"/>
-        <path d="M 140 634 L 140 798 L 438 798 L 438 984 L 470 984" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-dasharray="5 5" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>
+        <path d="M 150 760 L 150 888 L 420 888 L 420 966" fill="none" stroke="#ffffff" stroke-width="5"/>
+        <path d="M 150 760 L 150 888 L 420 888 L 420 966" fill="none" stroke="#0e7490" stroke-width="1.8" stroke-dasharray="5 5" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>
 
         <!-- 系统间后台链路 2：源文件 / 知识源 → 连接器（本地快照） -->
-        <path d="M 1270 980 L 1090 980" fill="none" stroke="#ffffff" stroke-width="6"/>
-        <path d="M 1270 980 L 1090 980" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-green)"/>
+        <path d="M 1550 1082 L 1180 1082" fill="none" stroke="#ffffff" stroke-width="6"/>
+        <path d="M 1550 1082 L 1180 1082" fill="none" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-green)"/>
 
         <!-- 人 ↔ 治理 Agent -->
-        <path d="M 640 204 L 640 238 L 550 238 L 550 342" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 640 204 L 640 238 L 550 238 L 550 342" fill="none" stroke="#475569" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
+        <path d="M 590 262 L 590 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 590 262 L 590 448" fill="none" stroke="#475569" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
 
         <!-- 人 ↔ 事项 Agent -->
-        <path d="M 920 204 L 920 238 L 1010 238 L 1010 342" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 920 204 L 920 238 L 1010 238 L 1010 342" fill="none" stroke="#475569" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
+        <path d="M 680 262 L 680 350 L 1100 350 L 1100 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 680 262 L 680 350 L 1100 350 L 1100 448" fill="none" stroke="#475569" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
 
         <!-- 模型网关 ↔ 治理 Agent -->
-        <path d="M 160 250 L 160 292 L 460 292 L 460 342" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 160 250 L 160 292 L 460 292 L 460 342" fill="none" stroke="#b45309" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+        <path d="M 120 274 L 120 400 L 520 400 L 520 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 120 274 L 120 400 L 520 400 L 520 448" fill="none" stroke="#b45309" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
 
         <!-- 模型网关 ↔ 事项 Agent -->
-        <path d="M 220 250 L 220 320 L 900 320 L 900 342" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 220 250 L 220 320 L 900 320 L 900 342" fill="none" stroke="#b45309" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+        <path d="M 290 274 L 290 380 L 1060 380 L 1060 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 290 274 L 290 380 L 1060 380 L 1060 448" fill="none" stroke="#b45309" stroke-width="2.2" stroke-dasharray="6 5" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
 
-        <!-- 源业务系统 → 治理 Agent（外部系统数据输入） -->
-        <path d="M 1330 250 L 1330 272 L 600 272 L 600 342" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 1330 250 L 1330 272 L 600 272 L 600 342" fill="none" stroke="#047857" stroke-width="2.2" stroke-dasharray="2 6" stroke-linecap="round" marker-end="url(#arr-green)"/>
+        <!-- Agent 资产管理分发平台 ↔ 治理 Agent -->
+        <path d="M 920 272 L 920 315 L 760 315 L 760 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 920 272 L 920 315 L 760 315 L 760 448" fill="none" stroke="#0e7490" stroke-width="2.4" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>
 
-        <!-- 源业务系统 ↔ 事项 Agent -->
-        <path d="M 1100 342 L 1100 286 L 1400 286 L 1400 250" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 1100 342 L 1100 286 L 1400 286 L 1400 250" fill="none" stroke="#047857" stroke-width="2.4" stroke-dasharray="2 6" stroke-linecap="round" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
+        <!-- Agent 资产管理分发平台 ↔ 事项 Agent -->
+        <path d="M 1040 272 L 1040 315 L 1200 315 L 1200 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1040 272 L 1040 315 L 1200 315 L 1200 448" fill="none" stroke="#0e7490" stroke-width="2.4" marker-start="url(#arr-teal)" marker-end="url(#arr-teal)"/>
+
+        <!-- 现有业务系统 → 治理 Agent（外部系统数据输入） -->
+        <path d="M 1290 296 L 1290 340 L 820 340 L 820 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1290 296 L 1290 340 L 820 340 L 820 448" fill="none" stroke="#047857" stroke-width="2.2" stroke-dasharray="2 6" stroke-linecap="round" marker-end="url(#arr-green)"/>
+
+        <!-- 现有业务系统 ↔ 事项 Agent -->
+        <path d="M 1360 296 L 1360 448" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1360 296 L 1360 448" fill="none" stroke="#047857" stroke-width="2.4" stroke-dasharray="2 6" stroke-linecap="round" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
 
         <!-- 检索中心 ↔ 治理 Agent -->
-        <path d="M 290 456 L 410 456" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 290 456 L 410 456" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
+        <path d="M 330 560 L 500 560" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 330 560 L 500 560" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
 
         <!-- 检索中心 ↔ 事项 Agent -->
-        <path d="M 850 630 L 780 630 L 780 700 L 344 700 L 344 536 L 290 536" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 850 630 L 780 630 L 780 700 L 344 700 L 344 536 L 290 536" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
+        <path d="M 1040 720 L 950 720 L 950 815 L 360 815 L 360 590 L 330 590" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1040 720 L 950 720 L 950 815 L 360 815 L 360 590 L 330 590" fill="none" stroke="#1d4ed8" stroke-width="2.4" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
 
         <!-- 治理 Agent ↔ 连接器（授权内元数据 / 样例） -->
-        <path d="M 540 658 L 540 868" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 540 658 L 540 868" fill="none" stroke="#6d28d9" stroke-width="2.4" stroke-dasharray="6 5" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)"/>
+        <path d="M 560 788 L 560 966" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 560 788 L 560 966" fill="none" stroke="#6d28d9" stroke-width="2.4" stroke-dasharray="6 5" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)"/>
 
         <!-- 事项 Agent ↔ 连接器（ticket 核销 / 受控原文） -->
-        <path d="M 990 658 L 990 868" fill="none" stroke="#ffffff" stroke-width="8"/>
-        <path d="M 990 658 L 990 868" fill="none" stroke="#047857" stroke-width="2.8" stroke-dasharray="9 5" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
+        <path d="M 1120 788 L 1120 966" fill="none" stroke="#ffffff" stroke-width="8"/>
+        <path d="M 1120 788 L 1120 966" fill="none" stroke="#047857" stroke-width="2.8" stroke-dasharray="9 5" marker-start="url(#arr-green)" marker-end="url(#arr-green)"/>
 
         <!-- 治理 Agent → 源文件 / 知识源（治理生产） -->
-        <path d="M 710 620 L 820 620 L 820 735 L 1470 735 L 1470 832" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 710 620 L 820 620 L 820 735 L 1470 735 L 1470 832" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#arr-violet)"/>
+        <path d="M 860 650 L 910 650 L 910 922 L 1700 922 L 1700 946" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 860 650 L 910 650 L 910 922 L 1700 922 L 1700 946" fill="none" stroke="#6d28d9" stroke-width="2.4" marker-end="url(#arr-violet)"/>
 
         <!-- 治理 Agent ↔ 数据质量评估系统 -->
-        <path d="M 450 658 L 450 768 L 250 768 L 250 832" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 450 658 L 450 768 L 250 768 L 250 832" fill="none" stroke="#b45309" stroke-width="2.4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+        <path d="M 500 720 L 430 720 L 430 850 L 120 850 L 120 946" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 500 720 L 430 720 L 430 850 L 120 850 L 120 946" fill="none" stroke="#b45309" stroke-width="2.4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
 
         <!-- 事项 Agent ↔ 数据质量评估系统 -->
-        <path d="M 880 658 L 880 818 L 332 818 L 332 916 L 290 916" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 880 658 L 880 818 L 332 818 L 332 916 L 290 916" fill="none" stroke="#b45309" stroke-width="2.4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+        <path d="M 1080 788 L 1080 910 L 240 910 L 240 946" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1080 788 L 1080 910 L 240 910 L 240 946" fill="none" stroke="#b45309" stroke-width="2.4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
 
         <!-- 事项 Agent ↔ 流程编排执行引擎 -->
-        <path d="M 1150 500 L 1270 500" fill="none" stroke="#ffffff" stroke-width="7"/>
-        <path d="M 1150 500 L 1270 500" fill="none" stroke="#475569" stroke-width="2.4" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
+        <path d="M 1400 560 L 1600 560" fill="none" stroke="#ffffff" stroke-width="7"/>
+        <path d="M 1400 560 L 1600 560" fill="none" stroke="#475569" stroke-width="2.4" marker-start="url(#arr-slate)" marker-end="url(#arr-slate)"/>
 
         <!-- 双 Agent 协同闭环 -->
-        <path d="M 710 446 L 850 446" fill="none" stroke="#ffffff" stroke-width="8"/>
-        <path d="M 710 446 L 850 446" fill="none" stroke="#6d28d9" stroke-width="2.8" marker-end="url(#arr-violet)"/>
-        <path d="M 850 558 L 710 558" fill="none" stroke="#ffffff" stroke-width="8"/>
-        <path d="M 850 558 L 710 558" fill="none" stroke="#4f46e5" stroke-width="2.8" marker-end="url(#arr-indigo)"/>
+        <path d="M 860 520 L 1040 520" fill="none" stroke="#ffffff" stroke-width="8"/>
+        <path d="M 860 520 L 1040 520" fill="none" stroke="#6d28d9" stroke-width="2.8" marker-end="url(#arr-violet)"/>
+        <path d="M 1040 700 L 860 700" fill="none" stroke="#ffffff" stroke-width="8"/>
+        <path d="M 1040 700 L 860 700" fill="none" stroke="#4f46e5" stroke-width="2.8" marker-end="url(#arr-indigo)"/>
       </svg>
 
       <!-- 连线标签 -->
-      <div class="wire-label slate" style="left:562px;top:238px;width:176px"><strong>对话 · 工作台 · 审批</strong><span>口径 / 策略确认</span></div>
-      <div class="wire-label slate" style="left:998px;top:238px;width:176px"><strong>对话 · 工作台 · 审批</strong><span>目标 / 判断 / 验收</span></div>
-      <div class="wire-label amber" style="left:305px;top:292px;width:196px"><strong>模型网关 API</strong><span>描述符合成 / embedding</span></div>
-      <div class="wire-label amber" style="left:780px;top:314px;width:200px"><strong>模型网关 API</strong><span>最小必要上下文 / 推理</span></div>
-      <div class="wire-label green" style="left:800px;top:272px;width:176px"><strong>API · CLI · MCP · SKILL</strong><span>外部数据 / 文档 · 记录 · 口径</span></div>
-      <div class="wire-label green" style="left:1250px;top:286px;width:190px"><strong>API · CLI · MCP · SKILL</strong><span>实时状态 / 审批后写回</span></div>
-      <div class="wire-label blue compact" style="left:350px;top:456px;width:126px"><strong>API/CLI/MCP/SKILL</strong><span>发布 / 检索 / 策略</span></div>
-      <div class="wire-label blue" style="left:650px;top:700px;width:192px"><strong>API · MCP · SKILL</strong><span>跨域检索 / 上下文包 / ticket</span></div>
-      <div class="wire-label violet" style="left:540px;top:764px;width:184px"><strong>API · MCP · SKILL</strong><span>治理产物 / 跨域受控取数</span></div>
-      <div class="wire-label green" style="left:990px;top:764px;width:196px"><strong>API · MCP · SKILL</strong><span>跨域 ticket 核销 / 受控原文</span></div>
-      <div class="wire-label violet" style="left:1195px;top:735px;width:186px"><strong>治理 Agent 生产</strong><span>清洗 / 标注 / 脱敏 / 版本化</span></div>
-      <div class="wire-label amber" style="left:350px;top:768px;width:184px"><strong>API · MCP · SKILL</strong><span>质量规则 / 评估任务 / 报告</span></div>
-      <div class="wire-label amber" style="left:650px;top:818px;width:188px"><strong>API · MCP · SKILL</strong><span>质量结论 / 使用反馈</span></div>
-      <div class="wire-label slate compact" style="left:1210px;top:500px;width:116px"><strong>API/CLI/MCP/SKILL</strong><span>任务 / 审批 / 回执</span></div>
-      <div class="wire-label violet" style="left:780px;top:416px;width:130px"><strong>治理结果</strong><span>描述符 / 口径 / 质量</span></div>
-      <div class="wire-label indigo" style="left:780px;top:588px;width:130px"><strong>使用反馈</strong><span>冲突 / 缺口 / 修正</span></div>
-      <div class="wire-label green bg" style="left:1172px;top:980px;width:156px"><strong>治理产物快照</strong><span>登记描述符 · 原文不出域</span></div>
-      <div class="wire-label teal bg" style="left:140px;top:710px;width:168px"><strong>系统间后台链路</strong><span>描述符 / hash / ticket 核销</span></div>
+      <div class="wire-label amber" style="left:260px;top:320px;width:190px"><strong>模型网关 API</strong><span>推理 / embedding / 工具参数</span></div>
+      <div class="wire-label slate" style="left:470px;top:315px;width:190px"><strong>对话 · 工作台 · 审批</strong><span>口径 / 目标 / 确认 / 验收</span></div>
+      <div class="wire-label teal" style="left:985px;top:305px;width:230px"><strong>MCP · SKILL · API</strong><span>能力发现 / 加载 / 版本 / 使用回执</span></div>
+      <div class="wire-label green" style="left:1360px;top:365px;width:240px"><strong>API · CLI · MCP · SKILL</strong><span>企业微信 / 禅道 · 实时状态 / 审批后写回</span></div>
+      <div class="wire-label blue compact" style="left:415px;top:525px;width:150px"><strong>API/CLI/MCP/SKILL</strong><span>发布 / 检索 / 策略</span></div>
+      <div class="wire-label blue" style="left:740px;top:815px;width:210px"><strong>API · MCP · SKILL</strong><span>检索 / 上下文包 / ticket</span></div>
+      <div class="wire-label violet" style="left:560px;top:865px;width:200px"><strong>API · MCP · SKILL</strong><span>授权内元数据 / 治理产物登记</span></div>
+      <div class="wire-label green" style="left:1120px;top:865px;width:200px"><strong>API · MCP · SKILL</strong><span>ticket 核销 / 跨域受控原文</span></div>
+      <div class="wire-label violet" style="left:1300px;top:922px;width:230px"><strong>治理 Agent 生产</strong><span>清洗 / 标注 / 脱敏 / 版本化</span></div>
+      <div class="wire-label amber" style="left:340px;top:848px;width:170px"><strong>API · MCP · SKILL</strong><span>质量规则 / 评估报告</span></div>
+      <div class="wire-label amber" style="left:740px;top:910px;width:195px"><strong>API · MCP · SKILL</strong><span>质量结论 / 使用反馈</span></div>
+      <div class="wire-label slate compact" style="left:1500px;top:530px;width:160px"><strong>API/CLI/MCP/SKILL</strong><span>任务 / 审批 / 回执</span></div>
+      <div class="wire-label violet" style="left:950px;top:495px;width:150px"><strong>治理结果</strong><span>描述符 / 口径 / 质量</span></div>
+      <div class="wire-label indigo" style="left:950px;top:730px;width:150px"><strong>使用反馈</strong><span>冲突 / 缺口 / 修正</span></div>
+      <div class="wire-label green bg" style="left:1365px;top:1082px;width:190px"><strong>治理产物快照</strong><span>登记描述符 · 原文不出域</span></div>
+      <div class="wire-label teal bg" style="left:280px;top:888px;width:190px"><strong>系统间后台链路</strong><span>描述符 / hash / ticket 核销</span></div>
       <div class="cross-domain-badge"><i></i>跨域边界（按需）· feedstock 受控供给</div>
 
       <!-- 外围系统：顶部 -->
-      <article class="node amber" style="left:18px;top:40px;width:272px;height:210px">
+      <article class="node amber" style="left:30px;top:36px;width:300px;height:238px">
         <div class="node-kicker">SYSTEM · MODEL &amp; INFERENCE</div>
         <h3>模型网关 / LLM 服务</h3>
         <div class="surface"><span>接入</span>模型网关 API</div>
@@ -910,7 +981,7 @@
         </div>
       </article>
 
-      <article class="node slate" style="left:560px;top:16px;width:440px;height:188px">
+      <article class="node slate" style="left:360px;top:26px;width:360px;height:236px">
         <div class="node-kicker">HUMAN IN THE LOOP</div>
         <h3>人 / 任务发起方</h3>
         <div class="surface"><span>接入</span>对话 · 工作台 · 审批</div>
@@ -923,19 +994,41 @@
         <div class="card-note">人保留最终责任与例外决策；Agent 负责检索、处理与执行建议。</div>
       </article>
 
-      <article class="node green" style="left:1270px;top:40px;width:272px;height:210px">
-        <div class="node-kicker">SYSTEM · LIVE BUSINESS DATA</div>
-        <h3>源业务系统（实时）</h3>
-        <div class="surface"><span>接入</span>API · CLI · MCP · SKILL</div>
+      <article class="node teal" style="left:750px;top:24px;width:470px;height:248px">
+        <div class="node-kicker">SYSTEM · AGENT ASSET MANAGEMENT &amp; DISTRIBUTION</div>
+        <h3>Agent 资产管理分发平台</h3>
+        <div class="surface"><span>接入</span>API · MCP · SKILL · 注册 / 发现 / 加载</div>
         <div class="facts">
-          <div class="fact"><span class="k">能力</span><p>向治理提供外部数据；<br>向事项提供实时状态与写回</p></div>
-          <div class="fact"><span class="k">数据</span><p>文档 / 记录 / 业务口径；<br>企业微信 / GitLab / 禅道 / CRM 等</p></div>
-          <div class="fact boundary"><span class="k">边界</span><p>原始数据不直接入目录；<br>经治理生产或连接器快照进入 feedstock</p></div>
+          <div class="fact"><span class="k">能力</span><p>准入审计、能力目录与检索分发；<br>注册发布、版本兼容、权限授权、运行配置</p></div>
+          <div class="fact"><span class="k">数据</span><p>SKILL / MCP / 专家资产、版本与依赖、运行配置、<br>授权策略、使用审计与回执</p></div>
+          <div class="fact boundary"><span class="k">边界</span><p>只分发能力与配置，不存业务原文；<br>数据访问仍由 feedstock 裁决</p></div>
         </div>
+        <div class="card-note">双 Agent 按任务发现、加载并回执；与 feedstock 数据资产分治协同。</div>
+      </article>
+
+      <article class="node green biz-examples" style="left:1250px;top:30px;width:640px;height:266px">
+        <div class="node-kicker">SYSTEM · EXISTING BUSINESS SYSTEMS</div>
+        <h3>现有业务系统（示例）</h3>
+        <div class="surface"><span>接入</span>API · CLI · MCP · SKILL</div>
+        <div class="biz-grid">
+          <div class="biz-card">
+            <h4>企业微信</h4>
+            <div class="biz-meta">API · MCP · SKILL</div>
+            <p><b>能力</b> 找人、消息 / 群、审批、会议、文档协作</p>
+            <p><b>数据</b> 组织人员、考勤、日报周报、审批、项目群、会议纪要</p>
+          </div>
+          <div class="biz-card">
+            <h4>禅道</h4>
+            <div class="biz-meta">API · CLI · MCP · SKILL</div>
+            <p><b>能力</b> 需求 / 项目 / 迭代 / 任务 / 缺陷 / 测试 / 发布管理</p>
+            <p><b>数据</b> 需求、迭代、任务、缺陷、测试、发布、状态历史、工时、评论</p>
+          </div>
+        </div>
+        <p class="biz-note">治理 Agent 读取外部数据与业务口径并生产知识源；事项 Agent 读取实时状态，并在审批后写回；GitLab / ERP / CRM / 邮件等按同一标准接入。</p>
       </article>
 
       <!-- 外围系统：左右两侧 -->
-      <article class="node blue" style="left:18px;top:356px;width:272px;height:278px">
+      <article class="node blue" style="left:30px;top:450px;width:300px;height:310px">
         <div class="node-kicker">SYSTEM · CATALOG &amp; POLICY</div>
         <h3>feedstock 检索中心</h3>
         <div class="surface"><span>接入</span>API · CLI · MCP · SKILL</div>
@@ -948,7 +1041,7 @@
         <div class="card-note">检索中心不保存原文、不代理下载；<br>跨域使用同样先裁决并签发 ticket，原文由连接器直返。</div>
       </article>
 
-      <article class="node slate" style="left:1270px;top:356px;width:272px;height:278px">
+      <article class="node slate" style="left:1600px;top:450px;width:290px;height:310px">
         <div class="node-kicker">SYSTEM · ORCHESTRATION</div>
         <h3>流程编排执行引擎</h3>
         <div class="surface"><span>接入</span>API · CLI · MCP · SKILL</div>
@@ -962,7 +1055,7 @@
       </article>
 
       <!-- 外围系统：底部 -->
-      <article class="node amber" style="left:18px;top:832px;width:272px;height:256px">
+      <article class="node amber" style="left:30px;top:946px;width:300px;height:280px">
         <div class="node-kicker">SYSTEM · DATA QUALITY</div>
         <h3>数据质量评估系统</h3>
         <div class="surface"><span>接入</span>API · MCP · SKILL</div>
@@ -975,7 +1068,7 @@
         <div class="card-note">质量结论要回到治理生产与处理流程，而不只是生成报表。</div>
       </article>
 
-      <article class="node green" style="left:470px;top:868px;width:620px;height:232px">
+      <article class="node green" style="left:380px;top:966px;width:800px;height:260px">
         <div class="node-kicker">SYSTEM · CONNECTOR &amp; LOCAL TRUST DOMAIN</div>
         <h3>feedstock 连接器</h3>
         <div class="surface wrap"><span>接入</span>API · CLI · MCP · SKILL · 本地快照接入 / 双 Agent 受控取数</div>
@@ -991,10 +1084,10 @@
         </div>
       </article>
 
-      <article class="node green" style="left:1270px;top:832px;width:272px;height:244px">
+      <article class="node green" style="left:1550px;top:946px;width:300px;height:270px">
         <div class="node-kicker">SYSTEM · GOVERNED KNOWLEDGE DOMAIN</div>
         <h3>源文件 / 知识源</h3>
-        <div class="surface"><span>生产</span>治理 Agent 基于外部系统数据治理产出</div>
+        <div class="surface"><span>生产</span>治理 Agent 基于企业微信、禅道等外部数据治理产出</div>
         <div class="facts">
           <div class="fact"><span class="k">内容</span><p>治理后的源文件、知识条目、<br>结构化口径与可检索资料</p></div>
           <div class="fact"><span class="k">供给</span><p>连接器快照并登记描述符；<br>经 feedstock 供双 Agent 使用</p></div>
@@ -1005,7 +1098,7 @@
       </article>
 
       <!-- 中心：治理 Agent 与事项 Agent -->
-      <article class="node agent agent-governance" style="left:410px;top:342px;width:300px;height:316px">
+      <article class="node agent agent-governance" style="left:500px;top:448px;width:360px;height:340px">
         <div class="agent-head">
           <div>
             <div class="node-kicker">GOVERNANCE AGENT</div>
@@ -1013,17 +1106,17 @@
           </div>
           <span class="agent-role">治理与知识生产主体</span>
         </div>
-        <p class="agent-thesis">基于外部系统数据生产治理后的源文件/知识源，并通过 feedstock 供给与使用。</p>
+        <p class="agent-thesis">基于企业微信、禅道等外部系统数据生产治理后的源文件/知识源，并通过 feedstock 供给；同时从能力平台加载治理所需能力。</p>
         <div class="facts">
-          <div class="fact"><span class="k">处理</span><p>外部系统数据、元数据、字段样例、<br>业务口径、质量历史</p></div>
+          <div class="fact"><span class="k">处理</span><p>企业微信、禅道等外部系统数据、元数据、<br>字段样例、业务口径与质量历史</p></div>
+          <div class="fact"><span class="k">能力</span><p>从 Agent 资产平台加载 SKILL / MCP / API，<br>按策略接入外部系统并执行治理</p></div>
           <div class="fact"><span class="k">生产</span><p>源文件 / 知识源、描述符、<br>口径 / 质量规则 / 策略建议</p></div>
-          <div class="fact"><span class="k">供给</span><p>连接器快照登记，检索中心编目；<br>供双 Agent 受控使用（可按需跨域）</p></div>
           <div class="fact boundary"><span class="k">边界</span><p>不复制原文到中心；<br>跨域使用按策略裁决、凭 ticket 取数</p></div>
         </div>
         <div class="agent-foot">治理产物可追溯 · 双 Agent 经 feedstock 使用</div>
       </article>
 
-      <article class="node agent agent-task" style="left:850px;top:342px;width:300px;height:316px">
+      <article class="node agent agent-task" style="left:1040px;top:448px;width:360px;height:340px">
         <div class="agent-head">
           <div>
             <div class="node-kicker">TASK AGENT</div>
@@ -1031,11 +1124,11 @@
           </div>
           <span class="agent-role">事项处理主体</span>
         </div>
-        <p class="agent-thesis">通过 feedstock 使用治理后的源文件/知识源，结合外部系统实时数据完成具体事项并反馈。</p>
+        <p class="agent-thesis">通过 feedstock 使用治理后的源文件/知识源，从能力平台加载事项处理能力，结合外部系统实时数据完成事项并反馈。</p>
         <div class="facts">
-          <div class="fact"><span class="k">处理</span><p>任务目标、源文件/知识源、上下文包、<br>质量信号、外部系统实时数据</p></div>
-          <div class="fact"><span class="k">产出</span><p>结论、证据链、行动建议、<br>写回结果、执行回执</p></div>
-          <div class="fact"><span class="k">取数</span><p>经 feedstock 检索裁决，凭 ticket<br>跨域获取受控原文 / 片段</p></div>
+          <div class="fact"><span class="k">处理</span><p>任务目标、源文件 / 知识源、上下文包、<br>质量信号、企业微信 / 禅道实时数据</p></div>
+          <div class="fact"><span class="k">能力</span><p>从 Agent 资产平台加载 SKILL / MCP，<br>按权限读写企业微信 / 禅道等业务系统</p></div>
+          <div class="fact"><span class="k">产出</span><p>结论、证据链、行动建议、<br>审批后写回、执行回执</p></div>
           <div class="fact"><span class="k">反馈</span><p>冲突、缺口、修正回传<br>治理 Agent 与质量系统</p></div>
         </div>
         <div class="agent-foot">使用治理产物 · 按需跨域受控访问</div>
@@ -1054,7 +1147,7 @@
         <span class="principle-chip">结果可追溯</span>
         <span class="principle-chip">最小披露</span>
       </div>
-      <p class="mvp-note">口径说明：当前 MVP 已定义连接器项目快照、描述符检索、L1/L2 授权、一次性 ticket、直连取数与审计；图中治理知识生产、跨域供给、数据质量、流程编排和模型网关为目标链路，按接入面逐步落地。</p>
+      <p class="mvp-note">口径说明：当前 MVP 已定义连接器项目快照、描述符检索、L1/L2 授权、一次性 ticket、直连取数与审计；图中 Agent 能力分发、企业微信 / 禅道等业务系统接入、治理知识生产、跨域供给、数据质量、流程编排和模型网关为目标链路，按接入面逐步落地。</p>
     </section>
 
     <footer class="page-foot">

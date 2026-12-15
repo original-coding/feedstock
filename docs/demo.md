@@ -43,7 +43,21 @@ bash scripts/demo-up.sh
 - **不会随运行更新**：`dev-up.sh` / `demo-up.sh` / `e2e.sh` / `gen-certs.sh` 默认只读取该 CA 并重签/复用叶子证书；叶子证书到期会自动用**同一 CA** 重签，所以安装一次后无需重复安装。只有维护者显式执行 `scripts/gen-certs.sh --rotate-ca` 才会更换 CA。
 - 测试 CA 及其私钥仅用于本机开发/演示（见 [docker/certs/README.md](../docker/certs/README.md)）；`--force` 只会重签叶子证书，不会改变 CA。
 
-### 2.1 Windows 信任步骤（Chrome / Edge，推荐“当前用户”）
+### 2.1 Windows 一键配置（推荐）
+
+在 **Windows PowerShell** 中运行仓库自带脚本（普通权限即可；会自动安装固定测试 CA、检查 8443/9443/9444 端口、验证 Windows 侧 HTTPS；仅当端口不可达且以管理员运行时才添加 portproxy）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"
+```
+
+看到 `[ok] test CA already trusted / installed`、`HTTPS center trusted`、`HTTPS connector :9443/:9444 trusted` 后，**完全关闭并重启 Chrome/Edge**，再打开 <https://localhost:8443/>。
+
+- 该脚本只影响**当前 Windows 用户**的受信任根证书；不会自动关闭浏览器。
+- 演示结束/想撤销：`... windows-demo-setup.ps1 -Remove`（移除测试 CA 与可能添加的 portproxy 规则）。
+- 脚本的 HTTPS 检查使用 .NET TLS；若手动用 `curl.exe` 测试，由于测试 CA 没有 CRL/OCSP，Schannel 可能报 `CRYPT_E_NO_REVOCATION_CHECK`，加 `--ssl-no-revoke` 即可（浏览器不受此影响）。`Invoke-WebRequest https://localhost:8443/api/v1/health` 或 PowerShell 脚本的检查方式更贴近浏览器。
+
+### 2.2 手动信任步骤（Chrome / Edge，当前用户）
 
 1. 在 Windows 资源管理器打开 CA 所在目录（按你的 WSL 发行版/仓库位置调整；本机为 `Ubuntu-22.04`）：
    `\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\`
@@ -72,7 +86,7 @@ Import-Certificate -FilePath "C:\path\to\test-ca.crt" -CertStoreLocation Cert:\L
 - 如果之前安装过旧 CA（旧脚本生成的 `CN=feedstock local CA`，365 天），请先从“受信任的根证书颁发机构”删除它，再安装当前固定测试 CA（每个浏览器/系统只需这一次）。
 - 移除测试 CA（演示结束后可选）：`Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' } | Remove-Item`。
 
-### 2.2 Windows 访问 WSL2 中的演示服务
+### 2.3 Windows 访问 WSL2 中的演示服务
 
 - 优先直接访问 Windows 的 `https://localhost:8443/`（WSL2 会把 WSL 内监听端口转发到 Windows localhost；Docker 已发布 8443/9443/9444）。**不要**用 WSL IP 访问，否则 Origin 与证书 SAN 不匹配。
 - 若 Windows `localhost` 访问不了，在**管理员 PowerShell** 配置端口转发（先 `wsl hostname -I` 取 WSL IP）：
@@ -87,7 +101,7 @@ foreach ($p in 8443,9443,9444) {
 - 也可以直接在 WSL 内用 Chrome 打开（`google-chrome https://localhost:8443/`），WSL 信任 CA 的方式见 [deployment.md](deployment.md) 第 3.1 节。
 - 临时演示（不推荐长期使用）：可用 `google-chrome --ignore-certificate-errors https://localhost:8443/` 启动专用窗口，或对 `https://localhost:8443`、`https://localhost:9443`、`https://localhost:9444` 分别选择“继续前往”。这样下载也能工作，但下载校验仍会做 SHA-256。
 
-### 2.3 下载与 CORS
+### 2.4 下载与 CORS
 
 - 浏览器下载走“中心签发 ticket → 浏览器直连连接器 POST 取数 → SHA-256 校验”；连接器 CORS 已允许 `https://localhost:8443`。若下载失败，先确认对应连接器在线、浏览器已信任/临时忽略连接器端口的证书。
 
@@ -192,6 +206,9 @@ foreach ($p in 8443,9443,9444) {
 | 现象 | 处理 |
 | --- | --- |
 | 打开 `https://localhost:8443` 报证书错误 | 导入仓库固定测试 CA `docker/certs/test-ca.crt`（步骤见 2.1），完全重启浏览器；或临时用 `--ignore-certificate-errors` 的演示 Chrome 窗口；不要用 HTTP |
+| 页面能打开，但点下载报 `[network.error]`（无法连接中心服务）和/或 `[connector.unreachable]`（无法直连连接器） | 典型原因是 **Windows 浏览器尚未信任测试 CA**（或页面是在安装 CA / 切换 CA 之前打开的旧标签页）：① 运行 2.1 的 `windows-demo-setup.ps1`；② **完全关闭并重启 Chrome/Edge**（不是只刷新）；③ 重新打开 `https://localhost:8443/`。脚本会同时确认 8443/9443/9444 从 Windows 可达与 Windows 侧 TLS 可信。 |
+| Windows PowerShell 里 `curl.exe` 报 `CRYPT_E_NO_REVOCATION_CHECK` | 测试 CA 没有 CRL/OCSP，Schannel 默认吊销检查会失败；用 `Invoke-WebRequest` 或 `curl.exe --ssl-no-revoke`；不影响浏览器/演示系统 |
+| 为什么“设计和 WSL 有关”吗？ | 核心设计不变：浏览器仍直连连接器取数、中心不代理原文。WSL2 场景下 Windows 浏览器通过 `localhost`（WSL2 端口转发或 `netsh portproxy` 兜底）访问 8443/9443/9444；真正需要的是 Windows 信任测试 CA 与浏览器重启。真实部署时连接器在数据源机器上，`public_fetch_url` 用调用方可达的地址与对应 SAN 即可（见 deployment.md 第 11 节）。 |
 | 登录报密码错误 | 演示账号固定密码见上表；若环境被改动，执行 `bash scripts/demo-up.sh` 重置演示数据 |
 | 下载失败 / 连接器离线 | 确认连接器容器在运行（`docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-demo-connector-zhangwei` / `...-wangqiang`；`bash scripts/demo-up.sh` 可重置演示数据并重启全部容器 |
 | 端口被占用（8443/9443/9444） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用 |

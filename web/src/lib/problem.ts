@@ -50,7 +50,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   'ticket.used': '取数凭证已被使用，请重新下载',
   'service.unavailable': '服务暂时不可用，请稍后重试',
   'internal.error': '服务内部错误，请稍后重试',
-  [NETWORK_ERROR_CODE]: '无法连接中心服务，请检查网络后重试',
+  [NETWORK_ERROR_CODE]: '无法连接中心服务，请检查网络、测试 CA 信任（Windows 需安装 docker/certs/test-ca.crt 并重启浏览器）或端口转发后重试',
   [SESSION_EXPIRED_CODE]: '登录状态已失效，请重新登录',
   [HASH_MISMATCH_CODE]: '文件完整性校验失败：SHA-256 与中心记录不一致，未保存文件',
 };
@@ -87,7 +87,7 @@ export class ApiError extends Error {
 
 /** 客户端侧网络错误（fetch 抛出、DNS/TLS/断网等）。 */
 export class NetworkError extends ApiError {
-  constructor(detail = '无法连接中心服务，请检查网络后重试') {
+  constructor(detail = '无法连接中心服务，请检查网络、测试 CA 信任（Windows 需安装 docker/certs/test-ca.crt 并重启浏览器）或端口转发后重试') {
     super({ status: 0, code: NETWORK_ERROR_CODE, title: 'Network error', detail });
     this.name = 'NetworkError';
   }

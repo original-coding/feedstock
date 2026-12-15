@@ -117,7 +117,7 @@ bash scripts/demo-down.sh --volumes --purge   # 演示结束并清理
 ```
 
 - 演示环境复用同一份 Web/后端实现，仅额外提供 `scripts/seed-demo.py` 与 `scripts/demo-up.sh`/`demo-down.sh`；全部为合成示例数据，固定演示密码仅本机使用。
-- 演示账号：`admin / DemoAdmin123`、`zhangwei / DemoUser123`、`lina / DemoUser123`、`wangqiang / DemoUser123`、`chenjing / DemoUser123`；浏览器需信任仓库固定测试 CA `docker/certs/test-ca.crt`（安装一次、长期有效，Windows 步骤见 [docs/demo.md](docs/demo.md) 第 2 节；或临时忽略证书错误）。
+- 演示账号：`admin / DemoAdmin123`、`zhangwei / DemoUser123`、`lina / DemoUser123`、`wangqiang / DemoUser123`、`chenjing / DemoUser123`；浏览器需信任仓库固定测试 CA `docker/certs/test-ca.crt`（安装一次、长期有效）。Windows 一键配置（CA 信任 + WSL 端口/HTTPS 检查）：`powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"`，然后完全重启 Chrome/Edge；详见 [docs/demo.md](docs/demo.md) 第 2 节。
 - 演示前不要运行 `scripts/e2e.sh`（会重置数据）；详细演示动线、数据清单与常见问题见 [docs/demo.md](docs/demo.md)。
 
 ### 分项命令

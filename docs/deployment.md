@@ -110,10 +110,11 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 ### 3.2 客户端信任测试 CA
 
 - **命令行验收脚本**：`scripts/e2e-backend.sh`、连接器客户端与 E2E 都通过 `--cacert tmp/certs/ca.crt` 信任 CA，无需修改系统证书。
-- **Windows（Chrome / Edge）**：安装 `docker/certs/test-ca.crt` 到“当前用户 → 受信任的根证书颁发机构”，完全重启浏览器；详细步骤、PowerShell 命令与 WSL2 端口转发见 [demo.md](demo.md) 第 2 节。简版：
+- **Windows（Chrome / Edge）**：推荐直接运行仓库脚本（安装 `docker/certs/test-ca.crt` 到当前用户受信任根、检查 8443/9443/9444 从 Windows 可达、验证 Windows 侧 HTTPS）：
   ```powershell
-  Import-Certificate -FilePath "<ca路径>\test-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
+  powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\scripts\windows-demo-setup.ps1"
   ```
+  然后**完全重启浏览器**。手工步骤、PowerShell 命令、WSL2 端口转发与下载报错排查见 [demo.md](demo.md) 第 2 节。
 - **Linux（Chrome / Edge）**：把 `docker/certs/test-ca.crt` 导入系统/浏览器受信任根，例如：
   - 系统级：`sudo cp docker/certs/test-ca.crt /usr/local/share/ca-certificates/feedstock-test-ca.crt && sudo update-ca-certificates`（Debian/Ubuntu）；或
   - Chrome/Edge 设置 → 隐私和安全 → 安全 → 管理证书 → 受信任的根证书颁发机构 → 导入，然后**重启浏览器**。
@@ -466,7 +467,8 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
 | center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对（旧脚本生成的 0700/0600），或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
-| health 正常但浏览器提示证书不受信任 | 未信任测试 CA / 浏览器缓存了旧会话 / 曾安装旧版临时 CA | 安装 `docker/certs/test-ca.crt` 到受信任根后完全重启浏览器；若曾安装旧 `feedstock local CA` 请先删除；`--force` 只重签叶子，无需重装 CA |
+| health 正常但浏览器提示证书不受信任 | 未信任测试 CA / 浏览器缓存了旧会话 / 曾安装旧版临时 CA | 运行 `scripts/windows-demo-setup.ps1`（Windows）或导入 `docker/certs/test-ca.crt` 后完全重启浏览器；若曾安装旧 `feedstock local CA` 脚本会自动清理；`--force` 只重签叶子，无需重装 CA |
+| Windows 页面可打开但下载报 `[network.error]` / `[connector.unreachable]` | 浏览器未信任测试 CA、旧标签页未重开、或 Windows→WSL 端口/证书链问题 | 运行 `scripts/windows-demo-setup.ps1` 看三项 `[ok]`（CA、端口、HTTPS），完全重启 Chrome/Edge 后重新打开页面；详见 `docs/demo.md` 2.1/FAQ |
 | 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |
 | 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
 | 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |

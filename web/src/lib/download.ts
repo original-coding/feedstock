@@ -176,7 +176,7 @@ export async function downloadFile(fileId: string, options: DownloadOptions): Pr
   } catch {
     return failure(
       'connector',
-      '无法直连连接器：请确认连接器在线、浏览器已信任组织 CA，且连接器已允许当前 Web 来源（CORS）。',
+      '无法直连连接器：请确认连接器在线、浏览器已信任测试 CA（docker/certs/test-ca.crt）、连接器已允许当前 Web 来源（CORS），且 WSL 的 9443/9444 端口对 Windows 可达（可运行 scripts/windows-demo-setup.ps1 检查）。',
       { code: 'connector.unreachable' },
     );
   }

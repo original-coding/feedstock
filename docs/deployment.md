@@ -487,8 +487,8 @@ cd web && npm run check                 # typecheck + 单测 + build
 
 - **平台/环境**：仅 Linux（含 WSL2）验证；Windows/macOS 连接器安装、服务化、TLS、文件锁未验证。未接入 CI；验收由本地脚本驱动。
 - **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）。
-- **证书**：本地自建 CA；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。
-- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。
+- **证书**：本地自建固定测试 CA（`docker/certs/test-ca.crt`，仅本机/演示）；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、公网/内部 CA 分工、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，MVP 开发阶段不实现。**
+- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
 - **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测。
 - **范围外**：MCP、检索 CLI/SKILL、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、系统配置管理 API/界面。

@@ -1,0 +1,28 @@
+{
+  "schema_version": "1",
+  "snapshot_hash_algorithm": "sha256-jcs-v1",
+  "snapshot_hash": "93632766e6c9ea85276812fa3e36ecbcb1b9852aa62904ede4442353f940d258",
+  "project": {
+    "name": "运营周会",
+    "summary": "公司级运营管理周会材料",
+    "tags": [
+      "人员",
+      "收入",
+      "项目"
+    ]
+  },
+  "files": [
+    {
+      "path": "收入/周报.md",
+      "content_hash": "c68dcddcbdd73d85312ec946263f86779facac37fff43126409872b539bd74bc",
+      "summary": "收入周报",
+      "classification": "L2"
+    },
+    {
+      "path": "项目/计划.md",
+      "content_hash": "cd4ea86b9970bb75027415964654401a1e04e7b95c325051f505b555e419bac1",
+      "summary": "项目计划",
+      "classification": "L1"
+    }
+  ]
+}

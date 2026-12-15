@@ -1,6 +1,6 @@
 # feedstock 接口与接入契约 v1（草案）
 
-> 状态：草案，待评审 · 2026-12-15
+> 状态：v1 实现基线（草案 + 已确认实现期补充）· 2026-12-15
 > 业务规则：[docs/current.md](../docs/current.md)
 > 设计背景：[docs/design/systems/contract.md](../docs/design/systems/contract.md)
 
@@ -12,12 +12,13 @@
 | --- | --- |
 | [openapi/center-v1.yaml](openapi/center-v1.yaml) | 中心 HTTP API 和连接器到中心的协议 |
 | [openapi/connector-v1.yaml](openapi/connector-v1.yaml) | 连接器本机接入与取数 API |
+| [openapi/embedding-v1.yaml](openapi/embedding-v1.yaml) | embedding 服务内部 HTTP 契约（仅内部网络、无认证，不对外暴露） |
 | [auth.md](auth.md) | 认证、会话、PAT、连接器凭据和 ticket 的使用约定 |
 | [canonicalization.md](canonicalization.md) | 内容 hash、快照规范化和快照 hash |
 | [versioning.md](versioning.md) | 版本字段与兼容边界 |
 | [errors.md](errors.md) | 错误响应和错误码 |
 | [audit-actions.md](audit-actions.md) | 审计动作命名表 |
-| [schemas/](schemas/) | 共享 JSON Schema（2020-12） |
+| [schemas/](schemas/) | 共享 JSON Schema（2020-12），含 embedding 请求/响应/健康（`embedding-request.json`、`embedding-response.json`、`embedding-health.json`） |
 | [fixtures/](fixtures/) | 固定测试向量 |
 
 ## 2. 基本约定
@@ -29,6 +30,9 @@
 - 所有请求/响应和日志都不得包含原文、凭据明文、token 明文或未脱敏个人信息。
 - 资源不可见时按 `errors.md` 的规则处理，不在响应中泄露其存在。
 - 结果溯源字段映射（v1）：source id = `connector_id`；locator = `path`；version/hash = `content_hash`；freshness = `updated_at` + `connector_online`；policy = `classification`/`discoverability`/`access_status`。
+- 健康检查：中心 `GET /api/v1/health` 无认证，数据库可用返回 `200 {"status":"ok"}`，数据库不可用返回 `503 service.unavailable`；用于容器/编排健康探针与运维检查，不写审计。Embedding 内部服务使用 `GET /healthz`，模型未就绪时返回 `503 service.unavailable`。
+- 请求 ID：中心与连接器接受可选的 `X-Request-Id` 请求头，取值必须匹配 `^[A-Za-z0-9_.-]{1,128}$`；缺失或不合法时由服务端生成。响应回显 `X-Request-Id`，并作为 problem 的 `request_id` 与 `instance` 值；日志、审计和错误响应使用同一 ID 关联。Embedding 服务是内部组件，不强制该头。
+- Embedding 内部契约：`openapi/embedding-v1.yaml` 仅供内部网络调用、无认证；不对外暴露，也不经中心 API 网关暴露。服务不记录请求文本，错误 detail 不回显文本。
 
 ## 3. 认证主体与请求头
 
@@ -41,18 +45,18 @@
 
 `Authorization` 中的用户 token 可以是 access JWT 或 PAT，服务端按当前接口要求区分。连接器凭据不放进 `Authorization`，不得与用户 token 混用。
 
-OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](auth.md)。这些 cookie 名称和参数是草案默认值，评审后锁定。
+OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](auth.md)。这些 cookie 名称和参数是 v1 实现基线默认值；后续调整必须同批更新契约、生成物与测试。
 
 ## 4. 版本与版本字段
 
 - 中心 API 路径前缀 `/api/v1`；连接器本机 API 路径前缀 `/v1`。
-- 跨组件或持久化的结构化 payload（快照、检索结果、审计事件、ticket、心跳、核销、接入结果）使用 `schema_version` 字段；v1 当前值为字符串 `"1"`。普通 REST 资源对象由 API 路径的 `v1` 版本化。
+- 跨组件或持久化的结构化 payload（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应）使用 `schema_version` 字段；v1 当前值为字符串 `"1"`。普通 REST 资源对象由 API 路径的 `v1` 版本化；中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带版本字段。
 - 快照 hash 使用 `snapshot_hash_algorithm` 标识算法；v1 为 `sha256-jcs-v1`。
 - 当前不定义 v1 之外的兼容、迁移或旧客户端支持窗口。详细边界见 [versioning.md](versioning.md)。
 
-## 5. 草案默认值（本轮评审重点）
+## 5. 草案默认值（v1 实现基线）
 
-以下内容是为了让契约可执行而先给出的默认值，不代表已逐项批准：
+以下内容是为了让契约可执行而先给出的默认值；v1 实现基线按此执行：
 
 - 用户 token、连接器凭据分别使用 `Authorization` 和 `X-Feedstock-Connector-Token` 两个位置。
 - 网页登录会话 cookie 名称 `feedstock_session`，refresh cookie 名称 `feedstock_refresh`；Web OAuth client id 为 `feedstock-web`。
@@ -62,7 +66,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 - 审计事件字段采用 [schemas/audit-event.json](schemas/audit-event.json)。
 - 资源不可见返回 `404` 以避免泄露存在性；可见但无动作权限返回 `403`。
 
-这些默认值在评审中确认或调整后，再更新对应 schema、fixtures 和实现。
+如后续评审调整这些默认值，必须同批更新对应 schema、fixtures、SDK 生成物与契约测试。
 
 ## 6. 范围边界
 
@@ -72,7 +76,19 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 
 ## 7. 校验方式
 
-- JSON Schema 文件按 JSON Schema 2020-12 校验输入/输出示例。
-- OpenAPI 文件用 OpenAPI 3.1 工具校验，并生成 Go/TypeScript 类型；`spec` 变更必须同批更新 fixtures 和客户端生成物。
-- 快照 hash 使用 [fixtures/snapshot-hash-v1.json](fixtures/snapshot-hash-v1.json) 固定向量，在所有实现语言上运行。
-- 当前没有最终工具链命令；引入后把本地命令写入仓库根 `README.md`。
+- JSON Schema 文件按 JSON Schema 2020-12 校验，正/负例位于 `tests/contract/fixtures/`。
+- OpenAPI 文件用 OpenAPI 3.1 工具（`openapi-spec-validator`）校验，外部 `$ref` 与内部引用必须全部可解析；`spec` 变更必须同批更新 fixtures、契约测试与 `src/sdk/` 生成物。
+- 生成物由 `src/sdk/` 的脚本可重复生成（TypeScript 用 `openapi-typescript`；Go 用 `oapi-codegen`，生成前做 3.1 → 3.0 兼容打包以处理外部 `$ref`/`$defs`），并在 `scripts/contract-check.sh` 中检查无漂移与编译。
+- 快照 hash 使用 [fixtures/snapshot-hash-v1.json](fixtures/snapshot-hash-v1.json) 固定向量，在所有实现语言上运行；Python 契约测试独立重算规范化和 hash。
+- 统一入口：`bash scripts/contract-check.sh` 依次运行 Python 契约测试、生成物无漂移检查与跨语言向量（Go 中心 `go test ./src/core/canonical/`、连接器 `npm test`）。依赖实现尚未合入时可设 `CONTRACT_SKIP_IMPL=1` 仅运行契约测试与生成物检查；依赖合入后不得跳过。
+- 生成命令、工具版本与无漂移说明见 `src/sdk/README.md`。
+
+## 8. 实现期补充
+
+MVP 实现期在 v1 草案上确认了以下增量；不新增业务错误码：
+
+- `User` 增加必填 `is_admin: boolean`，用于界面判断管理入口；角色仍由服务端裁决。`UserRef` 不变。
+- `FileDetail` 增加必填 `access_status` 枚举（`owner`/`direct`/`granted`/`pending`/`requestable`），不新增其他字段。
+- 审计动作增加 `project.update`、`file.update`（成功 allow、失败 deny）：`audit-actions.md`、`audit-event.json` 与 `/audit/query` 的 action 枚举同批更新。
+- 中心健康检查 `GET /api/v1/health` 与 embedding 内部契约（`openapi/embedding-v1.yaml`）纳入契约与测试。
+- `X-Request-Id` 请求/响应约定（见第 2 节）。

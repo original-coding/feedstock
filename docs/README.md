@@ -1,0 +1,42 @@
+# 文档索引
+
+本目录是 feedstock 的业务规则、技术设计、实现说明与验收记录。仓库入口与命令见 [根 README](../README.md)（`AGENTS.md` 为指向它的符号链接）；接口事实源见 [spec/README.md](../spec/README.md)。
+
+## 业务规则与范围
+
+- [当前版本（MVP）业务规则](current.md)：唯一业务规则来源；验收以它和 `spec/` 为准。
+- [技术迭代方向](roadmap.md) · [候选项](backlog.md)
+- [场景文档](scenarios/README.md)：公司运营、项目管理场景与能力规划（场景价值验收另行进行）。
+- [架构图与说明](architecture/README.md)
+
+## 技术设计与决策
+
+- [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。
+- [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁。
+- [Worktree 与分支推进规则](design/worktrees.md)：设计期规则与实现期实际执行方式。
+- [架构决策记录（ADR）](adr/)（0001–0008）
+- [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
+
+## 实现与运维
+
+- [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 一键演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
+- [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
+- [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
+- [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、CLI、打包与偏差。
+- [中心目录、接入、嵌入索引与检索](catalog-search.md)：接入校验顺序、快照规范化、可见性与检索语义、实现取舍。
+- [Embedding 推理服务](embedding.md)：接口、模型与版本、配置、Docker、日志与遗留。
+- [Embedding 模型对比评测](embedding-eval.md)：合成中文回归集上的模型对比、资源指标与限制。
+- [Web 管理与发现界面](web.md)：页面、PKCE 会话、下载校验、Playwright 规格、已知限制与契约缺口（8.2）。
+- [验收记录](acceptance-record.md)：本次 MVP 验收的环境、命令与结果、逐项证据、未完成项与复现步骤。
+
+## 契约、实现与测试入口
+
+- [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量。
+- `src/core/`（中心核心包，`src/core/policy/README.md`、`tests/center/README.md` 为策略与测试说明）；`src/surfaces/http/`（HTTP 表面）；`src/cmd/center/`（中心入口）；`src/sdk/`（生成物与无漂移检查）。
+- `src/connector/README.md`、`tests/connector/README.md`；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）。
+
+## 文档约定
+
+- 文档与提交信息用中文；代码标识符与对外协议字段用英文。
+- 验收记录只保留结论、版本、环境、夹具标识、运行范围与脱敏证据，不保留真实原文和凭据。
+- 业务规则以 [current.md](current.md) 为准，接口以 [spec/](../spec/README.md) 为准；ADR 与本文档冲突时以 ADR 和 `docs/current.md` 为准。

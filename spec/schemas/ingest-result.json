@@ -6,8 +6,8 @@
   "additionalProperties": false,
   "required": ["schema_version", "status", "project_id", "snapshot_hash"],
   "properties": {
-    "schema_version": { "const": "1" },
-    "status": { "enum": ["created", "updated", "unchanged"] },
+    "schema_version": { "type": "string", "const": "1" },
+    "status": { "type": "string", "enum": ["created", "updated", "unchanged"] },
     "project_id": { "type": "string", "format": "uuid" },
     "snapshot_hash": {
       "type": "string",

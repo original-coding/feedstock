@@ -1,0 +1,7 @@
+{
+  "schema_version": "1",
+  "fetch_url": "https://localhost:9443/v1/files/content",
+  "software_version": "0.1.0",
+  "disk_capacity_bytes": 10737418240,
+  "disk_used_bytes": 1048576
+}

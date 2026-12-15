@@ -1,0 +1,12 @@
+{
+  "schema_version": "1",
+  "project": {
+    "name": "运营周会",
+    "summary": "公司级运营管理周会材料",
+    "tags": [
+      "收入",
+      "项目"
+    ]
+  },
+  "files": []
+}

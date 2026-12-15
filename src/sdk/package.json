@@ -1,0 +1,17 @@
+{
+  "name": "feedstock-sdk",
+  "version": "1.0.0",
+  "private": true,
+  "description": "feedstock v1 契约生成物（TypeScript 类型与 Go 类型）及生成脚本",
+  "type": "module",
+  "scripts": {
+    "gen": "node scripts/gen.mjs",
+    "check": "node scripts/gen.mjs --check",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
+  }
+}

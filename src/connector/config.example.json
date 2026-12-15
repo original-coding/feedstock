@@ -1,0 +1,16 @@
+{
+  "connector_id": "00000000-0000-4000-8000-000000000000",
+  "credential": "fsc_replace_with_connector_credential",
+  "center_url": "https://localhost:8443",
+  "ca_cert_file": "/etc/feedstock/certs/ca.crt",
+  "listen_host": "0.0.0.0",
+  "listen_port": 9443,
+  "tls_cert_file": "/etc/feedstock/certs/connector.crt",
+  "tls_key_file": "/etc/feedstock/certs/connector.key",
+  "public_fetch_url": "https://localhost:9443/v1/files/content",
+  "local_api_url": "https://127.0.0.1:9443",
+  "storage_dir": "/var/lib/feedstock/connector",
+  "allowed_origins": ["https://localhost:8443"],
+  "software_version": "0.1.0",
+  "heartbeat_interval_ms": 15000
+}

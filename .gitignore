@@ -3,3 +3,11 @@
 
 # 本地并行 worktree
 /.worktrees/
+
+# Python 缓存（E2E/测试/embedding）
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Web E2E（Playwright）产物与临时 HOME
+.browser-tmp/

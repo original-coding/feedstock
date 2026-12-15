@@ -1,0 +1,9 @@
+{
+  "type": "urn:feedstock:error:service.unavailable",
+  "title": "Service unavailable",
+  "status": 503,
+  "detail": "The embedding model is not ready.",
+  "instance": "req_01JEMBED503",
+  "code": "service.unavailable",
+  "request_id": "req_01JEMBED503"
+}

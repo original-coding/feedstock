@@ -71,7 +71,7 @@ flowchart LR
 
 ## 5. 工作流与并行推进
 
-已创建 6 个实现 worktree（`spec`、`center`、`connector`、`embedding`、`web`、`platform`）。设计文档与 `spec` v1 已合入 `main`，实现 worktree 已变基；具体写入范围和集成顺序见 [worktrees.md](worktrees.md)。
+设计阶段规划了 6 个系统 worktree（`spec`、`center`、`connector`、`embedding`、`web`、`platform`）；实现期实际采用 `integration/mvp-v1` 集成分支 + 每 ticket 一个 worktree/分支（`tNN-*`），由 lead/merger 合入集成分支。旧 6 个系统 worktree 已移除，对应旧分支保留在 `a3d9917` 作为历史。具体写入范围、依赖顺序、清理方式与实际状态见 [worktrees.md](worktrees.md)。
 
 ## 6. 文档索引
 
@@ -85,3 +85,4 @@ flowchart LR
 - [功能验收方式](acceptance.md)
 - [Worktree 与分支规则](worktrees.md)
 - [架构决策记录](../adr/)
+- [验收记录](../acceptance-record.md)、[部署与验收手册](../deployment.md)、[文档总索引](../README.md)

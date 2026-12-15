@@ -1,0 +1,16 @@
+{
+  "schema_version": "1",
+  "project": {
+    "name": "alpha",
+    "summary": "Alpha project",
+    "tags": []
+  },
+  "files": [
+    {
+      "path": "docs/a.md",
+      "local_disk_path": "/srv/data/a.md",
+      "summary": "Alpha doc",
+      "content_hash": "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060"
+    }
+  ]
+}

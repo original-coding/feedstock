@@ -1,0 +1,139 @@
+# feedstock MVP 本地/验收 Compose 栈：db（pgvector）、embedding、center。
+#
+# 使用方式（推荐通过脚本，避免缺少证书/密钥）：
+#   bash scripts/dev-up.sh
+#   bash scripts/dev-down.sh [--volumes]
+# 或手动：
+#   docker compose --env-file tmp/compose.env -f docker/compose.yaml up -d --build
+#
+# 约定：
+#   - 只有 center 发布到宿主机（默认 ${CENTER_PORT:-8443}:8443）；db/embedding 仅在内部网络。
+#   - 证书来自 tmp/certs；仅将 center 所需的 ca.crt/center.crt/center.key 只读挂载到 /certs
+#     （不整体挂载 certs 目录，避免 ca.key/connector.key 进入容器）；tmp/certs 由 scripts/gen-certs.sh 生成。
+#   - 数据卷：pgdata（PostgreSQL）、center-data（/data：admin 初始密码文件等）。
+#   - 构建上下文为仓库根目录，受根 .dockerignore 约束；镜像/代理参数可用环境变量覆盖。
+#   - 不打印/不注入任何秘密到镜像；JWT_SECRET 等只经 compose 运行时环境注入。
+name: feedstock
+
+services:
+  db:
+    image: ${DB_IMAGE:-pgvector/pgvector:pg16}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-feedstock}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-feedstock}
+      POSTGRES_DB: ${POSTGRES_DB:-feedstock}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-feedstock} -d ${POSTGRES_DB:-feedstock}"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - feedstock
+
+  embedding:
+    build:
+      context: ..
+      dockerfile: ${EMBEDDING_DOCKERFILE:-src/embedding/Dockerfile}
+      args:
+        HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        UV_INDEX_URL: ${UV_INDEX_URL:-https://pypi.org/simple}
+        EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+    image: ${EMBEDDING_IMAGE:-feedstock-embedding:local}
+    environment:
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}
+      EMBEDDING_MODEL_ID: ${EMBEDDING_MODEL_ID:-BAAI/bge-small-zh-v1.5}
+      EMBEDDING_MODEL_VERSION: ${EMBEDDING_MODEL_VERSION:-bge-small-zh-v1.5-1}
+      EMBEDDING_PORT: ${EMBEDDING_PORT:-8080}
+      EMBEDDING_MAX_BATCH: ${EMBEDDING_MAX_BATCH:-64}
+      EMBEDDING_MAX_TEXT_LEN: ${EMBEDDING_MAX_TEXT_LEN:-4096}
+      EMBEDDING_CACHE_DIR: ${EMBEDDING_CACHE_DIR:-/models/fastembed}
+      EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-fastembed}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:${EMBEDDING_PORT:-8080}/healthz', timeout=3); sys.exit(0 if r.status == 200 else 1)\""]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - feedstock
+
+  center:
+    build:
+      context: ..
+      dockerfile: docker/center.Dockerfile
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:20-slim}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-node:20-slim}
+        GO_DOWNLOAD_URL: ${GO_DOWNLOAD_URL:-https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz}
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+        NPM_REGISTRY_FALLBACK: ${NPM_REGISTRY_FALLBACK:-https://registry.npmmirror.com}
+    image: ${CENTER_IMAGE:-feedstock-center:local}
+    # 以镜像内非 root 用户 uid 10001 运行；主组使用宿主机主组（HOST_GID，默认 1000），
+    # 以便读取 tmp/certs 下 0640 的宿主机私钥（见 scripts/gen-certs.sh 与 docs/deployment.md）。
+    user: "10001:${HOST_GID:-1000}"
+    environment:
+      # 监听与 TLS（容器内固定 8443；宿主机端口由 ports 映射）
+      HTTP_ADDR: ":8443"
+      TLS_CERT_FILE: /certs/center.crt
+      TLS_KEY_FILE: /certs/center.key
+      WEB_DIST_DIR: /app/web/dist
+      WEB_ORIGIN: ${WEB_ORIGIN:-https://localhost:8443}
+      # 依赖服务（内部网络地址，不对外发布）
+      DATABASE_URL: ${DATABASE_URL:-postgres://feedstock:feedstock@db:5432/feedstock?sslmode=disable}
+      EMBEDDING_URL: ${EMBEDDING_URL:-http://embedding:8080}
+      EMBEDDING_TIMEOUT: ${EMBEDDING_TIMEOUT:-30s}
+      # 密钥与初始管理员（ADMIN_INITIAL_PASSWORD 为空时由中心生成并写入 ADMIN_PASSWORD_FILE）
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 必须设置；请通过 scripts/dev-up.sh 生成 tmp/compose.env 或显式传入}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_INITIAL_PASSWORD: ${ADMIN_INITIAL_PASSWORD:-}
+      ADMIN_PASSWORD_FILE: ${ADMIN_PASSWORD_FILE:-/data/admin-initial-password}
+      # 业务参数（默认值见 notes/implementation.md；仅验收需要时覆盖）
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-30m}
+      REFRESH_TTL: ${REFRESH_TTL:-8h}
+      SESSION_TTL: ${SESSION_TTL:-8h}
+      GRANT_PENDING_TTL: ${GRANT_PENDING_TTL:-168h}
+      GRANT_DEFAULT_DAYS: ${GRANT_DEFAULT_DAYS:-90}
+      TICKET_TTL: ${TICKET_TTL:-5m}
+      CONNECTOR_OFFLINE_AFTER: ${CONNECTOR_OFFLINE_AFTER:-60s}
+      SEMANTIC_MIN_SCORE: ${SEMANTIC_MIN_SCORE:-0.45}
+      # 时钟偏移：验收中用 CLOCK_OFFSET 注入（如 6m）验证过期/离线；同时兼容 FEEDSTOCK_CLOCK_OFFSET。
+      CLOCK_OFFSET: ${CLOCK_OFFSET:-0s}
+      FEEDSTOCK_CLOCK_OFFSET: ${CLOCK_OFFSET:-0s}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - ../tmp/certs/ca.crt:/certs/ca.crt:ro
+      - ../tmp/certs/center.crt:/certs/center.crt:ro
+      - ../tmp/certs/center.key:/certs/center.key:ro
+      - center-data:/data
+    ports:
+      - "${CENTER_PORT:-8443}:8443"
+    depends_on:
+      db:
+        condition: service_healthy
+      embedding:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/feedstock-center", "health", "--url", "https://127.0.0.1:8443/api/v1/health", "--ca", "/certs/ca.crt"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - feedstock
+
+volumes:
+  pgdata:
+  center-data:
+
+networks:
+  feedstock:
+    name: feedstock

@@ -1,0 +1,76 @@
+openapi: 3.1.0
+info:
+  title: feedstock embedding service API
+  version: 1.0.0
+  description: 'feedstock 自有 embedding 服务的内部 HTTP 契约（v1）。仅内部网络访问，无认证；不对外暴露，也不经中心 API 网关暴露。中心通过内部 HTTP 调用。服务不记录请求文本，错误 detail 不回显文本。错误响应使用 application/problem+json（spec/schemas/problem.json），错误码见 spec/errors.md。
+
+    '
+servers:
+- url: /
+  description: embedding 服务内部根路径
+security: []
+paths:
+  /healthz:
+    get:
+      tags:
+      - Health
+      operationId: getEmbeddingHealth
+      security: []
+      summary: 模型就绪与健康检查
+      description: '启动时加载模型；模型加载完成前返回 503 service.unavailable。就绪后返回模型 ID、版本与向量维度，供中心与容器健康探针使用。不记录请求文本。
+
+        '
+      responses:
+        '200':
+          description: 模型已就绪
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/embedding-health.json
+        '503':
+          description: 模型尚未就绪或内部依赖不可用（service.unavailable）
+          content:
+            application/problem+json:
+              schema:
+                $ref: ../schemas/problem.json
+  /v1/embed:
+    post:
+      tags:
+      - Embedding
+      operationId: embedTexts
+      security: []
+      summary: 批量文本嵌入
+      description: '对 1..64 条文本分别生成向量，顺序与请求 texts 一一对应。返回向量长度为 dimension 且 L2 归一化。请求文本不记录；错误 detail 不回显文本。批量或文本超限返回 422 validation.failed，模型不可用返回 503 service.unavailable，内部错误返回 500 internal.error。
+
+        '
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ../schemas/embedding-request.json
+      responses:
+        '200':
+          description: 向量结果；vectors 与 texts 等长，每个向量长度等于 dimension 且 L2 归一化
+          content:
+            application/json:
+              schema:
+                $ref: ../schemas/embedding-response.json
+        '422':
+          description: 请求校验失败（validation.failed）
+          content:
+            application/problem+json:
+              schema:
+                $ref: ../schemas/problem.json
+        '500':
+          description: 内部错误（internal.error），不返回内部细节
+          content:
+            application/problem+json:
+              schema:
+                $ref: ../schemas/problem.json
+        '503':
+          description: 模型不可用或服务未就绪（service.unavailable）
+          content:
+            application/problem+json:
+              schema:
+                $ref: ../schemas/problem.json

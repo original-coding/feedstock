@@ -1,0 +1,21 @@
+# Docker 构建上下文忽略项（构建上下文为仓库根目录）。
+# 排除本地产物、工具链、证书、秘密与运行时数据，避免把大文件和秘密送进构建上下文。
+.git
+.gitignore
+.worktrees
+.scratch
+tmp
+.browser-tmp
+node_modules
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/.venv
+**/.mypy_cache
+web/dist
+src/connector/dist
+src/connector/dist-package
+docs
+docker/certs
+tests
+*.log

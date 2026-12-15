@@ -99,6 +99,13 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 系统配置 API 尚未定义，本轮不验收系统配置管理。
 - 真实业务语料验收延后；公开基准和回归用例不能冒充领域验收。
 
+### 4.3 本次验收记录与证据入口
+
+本次 MVP 全量验收的环境、命令与结果、逐项证据、未完成项与复现步骤见 [docs/acceptance-record.md](../acceptance-record.md)；入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）。
+
+- **L4 实际范围**：本轮完成本机 Linux/WSL2 的 Compose 部署与 TLS（自建 CA）自动化验证；真实 CA 的浏览器信任、Edge 人工验收、Windows/macOS 连接器与 systemd 服务化未完成。
+- **L5 实际范围**：仅完成合成回归集与公开/回归用例评测（[docs/embedding-eval.md](../embedding-eval.md)）；真实业务语料领域验收未完成，不能宣称领域检索验收通过。
+
 ## 5. 待验证与待评审
 
 | 问题 | 影响 | 处理 |
@@ -129,6 +136,8 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 至少一条越权请求被拒绝并留下审计。
 - 中心、连接器和 HTTP API 调用方在干净环境按主链路跑通后端闭环；账户管理测试通过。Web 界面验收独立执行，不阻塞后端闭环。
 - 各系统待验证事项已有结论或明确不阻塞。
+
+全量验收可用 `bash scripts/e2e.sh --with-gates` 一次执行上述行为与代码门禁；本次实际结果、证据与未完成项记录在 [docs/acceptance-record.md](../acceptance-record.md)。
 
 ### 6.3 人工验收
 

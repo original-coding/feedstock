@@ -6,7 +6,7 @@
 #
 # 说明：
 #   - 首次运行生成 tmp/compose.env（0600：随机 JWT_SECRET、随机 ADMIN_INITIAL_PASSWORD、库口令等）
-#     与 tmp/certs（组织 CA + center/connector 证书，见 scripts/gen-certs.sh）。
+#     与 tmp/certs（仓库固定测试 CA 的同步副本 + center/connector 叶子证书，见 scripts/gen-certs.sh、docker/certs/README.md）。
 #   - 重复运行复用已有 tmp/compose.env 中的密钥与初始密码；显式传入同名环境变量可覆盖单个值
 #     （例如 CENTER_PORT=8444 bash scripts/dev-up.sh 或 CLOCK_OFFSET=2m bash scripts/dev-up.sh）。
 #   - 不打印密码明文；初始密码交付方式见脚本末尾输出与 docs/deployment.md。
@@ -151,9 +151,9 @@ ok "环境文件已生成/更新: ${ENV_FILE#$ROOT/}（权限 0600，内容不�
 if [ "$CERTS" -eq 0 ] && [ -s "$CERT_DIR/ca.crt" ] && [ -s "$CERT_DIR/center.crt" ] && [ -s "$CERT_DIR/connector.crt" ]; then
   ok "复用已有证书: ${CERT_DIR#$ROOT/}"
 else
-  log "生成/校验本地 CA 与证书..."
+  log "同步仓库测试 CA 并签发/复用叶子证书..."
   FEEDSTOCK_CERT_DIR="$CERT_DIR" bash "$SCRIPT_DIR/gen-certs.sh" --dir "$CERT_DIR" >/dev/null
-  ok "证书就绪: ${CERT_DIR#$ROOT/}（CA 已签发 center/connector）"
+  ok "证书就绪: ${CERT_DIR#$ROOT/}（测试 CA 固定：docker/certs/test-ca.crt；叶子由该 CA 签发）"
 fi
 
 # ---------------------------------------------------------------------------
@@ -202,7 +202,7 @@ feedstock 已启动：
              或容器内 /data/admin-initial-password：
              docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat /data/admin-initial-password
   说明       仅首次初始化 admin 时使用初始密码；首次登录必须改密。已有数据卷时以改密后的密码为准。
-  浏览器信任 导入 ${CERT_DIR#$ROOT/}/ca.crt 为受信任根证书（见 docs/deployment.md）
+  浏览器信任 导入仓库固定测试 CA：docker/certs/test-ca.crt（即 ${CERT_DIR#$ROOT/}/ca.crt；安装一次即可，见 docs/demo.md）
 
 下一步：
   bash scripts/e2e-backend.sh     # 后端闭环 E2E（需干净栈；e2e.sh 会自动重置）

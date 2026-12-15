@@ -33,15 +33,63 @@ bash scripts/demo-up.sh
 - 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；校验各账号登录、检索/待办/下载 hash 等，并把 26 张页面截图写到 `tmp/demo/screenshots/`，演示时可提前预览）。
 - 注意：`scripts/e2e.sh`、`scripts/dev-down.sh --volumes` 会重置数据，不要在演示环境上跑 E2E。
 
-## 2. 浏览器与证书
+## 2. 浏览器与证书（安装一次，长期有效）
 
-中心与连接器都使用本机组织 CA 签发的 HTTPS 证书：
+中心与连接器都使用**仓库跟踪的固定测试 CA** 签发的 HTTPS 证书：
 
-- CA 证书：`tmp/certs/ca.crt`（由 `scripts/gen-certs.sh` 生成）。
-- 推荐：把 `tmp/certs/ca.crt` 导入浏览器/系统的“受信任根证书颁发机构”，然后打开 `https://localhost:8443/`。这样页面与下载（浏览器直连 `https://localhost:9443`/`9444`）都不再报证书错误。
-- 临时演示（Chrome）：可用 `google-chrome --ignore-certificate-errors https://localhost:8443/` 启动专用窗口，或在本机浏览器对 `https://localhost:8443`、`https://localhost:9443`、`https://localhost:9444` 分别选择“继续前往”。**不要在日常浏览器里长期忽略证书。**
-- Windows 浏览器访问 WSL2：优先用 Windows 的 `https://localhost:8443/`（WSL2 本地端口转发）；若不可达，请在 WSL 内用 Chrome 打开，或配置端口转发。证书需按上述方式信任/临时忽略。
-- 浏览器下载走“中心签发 ticket → 浏览器直连连接器 POST 取数 → SHA-256 校验”；连接器 CORS 已允许 `https://localhost:8443`。若下载失败，先确认对应连接器在线、浏览器已信任/忽略连接器端口的证书。
+- **要安装的 CA 文件**：`docker/certs/test-ca.crt`（同时同步到 `tmp/certs/ca.crt`，两者内容相同）。
+- 测试 CA 属性：`CN=feedstock Test CA`；有效期 **2026-12-15 → 2046-12-10（20 年）**；SHA-256 指纹：
+  `78:69:71:C4:4D:87:9D:15:A8:E4:73:93:17:48:52:A5:B2:16:1D:F6:25:23:8A:3D:9D:D8:F8:94:09:FE:06:25`。
+- **不会随运行更新**：`dev-up.sh` / `demo-up.sh` / `e2e.sh` / `gen-certs.sh` 默认只读取该 CA 并重签/复用叶子证书；叶子证书到期会自动用**同一 CA** 重签，所以安装一次后无需重复安装。只有维护者显式执行 `scripts/gen-certs.sh --rotate-ca` 才会更换 CA。
+- 测试 CA 及其私钥仅用于本机开发/演示（见 [docker/certs/README.md](../docker/certs/README.md)）；`--force` 只会重签叶子证书，不会改变 CA。
+
+### 2.1 Windows 信任步骤（Chrome / Edge，推荐“当前用户”）
+
+1. 在 Windows 资源管理器打开 CA 所在目录（按你的 WSL 发行版/仓库位置调整；本机为 `Ubuntu-22.04`）：
+   `\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\`
+   或把 `test-ca.crt` 复制到 Windows 下载目录（WSL 中：`cp docker/certs/test-ca.crt /mnt/c/Users/<Windows用户名>/Downloads/feedstock-test-ca.crt`）。
+2. 双击 `test-ca.crt` → **安装证书** → 选择 **当前用户** → **将所有的证书都放入下列存储** → 浏览 → 选择 **受信任的根证书颁发机构** → 确定 → 下一步 → 完成 → 安全警告选 **是**。
+3. **完全重启 Chrome/Edge**（关闭所有窗口；必要时任务管理器结束残留进程，或访问 `chrome://restart` / `edge://restart`）。
+4. 打开 `https://localhost:8443/`，地址栏应显示正常锁标志；证书颁发者为 `feedstock Test CA`。
+
+PowerShell 等价命令（当前用户，无需管理员）：
+
+```powershell
+$ca = "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\test-ca.crt"
+Import-Certificate -FilePath $ca -CertStoreLocation Cert:\CurrentUser\Root
+# 验证
+Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' }
+```
+
+若要给本机所有用户安装（管理员 PowerShell/CMD）：
+
+```powershell
+Import-Certificate -FilePath "C:\path\to\test-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+# 或 CMD（管理员）：certutil -addstore -f "Root" "C:\path\to\test-ca.crt"
+```
+
+- **Edge** 使用同一个 Windows 证书存储，安装后同样重启即可；**Firefox** 默认使用自己的证书库，如需可导入 `test-ca.crt` 或在 `about:config` 启用 `security.enterprise_roots.enabled`。
+- 如果之前安装过旧 CA（旧脚本生成的 `CN=feedstock local CA`，365 天），请先从“受信任的根证书颁发机构”删除它，再安装当前固定测试 CA（每个浏览器/系统只需这一次）。
+- 移除测试 CA（演示结束后可选）：`Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' } | Remove-Item`。
+
+### 2.2 Windows 访问 WSL2 中的演示服务
+
+- 优先直接访问 Windows 的 `https://localhost:8443/`（WSL2 会把 WSL 内监听端口转发到 Windows localhost；Docker 已发布 8443/9443/9444）。**不要**用 WSL IP 访问，否则 Origin 与证书 SAN 不匹配。
+- 若 Windows `localhost` 访问不了，在**管理员 PowerShell** 配置端口转发（先 `wsl hostname -I` 取 WSL IP）：
+
+```powershell
+$wslIp = (wsl hostname -I).Trim().Split(' ')[0]
+foreach ($p in 8443,9443,9444) {
+  netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$p connectaddress=$wslIp connectport=$p
+}
+```
+
+- 也可以直接在 WSL 内用 Chrome 打开（`google-chrome https://localhost:8443/`），WSL 信任 CA 的方式见 [deployment.md](deployment.md) 第 3.1 节。
+- 临时演示（不推荐长期使用）：可用 `google-chrome --ignore-certificate-errors https://localhost:8443/` 启动专用窗口，或对 `https://localhost:8443`、`https://localhost:9443`、`https://localhost:9444` 分别选择“继续前往”。这样下载也能工作，但下载校验仍会做 SHA-256。
+
+### 2.3 下载与 CORS
+
+- 浏览器下载走“中心签发 ticket → 浏览器直连连接器 POST 取数 → SHA-256 校验”；连接器 CORS 已允许 `https://localhost:8443`。若下载失败，先确认对应连接器在线、浏览器已信任/临时忽略连接器端口的证书。
 
 ## 3. 演示账号
 
@@ -143,11 +191,11 @@ bash scripts/demo-up.sh
 
 | 现象 | 处理 |
 | --- | --- |
-| 打开 `https://localhost:8443` 报证书错误 | 导入 `tmp/certs/ca.crt` 为受信任根证书，或临时用 `--ignore-certificate-errors` 的演示 Chrome 窗口；不要用 HTTP |
+| 打开 `https://localhost:8443` 报证书错误 | 导入仓库固定测试 CA `docker/certs/test-ca.crt`（步骤见 2.1），完全重启浏览器；或临时用 `--ignore-certificate-errors` 的演示 Chrome 窗口；不要用 HTTP |
 | 登录报密码错误 | 演示账号固定密码见上表；若环境被改动，执行 `bash scripts/demo-up.sh` 重置演示数据 |
 | 下载失败 / 连接器离线 | 确认连接器容器在运行（`docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-demo-connector-zhangwei` / `...-wangqiang`；`bash scripts/demo-up.sh` 可重置演示数据并重启全部容器 |
 | 端口被占用（8443/9443/9444） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用 |
-| 想重新演示一遍 | `bash scripts/demo-up.sh`（会重置全部演示数据并重启连接器；约 1–2 分钟） |
+| 想重新演示一遍 | `bash scripts/demo-up.sh`（会重置全部演示数据并重启连接器；约 1–2 分钟；**测试 CA 不变，无需重新安装信任**） |
 | 想保留当前演示数据只重启服务 | 不推荐手工拼装；直接 `bash scripts/demo-up.sh` 重置演示数据最省事。仅重启 Compose 可用 `bash scripts/dev-down.sh` + `bash scripts/dev-up.sh --no-build`（连接器容器随 Docker 保持/用 `docker start feedstock-demo-connector-*` 恢复） |
 | 演示结束 | `bash scripts/demo-down.sh --volumes --purge`（删除演示数据卷与 `tmp/demo`） |
 

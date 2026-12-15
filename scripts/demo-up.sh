@@ -6,6 +6,7 @@
 #
 # 行为：
 #   - 先停止演示连接器容器、重置 feedstock Compose 数据卷（pgdata/center-data）与 tmp/demo；
+#     仓库固定测试 CA（docker/certs/test-ca.crt）不会改变，已安装信任的浏览器无需重装；
 #     即每次执行都是一套干净的演示数据（不可保留旧演示数据）。
 #   - 默认构建 center/embedding 镜像；--no-build 使用已有镜像（更快）。
 #   - 构建连接器 dist（缺失或 --skip-connector-build 时跳过）。
@@ -78,7 +79,7 @@ cat >&2 <<EOF
 
 feedstock 演示环境已就绪：
   访问地址   https://localhost:${port}/
-  CA 证书    ${CERT_DIR}（浏览器需信任，或见 docs/demo.md 的临时忽略证书方式）
+  CA 证书    docker/certs/test-ca.crt（仓库固定测试 CA，安装一次即可；即 ${CERT_DIR}/ca.crt；Windows 步骤见 docs/demo.md）
   演示账号   admin / DemoAdmin123（系统管理员）
              zhangwei / DemoUser123（张伟，运营负责人 / 资源所有者）
              lina / DemoUser123（李娜，运营分析 / 普通用户）

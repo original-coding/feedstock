@@ -16,5 +16,6 @@ web/dist
 src/connector/dist
 src/connector/dist-package
 docs
+docker/certs
 tests
 *.log

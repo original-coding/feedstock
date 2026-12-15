@@ -36,7 +36,7 @@ bash scripts/dev-up.sh                # 生成 env/证书 → 构建镜像 → �
 `dev-up.sh` 会：
 
 1. 生成/复用 `tmp/compose.env`（权限 `0600`）：随机 `JWT_SECRET`、随机 `ADMIN_INITIAL_PASSWORD`、数据库口令等；
-2. 生成/复用 `tmp/certs/` 下的组织 CA、中心与连接器证书（`scripts/gen-certs.sh`）；
+2. 同步仓库固定测试 CA（`docker/certs/test-ca.crt`）到 `tmp/certs/ca.crt`，并用它签发/复用 center、connector 叶子证书（`scripts/gen-certs.sh`；测试 CA 本身不更新）；
 3. 执行 `docker compose --env-file tmp/compose.env -f docker/compose.yaml up -d --build`；
 4. 等待 `https://localhost:8443/api/v1/health` 返回 `200 {"status":"ok"}`（首次镜像构建可能数分钟，含 Go/Web/模型下载）。
 
@@ -66,41 +66,62 @@ curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 
 ## 3. 证书与信任
 
-`scripts/gen-certs.sh` 生成 `tmp/certs/`：
+### 3.1 仓库固定测试 CA（安装一次，长期有效）
+
+本地/验收/演示使用**仓库跟踪的固定测试 CA**，材料在 `docker/certs/`（详见 [docker/certs/README.md](../docker/certs/README.md)）：
+
+| 文件 | 用途 | 有效期 / 说明 |
+| --- | --- | --- |
+| `docker/certs/test-ca.crt` | 测试根 CA（**安装信任用此文件**） | `CN=feedstock Test CA`；2026-12-15 → 2046-12-10（20 年）；SHA-256 `78:69:71:C4:4D:87:9D:15:A8:E4:73:93:17:48:52:A5:B2:16:1D:F6:25:23:8A:3D:9D:D8:F8:94:09:FE:06:25` |
+| `docker/certs/test-ca.key` | 测试 CA 私钥（仅本机签发叶子；测试用途，禁止用于生产） | 不入镜像（`.dockerignore` 排除 `docker/certs`） |
+
+`scripts/gen-certs.sh` 默认行为：
+
+- 只读 `docker/certs/test-ca.{crt,key}`，同步到 `tmp/certs/ca.crt`（并复制 `ca.key` 供验收脚本兼容），再用该 CA 签发/复用 `tmp/certs/` 下的叶子证书；
+- **不会修改或轮换仓库测试 CA**；`tmp/certs` 被删除、脚本重置、切 worktree 后，都会重建出同一 CA；
+- 叶子证书有效期 365 天，到期前自动用同一 CA 重签；**CA 不变，所以浏览器/系统无需重新安装信任**；
+- `--force` 只重签 center/connector 叶子（CA 不变）；`--rotate-ca` 仅供维护者显式轮换 CA（会改变 `docker/certs/`，所有客户端需重新安装信任）；
+- `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` 可改用外部组织 CA（部署到真实环境时使用正式 CA）。
+
+运行期 `tmp/certs/` 产物：
 
 | 文件 | 用途 | SAN / 有效期 |
 | --- | --- | --- |
-| `ca.crt` / `ca.key` | 本地验收组织 CA | CA:TRUE；365 天 |
+| `ca.crt` / `ca.key` | 仓库测试 CA 的同步副本 | 固定 20 年（内容同 `docker/certs/test-ca.crt`） |
 | `center.crt` / `center.key` | 中心 HTTPS（8443） | `DNS:localhost, IP:127.0.0.1`；365 天 |
 | `connector.crt` / `connector.key` | 连接器 HTTPS（9443） | `DNS:localhost, IP:127.0.0.1` + 本机非回环 IPv4（自动检测）+ `EXTRA_SAN_IPS`；365 天 |
 
 常用命令：
 
 ```bash
-bash scripts/gen-certs.sh                          # 幂等：已有有效证书直接复用；缺失/损坏/SAN 不含当前要求时只重签对应叶子
-bash scripts/gen-certs.sh --force                  # 重建 CA 与全部证书（已信任旧 CA 的浏览器/系统需重新导入）
+bash scripts/gen-certs.sh                          # 同步固定测试 CA + 幂等签发/复用叶子（推荐；不改 CA）
+bash scripts/gen-certs.sh --force                  # 仅重签叶子证书（同一 CA；无需重新安装信任）
+bash scripts/gen-certs.sh --rotate-ca              # 仅维护者：轮换仓库测试 CA（需提交 docker/certs 变更；客户端需重装信任）
 EXTRA_SAN_IPS="192.168.1.20,10.0.0.8" bash scripts/gen-certs.sh   # 追加连接器 SAN（跨设备访问/负向测试）
-openssl verify -CAfile tmp/certs/ca.crt tmp/certs/center.crt tmp/certs/connector.crt
+openssl verify -CAfile docker/certs/test-ca.crt tmp/certs/center.crt tmp/certs/connector.crt
+openssl x509 -in docker/certs/test-ca.crt -noout -subject -dates -fingerprint -sha256
 openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 ```
 
 脚本只输出路径与 SHA-256 指纹，不输出私钥内容。运行期权限：证书目录 `0755`、证书 `0644`、私钥 `0640`（属主为运行脚本的宿主机用户、属组为其主组；不 world-readable）。`center` 容器以非 root uid `10001` + 宿主机主组 `HOST_GID` 运行，因此能读取该私钥；`HOST_GID` 由 `dev-up.sh` 自动写入 `tmp/compose.env`（默认 `1000`）。
 
-### 3.1 本机/浏览器信任组织 CA
+> 证书轮换策略：**默认永不轮换测试 CA**。`--rotate-ca` 仅供维护者显式更换；更换后所有已安装旧 CA 的客户端/浏览器都必须重新导入。当前不支持在线轮换/CRL/OCSP。叶子证书每年自动重签不影响信任。
 
-- **命令行验收脚本**：`scripts/e2e-backend.sh` 与连接器客户端都通过 `--cacert tmp/certs/ca.crt` 信任 CA，无需修改系统证书。
-- **Chrome / Edge 人工验收（Linux）**：把 `tmp/certs/ca.crt` 导入系统/浏览器受信任根证书，例如：
-  - 系统级：`sudo cp tmp/certs/ca.crt /usr/local/share/ca-certificates/feedstock-local-ca.crt && sudo update-ca-certificates`（Debian/Ubuntu）；或
-  - Chrome/Edge 设置 → 隐私和安全 → 安全 → 管理证书 → 受信任的根证书颁发机构 → 导入 `ca.crt`，然后**重启浏览器**。
-  - 如使用 NSS 共享库（`~/.pki/nssdb`）：`certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n feedstock-local-ca -i tmp/certs/ca.crt`（`libnss3-tools`）。
-- **Edge 人工导入（Windows，若在本轮范围外按需验证）**：`certutil -addstore -user Root ca.crt` 或 `certmgr.msc` → 受信任的根证书颁发机构 → 导入。仅逐台机器手工导入，不能代替正式证书管理。
-- **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://localhost:9443`（或 `public_fetch_url`）；`connector.crt` 与 `center.crt` 由同一 CA 签发，因此浏览器信任该 CA 后两者都受信任。
+### 3.2 客户端信任测试 CA
+
+- **命令行验收脚本**：`scripts/e2e-backend.sh`、连接器客户端与 E2E 都通过 `--cacert tmp/certs/ca.crt` 信任 CA，无需修改系统证书。
+- **Windows（Chrome / Edge）**：安装 `docker/certs/test-ca.crt` 到“当前用户 → 受信任的根证书颁发机构”，完全重启浏览器；详细步骤、PowerShell 命令与 WSL2 端口转发见 [demo.md](demo.md) 第 2 节。简版：
+  ```powershell
+  Import-Certificate -FilePath "<ca路径>\test-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
+  ```
+- **Linux（Chrome / Edge）**：把 `docker/certs/test-ca.crt` 导入系统/浏览器受信任根，例如：
+  - 系统级：`sudo cp docker/certs/test-ca.crt /usr/local/share/ca-certificates/feedstock-test-ca.crt && sudo update-ca-certificates`（Debian/Ubuntu）；或
+  - Chrome/Edge 设置 → 隐私和安全 → 安全 → 管理证书 → 受信任的根证书颁发机构 → 导入，然后**重启浏览器**。
+  - 如使用 NSS 共享库（`~/.pki/nssdb`）：`certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n feedstock-test-ca -i docker/certs/test-ca.crt`（`libnss3-tools`）。
+- **Edge 人工导入（Windows）**：与 Chrome 共用 Windows 证书存储；导入后重启 Edge。
+- **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://localhost:9443`（或 `public_fetch_url`）；`connector.crt` 与 `center.crt` 由同一测试 CA 签发，因此信任该 CA 后两者都受信任。
 - **Playwright/自动化**：仅测试环境使用 `ignoreHTTPSErrors: true` 或 `--ignore-certificate-errors`；**不得**把忽略证书校验带入生产/人工验收结论。
-- 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS`），且防火墙放行 9443；见第 11 节。
-
-> 证书轮换：`--force` 会重建 CA，所有已信任旧 CA 的客户端/浏览器需重新导入；已签发的连接器/中心证书会同时更新。当前不支持在线轮换/CRL/OCSP。
-
----
+- 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS`），且防火墙放行 9443/9444；见第 11 节。
 
 ## 4. Compose 管理
 
@@ -445,7 +466,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
 | center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对（旧脚本生成的 0700/0600），或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
-| health 正常但浏览器提示证书不受信任 | 未信任本地 CA / 用了旧 CA | 导入 `tmp/certs/ca.crt` 后重启浏览器；`--force` 重建过证书则重新导入 |
+| health 正常但浏览器提示证书不受信任 | 未信任测试 CA / 浏览器缓存了旧会话 / 曾安装旧版临时 CA | 安装 `docker/certs/test-ca.crt` 到受信任根后完全重启浏览器；若曾安装旧 `feedstock local CA` 请先删除；`--force` 只重签叶子，无需重装 CA |
 | 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |
 | 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
 | 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |
@@ -486,7 +507,7 @@ bash scripts/e2e.sh                        # 全量验收（会重置数据卷�
 bash scripts/e2e.sh --skip-web             # 仅后端+打包+日志扫描
 bash scripts/e2e-backend.sh --fresh        # 单独跑后端（先重置）
 bash scripts/package-connector.sh --smoke  # 连接器包 + 冒烟
-bash scripts/gen-certs.sh [--force]        # 证书
+bash scripts/gen-certs.sh                  # 同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）
 bash scripts/test-db.sh                    # 临时 pgvector + go test
 
 $DC ps

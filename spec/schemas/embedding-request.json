@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/embedding-request.v1.json",
+  "title": "Embedding request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "texts"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1" },
+    "texts": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "description": "待嵌入文本，1..64 项；每项 1..4096 字符（按 Unicode 码点计）。服务端不记录文本。",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    }
+  }
+}

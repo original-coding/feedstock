@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "project", "files"],
   "properties": {
-    "schema_version": { "const": "1" },
+    "schema_version": { "type": "string", "const": "1" },
     "project": {
       "type": "object",
       "additionalProperties": false,
@@ -55,7 +55,7 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
-          "classification": { "enum": ["L1", "L2"] }
+          "classification": { "type": "string", "enum": ["L1", "L2"] }
         }
       }
     }

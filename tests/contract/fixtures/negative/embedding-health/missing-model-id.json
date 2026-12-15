@@ -1,0 +1,5 @@
+{
+  "status": "ok",
+  "model_version": "bge-small-zh-v1.5-1",
+  "dimension": 512
+}

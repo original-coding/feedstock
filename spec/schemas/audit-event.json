@@ -17,6 +17,7 @@
   ],
   "properties": {
     "schema_version": {
+      "type": "string",
       "const": "1"
     },
     "event_id": {
@@ -36,6 +37,7 @@
       ],
       "properties": {
         "type": {
+          "type": "string",
           "enum": [
             "user",
             "connector",
@@ -49,6 +51,7 @@
       }
     },
     "action": {
+      "type": "string",
       "enum": [
         "auth.login",
         "auth.logout",
@@ -71,6 +74,8 @@
         "search.execute",
         "project.view",
         "file.view",
+        "project.update",
+        "file.update",
         "ticket.issue",
         "ticket.redeem",
         "grant.request",
@@ -90,6 +95,7 @@
       ],
       "properties": {
         "type": {
+          "type": "string",
           "enum": [
             "user",
             "group",
@@ -124,6 +130,7 @@
       }
     },
     "decision": {
+      "type": "string",
       "enum": [
         "allow",
         "deny",

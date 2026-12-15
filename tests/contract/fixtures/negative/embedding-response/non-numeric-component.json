@@ -1,0 +1,12 @@
+{
+  "schema_version": "1",
+  "model_id": "m",
+  "model_version": "v",
+  "dimension": 2,
+  "vectors": [
+    [
+      "a",
+      "b"
+    ]
+  ]
+}

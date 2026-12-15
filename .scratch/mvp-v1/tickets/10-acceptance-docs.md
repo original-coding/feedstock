@@ -84,3 +84,44 @@
 - **无代码缺陷**：本次复跑未发现需要修复的实现缺陷；未修改任何实现/脚本/测试。
 - **清理提示**：`tmp/e2e/*`（`e2e-state.json`/`connector.json`/`scan-secrets.json`，0600）与 `.browser-tmp/out/` 含本机验收秘密/夹具，不提交、不外传；验收后可用 `bash scripts/dev-down.sh --volumes --purge` 清理；实现 worktree 由 lead 在交付清理时统一移除（分支与集成分支历史保留）。
 
+### 2026-12-15 · T10 最终更新（T11 复核修复合入后，最终基线 `dd9aebd`）
+
+- **分支/提交**：在 `.worktrees/10-acceptance-docs` 执行 `git merge --ff-only integration/mvp-v1` → `dd9aebd`（T09/T10/T11 全部内容）；文档更新提交 **`d8a6197`**（`docs(t10): 依据 T11 最终全量证据更新验收记录与 worktree 时序`）；本 Comments 提交紧随其后。Status 保持 `done`。未改实现/脚本/spec/`docs/current.md`/ADR；未重跑完整 E2E；工作树干净，主工作区未动。
+- **证据依据（不伪称 T10 重跑）**：最终数值与证据均来自 **T11 在 `c38f3a8` 代码树（等价 `dd9aebd`；`dd9aebd` 仅追加 T11 ticket 记录）上的最终全量复跑**，位于 `.worktrees/11-review-followup/`（`tmp/e2e-run/`、`tmp/e2e/`、`.browser-tmp/out/`、`tmp/connector-package/`）。T10 早先在 `b059c55` 上的全量复跑（`run_id=547a62`）保留为历史交叉验证（保留于 `.worktrees/10-acceptance-docs/tmp/`），用于确认无行为漂移。记录更新时另对运行中的 T11 栈做了只读复核（`/certs` 仅 `ca.crt`/`center.crt`/`center.key`、center/db/embedding healthy）。
+
+#### T11 最终全量结果（2026-12-15 13:28:48 CST 汇总；运行窗口 13:25:07–13:28:48 CST）
+
+| 阶段 | 结果 | 耗时/证据（`.worktrees/11-review-followup/`） |
+| --- | --- | --- |
+| reset / dev-up | OK；`https://localhost:8443` healthy | 1s / 10s（`tmp/e2e-run/{reset,dev-up}.log`） |
+| 后端 E2E | **60 passed / 0 failed**（`run_id=339ccf`，duration 47.2s；§4.8 含授权不变断言，199ms；5.1 标题残留已清理） | 47s（`tmp/e2e-run/backend.log`、`tmp/e2e/report.json`） |
+| 连接器打包 + 冒烟 | OK：43,926,751 字节；sha256 `a238f88b…5bf3c7`；`smoke: ok`；CLI `unchanged` | 14s（`tmp/e2e-run/package.log`、`tmp/connector-package/package-info.txt`） |
+| Web E2E | **15 passed / 0 failed / 0 skipped / 0 flaky**（76.9s，6 suites，58 截图，`runId=we2emxo9dvjz7f2a`） | 81s（`tmp/e2e-run/web.log`、`.browser-tmp/out/web-e2e-report.json`、`web-e2e-summary.txt`） |
+| 日志敏感扫描 | **0 命中**：7 来源；88 条字面量/8 类 + 5 类兜底模式（`pattern:fsc`/`fspat`/`fst`/`jwt`/`webpass`）；`secret_sources=["scan_secrets","web_setup"]`、`web_setup_loaded=true` | 0s（`tmp/e2e-run/logscan.log`、`tmp/e2e/logscan.json`） |
+| 门禁 Go 测试（`PG_PORT=55439`） | 全绿：`tests/center` **61**（含新增 `TestIngestFailureKeepsExistingGrant`）+ `src/core` 33 = **94** 顶层测试 | 47s（`tmp/e2e-run/go-test.log`） |
+| 门禁 contract-check | 全绿：契约 210、连接器 97、生成物无漂移/TS/Go 编译、跨语言向量 | 17s（`tmp/e2e-run/contract-check.log`） |
+| 门禁 embedding / Web check | embedding 74 passed；Web 66 tests + typecheck + build | 2s / 2s（`tmp/e2e-run/{embedding-test,web-check}.log`） |
+
+- 与 T10 早先 `b059c55` 复跑对比：后端 60、Web 15、日志扫描 0、契约 210 + 连接器 97、embedding 74、Web 66 均一致；Go 93 → **94**；日志扫描由“8 类/已知字面量”强化为“88 条/8 类 + 5 类兜底 + Web 夹具合并”；未发现行为漂移或回归。
+- T11 手工/专项验证（见 T11 ticket Comments；记录更新时复核证书挂载）：`go vet`、`gofmt`、`bash -n scripts/*.sh`、`py_compile`、`backend.py --self-test`、`docker compose config`、`/certs` 仅 3 文件、`stop_e2e_connector` 定向验证（真实连接器 + `tail -f` + `sh -c`，仅连接器退出）。
+
+#### 本次文档更新内容（提交 `d8a6197`）
+
+1. `docs/acceptance-record.md`：
+   - 标题/头部/§1.1 更新为最终基线 `dd9aebd`（T01–T11）；新增“最终全量运行（T11，`run_id=339ccf`）”与记录更新方法说明（T10 依据 T11 证据更新、未重跑完整 E2E）；保留 T10 早先 `b059c55` 复跑为历史交叉验证（§2.2）。
+   - §1.2 环境补充 T11 最小证书挂载复核；§1.3 夹具更新为 T11 `run_id=339ccf`/Web runId `we2emxo9dvjz7f2a` 与 §4.8 临时授权；§2.1 全部数值/耗时/证据改为 T11 最终运行。
+   - §3.1 第 7 项改为真实断言：BE 4.8（失败接入后快照/文件/updated_at/既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket、结束撤销临时授权）+ Go `TestIngestFailureKeepsExistingGrant`。
+   - §3.2/§3.3 同步 4.8、Go 94、T11 日志扫描与打包/证书/停止说明；§3.4 T07 复核改为 T11 证据；**新增 §3.5 T11 复核修复项**（4.8 授权不变 + bob 取 ticket + Go 新测试、logscan JWT/Web setup/合成密码兜底、compose 仅挂载 3 证书文件、lib.sh 精确 stop、deployment 8444/192h、可选未做项）。
+   - §4 复现步骤与证据路径改为本次运行 worktree（`.worktrees/11-review-followup`，本地未提交、复跑重新生成；T10 历史证据单独列出）；§5 未完成项加入 T11 可选未做项；§6 更新 T11 遗留/T07 遗留/契约缺口/分支状态；§7 结论更新为最终基线 `dd9aebd`。
+2. `docs/design/worktrees.md`：集成分支 tip 更新为 `dd9aebd`；补充 T10（`6aedad3`/`52b4b44`）→ T11（`c38f3a8`/`dd9aebd`）→ T10 fast-forward 更新记录时序；§3.2 新增 T11 写入范围行并更新 T10 行；§4 依赖图/说明、§6 当前状态、§7 同步。
+3. `README.md`、`docs/README.md`、`docs/design/acceptance.md`、`docs/design/README.md`：**本次检查后无需改动**——命令未变（`dev-up`/`e2e --with-gates`/`dev-down`/分项命令）、README 不含测试计数或基线 hash；验收记录链接已存在。仅在 ticket 中记录检查结论。
+4. 链接检查：6 份文档 109 条相对链接全部可解析（0 断链）；本次改动文档无秘密字面量。
+
+#### 例外/遗留（本次更新后）
+
+- T11 未做可选项：连接器包冒烟临时 PAT 结束自动撤销（需扩展 `mint_pat.py` 输出契约）；T07 B8 audit actor fallback 未统一（保持现状）。
+- 小项：`scripts/package-connector.sh` 日志中 `wrapper` 标签与路径拼接显示为 `wrapper/home/...`（仅日志展示；T11 未改，不影响行为）；`tests/e2e/backend.py` 5.1 标题残留已由 T11 清理。
+- 未完成/不宣称项与之前一致（L5 真实业务语料领域验收未完成、不宣称领域检索验收通过；Windows/macOS、Edge 人工、真实 CA 信任、systemd、跨设备真实多机、范围外能力、90 天/TTL 真实栈时间旅行）。
+- 分支状态：`integration/mvp-v1` = `dd9aebd`（T01–T11 已合入），`main` 尚未合入；`t10-acceptance-docs` = `dd9aebd` + `d8a6197` + 本 Comments 提交，待 lead fast-forward 合入集成分支后合入 `main`。
+- 清理提示：T11 栈当前保留运行（center/db/embedding healthy、`CLOCK_OFFSET=0s`、连接器已停）；T11 证据在 `.worktrees/11-review-followup`（本地未提交），交付清理前如需长期保留请归档；不要提交 `tmp/`、`.browser-tmp/`、证书/密钥、state/报告。
+

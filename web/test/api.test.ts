@@ -414,9 +414,10 @@ test('logout 调用 /auth/logout 并清理本地会话（即使服务端返回�
   assert.equal(api.tokenStore.get(Date.now()), null);
 });
 
-test('changePassword 使用 cookie 会话，不依赖 access token', async () => {
+test('changePassword 使用 cookie 会话，不依赖 access token（即使内存有 token 也不附带 Bearer）', async () => {
   const { fetchImpl, calls } = makeFetch([() => new Response(null, { status: 204 })]);
   const api = new ApiClient({ fetchImpl });
+  api.setSession('tok-should-not-be-sent', 1800);
   await api.changePassword('old-password-1', 'new-password-1');
   assert.equal(calls[0].url, '/api/v1/auth/password');
   assert.equal(calls[0].headers['authorization'], undefined);

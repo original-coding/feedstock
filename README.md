@@ -25,7 +25,7 @@
 
 ## 目标布局
 
-当前仓库为空，按下列结构落地；调整目录时同步更新本节。
+实现尚未开始，按下列结构落地；调整目录时同步更新本节。
 
 ```
 GLOSSARY.md      领域术语表
@@ -33,8 +33,11 @@ GLOSSARY.md      领域术语表
 spec/            数据接入标准、描述符 schema、错误码与版本策略
 src/             实现源码
   core/          目录索引、检索、策略裁决、上下文包组装
-  surfaces/      http/ cli/ mcp/ 三个协议适配层
+  surfaces/      协议适配层；MVP 为 http/，cli/ 与 mcp/ 后续再建
+  connector/     连接器（TypeScript/Node）
+  embedding/     feedstock 自有 embedding 服务（Python）
   sdk/           面向接入方与调用方的 SDK
+web/             管理与发现界面（React/TypeScript）
 tests/           契约测试与端到端测试
 docker/          Docker 构建材料（Dockerfile、compose、入口脚本）
 docs/            业务规则、接入指南、架构草案
@@ -56,15 +59,15 @@ docs/            业务规则、接入指南、架构草案
 1. 判断改动落在哪层：契约、核心、表面、SDK 或文档。
 2. 契约变更先改 `spec/`，再改 core，最后改表面与 SDK。
 3. 新增表面时复用 core，只写协议适配与参数映射。
-4. 提交前跑通契约测试，以及一次 HTTP、一次 MCP 的端到端检索。
+4. 提交前跑通契约测试，以及一次 HTTP 端到端检索；MCP 表面进入范围后再增加 MCP 端到端检索。
 
 完成标准：上述测试全绿，且新增行为在 `docs/` 有对应说明。
 
 ## 命令与验证
 
-工具链尚未引入。首次搭建时把 build、lint、typecheck、test、契约测试命令写进本节，并让 CI 与本地命令保持一致。
+工具链尚未引入。首次搭建时把 build、lint、typecheck、test、契约测试命令写进本节；验收测试由本地脚本驱动，如果后续接入 CI，CI 与本地命令保持一致。
 
-在命令就位前，验收以行为为准：契约测试通过；HTTP 与 MCP 各有一条成功检索；至少一条越权请求被拒绝并留下审计记录。
+在命令就位前，验收以行为为准：契约测试通过；HTTP 有一条成功检索；至少一条越权请求被拒绝并留下审计记录。MCP 表面进入范围时再增加对应验收。
 
 ## 约定
 
@@ -73,9 +76,9 @@ docs/            业务规则、接入指南、架构草案
 - 日志与错误信息不出现原始数据、凭据或未脱敏的个人信息。
 - 新增运行时依赖需在变更说明中写明用途与替代方案。
 
-## 待定的技术设计
+## 技术设计
 
-当前阶段只维护业务规则和技术迭代方向。进入技术设计阶段后，再确定实现语言与运行时、目录与索引存储、鉴权与策略实现、描述符版本兼容策略，并在那时建立 ADR 记录决策。
+技术设计已开始。已确认的架构决策记录在 `docs/adr/`，系统划分、技术选项和验收方式见 `docs/design/`。当前 MVP 的业务范围以 `docs/current.md` 为准。
 
 ## Agent skills
 
@@ -89,4 +92,4 @@ Five canonical roles using the default label strings. See `docs/agents/triage-la
 
 ### Domain docs
 
-Single-context: root `GLOSSARY.md`, current business rules in `docs/current.md`, and future ADRs after technical design starts. See `docs/agents/domain.md`.
+Single-context: root `GLOSSARY.md`, current business rules in `docs/current.md`, and ADRs in `docs/adr/`. See `docs/agents/domain.md`.

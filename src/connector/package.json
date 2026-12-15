@@ -1,0 +1,27 @@
+{
+  "name": "feedstock-connector",
+  "version": "0.1.0",
+  "private": true,
+  "description": "feedstock connector: local HTTPS ingest/fetch service and local ingest CLI (zero runtime npm dependencies)",
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "feedstock-connector": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "pretest": "npm run build",
+    "test": "node --import tsx --test test/*.test.ts",
+    "package": "npm run build && node scripts/package.mjs",
+    "verify-package": "node --import tsx scripts/verify-package.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

@@ -44,6 +44,10 @@ if [ -z "$STATE_FILE" ]; then
     fi
   done
 fi
+# 回退：并行 worktree 中的最新 state（例如 T09 在 .worktrees/09-platform 运行后端 E2E）
+if [ -z "$STATE_FILE" ]; then
+  STATE_FILE="$(ls -t /home/lightning/work/feedstock/.worktrees/*/tmp/e2e/e2e-state.json 2>/dev/null | head -n 1 || true)"
+fi
 if [ -z "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ]; then
   cat >&2 <<'MSG'
 [web-e2e] 等待平台栈就绪：未找到 tmp/e2e/e2e-state.json。
@@ -139,6 +143,10 @@ else
         break
       fi
     done
+  fi
+  # 回退：并行 worktree 中已构建的连接器（如 T09 在 .worktrees/09-platform 构建）
+  if [ -z "$CONNECTOR_SERVER" ]; then
+    CONNECTOR_SERVER="$(ls -t /home/lightning/work/feedstock/.worktrees/*/src/connector/dist/server.js 2>/dev/null | head -n 1 || true)"
   fi
   if [ -z "$CONNECTOR_CONFIG" ] || [ ! -f "$CONNECTOR_CONFIG" ]; then
     echo "[web-e2e] 状态连接器离线，且 e2e-state.json 的 connector_config 不存在：${CONNECTOR_CONFIG:-<empty>}" >&2

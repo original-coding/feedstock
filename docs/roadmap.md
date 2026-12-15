@@ -12,6 +12,8 @@
 
 可编辑源稿：[打开 HTML 架构图](architecture/solution-architecture.html)。
 
+数据处理链路单图：[打开 HTML 数据处理链路图](architecture/data-processing-flow.html)。
+
 ## 实施原则
 
 - 系统能力和系统建设从具体场景问题出发，场景目标优先于抽象的平台完整性。

@@ -294,10 +294,10 @@ cat >"$TARGET/bin/windows-demo-setup.ps1" <<EOF
 param([switch]\$Remove, [switch]\$NoPortProxy)
 \$target = Split-Path -Parent \$PSScriptRoot
 \$script = Join-Path \$target 'app\\scripts\\windows-demo-setup.ps1'
-\$common = @('-CenterPort', '${CENTER_PORT}', '-ConnectorPorts', '${CONNECTOR_PORT_1}', '${CONNECTOR_PORT_2}')
-if (\$Remove) { \$common += '-Remove' }
-if (\$NoPortProxy) { \$common += '-NoPortProxy' }
-& \$script @common
+\$params = @{ CenterPort = ${CENTER_PORT}; ConnectorPorts = @(${CONNECTOR_PORT_1}, ${CONNECTOR_PORT_2}) }
+if (\$Remove) { \$params.Remove = \$true }
+if (\$NoPortProxy) { \$params.NoPortProxy = \$true }
+& \$script @params
 EOF
 chmod 0644 "$TARGET/bin/windows-demo-setup.ps1"
 

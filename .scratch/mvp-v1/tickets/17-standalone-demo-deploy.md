@@ -50,3 +50,14 @@
   - 目标目录 `bin/demo-status.sh`、`bin/demo-logs.sh` 可用；重复部署（重部署）验证见下。
 - 文档：新增 `docs/demo-deploy.md`；`README.md`、`docs/README.md`、`docs/demo.md`、`docs/deployment.md`、`docs/design/worktrees.md` 已更新（独立演示 8543 vs 开发内置演示 8443、容器名/端口/路径）。
 - 备注：部署目录 `/home/lightning/work/feedstock-demo` 在开发仓库外；Windows 固定测试 CA 不变（指纹 `f32f76f3…e944a`），无需重装。
+
+### 最终部署与复核（2026-12-15 16:2x）
+
+- 最终 `main` 部署到 `/home/lightning/work/feedstock-demo`（`main@3de2b4049`，`feedstock-demo` 项目，端口 **8543 / 9543,9544**，镜像 `feedstock-demo-center:3de2b4049` / `feedstock-demo-embedding:3de2b4049`；旧标签镜像已清理）。
+- 验证：
+  - 重部署流程：旧演示被 `bin/demo-down.sh` 停止并清卷 → 替换 app 快照 → 重建镜像 → 重灌数据；`bin/demo-status.sh` 健康；
+  - `bin/demo-up.sh`（重置数据）与 `bin/demo-logs.sh` 可用；目标目录 UI 冒烟 **23/23**；
+  - Windows 入口 `bin/windows-demo-setup.ps1`（`-CenterPort 8543 -ConnectorPorts 9543,9544`）输出 CA 已信任、8543/9543/9544 可达、center 200、connector TLS OK；
+  - 开发侧 `e2e.sh --with-gates` 全绿后停止开发栈；演示保持运行；当前仅独立演示容器/端口在运行（8543/9543,9544），开发端口 8443/9443/9444 空闲；
+  - CA 指纹不变（`f32f76f3…e944a`）。
+- 备注：本 ticket 最终记录提交晚于目标快照一个文档提交；如需目标目录包含该记录，重跑 `demo-deploy.sh` 即可。

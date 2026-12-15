@@ -8,3 +8,6 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Web E2E（Playwright）产物与临时 HOME
+.browser-tmp/

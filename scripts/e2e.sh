@@ -254,6 +254,11 @@ elif [ ! -f "$ROOT/tests/web/run.sh" ]; then
 else
   # Web 测试可能自行启动连接器；先确保 9443 空闲（后端/打包已停止连接器）。
   stop_e2e_connector >/dev/null 2>&1 || true
+  # 本次若已重新构建镜像（默认），中心静态资源即来自当前 web 源码；跳过 run.sh 对本地 web/dist 的对比，
+  # 避免本地遗留的旧 web/dist 造成误报。--no-build 时保留 run.sh 的一致性检查。
+  if [ "$NO_BUILD" -eq 0 ]; then
+    export WEB_E2E_SKIP_DIST_CHECK=1
+  fi
   if run_step "Web E2E（tests/web/run.sh）" "$RUN_DIR/web.log" -- bash "$ROOT/tests/web/run.sh"; then
     record_step "web" "OK" "$(cat "$RUN_DIR/.last_secs")" "Playwright 通过"
   else
@@ -278,6 +283,10 @@ else
   [ -f "$RUN_DIR/web.log" ] && extra_args+=(--extra-log "$RUN_DIR/web.log")
   [ -f "$RUN_DIR/package.log" ] && extra_args+=(--extra-log "$RUN_DIR/package.log")
   [ -f "$ROOT/tmp/connector-package/smoke-connector.log" ] && extra_args+=(--extra-log "$ROOT/tmp/connector-package/smoke-connector.log")
+  # Web E2E 启动的状态连接器/测试连接器日志（.browser-tmp/out/*.log）。
+  for _wl in "$ROOT"/.browser-tmp/out/*.log; do
+    [ -f "$_wl" ] && extra_args+=(--extra-log "$_wl")
+  done
   t0=$SECONDS
   if run_step "日志敏感扫描（compose logs + 连接器日志 + 步骤日志）" "$RUN_DIR/logscan.log" -- python3 "$ROOT/tests/e2e/logscan.py" "${extra_args[@]}"; then
     record_step "log-scan" "OK" "$((SECONDS - t0))" "0 命中"

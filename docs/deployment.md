@@ -362,7 +362,7 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
 bash tests/web/run.sh
 ```
 
-读取 `tmp/e2e/e2e-state.json`；必要时用 `node src/connector/dist/server.js --config "$connector_config"` 启动连接器。Playwright 使用系统 Chrome + `ignoreHTTPSErrors`（仅测试），输出在 `.browser-tmp/out`。详见 `docs/web.md`。
+读取 `tmp/e2e/e2e-state.json`；必要时用 `node src/connector/dist/server.js --config "$connector_config"` 启动连接器。Playwright 使用系统 Chrome + `ignoreHTTPSErrors`（仅测试），输出在 `.browser-tmp/out`（已 gitignore；含状态/测试连接器日志）。global-setup 会创建唯一前缀的测试项目/用户并在**随机空闲端口**临时启动第二个真实连接器（仅测试期存在，结束即停；不是常驻服务）。`e2e.sh` 默认会先重建 center 镜像（含当前 `web/` 源码）再跑 Web；若用 `--no-build` 且本地存在 `web/dist`，`run.sh` 会校验中心静态资源与 `web/dist` 一致，不一致时以退出码 5 提示重建。`run.sh` 退出码：0 通过；2 缺 state/环境；3/4 连接器问题；5 dist 不一致。详见 `docs/web.md`。
 
 ### 8.4 分项命令
 
@@ -395,7 +395,7 @@ cd web && npm run build
 - 所有服务日志写 stdout/stderr（Compose `json-file` 驱动），连接器日志为 JSON lines；不写请求体、Authorization/cookie、密码、PAT、连接器凭据、ticket 明文、原文内容、access/refresh token。
 - 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q`。
 - 日志扫描（`tests/e2e/logscan.py`）：
-  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志与步骤日志；
+  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
   - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配，并对 `fspat_`/`fsc_`/`fst_` 前缀做兜底模式匹配；
   - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数。
 - 审计事件另在 E2E 中做全量敏感扫描（不得含任何秘密/原文/查询词）；审计查询本身不写审计，审计无更新/删除接口。

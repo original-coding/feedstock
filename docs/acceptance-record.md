@@ -294,7 +294,7 @@ bash scripts/contract-check.sh
    - T11 未做：连接器包冒烟临时 PAT 自动撤销（`mint_pat.py` 输出契约需扩展）、B8 fallback 统一；
    - 小项（不影响行为）：`scripts/package-connector.sh` 日志中 `wrapper` 标签与路径拼接显示为 `wrapper/home/...`（仅日志展示；T11 未改）；`tests/e2e/backend.py` 5.1 标题残留已由 T11 清理。
 4. **连接器实现偏差**（详见 [connector.md](connector.md) §8、§10）：`project_id` 不落本地（按 `project_name + path + content_hash` 定位）；本地字段校验错误码与中心不同（本地 `validation.failed`、中心 `ingest.invalid_snapshot`）；ticket 先核销后校验本地 blob，本地失败需重新签发；单进程独占 `storage_dir` 假设；历史 blob/manifest 不自动清理；大文件取数读两遍 blob。
-5. **检索/模型相关**：语义检索断言依赖真实模型 `BAAI/bge-small-zh-v1.5`、`model_version=bge-small-zh-v1.5-1` 与阈值 `SEMANTIC_MIN_SCORE=0.45`；更换模型/版本/阈值后需复核 E2E 断言与索引重建（[embedding.md](embedding.md) §4）。英文缩写/短语检索为 bge 已知弱项，依赖 hybrid 关键词兜底；`Q3 roadmap` 类查询在回归集中排第 3。
+5. **检索/模型相关**：语义检索断言依赖真实模型 `BAAI/bge-small-zh-v1.5`、`model_version=bge-small-zh-v1.5-1` 与阈值 `SEMANTIC_MIN_SCORE=0.45`；更换模型/版本/阈值后需复核 E2E 断言与索引重建（[embedding.md](embedding.md) §4）。英文缩写/短语检索为 bge 已知弱项，依赖 hybrid 关键词兜底；`Q3 roadmap` 类查询在回归集中排第 3。 **后续变更（T20，非本次验收时点）**：项目检索文本已纳入项目名称/标签、默认语义阈值校准为 0.60；E2E 已按新口径复跑，见 `.scratch/mvp-v1/tickets/20-search-project-text-threshold.md`。
 6. **MVP 检索实现**：应用层加载可见项目/文件并计算余弦（未做 SQL 侧向量索引下推）；无检索缓存、无中文分词（keyword 为子串匹配）；数据量增大后需按 ADR-0002 评估。
 7. **无备份恢复/自动清理**：`e2e.sh` 默认重置数据卷；MVP 无备份恢复、无删除入口、无自动清理；真实数据请勿用于共享验收环境（[deployment.md](deployment.md) §10）。
 8. **分支状态**：`integration/mvp-v1` 最终基线为 `dd9aebd`（T01–T11 已合入），尚未合入 `main`；T10 本次文档更新提交位于 `t10-acceptance-docs` 分支（基于 `dd9aebd`，无代码变更），由 lead fast-forward 合入集成分支后再合入 `main`。`main` 当前不包含 T01–T11 的改动；本次验收只针对 `integration/mvp-v1` 的 `dd9aebd` 基线。

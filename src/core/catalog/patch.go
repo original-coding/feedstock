@@ -25,7 +25,7 @@ import (
 //   - 有效项目级 manage_grants 可改 project_summary/tags，不可改 discoverability（403）；
 //   - 不可见 → 404；可见但无权 → 403；均写 project.update deny 审计。
 //
-// 摘要实际变化时先成功重算 embedding 才落库；失败 503 且不写入任何变更。
+// 摘要或标签实际变化时先成功重算项目 embedding（名称+标签+摘要）才落库；失败 503 且不写入任何变更。
 // 成功写 project.update allow 审计（与业务写入同事务）。返回更新后的 ProjectDetail。
 func (s *Service) UpdateProject(ctx context.Context, actor *model.User, projectID uuid.UUID, patch ProjectPatch) (*ProjectDetail, error) {
 	if actor == nil {
@@ -88,14 +88,14 @@ func (s *Service) UpdateProject(ctx context.Context, actor *model.User, projectI
 	changed := summaryChanged || tagsChanged || discChanged
 	now := app.NowUTC(s.clock)
 
-	// 摘要变化先重算 embedding；失败 503 且不落库。
+	// 摘要或标签变化先重算项目 embedding（名称+标签+摘要；标签参与检索）；失败 503 且不落库。
 	var embedRes *app.EmbedResult
-	if summaryChanged {
-		res, err := embedSummary(ctx, s.embedder, newSummary)
+	if summaryChanged || tagsChanged {
+		res, err := embedSummary(ctx, s.embedder, model.ProjectSearchText(rec.Project.ProjectName, newSummary, newTags))
 		if err != nil {
-			s.logger.Warn("project summary embedding failed", "error", err.Error())
+			s.logger.Warn("project embedding failed", "error", err.Error())
 			s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeServiceUnavailable)
-			return nil, fmt.Errorf("%w: project summary embedding failed", app.ErrEmbeddingUnavailable)
+			return nil, fmt.Errorf("%w: project embedding failed", app.ErrEmbeddingUnavailable)
 		}
 		embedRes = &res
 	}
@@ -116,7 +116,7 @@ WHERE project_id = $1`, projectID, newSummary, newTags, newDisc, now); err != ni
 			s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeInternalError)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
-		if summaryChanged && embedRes != nil {
+		if (summaryChanged || tagsChanged) && embedRes != nil {
 			if err := replaceProjectEmbedding(ctx, tx, projectID, *embedRes, now); err != nil {
 				s.logger.Error("project embedding update failed", "error", err.Error())
 				s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeInternalError)
@@ -163,7 +163,7 @@ WHERE project_id = $1`, projectID, newSummary, newTags, newDisc, now); err != ni
 //   - 有效项目级/文件级 manage_grants 可改 summary，不可改 discoverability（403）；
 //   - 文件不存在/已移出快照/不可见 → 404；可见但无权 → 403；均写 file.update deny 审计。
 //
-// 摘要实际变化时先成功重算 embedding 才落库；失败 503 且不写入任何变更。
+// 摘要或标签实际变化时先成功重算项目 embedding（名称+标签+摘要）才落库；失败 503 且不写入任何变更。
 // 成功写 file.update allow 审计（与业务写入同事务）。返回更新后的 FileDetail。
 func (s *Service) UpdateFile(ctx context.Context, actor *model.User, fileID uuid.UUID, patch FilePatch) (*FileDetail, error) {
 	if actor == nil {

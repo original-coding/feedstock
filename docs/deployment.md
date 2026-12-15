@@ -205,7 +205,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `GRANT_PENDING_TTL` / `GRANT_DEFAULT_DAYS` | `168h`（7 天）/ `90` | 待审批有效期 / 授权默认天数（1–3650） |
 | `TICKET_TTL` / `CONNECTOR_OFFLINE_AFTER` | `5m` / `60s` | ticket 有效期 / 连接器离线阈值 |
 | `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`192h` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
-| `SEMANTIC_MIN_SCORE` | `0.45` | 语义检索余弦相似度阈值 |
+| `SEMANTIC_MIN_SCORE` | `0.60` | 语义检索余弦相似度阈值（高精度；短词/标识符建议用 hybrid 或 keyword） |
 | `EMBEDDING_TIMEOUT` | `30s` | 中心调用 embedding 超时 |
 | `LOG_LEVEL` | `info` | 日志级别 |
 
@@ -474,7 +474,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |
 | 非回环接入负向测试未按预期（返回 200） | 连接器监听在 127.0.0.1 或测试连的是回环；或证书 SAN 缺主机 IP | 确认 `listen_host: 0.0.0.0`、证书 SAN 含主机非回环 IP、测试连 `https://<主机IP>:9443`；重跑 `scripts/gen-certs.sh` |
 | 检索 semantic 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此） |
-| 检索结果为空/语义不命中 | `SEMANTIC_MIN_SCORE` 太高、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见 | 检查 q 与 `search_mode`、过滤条件 AND、项目 discoverability、授权；不同模型版本向量不比较 |
+| 检索结果为空/语义不命中 | `SEMANTIC_MIN_SCORE` 太高（默认 0.60）、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见、项目向量未按新文本重建 | 检查 q 与 `search_mode`（短词/标识符用 hybrid 或 keyword）、过滤条件 AND、项目 discoverability、授权；不同模型版本向量不比较；升级后旧项目需重新接入或 patch 重建向量 |
 | E2E 报“已有 e2e-state.json/非干净状态” | 之前跑过 E2E，数据卷未重置 | `bash scripts/e2e.sh`（默认重置）或 `bash scripts/e2e-backend.sh --fresh`；不要手工删 `tmp/e2e` 而不清数据库卷（admin 密码已改） |
 | 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（仅停止 pid 文件或 cmdline 确为 `server.js --config <本 worktree connector.json>` 的连接器进程，不误杀编辑器/tail）或结束占用进程；再重试 |
 | `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如 T04 并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |

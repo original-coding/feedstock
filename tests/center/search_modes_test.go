@@ -522,3 +522,41 @@ func TestSearchAfterIngestAndPatch(t *testing.T) {
 		t.Errorf("hidden project not visible to owner in search: total=%d", pg.Total)
 	}
 }
+
+// TestSearchKeywordMatchesProjectNameAndTags 验证项目名称与标签参与关键词检索
+// （与项目向量文本口径一致：名称+标签+摘要）；仅项目文本命中时 matched_files 为空。
+func TestSearchKeywordMatchesProjectNameAndTags(t *testing.T) {
+	h := NewHarness(t)
+	alice := h.SeedUser("alice", "Alice")
+	h.SeedUser("bob", "Bob")
+	conn, _ := h.SeedConnector(alice.UserID)
+	base := h.Now().Add(-100 * time.Second)
+
+	// 摘要不含“招聘”，名称与标签含“招聘”；摘要含“面试”，文件摘要含“面试”。
+	p := h.SeedProject(SeedProjectSpec{
+		ConnectorID: conn.ConnectorID, OwnerID: alice.UserID,
+		Name: "招聘面试题库", Summary: "各岗位结构化题库、评估表与录用建议模板", Tags: []string{"招聘", "面试", "人才"},
+		UpdatedAt: base.Add(10 * time.Second),
+	})
+	f := h.SeedFile(SeedFileSpec{ProjectID: p.ProjectID, Path: "面试/题库.md", Summary: "结构化面试题与评分要点", Classification: "L1", Discoverability: "public"})
+
+	bobC := h.UserClient("bob")
+
+	// “招聘”仅在项目名称/标签中 → 应命中项目，matched_files 为空。
+	page := t05DecodeSearch(t, t05Search(bobC, url.Values{"q": {"招聘"}, "search_mode": {"keyword"}}))
+	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库]" {
+		t.Fatalf("keyword 招聘 should match project name/tag; got %v", t05CardNames(page))
+	}
+	card := t05CardByProject(t, page, p.ProjectID)
+	if card == nil || len(card.MatchedFiles) != 0 {
+		t.Errorf("project-name/tag-only match must return empty matched_files; got %+v", card)
+	}
+
+	// “面试”同时命中项目与文件摘要 → matched_files 含文件，matched_by=keyword。
+	page = t05DecodeSearch(t, t05Search(bobC, url.Values{"q": {"面试"}, "search_mode": {"keyword"}}))
+	card = t05CardByProject(t, page, p.ProjectID)
+	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[面试/题库.md]" || card.MatchedFiles[0].MatchedBy != "keyword" {
+		t.Errorf("keyword 面试 matched files unexpected: %+v", card)
+	}
+	_ = f
+}

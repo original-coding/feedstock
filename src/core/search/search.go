@@ -1,5 +1,5 @@
 // Package search 实现中心检索：可见性过滤、精确条件 AND 过滤、无 q 的更新时间排序、
-// keyword/semantic/hybrid 匹配（项目摘要 + 当前可见文件摘要）、相关度排序、分页、
+// keyword/semantic/hybrid 匹配（项目检索文本[名称+标签+摘要] + 当前可见文件摘要）、相关度排序、分页、
 // matched_files/snippet/matched_by、access_summary 与 search.execute 审计。
 //
 // 语义依据 .scratch/mvp-v1/notes/implementation.md 3.2/3.3；可见性、访问状态与
@@ -335,7 +335,9 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 
 		// ---- 有 q：keyword / semantic / hybrid ----
 		projectMatched, projectScore := false, 0.0
-		if useKeyword && keywordMatch(tokens, project.Summary) {
+		// 项目名称与标签与摘要一起参与关键词匹配（与项目向量的检索文本口径一致）。
+		projectText := model.ProjectSearchText(project.ProjectName, project.Summary, project.Tags)
+		if useKeyword && keywordMatch(tokens, projectText) {
 			projectMatched = true
 			projectScore = keywordScore
 		}

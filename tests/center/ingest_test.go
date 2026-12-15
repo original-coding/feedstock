@@ -77,7 +77,7 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("plan versions=%d want 1", n)
 	}
 
-	// 嵌入：项目摘要 + 每个快照文件摘要各一条；默认 fake 模型 fake-model/v1/8 维。
+	// 嵌入：项目检索文本（名称+标签+摘要）+ 每个快照文件摘要各一条；默认 fake 模型 fake-model/v1/8 维。
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1' AND dimension = 8`, proj.ProjectID); n != 1 {
 		t.Errorf("project embeddings=%d want 1", n)
 	}
@@ -87,7 +87,7 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 	if h.Embedder.CallCount() != 1 {
 		t.Errorf("embedder calls=%d want 1", h.Embedder.CallCount())
 	}
-	wantTexts := []string{"公司级运营管理周会材料", "收入周报", "项目计划"}
+	wantTexts := []string{"运营周会\n人员 收入 项目\n公司级运营管理周会材料", "收入周报", "项目计划"}
 	if fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts) {
 		t.Errorf("embedding texts=%q want %q", h.Embedder.LastTexts, wantTexts)
 	}
@@ -205,7 +205,7 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 	if h.Embedder.CallCount() != 2 {
 		t.Errorf("embedder calls=%d want 2", h.Embedder.CallCount())
 	}
-	wantTexts2 := []string{"公司级运营管理周会材料", "人员名单", "收入周报（第二版）"}
+	wantTexts2 := []string{"运营周会\n人员 收入 项目\n公司级运营管理周会材料", "人员名单", "收入周报（第二版）"}
 	if fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts2) {
 		t.Errorf("embedding texts=%q want %q", h.Embedder.LastTexts, wantTexts2)
 	}

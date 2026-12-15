@@ -459,8 +459,8 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if statuses["f1.md"] != "direct" || statuses["f2.md"] != "requestable" {
 		t.Errorf("manager update response access_status mismatch: %v", statuses)
 	}
-	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != "[管理者新摘要]" {
-		t.Errorf("expected one re-embed of new summary; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != "[更新项目\na b b\n管理者新摘要]" {
+		t.Errorf("expected one re-embed of project text (name+tags+summary); calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
 	var embText string
 	var embAt time.Time
@@ -574,7 +574,7 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("patch must not create file_versions; count=%d", n)
 	}
 
-	// ---- 摘要不变、标签变化：不重嵌入，但更新 updated_at ----
+	// ---- 摘要不变、标签变化：标签参与检索文本 → 重嵌入并更新 updated_at ----
 	h.Advance(time.Second)
 	t5 := h.Now()
 	res = t05PostUpdate(aliceC, path, map[string]any{"project_summary": "owner 新摘要", "tags": []string{"z", "z"}})
@@ -583,8 +583,8 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if fmt.Sprint(detail.Tags) != "[z z]" || !detail.UpdatedAt.Equal(t5) {
 		t.Errorf("tags-only update mismatch: tags=%v updated=%v", detail.Tags, detail.UpdatedAt)
 	}
-	if h.Embedder.CallCount() != 4 {
-		t.Errorf("tgs-only update must not embed; calls=%d", h.Embedder.CallCount())
+	if h.Embedder.CallCount() != 5 || fmt.Sprint(h.Embedder.LastTexts) != "[更新项目\nz z\nowner 新摘要]" {
+		t.Errorf("tags-only update must re-embed project text; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
 
 	// ---- 无实际变化：200、allow 审计、updated_at 不变、不重嵌入 ----
@@ -595,7 +595,7 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if !detail.UpdatedAt.Equal(t5) {
 		t.Errorf("no-op update changed updated_at: %v want %v", detail.UpdatedAt, t5)
 	}
-	if h.Embedder.CallCount() != 4 {
+	if h.Embedder.CallCount() != 5 {
 		t.Errorf("no-op update must not embed; calls=%d", h.Embedder.CallCount())
 	}
 	if a := t05LastAudit(t, h, "project.update"); a.Decision != "allow" {

@@ -6,6 +6,7 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -271,4 +272,19 @@ type AuditPage struct {
 	Page     int          `json:"page"`
 	PageSize int          `json:"page_size"`
 	Total    int          `json:"total"`
+}
+
+// ProjectSearchText 返回项目检索文本：项目名称、标签（空格分隔）与项目摘要，按行连接。
+// 接入/更新写入项目向量与 keyword 检索共用同一投影，避免索引与查询口径不一致。
+// 文件检索文本仍为文件摘要（file_embeddings 与 keyword 对文件摘要匹配）。
+func ProjectSearchText(name, summary string, tags []string) string {
+	parts := make([]string, 0, 3)
+	if name != "" {
+		parts = append(parts, name)
+	}
+	if len(tags) > 0 {
+		parts = append(parts, strings.Join(tags, " "))
+	}
+	parts = append(parts, summary)
+	return strings.Join(parts, "\n")
 }

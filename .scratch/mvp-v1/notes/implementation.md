@@ -97,8 +97,8 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 
 - 无 `q`（未提供或 trim 后为空）：忽略 `search_mode`；按 `updated_at` 倒序、`project_id` 次序；`matched_files=[]`，不返回 `matched_by`。
 - 有 `q`：`q = strings.TrimSpace(q)`，长度 1..2048；`search_mode` 默认 `hybrid`。
-  - `keyword`：按空白切分 token（全小写）；文本命中当且仅当每个 token 都是文本的大小写不敏感子串。项目摘要与可见文件摘要分别匹配。
-  - `semantic`：调用 embedding 得查询向量，余弦相似度 ≥ `SEMANTIC_MIN_SCORE`（默认 0.45，可配置）视为命中；只比较与当前模型 `model_id+model_version` 相同的向量；不混用不同模型向量。
+  - `keyword`：按空白切分 token（全小写）；文本命中当且仅当每个 token 都是文本的大小写不敏感子串。项目检索文本（名称+标签+摘要，`model.ProjectSearchText`）与可见文件摘要分别匹配。
+  - `semantic`：调用 embedding 得查询向量，余弦相似度 ≥ `SEMANTIC_MIN_SCORE`（默认 0.60，可配置；高精度，短词建议 hybrid/keyword）视为命中；只比较与当前模型 `model_id+model_version` 相同的向量；不混用不同模型向量。
   - `hybrid`：keyword 命中或 semantic 命中即命中；`matched_by` 取 `keyword`/`semantic`/`both`。
   - 项目相关度 = 项目摘要匹配分与命中文件匹配分的最大值：keyword 命中记 1.0；semantic 命中记余弦值；both 记 1.0+余弦值+0.5。排序：相关度降序 → `updated_at` 降序 → `project_id`。
   - `matched_files`：可见且命中 `q` 的文件（按相关度降序、`path` 升序）；`snippet` = 文件摘要前 200 个 rune（超出加 `…`，schema 上限 2048）。仅项目摘要命中时 `matched_files` 可为空。
@@ -106,7 +106,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 - 过滤（全部 AND，在可见性过滤之后）：
   - `connector_id` 精确；`tag` 数组要求项目 tags 全部包含（允许重复，按值计数至少具备）；`project_name` 精确；`classification` 要求存在一个可见（owner/admin 为全部 present）文件该密级；`path` 为可见文件路径的子串（大小写敏感）；`updated_from`/`updated_to` 闭区间作用于项目 `updated_at`；`access_status` 要求“考虑中的文件集合”中至少一个文件具有该状态（有 q 时考虑 matched_files，无 q 时考虑可见文件）。
   - 非法 UUID/时间/枚举/分页 → `422 validation.failed`（带 `errors`）。
-- 嵌入索引：项目摘要和每个 `present` 文件摘要各一条向量；重新接入或 patch 摘要时更新；移出快照保留旧向量但检索按 `present`/可见性过滤。模型版本随索引记录；不同模型不比较。
+- 嵌入索引：项目检索文本（名称+标签+摘要）和每个 `present` 文件摘要各一条向量；重新接入或 patch 项目摘要/标签、文件摘要时更新；移出快照保留旧向量但检索按 `present`/可见性过滤。模型版本随索引记录；不同模型不比较。
 
 ### 3.4 接入
 
@@ -122,7 +122,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
   8. 并发：事务内对 `(connector_id, project_name)` 取 advisory xact lock（`pg_try_advisory_xact_lock`）；占用中 → `409 connector.conflict`。取不到锁立即返回，不排队。
   9. 幂等：已有项目且 `current_snapshot_hash == snapshot_hash` → 200 `unchanged`，不更新、不重新嵌入、不产生新版本（仍需通过权限检查）。
   10. 密级规则：已有文件（含曾被移出快照的文件，按 `(project_id, path)` 匹配）提交的密级与已记录不同 → `422 ingest.classification_change`（整次失败）；新文件密级 > `project_max_classification` → `422 ingest.unsupported_classification`（整次失败）；L3/L4 已在第 4 步拒绝。
-  11. 嵌入：对项目摘要 + 本次快照全部文件摘要（批量 ≤64/次）调用 embedding；失败 → `503 service.unavailable`，快照不切换。嵌入成功后才写入。
+  11. 嵌入：对项目检索文本（名称+标签+摘要）+ 本次快照全部文件摘要（批量 ≤64/次）调用 embedding；失败 → `503 service.unavailable`，快照不切换。嵌入成功后才写入。
 - 成功写入（同一事务）：项目新建（owner=调用者，`project_max_classification` = 当次文件最高密级，默认 discoverability `public`）或更新（`project_summary`、`tags`（排序后保存，保留重复）、`current_snapshot_hash`、`updated_at`；owner、max classification、discoverability 不变）；文件：新文件 `public`、`present=true`；已有路径更新 `content_hash`/`summary`/`present=true`，`updated_at` 仅在版本或摘要变化或从移除恢复时更新；本地快照中不存在的旧文件置 `present=false`（不改 discoverability/密级/授权）；写入 `file_versions`（`file_id, content_hash, summary`）。项目 `updated_at` 更新为本次时间。
 - 审计 `ingest.submit`：成功 allow（reason `created/updated/unchanged`）；失败 deny（reason 为错误码或简短原因）。actor 为提交用户，resource 为 project（`project_id` 存在时填 UUID，否则 `id` 用项目名，`connector_id` 必填）。
 - 连接器本地也做同样的输入/密级/空列表/hash 校验（见第 4 节），但中心必须独立校验。
@@ -190,7 +190,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 - 组：admin 只能通过 `/groups/create` 创建并指定 owner；owner 可管理成员（加/删）；admin 也可管理成员、改名称/owner；`groups/list` 任意登录用户可见（返回 id/name/owner/created_at）；`groups/detail` 任意登录用户？——为便于选择，任意登录用户可读；`groups/members/list` 仅 admin 或该组 owner；`members/add`/`remove` 仅 admin 或 owner。组 owner 不自动成为成员；组 owner 不自动获得资源访问权。
 - 连接器：任何启用用户可创建多个；仅 owner/admin 可 detail/reset/revoke；普通用户 list 只返回自己的，admin 返回全部；`online` = 凭据未撤销且 `last_seen_at` 在 60 秒内；`fetch_url` 来自最近心跳；重置凭据使旧凭据立即失效（并保留在线状态直到下一次心跳？重置后旧连接器已无法证明身份，`online` 仅由 credential 活跃 + last_seen 判断，凭据活跃且 last_seen 未超时则仍显示 online，直到超时；E2E 不依赖此细节）；撤销凭据使 `online=false`；管理员不能查看凭据明文；凭据格式 `fsc_` + 32B base64url，只存哈希。
 - 心跳：仅连接器凭据；校验 schema 与字段（`fetch_url` 必须 https）；更新 last_seen/fetch_url/software_version/disk_*；204。无审计。
-- 项目/文件 patch：`projects/update`：owner/admin 可改 `project_summary`、`tags`、`discoverability`；有效项目级 `manage_grants` 可改 `project_summary`、`tags`，不可改 `discoverability`；其他 → 403/404。`files/update`（T07 A2，`docs/current.md:101,163`）：owner/admin 可改 `summary`、`discoverability`；**仅有效项目级 `manage_grants` 可改 `summary`，不可改 `discoverability`；文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（也不出现在可编辑 UI）**。改摘要需先成功重算 embedding，失败 `503` 且不落库。不可见 → `404`；可见但无权 → `403`。摘要变更后更新文件/项目 embedding 与 `updated_at`。审计 `project.update`/`file.update`。
+- 项目/文件 patch：`projects/update`：owner/admin 可改 `project_summary`、`tags`、`discoverability`；有效项目级 `manage_grants` 可改 `project_summary`、`tags`，不可改 `discoverability`；其他 → 403/404。`files/update`（T07 A2，`docs/current.md:101,163`）：owner/admin 可改 `summary`、`discoverability`；**仅有效项目级 `manage_grants` 可改 `summary`，不可改 `discoverability`；文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（也不出现在可编辑 UI）**。改摘要（或项目标签）需先成功重算 embedding，失败 `503` 且不落库。不可见 → `404`；可见但无权 → `403`。摘要/标签变更后更新项目/文件 embedding 与 `updated_at`。审计 `project.update`/`file.update`。
 - 资源 404/403：所有按 ID 访问的资源先做存在性 + 可见性检查；owner/admin 对 hidden 可见。
 
 ### 3.9 错误码映射速查

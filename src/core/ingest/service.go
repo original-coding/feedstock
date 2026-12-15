@@ -385,9 +385,9 @@ func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Con
 		}
 	}
 
-	// ---- 11：嵌入（项目摘要 + 本次快照全部文件摘要；≤64/批；失败 503 且不切快照）----
+	// ---- 11：嵌入（项目检索文本[名称+标签+摘要] + 本次快照全部文件摘要；≤64/批；失败 503 且不切快照）----
 	texts := make([]string, 0, 1+len(manifest.Canonical.Files))
-	texts = append(texts, manifest.Project.Summary)
+	texts = append(texts, model.ProjectSearchText(manifest.Project.Name, manifest.Project.Summary, manifest.Project.Tags))
 	for _, cf := range manifest.Canonical.Files {
 		texts = append(texts, cf.Summary)
 	}

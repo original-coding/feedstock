@@ -8,20 +8,25 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"
 
   What it does:
-    1. Installs docker\certs\test-ca.crt into the CURRENT USER's Trusted Root store
+    1. Installs docker\certs\test-ca.crt (under the repo or the deployed app root) into the CURRENT USER's Trusted Root store
        using certutil (silent; no UI prompt). Removes obsolete `feedstock local CA`
        / old `feedstock Test CA` entries if present.
-    2. Verifies the Windows -> WSL2 ports (8443 center, 9443/9444 connectors). WSL2
+    2. Verifies the Windows -> WSL2 ports (default 8443 center, 9443/9444 connectors). WSL2
        localhost forwarding normally works out of the box; if a port is unreachable
        and the shell is elevated, it adds a netsh portproxy rule (Windows 127.0.0.1 -> WSL IP).
     3. Verifies HTTPS from Windows with the Windows trust store (.NET TLS stack),
        so you know the CA is accepted before opening the browser.
-    4. Prints next steps (fully restart Chrome/Edge, open https://localhost:8443/).
+    4. Prints next steps (fully restart Chrome/Edge, open https://localhost:<CenterPort>/).
 
   Options:
-    -Remove        Remove the feedstock test CA from CurrentUser\Root and delete portproxy rules.
-    -NoPortProxy   Skip portproxy changes even if a port is unreachable.
-    -WslIp <ip>    Override auto-detected WSL IP (used only for portproxy fallback).
+    -Remove            Remove the feedstock test CA from CurrentUser\Root and delete portproxy rules.
+    -NoPortProxy       Skip portproxy changes even if a port is unreachable.
+    -WslIp <ip>        Override auto-detected WSL IP (used only for portproxy fallback).
+    -CenterPort <n>    Center port (default 8443; standalone demo deployment uses 8543).
+    -ConnectorPorts    Connector ports, comma-separated (default 9443,9444; standalone demo uses 9543,9544).
+
+  Standalone deployment wrapper (docs/demo-deploy.md) calls this script with the deployment's ports:
+    bin\windows-demo-setup.ps1
 
   The test CA is tracked at docker/certs/test-ca.crt (CN=feedstock Test CA, valid 20 years).
   You only need to run this once per Windows user; subsequent dev-up/demo-up/e2e runs
@@ -34,13 +39,22 @@
 param(
   [switch]$Remove,
   [switch]$NoPortProxy,
-  [string]$WslIp = ''
+  [string]$WslIp = '',
+  [int]$CenterPort = 8443,
+  [int[]]$ConnectorPorts = @(9443, 9444)
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $caPath = Join-Path $repoRoot 'docker\certs\test-ca.crt'
-$ports = @(8443, 9443, 9444)
+$centerPort = $CenterPort
+$connectorPorts = @($ConnectorPorts)
+if ($centerPort -lt 1 -or $centerPort -gt 65535) { Write-Error "Invalid -CenterPort: $centerPort"; exit 1 }
+if ($connectorPorts.Count -lt 1) { Write-Error "-ConnectorPorts must contain at least one port"; exit 1 }
+foreach ($cp in $connectorPorts) {
+  if ($cp -lt 1 -or $cp -gt 65535) { Write-Error "Invalid connector port: $cp"; exit 1 }
+}
+$ports = @($centerPort) + $connectorPorts
 
 function Test-IsAdmin {
   $id = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -93,7 +107,7 @@ function Ensure-PortProxy {
   if (-not (Test-IsAdmin)) {
     Write-Host "  [warn] one or more ports are not reachable from Windows, but this shell is NOT elevated."
     Write-Host "         Re-run this script in an Administrator PowerShell to add portproxy, or run inside WSL:"
-    Write-Host "         google-chrome https://localhost:8443/"
+    Write-Host "         google-chrome https://localhost:$centerPort/"
     return
   }
   $ip = $WslIp
@@ -116,7 +130,7 @@ function Ensure-PortProxy {
 
 function Test-CenterHttps {
   try {
-    $r = Invoke-WebRequest -UseBasicParsing -Uri 'https://localhost:8443/api/v1/health' -TimeoutSec 8
+    $r = Invoke-WebRequest -UseBasicParsing -Uri "https://localhost:$centerPort/api/v1/health" -TimeoutSec 8
     return [int]$r.StatusCode
   } catch {
     $resp = $_.Exception.Response
@@ -151,6 +165,7 @@ function Remove-PortProxy {
 Write-Host "== feedstock Windows demo setup =="
 Write-Host "  repo: $repoRoot"
 Write-Host "  CA:   $caPath"
+Write-Host "  ports: center=$centerPort connectors=$($connectorPorts -join ',')"
 
 if ($Remove) {
   $removed = 0
@@ -228,13 +243,13 @@ if ($unreachable.Count -gt 0) {
 # 3) Verify HTTPS with the Windows trust store (.NET TLS; ignore certificate chain revocation for private CA).
 $centerCode = Test-CenterHttps
 if ($centerCode -eq 200) {
-  Write-Host "  [ok] HTTPS center trusted (https://localhost:8443/api/v1/health -> 200)"
+  Write-Host "  [ok] HTTPS center trusted (https://localhost:$centerPort/api/v1/health -> 200)"
 } elseif ($centerCode -gt 0) {
   Write-Host "  [warn] HTTPS center check returned HTTP $centerCode (expected 200). Is the stack running?"
 } else {
   Write-Host "  [warn] HTTPS center check failed (TLS/network). Make sure the demo stack is running and the test CA is installed."
 }
-foreach ($p in 9443, 9444) {
+foreach ($p in $connectorPorts) {
   $code = Test-ConnectorTls -Port $p
   if ($code -gt 0) {
     Write-Host "  [ok] HTTPS connector :$p trusted (unauthenticated probe -> HTTP $code)"
@@ -246,7 +261,7 @@ foreach ($p in 9443, 9444) {
 Write-Host ""
 Write-Host "Next steps:"
 Write-Host "  1. FULLY close and restart Chrome/Edge (all windows; or open chrome://restart / edge://restart)."
-Write-Host "  2. Open https://localhost:8443/ and reload any tab that was open before the CA was installed."
+Write-Host "  2. Open https://localhost:$centerPort/ and reload any tab that was open before the CA was installed."
 Write-Host "  3. Demo accounts: admin/DemoAdmin123, zhangwei|lina|wangqiang|chenjing/DemoUser123"
 Write-Host "  Note: the test CA is stable (tracked in git). Re-running dev-up/demo-up/e2e will NOT require reinstall."
 Write-Host "        To remove it later: run this script with -Remove."

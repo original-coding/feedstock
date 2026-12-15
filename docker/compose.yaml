@@ -13,7 +13,9 @@
 #   - 数据卷：pgdata（PostgreSQL）、center-data（/data：admin 初始密码文件等）。
 #   - 构建上下文为仓库根目录，受根 .dockerignore 约束；镜像/代理参数可用环境变量覆盖。
 #   - 不打印/不注入任何秘密到镜像；JWT_SECRET 等只经 compose 运行时环境注入。
-name: feedstock
+#   - 隔离：COMPOSE_PROJECT_NAME / COMPOSE_NETWORK 可让独立演示部署与开发栈并存
+#     （默认 feedstock；独立演示默认 feedstock-demo，端口/镜像/卷/网络均独立，见 docs/demo-deploy.md）。
+name: ${COMPOSE_PROJECT_NAME:-feedstock}
 
 services:
   db:
@@ -136,4 +138,4 @@ volumes:
 
 networks:
   feedstock:
-    name: feedstock
+    name: ${COMPOSE_NETWORK:-feedstock}

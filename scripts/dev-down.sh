@@ -49,7 +49,7 @@ if [ -f "$ENV_FILE" ]; then
   compose "${down_args[@]}" 2>&1 || die "compose down 失败"
 else
   warn "未找到 $ENV_FILE；以占位环境变量停止 Compose"
-  JWT_SECRET=unused docker compose -f "$COMPOSE_FILE" "${down_args[@]}" 2>&1 || die "compose down 失败"
+  JWT_SECRET=unused docker compose -p "$(compose_project_name)" -f "$COMPOSE_FILE" "${down_args[@]}" 2>&1 || die "compose down 失败"
 fi
 
 # 3. 清理临时产物（可选）。

@@ -59,9 +59,19 @@ ensure_docker_config() {
   mkdir -p "${DOCKER_CONFIG:-$HOME/.docker}" 2>/dev/null || true
 }
 
+# 当前 Compose 项目名（环境变量 > compose.env > 默认 feedstock）。
+# 独立演示部署通过 COMPOSE_PROJECT_NAME 与开发栈（默认 feedstock）隔离。
+compose_project_name() {
+  local p="${COMPOSE_PROJECT_NAME:-}"
+  if [ -z "$p" ]; then
+    p="$(env_get COMPOSE_PROJECT_NAME)"
+  fi
+  printf '%s' "${p:-feedstock}"
+}
+
 compose() {
   ensure_docker_config
-  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+  docker compose -p "$(compose_project_name)" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
 # 读取 env 文件中的值（无则空）。只做字面匹配，不执行内容。

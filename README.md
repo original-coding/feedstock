@@ -110,15 +110,28 @@ bash scripts/dev-down.sh --volumes # 结束并清理数据卷；加 --purge 同�
 
 ### 演示环境（示例数据）
 
+**长期演示 / 与开发解耦（推荐）**：一键部署到仓库外的独立目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444、Compose 项目 `feedstock`）并存且互不影响；继续开发/跑 E2E 不会影响演示：
+
 ```bash
-bash scripts/demo-up.sh            # 重置并启动演示栈 + 两个连接器 + 固定演示账号/12 个示例项目/授权数据
+bash scripts/demo-deploy.sh /home/lightning/work/feedstock-demo
+# 部署后：/home/lightning/work/feedstock-demo/bin/demo-status.sh | demo-up.sh | demo-down.sh
+# 访问 https://localhost:8543/ ；更新重部署：提交后重新执行 demo-deploy.sh
+```
+
+- 隔离：目标目录 `app/` 为 `main` 提交快照；独立 Compose 项目/网络 `feedstock-demo`、端口 8543/9543/9544、镜像 `feedstock-demo-*:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`。部署只依赖 Docker/git/bash/openssl/curl/python3（不依赖开发 Go/Node/uv 工具链）。详见 [docs/demo-deploy.md](docs/demo-deploy.md)。
+- Windows：固定测试 CA 与端口检查脚本在 `<部署目录>/bin/windows-demo-setup.ps1`（同一 CA，无需重装信任）；打开 `https://localhost:8543/`，如之前开过旧页面请完全重启浏览器。
+
+**开发内置演示（本地迭代/验收）**：
+
+```bash
+bash scripts/demo-up.sh            # 重置并启动开发演示栈（8443/9443/9444）+ 两个连接器 + 示例数据
 # 访问 https://localhost:8443/ ；演示账号与密码、数据清单、演示动线见 docs/demo.md
 bash scripts/demo-down.sh --volumes --purge   # 演示结束并清理
 ```
 
 - 演示环境复用同一份 Web/后端实现，仅额外提供 `scripts/seed-demo.py` 与 `scripts/demo-up.sh`/`demo-down.sh`；全部为合成示例数据，固定演示密码仅本机使用。
-- 演示账号：`admin / DemoAdmin123`、`zhangwei / DemoUser123`、`lina / DemoUser123`、`wangqiang / DemoUser123`、`chenjing / DemoUser123`；浏览器需信任仓库固定测试 CA `docker/certs/test-ca.crt`（安装一次、长期有效）。Windows 一键配置（CA 信任 + WSL 端口/HTTPS 检查）：`powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"`，然后完全重启 Chrome/Edge；详见 [docs/demo.md](docs/demo.md) 第 2 节。
-- 演示前不要运行 `scripts/e2e.sh`（会重置数据）；详细演示动线、数据清单与常见问题见 [docs/demo.md](docs/demo.md)。
+- 演示账号（两种部署相同）：`admin / DemoAdmin123`、`zhangwei / DemoUser123`、`lina / DemoUser123`、`wangqiang / DemoUser123`、`chenjing / DemoUser123`；浏览器需信任仓库固定测试 CA `docker/certs/test-ca.crt`（安装一次、长期有效）。Windows 一键配置（CA 信任 + WSL 端口/HTTPS 检查）：`powershell -NoProfile -ExecutionPolicy Bypass -File "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\scripts\windows-demo-setup.ps1"`，然后完全重启 Chrome/Edge；详见 [docs/demo.md](docs/demo.md) 第 2 节。
+- 开发内置演示与开发栈共用 8443/9443/9444 和 Compose 项目 `feedstock`；不要与独立演示混淆。演示前不要运行 `scripts/e2e.sh`（会重置开发数据）；详细演示动线、数据清单与常见问题见 [docs/demo.md](docs/demo.md)。
 
 ### 分项命令
 
@@ -161,7 +174,7 @@ MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取�
 
 - 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
 - 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
-- 演示：[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）
+- 演示：[docs/demo-deploy.md](docs/demo-deploy.md)（独立演示部署：指定目录、与开发栈隔离、长期可用）、[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）
 - 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
 - 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)
 

@@ -7,6 +7,9 @@
 #   （默认）      停止演示连接器与 Compose 容器/网络；保留数据卷与 tmp/demo。
 #   --volumes     同时删除 pgdata/center-data 命名卷（演示数据丢失）。
 #   --purge       额外清理 tmp/demo（演示连接器配置/存储/日志/摘要）与 tmp/e2e。
+#
+# 隔离：只停止本部署 tmp/demo 记录的连接器容器与当前 COMPOSE_PROJECT_NAME 的 Compose 栈，
+# 不会影响其他项目/独立演示部署（连接器前缀默认 feedstock-dev-demo-connector；独立部署见 docs/demo-deploy.md）。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,13 +85,24 @@ stop_demo_connectors() {
 
 stop_demo_connectors
 
-# 停止并移除演示连接器容器（固定名称，仅本演示使用）。
-for container in feedstock-demo-connector-zhangwei feedstock-demo-connector-wangqiang; do
-  if docker inspect "$container" >/dev/null 2>&1; then
+# 停止并移除本演示的连接器容器：优先按 tmp/demo/connector-*.container 记录，
+# 兜底按当前部署的连接器前缀（避免误停其他部署的容器）。
+stop_container_if_exists() {
+  local container="$1"
+  if [ -n "$container" ] && docker inspect "$container" >/dev/null 2>&1; then
     docker rm -f "$container" >/dev/null 2>&1 || true
     log "已停止演示连接器容器（$container）"
   fi
+}
+for cfile in "$DEMO_DIR"/connector-*.container; do
+  [ -e "$cfile" ] || continue
+  stop_container_if_exists "$(tr -d '\r\n' < "$cfile" 2>/dev/null || true)"
 done
+_conn_prefix="${CONNECTOR_CONTAINER_PREFIX:-$(env_get CONNECTOR_CONTAINER_PREFIX || true)}"
+_conn_prefix="${_conn_prefix:-feedstock-dev-demo-connector}"
+stop_container_if_exists "${_conn_prefix}-zhangwei"
+stop_container_if_exists "${_conn_prefix}-wangqiang"
+unset _conn_prefix
 
 down_args=()
 [ "$VOLUMES" -eq 1 ] && down_args+=(--volumes)

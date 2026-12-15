@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -71,10 +72,13 @@ GROUPS = [
     {"key": "rd", "name": "研发文档组", "owner": "wangqiang", "members": ["lina"]},
 ]
 
+# 连接器端口可由 DEMO_CONNECTOR_PORTS / --connector-ports 覆盖（按顺序对应 zhangwei、wangqiang）；
+# 容器名前缀可由 CONNECTOR_CONTAINER_PREFIX / --connector-prefix 覆盖，用于隔离开发演示与独立部署演示。
 CONNECTORS = [
     {"key": "zhangwei", "owner": "zhangwei", "port": 9443, "label": "张伟的本机连接器"},
     {"key": "wangqiang", "owner": "wangqiang", "port": 9444, "label": "王强的本机连接器"},
 ]
+DEFAULT_CONNECTOR_PREFIX = "feedstock-dev-demo-connector"
 
 # 演示项目：先接入填充项目，再间隔 1 秒接入重点展示项目，保证默认“按更新时间倒序”的顺序好看。
 # 重点展示项目（后接入）顺序：研发知识库 → 客户成功案例库 → 运营周会 → 高管驾驶舱。
@@ -525,14 +529,14 @@ def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, conne
     return path
 
 
-def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path: Path) -> str:
-    """以 Docker 容器（host 网络、挂载仓库同路径）启动连接器，使其在脚本退出后持续运行。"""
+def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path: Path, container_prefix: str) -> str:
+    """以 Docker 容器（host 网络、挂载部署目录同路径）启动连接器，使其在脚本退出后持续运行。"""
     server = repo_root / "src" / "connector" / "dist" / "server.js"
     if not server.is_file():
         raise RuntimeError(f"未找到连接器构建产物 {server}；请先执行 bash scripts/demo-up.sh（会自动构建连接器）")
     if not shutil.which("docker"):
         raise RuntimeError("未找到 docker；演示连接器需要 Docker 容器才能持续运行")
-    container = f"feedstock-demo-connector-{owner_key}"
+    container = f"{container_prefix}-{owner_key}"
     subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     node_image = os.environ.get("NODE_IMAGE", "node:20-slim")
     uid = os.getuid() if hasattr(os, "getuid") else 1000
@@ -553,8 +557,8 @@ def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path
     if proc.returncode != 0:
         raise RuntimeError(f"启动演示连接器容器失败（{container}）: {proc.stderr.strip()[:300]}")
     (demo_dir / f"connector-{owner_key}.container").write_text(container + "\n", encoding="utf-8")
-    # 记录容器 ID（便于诊断；停止由 demo-down.sh 按容器名处理）。
-    (demo_dir / f"connector-{owner_key}.pid").write_text(proc.stdout.strip()[:12] + "\n", encoding="utf-8")
+    # 容器 ID 仅用于诊断；停止由 demo-down.sh 按 .container 文件/容器名处理。
+    (demo_dir / f"connector-{owner_key}.container-id").write_text(proc.stdout.strip()[:12] + "\n", encoding="utf-8")
     return container
 
 
@@ -592,6 +596,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--base-url", default="")
     ap.add_argument("--ca-cert", default="")
     ap.add_argument("--center-port", default="")
+    ap.add_argument("--connector-ports", default="", help="两个连接器宿主机端口，逗号分隔，默认 9443,9444（或 DEMO_CONNECTOR_PORTS）")
+    ap.add_argument("--connector-prefix", default="", help="连接器容器名前缀（或 CONNECTOR_CONTAINER_PREFIX）")
     args = ap.parse_args(argv)
 
     repo_root = Path(args.repo_root).resolve()
@@ -601,6 +607,27 @@ def main(argv: list[str]) -> int:
     env = read_env_file(env_file)
 
     center_port = args.center_port or env.get("CENTER_PORT") or "8443"
+    connector_ports_raw = (
+        args.connector_ports
+        or env.get("DEMO_CONNECTOR_PORTS")
+        or ",".join(str(c["port"]) for c in CONNECTORS)
+    )
+    try:
+        connector_ports = [int(x.strip()) for x in connector_ports_raw.split(",") if x.strip()]
+        center_port_int = int(center_port)
+    except ValueError as exc:
+        raise RuntimeError(f"连接器端口/中心端口配置非法: DEMO_CONNECTOR_PORTS={connector_ports_raw!r} CENTER_PORT={center_port!r}") from exc
+    if len(connector_ports) != len(CONNECTORS):
+        raise RuntimeError(f"DEMO_CONNECTOR_PORTS 需要 {len(CONNECTORS)} 个端口，实际: {connector_ports_raw!r}")
+    if len(set(connector_ports)) != len(connector_ports) or center_port_int in connector_ports:
+        raise RuntimeError(f"中心端口与连接器端口必须互不相同（CENTER_PORT={center_port_int}，连接器={connector_ports}）")
+    for port in connector_ports:
+        if not 1 <= port <= 65535:
+            raise RuntimeError(f"连接器端口超出范围: {port}")
+    connector_specs = [{**cspec, "port": p} for cspec, p in zip(CONNECTORS, connector_ports)]
+    connector_prefix = args.connector_prefix or env.get("CONNECTOR_CONTAINER_PREFIX") or DEFAULT_CONNECTOR_PREFIX
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", connector_prefix):
+        raise RuntimeError(f"连接器容器名前缀非法: {connector_prefix!r}")
     base_url = (args.base_url or f"https://localhost:{center_port}").rstrip("/")
     origin = base_url
     ca_cert = str(Path(args.ca_cert).resolve() if args.ca_cert else certs_dir / "ca.crt")
@@ -702,8 +729,8 @@ def main(argv: list[str]) -> int:
         groups[gspec["key"]] = {"group_id": g["group_id"], "name": g["name"], "owner": gspec["owner"], "members": gspec["members"]}
 
     connectors: dict[str, dict] = {}
-    log("创建并启动演示连接器（张伟 9443 / 王强 9444）")
-    for cspec in CONNECTORS:
+    log("创建并启动演示连接器（" + " / ".join(f"{c['owner']} {c['port']}" for c in connector_specs) + "）")
+    for cspec in connector_specs:
         owner = users[cspec["owner"]]
         r = owner["api"].call("POST", "/connectors/create")
         if r.status != 201:
@@ -713,7 +740,7 @@ def main(argv: list[str]) -> int:
         cfg_path = write_connector_config(
             demo_dir, certs_dir, base_url, conn["connector_id"], credential, cspec["key"], cspec["port"]
         )
-        container = start_connector(repo_root, demo_dir, cspec["key"], cfg_path)
+        container = start_connector(repo_root, demo_dir, cspec["key"], cfg_path, connector_prefix)
         detail = wait_connector_online(admin, conn["connector_id"], cspec["key"])
         connectors[cspec["key"]] = {
             "connector_id": conn["connector_id"],
@@ -1145,7 +1172,7 @@ def main(argv: list[str]) -> int:
 ## 演示数据
 
 - 用户组：运营分析组（owner 张伟；成员 李娜、陈静）、研发文档组（owner 王强；成员 李娜）。
-- 连接器：张伟的本机连接器（9443，在线）、王强的本机连接器（9444，在线）。
+- 连接器：张伟的本机连接器（{connectors['zhangwei']['port']}，在线）、王强的本机连接器（{connectors['wangqiang']['port']}，在线）。
 - 项目（12 个，按默认更新时间倒序）：
   - 高管驾驶舱（hidden，2 个 L2 文件，仅 owner 张伟 / admin 可见）
   - 运营周会（L1/L2 混合，4 个文件；收入/周报.md 为 L2）
@@ -1162,7 +1189,7 @@ def main(argv: list[str]) -> int:
 
 ## 关于连接器与下载
 
-- 两个连接器以 Docker 容器（`feedstock-demo-connector-zhangwei` / `feedstock-demo-connector-wangqiang`，host 网络、挂载本仓库同路径）后台运行；配置在 `tmp/demo/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`。
+- 两个连接器以 Docker 容器（`{connectors['zhangwei']['container']}` / `{connectors['wangqiang']['container']}`，host 网络、挂载当前部署目录同路径）后台运行；配置在 `tmp/demo/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`（独立部署可用其 `bin/demo-down.sh`）。
 - 浏览器下载走中心签发 ticket → 浏览器直连连接器 HTTPS → SHA-256 校验；浏览器需信任 `{ca_cert}`（详见 `docs/demo.md`）。
 - 连接器当前在线；若手动关闭/撤销凭据，对应项目会显示离线、取数失败，可重启 `bash scripts/demo-up.sh` 重置演示数据。
 

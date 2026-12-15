@@ -1,6 +1,6 @@
 # T08 Web 管理与发现界面
 
-> Status: in-progress
+> Status: done
 > Blocked by: 无（可先对契约开发；Playwright 端到端待平台栈与 E2E 就绪后运行）
 > Branch: `t08-web`（worktree `.worktrees/08-web`，从 `integration/mvp-v1` 创建）
 > 写入范围：`web/`、`tests/web/`、`docs/web.md`；不改中心/连接器/embedding/spec/平台脚本。
@@ -96,3 +96,22 @@
 - Edge 人工验收 + 真实 CA 信任环境的 HTTPS 下载验收（按 `docs/web.md` 第 7 节人工执行，记录进验收记录）。
 - 移动端不支持（非 MVP 范围）；授权列表无分页、管理树单页 200 项目上限、文件整块读入校验等限制已写入 `docs/web.md` 第 8 节。
 - 本地 UI 冒烟用临时假中心位于 `.browser-tmp/`（未提交）；`tests/web` 不依赖它。
+
+### 2026-12-15 · 真实栈 Web E2E 验收结果与完成报告（impl-web）
+
+- **状态**：`done`（真实栈 Web E2E 已实际运行并全绿；T09 最终全量 `scripts/e2e.sh` 会再跑一次 Web 作为验收证据）。
+- **分支/提交**：`t08-web` 已 fast-forward 到含 T01–T06 的 `integration/mvp-v1`（`8f55003`）；真实栈修复提交 **`a3d2aa9`**（`fix(web-e2e): 修正用户组/用户名断言并支持 worktree 的 state 与连接器自动回退`）；此前实现/修复提交 `6ab35ad`、`3deec9c`、`a82ebdc`、`2242aa3` 已被合入集成分支（merge `1357e05`）。工作树干净；未提交 `node_modules`/`dist`/`.browser-tmp`/`tmp`。
+- **运行命令与环境**：
+  - `E2E_STATE=/home/lightning/work/feedstock/.worktrees/09-platform/tmp/e2e/e2e-state.json bash tests/web/run.sh`
+  - T09 全栈 running（center/db/embedding healthy；`https://localhost:8443`；`CLOCK_OFFSET=0s`）；state 由 T09 后端 E2E（59/59 全绿）产出；9443 空闲，`run.sh` 按 state 的 `connector_config` 自动启动状态连接器并等在线（结束后停掉自己启动的）；`global-setup` 用唯一 `runId` 新建测试连接器（随机空闲端口）+ 6 个测试项目 + 2 个测试用户；`global-teardown` 停测试连接器并撤销 setup PAT。
+  - 为运行 T08 worktree，先执行 `cd src/connector && npm ci && npm run build`；同时给 `run.sh`/`global-setup` 增加 `.worktrees/*` 自动回退（state 与 `server.js`），**不设 `E2E_STATE` 的第二次全量运行同样 15/15 通过**（自动回退命中 `.worktrees/09-platform/tmp/e2e/e2e-state.json`）。
+- **结果（修复后，两次全量实跑）**：
+  - `15 passed / 0 failed / 0 skipped / 0 flaky`；耗时 76.4s / 76.8s；退出码 0；`web-e2e-report.json`：`stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
+  - 通过用例：01 认证 2 条（未登录跳转/强制改密/密码策略/PKCE S256/刷新/登出/无 token 泄漏；管理员重置后强制改密/停用立即失效/重新启用/admin 保护）；02 PAT 与连接器 2 条；03 发现 3 条（关键词/过滤/分页/空态/详情；真实 embedding 语义与混合；hidden 与 404）；04 管理 2 条（树/详情/编辑/无删除；manage_grants 委托权限边界）；05 申请-审批-下载/拒绝/撤回/离线失败 3 条；06 用户组/审计/错误离线 3 条。
+  - **首轮失败与修复**：T09 首次运行结果为 12 passed / 1 failed / 2 skipped。唯一失败为 `06-users-groups-audit` 的 `waitToast(charliePage, '已移出')` 与 UI 文案 `已将 ${display_name} 移出「${group.name}」` 不连续匹配（后端 `group.member_remove` 实际成功并写审计 `recorded/ok`；串行模式下后续审计、错误/离线 2 条被跳过）。修复（提交 `a3d2aa9`）：断言改为 `'移出'`；另一处硬编码当前用户显示名 `'Bob 分析'` 改为读取 state 的 `bob.display_name`（实际为“普通用户 Bob”）。**未改 `web/src`，无需重建 center 镜像**；修复后原被跳过的 2 条（审计范围/字段/无敏感信息；错误/无权限/中心不可用/离线恢复）全部恢复并通过。
+- **证据路径**（`.browser-tmp/` 不提交）：
+  - 本次运行（T08 worktree）：`.worktrees/08-web/.browser-tmp/out/web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`（`passed=15 failed=0 skipped=0 flaky=0 duration_ms=76791`）、`screenshots/`（57 张：`auth-*`、`connector-*`、`discover-*`、`manage-*`、`grant-*`、`offline-*`、`pat-*`、`users-*`、`audit-*`、`errors-*`）、`downloads/`（下载字节校验夹具）、`playwright-artifacts/`（最终全绿为空，无失败 trace）。
+  - T09 首轮失败 trace/截图：`.worktrees/09-platform/.browser-tmp/out/playwright-artifacts/06-users-groups-audit-*/`（仅作失败过程记录）。
+  - **T09 最终全量 `scripts/e2e.sh`**（重置 DB → 后端 E2E → 连接器打包 → Web E2E → 日志扫描）会在 T09 worktree 再跑一次 Web 并产出最终证据（`.worktrees/09-platform/.browser-tmp/out/`、`tmp/e2e-run/web.log`），供 `docs/acceptance-record.md` 引用。
+- **后端缺陷**：Web E2E 未发现后端缺陷（后端 E2E 59/59 全绿；Web 侧 15/15 全绿）。此前联调预检发现的 T04 主动改密会话语义已在 Web 侧按契约修正（`3deec9c`，改密仅用会话 cookie）。契约缺口（`Grant` 缺 creator/project_id/requested days、`Connector` 无凭据状态、`/users/list` 仅管理员等）按 lead 决定作已知限制处理，不扩接口；前端降级/说明见 `docs/web.md` 8.2。
+- **遗留**：① T09 最终全量 `scripts/e2e.sh` 与 `docs/acceptance-record.md` 汇总；② Edge 人工验收 + 真实 CA 信任环境的 HTTPS 下载验收（按 `docs/web.md` 第 7 节人工执行）；③ 移动端不支持（非 MVP）；④ 上述契约缺口是否在后续版本扩展接口由 lead/产品决定。

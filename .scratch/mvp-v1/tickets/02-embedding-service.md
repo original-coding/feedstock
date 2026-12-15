@@ -42,9 +42,10 @@
 ### 实现提交
 
 - 分支：`t02-embedding`（worktree `.worktrees/02-embedding`，基于 `integration/mvp-v1`）
-- 实现提交：`5cba63429a459825a0c096aa9a033149eac5b490`（`feat(embedding): 实现 FastAPI+fastembed 推理服务、镜像与模型对比评测`）；本 ticket 状态/Comments 随后单独提交。
+- 实现提交：`5cba63429a459825a0c096aa9a033149eac5b490`（`feat(embedding): 实现 FastAPI+fastembed 推理服务、镜像与模型对比评测`）
+- 集成同步：`00bdc46`（`Merge branch 'integration/mvp-v1' into t02-embedding`，合入 T01 契约补充与契约测试；无冲突）；本 ticket 状态/Comments 的更新提交为分支 tip（`git log -1`）。
 - 写入范围：仅 `src/embedding/`、`tests/embedding/`、`docs/embedding.md`、`docs/embedding-eval.md` 与本 ticket；未修改 `spec/`、中心、连接器、Web、`docker/`、根 `.gitignore`。
-- 契约对齐：T01 在 `.worktrees/01-contract-sdk` 已落 `spec/openapi/embedding-v1.yaml`、`spec/schemas/embedding-{request,response,health}.json`；实现期间已逐项核对（字段集合、`additionalProperties:false`、1..64/1..4096、health 无 `schema_version`、problem+json、错误码），完全一致。因该 spec 尚未合入本分支，实现以 notes §2.5/§5 为准；另用 T01 的 JSON Schema 对本服务真实响应（health/embed/422 problem）做了 `jsonschema` 校验，全部通过。未发现契约缺口。
+- 契约对齐：T01 已落 `spec/openapi/embedding-v1.yaml`、`spec/schemas/embedding-{request,response,health}.json`，同步后在分支内可直接对照；实现字段与校验逐项核对一致（字段集合、`additionalProperties:false`、1..64/1..4096、health 无 `schema_version`、problem+json、错误码）。另用 T01 的 JSON Schema 对本服务真实响应（health/embed/422 problem）做 `jsonschema` 校验，全部通过；同步后 `bash scripts/contract-check.sh --skip-impl` → Python 契约测试 210 passed、生成物无漂移（见下）。未发现契约缺口。
 
 ### 交付物
 
@@ -67,6 +68,7 @@ uv run pytest -q -m real_model -v        # 5 passed, 69 deselected in 0.43s
 - 真实模型用例（`BAAI/bge-small-zh-v1.5`，model_id/model_version/dimension = `BAAI/bge-small-zh-v1.5` / `bge-small-zh-v1.5-1` / 512，实际推理）：中文相似度“收入”对“收入周报”0.7879 > 对“项目计划”0.4799；同义/简称“回款”→“收入周报”、“周会”→“运营周会纪要”；英文/中英混合“API gateway”“on-call”“K8s 集群扩容”均命中；批量顺序与单条请求一致；5 条均实际执行。
 - 确定性后端/边界/错误/日志：`/healthz` 就绪、未就绪（GatedBackend）、加载失败保持 503；批量 64、4096 字符、可配置收紧上限；空列表/超批量/空串/超长/非字符串/缺字段/未知字段/错误 `schema_version`/非法 JSON/非对象/超大请求体→422；problem 结构与不回显文本；`X-Request-Id` 回显/生成/非法替换；500 `internal.error` 与加载失败日志均不含文本、异常消息或内部路径；服务端显式 L2 归一化。
 - 本地 uvicorn：`EMBEDDING_PORT=18081 python -m feedstock_embedding` → `/healthz` 200；`/v1/embed` 200，维度 512、范数 1.0、cos(收入,收入周报)=0.7879 > cos(收入,项目计划)=0.4799。
+- 同步集成分支（含 T01 契约）后：`uv run pytest` 仍 74 passed；`bash scripts/contract-check.sh --skip-impl` → Python 契约测试 **210 passed** + 生成物无漂移（TS 类型检查/Go 编译通过）；第 3 步跨语言实现向量因连接器/中心 canonical 尚未合入而按 `--skip-impl` 跳过。
 - Docker（本机实际构建/运行；因 `$HOME/.docker` 只读，构建时设置 `DOCKER_CONFIG=$PWD/tmp/docker-config`）：
   - `docker build -f src/embedding/Dockerfile -t feedstock-embedding:dev .` 成功（冷缓存 54s；依赖层缓存时 38s；一次因 hf-mirror 瞬时 5xx 触发失败，已加 3 次重试 + 60s 超时后重建成功 70s，其中模型下载 54s）。镜像约 768MB。
   - 启动容器后 `/healthz` → `{"status":"ok","model_id":"BAAI/bge-small-zh-v1.5","model_version":"bge-small-zh-v1.5-1","dimension":512}`；`/v1/embed` 200，512 维、单位范数；cos(回款, 周会纪要)=0.5541 > cos(回款, 项目计划)=0.3715；`user=10001:10001`，HEALTHCHECK 由 starting → healthy；容器日志无请求文本；非法请求返回 422 problem 且 marker 不落日志。验证后已删除测试容器。

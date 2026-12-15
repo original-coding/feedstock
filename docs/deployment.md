@@ -181,7 +181,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `JWT_ACCESS_TTL` / `REFRESH_TTL` / `SESSION_TTL` / `OAUTH_CODE_TTL` | `30m` / `8h` / `8h` / `2m` | token/session 有效期（Go duration 或秒数） |
 | `GRANT_PENDING_TTL` / `GRANT_DEFAULT_DAYS` | `168h`（7 天）/ `90` | 待审批有效期 / 授权默认天数（1–3650） |
 | `TICKET_TTL` / `CONNECTOR_OFFLINE_AFTER` | `5m` / `60s` | ticket 有效期 / 连接器离线阈值 |
-| `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`8d` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
+| `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`192h` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
 | `SEMANTIC_MIN_SCORE` | `0.45` | 语义检索余弦相似度阈值 |
 | `EMBEDDING_TIMEOUT` | `30s` | 中心调用 embedding 超时 |
 | `LOG_LEVEL` | `info` | 日志级别 |
@@ -327,7 +327,8 @@ bash scripts/e2e.sh
 流程：`dev-down --volumes --purge`（重置数据卷与 `tmp/e2e`，保留 `tmp/compose.env` 与证书）→ `dev-up.sh`（构建/启动/健康）→ 后端 E2E → 连接器打包+冒烟（若 `src/connector/package.json` 就绪）→ Web E2E（若 `tests/web/run.sh` 就绪）→ 日志敏感扫描 → 汇总。
 
 - 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
-- 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`。
+- 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
+- `--with-gates` 追加代码门禁（顺序固定）：Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（跑完清理 `tmp/sdk-gen`，避免干扰后续 `go test`）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁（T07/验收记录会单独运行）；一键验收可用 `bash scripts/e2e.sh --with-gates`。
 - 产物：`tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
 
@@ -368,12 +369,13 @@ bash tests/web/run.sh
 
 ```bash
 # Go 中心/集成测试（T04 的 tests/center/run.sh 可自管临时库；或使用通用入口）
-bash scripts/test-db.sh                 # 起临时 pgvector（默认 55432）→ TEST_DATABASE_URL → go test ./...
+bash tests/center/run.sh                # 自管临时 pgvector（默认 55432，PG_PORT 可覆盖）→ go test ./...
+bash tests/center/run.sh -count=1 ./... # 常用：全量一次
+bash scripts/test-db.sh                 # 通用入口：起临时 pgvector（默认 55432）→ TEST_DATABASE_URL → go test ./...
 bash scripts/test-db.sh --keep          # 仅起库并打印连接串（并行测试可 --port 55433 --name ...）
 bash scripts/test-db.sh -- sh -c 'go test ./tests/center/...'
-bash tests/center/run.sh                # T04 提供的测试入口（见 tests/center/README.md）
 
-# 契约与生成物
+# 契约与生成物（会生成 tmp/sdk-gen；建议在 go test 之后运行，或跑完删除 tmp/sdk-gen）
 bash scripts/contract-check.sh
 
 # 连接器
@@ -382,9 +384,11 @@ cd src/connector && npm test
 # embedding
 cd src/embedding && uv run pytest
 
-# Web 构建
-cd web && npm run build
+# Web
+cd web && npm run check                 # typecheck + 单测 + build
 ```
+
+> 顺序提示：`scripts/contract-check.sh` 会在仓库根生成 `tmp/sdk-gen/`（已 gitignore），可能干扰后续 `go test ./...`。建议先跑 Go 测试再跑 contract-check，或跑完删除 `tmp/sdk-gen`；`scripts/e2e.sh --with-gates` 已固定该顺序并在 contract-check 后清理。
 
 > `scripts/test-db.sh` 默认端口 `55432` 与 `tests/center/run.sh` 一致；并行运行多个测试时请显式指定不同 `--port`/`--name`（如 `--port 55433`）。
 

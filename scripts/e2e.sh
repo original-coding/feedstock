@@ -3,7 +3,7 @@
 #
 # 用法：
 #   bash scripts/e2e.sh [--skip-web] [--skip-package] [--skip-log-scan] [--no-build]
-#                       [--keep-data] [--fail-fast]
+#                       [--keep-data] [--fail-fast] [--with-gates]
 #
 #   （默认）     自动重置数据卷与 tmp/e2e（dev-down --volumes --purge）后从干净状态跑全量；
 #                会丢失本地数据库/验收产物。保留 tmp/compose.env 与 tmp/certs。
@@ -13,6 +13,8 @@
 #   --no-build   Compose 不重新构建镜像（使用已有镜像）；连接器 npm 构建仍按需执行。
 #   --keep-data 不重置数据卷（要求当前为干净验收状态；已有 E2E 产物时后端会报错）。
 #   --fail-fast 后端首个失败即停止；Web 失败后仍执行日志检查。
+#   --with-gates 追加代码门禁：Go 测试（临时 PG，PG_PORT=${GATES_PG_PORT:-55439}）→
+#                contract-check（并清理 tmp/sdk-gen）→ embedding pytest → web check。
 #
 # 退出码：0 全绿；1 任一步失败；2 前置/结构性失败。
 # 产物：tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
@@ -28,6 +30,8 @@ SKIP_LOG_SCAN=0
 NO_BUILD=0
 KEEP_DATA=0
 FAIL_FAST=0
+WITH_GATES=0
+GATES_PG_PORT="${GATES_PG_PORT:-55439}"
 
 RUN_DIR="$ROOT/tmp/e2e-run"
 STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -44,6 +48,7 @@ while [ $# -gt 0 ]; do
     --no-build) NO_BUILD=1; shift ;;
     --keep-data) KEEP_DATA=1; shift ;;
     --fail-fast) FAIL_FAST=1; shift ;;
+    --with-gates) WITH_GATES=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "e2e: 未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -124,6 +129,11 @@ fi
 # ---------------------------------------------------------------------------
 # 2. dev-up
 # ---------------------------------------------------------------------------
+# 全量验收要求正常时钟；若上次运行异常残留了 CLOCK_OFFSET，先归零（保留其他 env 值）。
+if [ -f "$ENV_FILE" ] && [ "$(clock_offset)" != "0s" ]; then
+  warn "检测到残留 CLOCK_OFFSET=$(clock_offset)，重置为 0s"
+  env_set CLOCK_OFFSET "0s" "$ENV_FILE"
+fi
 if [ "$NO_BUILD" -eq 1 ]; then
   dev_args=(--no-build)
 else
@@ -292,6 +302,42 @@ else
     record_step "log-scan" "OK" "$((SECONDS - t0))" "0 命中"
   else
     record_step "log-scan" "FAIL" "$((SECONDS - t0))" "见 tmp/e2e-run/logscan.log 与 tmp/e2e/logscan.json"
+    OVERALL=1
+  fi
+fi
+
+# ---------------------------------------------------------------------------
+# 7. 可选代码门禁（--with-gates）：先 Go 测试，再 contract-check（清理 tmp/sdk-gen），
+#    再 embedding pytest 与 web check。顺序固定，避免 contract-check 的 tmp/sdk-gen 干扰 go test。
+# ---------------------------------------------------------------------------
+if [ "$WITH_GATES" -eq 1 ]; then
+  if run_step "Go 测试（tests/center/run.sh；临时 PG 端口 ${GATES_PG_PORT}）" "$RUN_DIR/go-test.log" -- env PG_PORT="$GATES_PG_PORT" bash "$ROOT/tests/center/run.sh" -count=1 ./...; then
+    record_step "gates:go-test" "OK" "$(cat "$RUN_DIR/.last_secs")" "go test ./... 全绿"
+  else
+    record_step "gates:go-test" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/go-test.log"
+    OVERALL=1
+  fi
+
+  # contract-check 会生成 tmp/sdk-gen（可能干扰后续 go test）与 src/sdk/node_modules（gitignore）；跑完清理 tmp/sdk-gen。
+  if run_step "contract-check（契约/生成物/跨语言向量）" "$RUN_DIR/contract-check.log" -- bash "$ROOT/scripts/contract-check.sh"; then
+    record_step "gates:contract-check" "OK" "$(cat "$RUN_DIR/.last_secs")" "契约+生成物+向量全绿"
+  else
+    record_step "gates:contract-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/contract-check.log"
+    OVERALL=1
+  fi
+  rm -rf "$ROOT/tmp/sdk-gen"
+
+  if run_step "embedding pytest（含真实模型）" "$RUN_DIR/embedding-test.log" -- bash -c 'cd "$1" && uv run pytest -q' _ "$ROOT/src/embedding"; then
+    record_step "gates:embedding" "OK" "$(cat "$RUN_DIR/.last_secs")" "pytest 全绿"
+  else
+    record_step "gates:embedding" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/embedding-test.log"
+    OVERALL=1
+  fi
+
+  if run_step "web check（typecheck + 单测 + build）" "$RUN_DIR/web-check.log" -- bash -c 'cd "$1" && if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi && npm run check' _ "$ROOT/web"; then
+    record_step "gates:web-check" "OK" "$(cat "$RUN_DIR/.last_secs")" "typecheck+test+build 全绿"
+  else
+    record_step "gates:web-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/web-check.log"
     OVERALL=1
   fi
 fi

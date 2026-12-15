@@ -78,7 +78,8 @@ async function waitSearch(page) {
     ok(n2.includes('运营周会'), '语义检索“回款”命中运营周会');
     await shot(page, '03-lina-search-semantic');
 
-    // 回归：项目名称/标签参与检索；默认语义阈值 0.60，“招聘数据”应只命中招聘面试题库。
+    // 回归：项目名称/标签参与检索；默认语义阈值 0.50（召回优先）：“招聘数据”首位为招聘面试题库，
+    // 相关弱匹配（如数据治理规范，因“数据”）可以出现但必须排在后面。
     await page.getByTestId('search-q').fill('招聘数据');
     await page.getByTestId('search-mode').selectOption('semantic');
     await page.getByTestId('search-submit').click();
@@ -86,7 +87,7 @@ async function waitSearch(page) {
     await waitSearch(page);
     n2 = await page.locator('[data-testid="project-name"]').allTextContents();
     ok(n2[0] === '招聘面试题库', '语义检索“招聘数据”首位为招聘面试题库，实际=' + n2.join('|'));
-    ok(!n2.includes('数据治理规范'), '语义检索“招聘数据”不再误命中数据治理规范（阈值 0.60），实际=' + n2.join('|'));
+    ok(n2.indexOf('数据治理规范') < 0 || n2.indexOf('招聘面试题库') < n2.indexOf('数据治理规范'), '语义检索“招聘数据”中相关弱匹配排在招聘面试题库之后，实际=' + n2.join('|'));
 
     await page.getByTestId('search-q').fill('招聘');
     await page.getByTestId('search-mode').selectOption('keyword');

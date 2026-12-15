@@ -21,6 +21,7 @@
 
 - [独立演示部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）一键部署长期演示环境（仓库外快照、独立项目/端口/镜像/卷/连接器，与开发栈并存）。
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
+- [语义检索召回率评测](semantic-recall.md)：查询集 + `scripts/semantic-recall-eval.py`（`./demo.sh eval`）：Recall@1/3/5、反例、阈值扫描与真实语料扩展。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
 - [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
 - [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、CLI、打包与偏差。

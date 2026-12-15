@@ -130,7 +130,7 @@ PIP_INDEX_URL=$(pick PIP_INDEX_URL "https://pypi.org/simple")
 UV_INDEX_URL=$(pick UV_INDEX_URL "https://pypi.org/simple")
 # 时钟偏移（验收用；正常为 0s，例如 6m 让 ticket 过期、8m 让连接器离线）
 CLOCK_OFFSET=$(pick CLOCK_OFFSET 0s)
-SEMANTIC_MIN_SCORE=$(pick SEMANTIC_MIN_SCORE 0.60)
+SEMANTIC_MIN_SCORE=$(pick SEMANTIC_MIN_SCORE 0.50)
 # 构建来源与镜像
 DB_IMAGE=$(pick DB_IMAGE "pgvector/pgvector:pg16")
 NODE_IMAGE=$(pick NODE_IMAGE "node:20-slim")

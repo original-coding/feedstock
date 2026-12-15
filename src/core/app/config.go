@@ -72,7 +72,7 @@ const (
 	DefaultAdminPasswordFile     = "tmp/admin-initial-password"
 	DefaultEmbeddingURL          = "http://127.0.0.1:8080"
 	DefaultEmbeddingTimeout      = 10 * time.Second
-	DefaultSemanticMinScore      = 0.60
+	DefaultSemanticMinScore      = 0.50
 	DefaultLogLevel              = "info"
 	DefaultDatabaseURL           = "postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable"
 )

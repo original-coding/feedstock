@@ -115,13 +115,14 @@ bash scripts/dev-down.sh --volumes # 结束并清理数据卷；加 --purge 同�
 ```bash
 bash scripts/demo.sh --help                         # 单脚本帮助：访问地址、账号、命令与选项
 bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
-# 部署后：cd /home/lightning/work/feedstock-demo && ./demo.sh --help | info | status | up | down | logs | windows
+# 部署后：cd /home/lightning/work/feedstock-demo && ./demo.sh --help | info | eval | status | up | down | logs | windows
 # 访问 https://localhost:8543/ ；更新重部署：提交后重新执行 scripts/demo.sh deploy --dir <目录>
 ```
 
 - 单脚本：部署与日常管理都在 `scripts/demo.sh`（部署后在目标目录内为 `<目录>/demo.sh`）；访问地址、演示账号、端口、CA 与全部命令见 `--help`，也可用 `./demo.sh info` 单独输出访问地址与演示账号。
 - 隔离：目标目录 `app/` 为 `main` 提交快照；独立 Compose 项目/网络 `feedstock-demo`、端口 8543/9543,9544、镜像 `feedstock-demo-*:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`。部署只依赖 Docker/git/bash/openssl/curl/python3（不依赖开发 Go/Node/uv 工具链）。详见 [docs/demo-deploy.md](docs/demo-deploy.md)。
 - Windows：在部署目录运行 `./demo.sh windows`（同一固定测试 CA，无需重装信任）；打开 `https://localhost:8543/`，如之前开过旧页面请完全重启浏览器。
+- 语义召回：`./demo.sh eval` 运行召回率评测（Recall@1/3/5 + 反例 + 阈值扫描；当前演示集 0.50 下 Recall@5 98.2%），见 [docs/semantic-recall.md](docs/semantic-recall.md)。
 
 **开发内置演示（本地迭代/验收）**：
 
@@ -176,7 +177,7 @@ MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取�
 
 - 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
 - 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
-- 演示：[docs/demo-deploy.md](docs/demo-deploy.md)（独立演示部署：指定目录、与开发栈隔离、长期可用）、[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）
+- 演示：[docs/demo-deploy.md](docs/demo-deploy.md)（独立演示部署：指定目录、与开发栈隔离、长期可用）、[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）、[docs/semantic-recall.md](docs/semantic-recall.md)（语义检索召回率评测：`./demo.sh eval`）
 - 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
 - 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)
 

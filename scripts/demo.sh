@@ -161,6 +161,7 @@ feedstock 独立演示环境 — 单脚本部署与管理
 $(print_accounts)
   CA 证书:    ${ca}（固定测试 CA；Windows 安装一次即可，无需重复安装）
   账号/地址:  ./demo.sh info（单独输出访问地址与演示账号；脚本/演示时可随时查看）
+  召回评测:   ./demo.sh eval（语义检索召回率 Recall@1/3/5、反例与阈值扫描；见 app/docs/semantic-recall.md）
   Windows:    ./demo.sh windows  （WSL 内调用 PowerShell 检查 CA 与端口；也可手动运行）
               ${ps_hint}
 
@@ -175,6 +176,10 @@ $(print_accounts)
                       --force                     允许写入非空且非既有演示部署的目录
   info        单独输出访问地址与演示账号（便于演示时直接查看/复制；不含健康检查与日志）
                 选项: --dir <目录>
+  eval        语义检索召回率评测：真实 semantic API（Recall@1/3/5、MRR、反例）+ 离线阈值扫描
+                选项: --dir <目录>  --min-recall <0-1>（默认 0.95）  --max-negative-hits <n>（默认 2）
+                      --sweep <0.45,0.50,...>  --no-sweep  --json-out <文件>  --queries <查询集.json>
+                （默认查询集 tests/semantic-recall/queries-demo.json；真实语料验收可替换/扩充）
   status      查看部署状态、访问地址、账号、健康检查与容器
                 选项: --dir <目录>
   up          重置演示数据并重启（约 1-2 分钟；固定测试 CA 不变，无需重装信任）
@@ -196,6 +201,7 @@ $(print_accounts)
   cd /home/lightning/work/feedstock-demo
   ./demo.sh --help
   ./demo.sh info
+  ./demo.sh eval
   ./demo.sh status
   ./demo.sh up
   ./demo.sh down --volumes --purge
@@ -429,6 +435,7 @@ EOF
 cd ${TARGET}
 ./demo.sh --help                          # 访问地址、账号、命令与选项
 ./demo.sh info                            # 单独输出访问地址与演示账号
+./demo.sh eval                            # 语义检索召回率评测（Recall@1/3/5 + 阈值扫描）
 ./demo.sh status                          # 健康检查 + 容器状态
 ./demo.sh up                              # 重置演示数据并重启（CA 不变）
 ./demo.sh down                            # 停止（保留数据卷）
@@ -467,7 +474,7 @@ feedstock 独立演示部署完成：
              （开发栈默认 project=feedstock、端口 8443/9443,9444，可同时运行）
   CA 证书    ${TARGET}/app/docker/certs/test-ca.crt（固定测试 CA；Windows 无需重装）
   帮助       在部署目录运行：./demo.sh --help
-  管理       ./demo.sh status | up | down --volumes --purge | logs | windows
+  管理       ./demo.sh status | up | down --volumes --purge | logs | windows | eval
   部署文档   ${TARGET}/DEPLOY-INFO.md、${TARGET}/app/docs/demo-deploy.md
 EOF
   ok "独立演示部署完成"
@@ -502,6 +509,23 @@ cmd_info() {
   if [ "$deployed" -eq 0 ]; then
     printf '(以上为默认值；在部署目录内运行 ./demo.sh info 或加 --dir <目录> 查看实际访问地址)\n' >&2
   fi
+}
+
+cmd_eval() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) TARGET_ARG="${2:?--dir 需要目录}"; shift 2 ;;
+      --dir=*) TARGET_ARG="${1#--dir=}"; shift ;;
+      -h|--help) print_help; exit 0 ;;
+      *) break ;;
+    esac
+  done
+  require_cmd python3 docker
+  local target; target="$(resolve_target)"
+  load_target_env "$target"
+  local eval_script="$APP_DIR/scripts/semantic-recall-eval.py"
+  [ -f "$eval_script" ] || die "缺少评测脚本 $eval_script；请先重新部署以更新目标目录快照"
+  exec python3 "$eval_script" --dir "$target" "$@"
 }
 
 cmd_status() {
@@ -675,6 +699,7 @@ case "$cmd" in
     ;;
   deploy) cmd_deploy "$@" ;;
   info) cmd_info "$@" ;;
+  eval) cmd_eval "$@" ;;
   status) cmd_status "$@" ;;
   up) cmd_up "$@" ;;
   down) cmd_down "$@" ;;

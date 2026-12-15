@@ -1,0 +1,547 @@
+{
+  "schema_version": "1",
+  "name": "feedstock-demo-semantic-recall-v1",
+  "description": "演示语料（12 个项目 / 29 个文件）语义检索召回率评测集；正例 55 条（项目名/短词/自然语言/标签），反例 4 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准。",
+  "corpus": "feedstock demo（12 projects，含 hidden 高管驾驶舱）",
+  "queries": [
+    {
+      "id": "name-01",
+      "category": "name",
+      "query": "招聘面试题库",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-02",
+      "category": "name",
+      "query": "数据治理规范",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-03",
+      "category": "name",
+      "query": "运营周会",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-04",
+      "category": "name",
+      "query": "客户成功案例库",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-05",
+      "category": "name",
+      "query": "研发知识库",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-06",
+      "category": "name",
+      "query": "市场活动素材",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-07",
+      "category": "name",
+      "query": "高管驾驶舱",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-08",
+      "category": "name",
+      "query": "产品需求池",
+      "expected": [
+        "产品需求池"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-09",
+      "category": "name",
+      "query": "季度经营复盘",
+      "expected": [
+        "季度经营复盘"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-10",
+      "category": "name",
+      "query": "财务报销指南",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-11",
+      "category": "name",
+      "query": "销售培训资料",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "name-12",
+      "category": "name",
+      "query": "客服常见问题",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-01",
+      "category": "short",
+      "query": "招聘",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-02",
+      "category": "short",
+      "query": "面试",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-03",
+      "category": "short",
+      "query": "数据",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": [
+        "季度经营复盘"
+      ]
+    },
+    {
+      "id": "short-04",
+      "category": "short",
+      "query": "治理",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-05",
+      "category": "short",
+      "query": "回款",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": [
+        "客户成功案例库"
+      ]
+    },
+    {
+      "id": "short-06",
+      "category": "short",
+      "query": "收入",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-07",
+      "category": "short",
+      "query": "客户",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [
+        "销售培训资料",
+        "客服常见问题"
+      ]
+    },
+    {
+      "id": "short-08",
+      "category": "short",
+      "query": "预算",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [
+        "财务报销指南"
+      ]
+    },
+    {
+      "id": "short-09",
+      "category": "short",
+      "query": "差旅",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-10",
+      "category": "short",
+      "query": "研发",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-11",
+      "category": "short",
+      "query": "上线",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-12",
+      "category": "short",
+      "query": "需求",
+      "expected": [
+        "产品需求池"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-13",
+      "category": "short",
+      "query": "复盘",
+      "expected": [
+        "季度经营复盘"
+      ],
+      "acceptable": [
+        "客户成功案例库"
+      ]
+    },
+    {
+      "id": "short-14",
+      "category": "short",
+      "query": "培训",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-15",
+      "category": "short",
+      "query": "客服",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-16",
+      "category": "short",
+      "query": "财务",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-17",
+      "category": "short",
+      "query": "排期",
+      "expected": [
+        "产品需求池"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-18",
+      "category": "short",
+      "query": "现金流",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-19",
+      "category": "short",
+      "query": "预算底稿",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-20",
+      "category": "short",
+      "query": "代码评审",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-21",
+      "category": "short",
+      "query": "项目计划",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "short-22",
+      "category": "short",
+      "query": "风险清单",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": [
+        "客户成功案例库"
+      ]
+    },
+    {
+      "id": "natural-01",
+      "category": "natural",
+      "query": "招聘数据",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-02",
+      "category": "natural",
+      "query": "招人面试题",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-03",
+      "category": "natural",
+      "query": "候选人面试评估",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-04",
+      "category": "natural",
+      "query": "数据质量怎么检查",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-05",
+      "category": "natural",
+      "query": "指标口径说明",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-06",
+      "category": "natural",
+      "query": "本周回款情况",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-07",
+      "category": "natural",
+      "query": "收入周报",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-08",
+      "category": "natural",
+      "query": "重点客户案例复盘",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-09",
+      "category": "natural",
+      "query": "客户续约进展",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-10",
+      "category": "natural",
+      "query": "研发代码评审流程",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-11",
+      "category": "natural",
+      "query": "上线检查清单",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-12",
+      "category": "natural",
+      "query": "差旅报销标准",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-13",
+      "category": "natural",
+      "query": "市场活动预算",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-14",
+      "category": "natural",
+      "query": "产品需求排期",
+      "expected": [
+        "产品需求池"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-15",
+      "category": "natural",
+      "query": "季度经营分析",
+      "expected": [
+        "季度经营复盘"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-16",
+      "category": "natural",
+      "query": "客服常见问题应答",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-17",
+      "category": "natural",
+      "query": "销售新人培训",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-18",
+      "category": "natural",
+      "query": "管理层利润与现金流",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-19",
+      "category": "natural",
+      "query": "项目人员分工",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-20",
+      "category": "natural",
+      "query": "客户拜访话术",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "natural-21",
+      "category": "natural",
+      "query": "双十二活动方案",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "tag-01",
+      "category": "tag",
+      "query": "FAQ",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": []
+    }
+  ],
+  "negative_queries": [
+    {
+      "id": "neg-01",
+      "query": "量子纠缠火星殖民xyz",
+      "note": "无关科学"
+    },
+    {
+      "id": "neg-02",
+      "query": "区块链挖矿指南",
+      "note": "无关技术"
+    },
+    {
+      "id": "neg-03",
+      "query": "员工食堂菜单",
+      "note": "无关行政"
+    },
+    {
+      "id": "neg-04",
+      "query": "天气预报表",
+      "note": "无关生活"
+    }
+  ]
+}

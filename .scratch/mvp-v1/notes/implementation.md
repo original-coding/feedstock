@@ -98,7 +98,7 @@ Go module 在仓库根：`go.mod`（module `github.com/original-coding/feedstock
 - 无 `q`（未提供或 trim 后为空）：忽略 `search_mode`；按 `updated_at` 倒序、`project_id` 次序；`matched_files=[]`，不返回 `matched_by`。
 - 有 `q`：`q = strings.TrimSpace(q)`，长度 1..2048；`search_mode` 默认 `hybrid`。
   - `keyword`：按空白切分 token（全小写）；文本命中当且仅当每个 token 都是文本的大小写不敏感子串。项目检索文本（名称+标签+摘要，`model.ProjectSearchText`）与可见文件摘要分别匹配。
-  - `semantic`：调用 embedding 得查询向量，余弦相似度 ≥ `SEMANTIC_MIN_SCORE`（默认 0.60，可配置；高精度，短词建议 hybrid/keyword）视为命中；只比较与当前模型 `model_id+model_version` 相同的向量；不混用不同模型向量。
+  - `semantic`：调用 embedding 得查询向量，余弦相似度 ≥ `SEMANTIC_MIN_SCORE`（默认 0.50，可配置；召回优先，短词/标签型查询建议 hybrid/keyword；见 docs/semantic-recall.md）视为命中；只比较与当前模型 `model_id+model_version` 相同的向量；不混用不同模型向量。
   - `hybrid`：keyword 命中或 semantic 命中即命中；`matched_by` 取 `keyword`/`semantic`/`both`。
   - 项目相关度 = 项目摘要匹配分与命中文件匹配分的最大值：keyword 命中记 1.0；semantic 命中记余弦值；both 记 1.0+余弦值+0.5。排序：相关度降序 → `updated_at` 降序 → `project_id`。
   - `matched_files`：可见且命中 `q` 的文件（按相关度降序、`path` 升序）；`snippet` = 文件摘要前 200 个 rune（超出加 `…`，schema 上限 2048）。仅项目摘要命中时 `matched_files` 可为空。

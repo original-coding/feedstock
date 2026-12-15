@@ -1,6 +1,6 @@
 # T18 独立演示单脚本 CLI：`--help` 给出地址/账号，子命令与参数统一
 
-> Status: in-progress
+> Status: done
 > Blocked by: 17
 > Branch: `t18-single-script-demo-cli`（基于 `main`）
 > 写入范围：`scripts/demo.sh`（替代 `scripts/demo-deploy.sh`）、`scripts/{demo-up.sh,windows-demo-setup.ps1}`、`docs/{demo-deploy,demo,README}.md`、`README.md`、`docs/design/worktrees.md`、`.scratch`；不改业务核心/契约/API。
@@ -26,3 +26,20 @@ T17 的独立演示部署把管理入口拆成 `bin/demo-{up,down,status,logs}.s
 ## Comments
 
 （实现后填写）
+
+
+### 2026-12-15 · T18 implementer（lead）
+
+- 提交：`9c6df86`（单脚本 `scripts/demo.sh` 取代 `scripts/demo-deploy.sh` 与目标 `bin/*`；文档/README/README 索引/worktrees 同步；`scripts/demo-up.sh` 独立部署提示改为 `demo.sh up/down`；Windows 引导说明更新）。已推送 `main`。
+- 脚本能力：
+  - `scripts/demo.sh` 自包含（不 source `lib.sh`，不加载开发工具链）；部署后复制为 `<target>/demo.sh`，目标目录只有 `app/ + deploy.env + demo.sh + DEPLOY-INFO.md + .deploy/`（旧 `bin/` 已清理）。
+  - 子命令：`deploy --dir <目录>`、`status`、`up`、`down [--volumes --purge]`、`logs [--service ... --lines ...]`、`windows [--remove --no-portproxy --print]`、`help/--help`；公共 `--dir` 可前置或跟子命令；`deploy` 同时支持位置参数与 `--ref/--center-port/--connector-ports/--project-name/--no-build/--force`。
+  - `--help` 动态给出：当前部署目录/版本/访问地址/端口/CA、演示账号（admin/zhangwei/lina/wangqiang/chenjing）、全部命令与选项、示例、隔离说明、Windows 引导命令。目标目录内 `./demo.sh --help` 读取实际 `deploy.env`（`https://localhost:8543/`、`main@9c6df8612…`）；仓库内 `bash scripts/demo.sh --help` 显示默认值。
+  - 保留隔离校验：拒绝演示端口 8443/9443,9444 与项目名 `feedstock`；目标目录必须在仓库外；只读 `main` 提交快照；旧部署（含旧 `bin/` 布局）先停旧清卷再替换。
+- 实测：
+  - `bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo`（来源 `main@9c6df8612`）：旧 `bin/` 已被清理，目标仅 `app/`、`deploy.env`、`demo.sh`、`DEPLOY-INFO.md`、`.deploy/`；镜像 `feedstock-demo-center:9c6df8612` / `feedstock-demo-embedding:9c6df8612`；端口 8543/9543,9544。
+  - `./demo.sh --help`（目标内）显示实际 URL/账号/版本/命令；`./demo.sh status` 显示账号并健康 `{"status":"ok"}`；`./demo.sh logs --service center --lines 2` 正常。
+  - `./demo.sh windows`：CA 已信任、8543/9543/9544 可达、center 200、connector TLS 通过；`--print` 输出的 PowerShell 命令正确；`./demo.sh up` 重置并重启（26 项自检全过）；`./demo.sh down` 停止后端口释放、卷保留；`./demo.sh up` 重启后 UI 冒烟 **23/23**。
+  - 校验：`deploy --center-port 8443` 与 `--project-name feedstock` 均被拒绝；`scripts/demo.sh status --dir <目标>` 可用；`scripts/demo.sh --help` 无 `//` 拼接问题。
+  - 当前仅独立演示运行（8543/9543,9544），开发端口 8443/9443,9444 空闲；固定测试 CA 指纹不变。
+- 备注：目标目录快照为 `main@9c6df8612`；`main` 之后仅多本 ticket 记录文档提交（需要时重跑 `deploy` 即可同步）。T17 的完整 E2E 隔离验证仍有效；本次未改应用/后端/契约，仅收敛演示管理脚本。

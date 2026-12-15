@@ -101,7 +101,6 @@ export function GrantCard({
           <dt>{subject.kind === 'group' ? '被授权组' : '申请人 / 受益人'}</dt>
           <dd data-testid="grant-subject" title={subject.raw}>
             {subject.name}
-            {subject.name !== subject.raw ? <span className="muted small"> · {subject.raw}</span> : null}
           </dd>
         </div>
         <div>

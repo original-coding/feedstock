@@ -108,6 +108,18 @@ bash scripts/dev-down.sh --volumes # 结束并清理数据卷；加 --purge 同�
 - 产物：`tmp/e2e-run/summary.log`（各阶段 passed/耗时、日志扫描、连接器包）、`tmp/e2e-run/*.log`、`tmp/e2e/report.json`、`tmp/e2e/logscan.json`、`.browser-tmp/out/`、`tmp/connector-package/`。本次实测见 [docs/acceptance-record.md](docs/acceptance-record.md)。
 - `tmp/e2e/e2e-state.json` 等文件含当前有效密码/凭据（权限 0600），仅限本机验收，不提交、不外传。
 
+### 演示环境（示例数据）
+
+```bash
+bash scripts/demo-up.sh            # 重置并启动演示栈 + 两个连接器 + 固定演示账号/12 个示例项目/授权数据
+# 访问 https://localhost:8443/ ；演示账号与密码、数据清单、演示动线见 docs/demo.md
+bash scripts/demo-down.sh --volumes --purge   # 演示结束并清理
+```
+
+- 演示环境复用同一份 Web/后端实现，仅额外提供 `scripts/seed-demo.py` 与 `scripts/demo-up.sh`/`demo-down.sh`；全部为合成示例数据，固定演示密码仅本机使用。
+- 演示账号：`admin / DemoAdmin123`、`zhangwei / DemoUser123`、`lina / DemoUser123`、`wangqiang / DemoUser123`、`chenjing / DemoUser123`；浏览器需信任 `tmp/certs/ca.crt`（或临时忽略证书错误）。
+- 演示前不要运行 `scripts/e2e.sh`（会重置数据）；详细演示动线、数据清单与常见问题见 [docs/demo.md](docs/demo.md)。
+
 ### 分项命令
 
 ```bash
@@ -149,6 +161,7 @@ MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取�
 
 - 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
 - 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
+- 演示：[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）
 - 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
 - 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)
 

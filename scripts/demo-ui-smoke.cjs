@@ -1,0 +1,180 @@
+'use strict';
+// 演示环境 UI 冒烟（可选）：真实 Chrome 登录各演示账号、核对示例数据与下载 hash，并截图到 tmp/demo/screenshots。
+// 运行：HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs
+// 依赖：演示环境已由 scripts/demo-up.sh 启动；本机 Chrome 与全局 Playwright（见 docs/web.md）。
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { chromium } = require('playwright');
+
+const ROOT = path.resolve(__dirname, '..');
+const BASE = process.env.DEMO_BASE_URL || 'https://localhost:8443';
+const SHOTS = path.join(ROOT, 'tmp/demo/screenshots');
+const DL = path.join(ROOT, 'tmp/demo/downloads');
+const info = JSON.parse(fs.readFileSync(path.join(ROOT, 'tmp/demo/demo-info.json'), 'utf8'));
+const results = [];
+
+function ok(cond, msg) { if (!cond) throw new Error(msg); results.push(msg); }
+function sha256(p) { return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'); }
+async function shot(page, name) { await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: true }); }
+
+async function login(browser, who) {
+  const acct = info.accounts[who];
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 950 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  const localErrors = [];
+  page.on('console', (m) => { if (m.type() === 'error') localErrors.push('console: ' + m.text()); });
+  page.on('pageerror', (e) => localErrors.push('pageerror: ' + e.message));
+  await page.goto(BASE + '/login', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('login-username').fill(acct.username);
+  await page.getByTestId('login-password').fill(acct.password);
+  await page.getByTestId('login-submit').click();
+  await page.waitForURL('**/discover', { timeout: 25000 });
+  await page.getByTestId('discover-page').waitFor({ timeout: 20000 });
+  await page.getByTestId('current-user-name').waitFor();
+  return { ctx, page, localErrors };
+}
+
+async function waitSearch(page) {
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="result-count"]');
+    return el && el.textContent && el.textContent.length > 0;
+  }, null, { timeout: 15000 });
+  await page.waitForTimeout(400);
+}
+
+(async () => {
+  fs.mkdirSync(SHOTS, { recursive: true });
+  fs.mkdirSync(DL, { recursive: true });
+  const browser = await chromium.launch({
+    executablePath: '/opt/google/chrome/chrome',
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-certificate-errors', '--disable-gpu'],
+  });
+
+  // ---------- 李娜 ----------
+  {
+    const { ctx, page, localErrors } = await login(browser, 'lina');
+    await shot(page, '01-lina-discover');
+    const names = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(names.includes('运营周会') && names.includes('客户成功案例库') && names.includes('研发知识库'), '李娜发现页包含运营周会/客户成功案例库/研发知识库');
+    ok(!names.includes('高管驾驶舱'), '李娜发现页不显示 hidden 项目高管驾驶舱');
+    ok(names.slice(0, 4).join('|') === '运营周会|客户成功案例库|研发知识库|市场活动素材', '李娜默认排序前四为 运营周会/客户成功案例库/研发知识库/市场活动素材，实际=' + names.slice(0, 4).join('|'));
+    ok((await page.locator('[data-testid="project-card"]').count()) === 10, '李娜发现页第一页 10 张卡片（共 11 个项目，分页可演示）');
+
+    await page.getByTestId('search-q').fill('收入');
+    await page.getByTestId('search-mode').selectOption('keyword');
+    await page.getByTestId('search-submit').click();
+    await waitSearch(page);
+    let n2 = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(n2.includes('运营周会'), '关键词“收入”命中运营周会');
+    await shot(page, '02-lina-search-keyword');
+
+    await page.getByTestId('search-q').fill('回款');
+    await page.getByTestId('search-mode').selectOption('semantic');
+    await page.getByTestId('search-submit').click();
+    await page.waitForTimeout(1200);
+    await waitSearch(page);
+    n2 = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(n2.includes('运营周会'), '语义检索“回款”命中运营周会');
+    await shot(page, '03-lina-search-semantic');
+
+    await page.getByTestId('search-q').fill('客户案例');
+    await page.getByTestId('search-mode').selectOption('hybrid');
+    await page.getByTestId('search-submit').click();
+    await page.waitForTimeout(1000);
+    await waitSearch(page);
+    n2 = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(n2.includes('客户成功案例库'), '混合检索“客户案例”命中客户成功案例库');
+    await shot(page, '04-lina-search-hybrid');
+
+    await page.getByTestId('search-reset').click().catch(() => {});
+    await waitSearch(page);
+    const caseCard = page.locator('[data-testid="project-card"]', { hasText: '客户成功案例库' });
+    await caseCard.locator('[data-testid="project-detail-btn"]').click();
+    await page.getByTestId('detail-files').waitFor({ timeout: 10000 });
+    await shot(page, '05-lina-case-detail');
+    const caseInfo = info.projects.case.files['客户/案例复盘.md'];
+    ok(await page.getByTestId('detail-file-' + caseInfo.file_id).count() === 1, '案例详情包含 客户/案例复盘.md');
+    const dlPromise = page.waitForEvent('download', { timeout: 30000 });
+    await page.getByTestId('download-' + caseInfo.file_id).click();
+    const dl = await dlPromise;
+    const savePath = path.join(DL, dl.suggestedFilename());
+    await dl.saveAs(savePath);
+    ok(sha256(savePath) === caseInfo.content_hash, '浏览器下载文件 SHA-256 与描述符一致（' + dl.suggestedFilename() + '）');
+    await page.getByTestId('detail-close').click();
+    await page.waitForTimeout(300);
+
+    await page.getByTestId('nav-todos').click(); await page.getByTestId('todos-page').waitFor(); await page.waitForTimeout(500); await shot(page, '06-lina-todos');
+    await page.getByTestId('nav-grants').click(); await page.getByTestId('grants-page').waitFor(); await page.waitForTimeout(700); await shot(page, '07-lina-grants');
+    await page.getByTestId('nav-manage').click(); await page.getByTestId('manage-page').waitFor(); await page.waitForTimeout(1000); await shot(page, '08-lina-manage');
+    await page.getByTestId('nav-pats').click(); await page.waitForTimeout(700); await shot(page, '09-lina-pats');
+    await page.getByTestId('nav-audit').click(); await page.waitForTimeout(1000); await shot(page, '10-lina-audit');
+    ok(localErrors.length === 0, '李娜会话无控制台/页面错误: ' + localErrors.join(' | '));
+    await ctx.close();
+  }
+
+  // ---------- 张伟 ----------
+  {
+    const { ctx, page, localErrors } = await login(browser, 'zhangwei');
+    await shot(page, '11-zhangwei-discover');
+    const names = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(names.includes('高管驾驶舱'), '张伟（owner）发现页可见 hidden 项目高管驾驶舱');
+    await page.getByTestId('nav-todos').click(); await page.getByTestId('todos-page').waitFor(); await page.waitForTimeout(800); await shot(page, '12-zhangwei-todos');
+    const incoming = await page.getByTestId('incoming-count').textContent();
+    ok((incoming || '').trim() === '2', '张伟待办 incoming 应为 2，实际=' + incoming);
+    const todoText = await page.getByTestId('incoming-section').innerText();
+    ok(todoText.includes('李娜') && todoText.includes('陈静'), '张伟待办显示申请人显示名（李娜/陈静），而非裸 UUID');
+    ok(!/用户 [0-9a-f]{8}-/.test(todoText), '张伟待办申请人不含裸用户 UUID');
+    await page.getByTestId('nav-manage').click(); await page.getByTestId('manage-page').waitFor(); await page.waitForTimeout(1200); await shot(page, '13-zhangwei-manage');
+    await page.getByTestId('nav-grants').click(); await page.getByTestId('grants-page').waitFor(); await page.waitForTimeout(1000); await shot(page, '14-zhangwei-grants');
+    await page.getByTestId('nav-groups').click(); await page.waitForTimeout(1000); await shot(page, '15-zhangwei-groups');
+    await page.getByTestId('nav-connectors').click(); await page.waitForTimeout(1000); await shot(page, '16-zhangwei-connectors');
+    await page.getByTestId('nav-audit').click(); await page.waitForTimeout(1200); await shot(page, '17-zhangwei-audit');
+    ok(localErrors.length === 0, '张伟会话无控制台/页面错误: ' + localErrors.join(' | '));
+    await ctx.close();
+  }
+
+  // ---------- 王强 ----------
+  {
+    const { ctx, page, localErrors } = await login(browser, 'wangqiang');
+    const names = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(!names.includes('高管驾驶舱'), '王强看不到张伟的 hidden 项目');
+    ok(!names.includes('客户成功案例库'), '王强看不到未授权的 restricted 项目');
+    await shot(page, '18-wangqiang-discover');
+    await page.getByTestId('nav-manage').click(); await page.getByTestId('manage-page').waitFor(); await page.waitForTimeout(1200); await shot(page, '19-wangqiang-manage');
+    ok(localErrors.length === 0, '王强会话无控制台/页面错误: ' + localErrors.join(' | '));
+    await ctx.close();
+  }
+
+  // ---------- 陈静 ----------
+  {
+    const { ctx, page, localErrors } = await login(browser, 'chenjing');
+    const names = await page.locator('[data-testid="project-name"]').allTextContents();
+    ok(names.includes('客户成功案例库'), '陈静通过运营分析组 view 授权可见 客户成功案例库');
+    ok(!names.includes('高管驾驶舱'), '陈静看不到 hidden 项目');
+    await shot(page, '20-chenjing-discover');
+    await page.getByTestId('nav-todos').click(); await page.getByTestId('todos-page').waitFor(); await page.waitForTimeout(700); await shot(page, '21-chenjing-todos');
+    ok(localErrors.length === 0, '陈静会话无控制台/页面错误: ' + localErrors.join(' | '));
+    await ctx.close();
+  }
+
+  // ---------- 管理员 ----------
+  {
+    const { ctx, page, localErrors } = await login(browser, 'admin');
+    ok(await page.getByTestId('admin-badge').count() === 1, '管理员页面显示管理员标记');
+    await shot(page, '22-admin-discover');
+    await page.getByTestId('nav-users').click(); await page.waitForTimeout(1000); await shot(page, '23-admin-users');
+    await page.getByTestId('nav-groups').click(); await page.waitForTimeout(1000); await shot(page, '24-admin-groups');
+    await page.getByTestId('nav-connectors').click(); await page.waitForTimeout(1000); await shot(page, '25-admin-connectors');
+    await page.getByTestId('nav-audit').click(); await page.waitForTimeout(1200); await shot(page, '26-admin-audit');
+    ok(localErrors.length === 0, '管理员会话无控制台/页面错误: ' + localErrors.join(' | '));
+    await ctx.close();
+  }
+
+  await browser.close();
+  console.log('SMOKE OK: ' + results.length + ' checks');
+  for (const r of results) console.log('  - ' + r);
+})().catch(async (e) => {
+  console.error('SMOKE FAIL: ' + (e && e.stack ? e.stack : e));
+  process.exit(1);
+});

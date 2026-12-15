@@ -274,10 +274,10 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 1. **`Grant` 响应缺创建者、项目 ID 与申请期限字段**：只有 `grant_id/resources/subject/action/state/purpose/created_at/expires_at/decided_*`。
    - 待办/授权页无法区分「我发起的申请」与「他人发起、我作为组受益人/管理者参与的授权」；也无法精确展示“申请期限（requested days）”，仅能展示待批截止/授权到期时间。
-   - `subject.id` 只有用户 ID/组 ID：非管理员（如资源所有者 alice）无法调用 `/users/list`，因此用户主体在待办/授权中显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析姓名。
+   - `subject.id` 只有用户 ID/组 ID：非管理员无法调用 `/users/list`，因此用户主体在待办/授权中可能显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析全部姓名；**非管理员若为某个组的 owner，会通过 `/groups/members/list` 解析自己与该组成员**（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。
    - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
 2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
-3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举用户（主动授权给个人时需填写对方 UUID；组授权可通过 `groups/list` 选择）；组 owner 添加成员同理需填写用户 UUID。授权/组成员管理仍可用，但体验受限。
+3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）；组 owner 添加成员同理需填写用户 UUID。授权/组成员管理仍可用，但体验受限。
 4. **`access_status` / `is_admin`**：为 T01 补充字段；Web 已按 notes 实现并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
 5. **审计事件 `project.update`/`file.update`**：由 T01 补充；Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 

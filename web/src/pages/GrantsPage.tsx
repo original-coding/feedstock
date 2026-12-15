@@ -13,6 +13,7 @@ import {
   PageHeader,
 } from '../components/ui';
 import { subjectDisplay } from '../lib/format';
+import { loadDirectoryData } from '../lib/directory';
 import { canApproveGrant, canRevokeGrant, type GrantView } from '../lib/permissions';
 import { describeError } from '../lib/problem';
 import { loadResourceIndex, type ResourceIndex } from '../lib/resourceIndex';
@@ -81,15 +82,14 @@ export function GrantsPage() {
       setError(null);
       try {
         const list = await api.listGrants(toApiFilters(f));
-        const [idx, groupList, userList] = await Promise.all([
+        const [idx, directory] = await Promise.all([
           loadResourceIndex(api, list, user ?? undefined),
-          api.listGroups().catch(() => [] as Group[]),
-          isAdmin ? api.listUsers().catch(() => [] as User[]) : Promise.resolve([] as User[]),
+          loadDirectoryData(api, user, isAdmin),
         ]);
         setGrants(list);
         setIndex(idx);
-        setGroups(groupList);
-        setUsers(userList);
+        setGroups(directory.groups);
+        setUsers(directory.users);
       } catch (err) {
         setError(describeError(err));
         setGrants([]);

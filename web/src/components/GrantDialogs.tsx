@@ -14,6 +14,7 @@ import {
   validateGrantPurpose,
 } from '../lib/validation';
 import { grantActionLabel, grantStateLabel } from '../lib/format';
+import { loadDirectoryData } from '../lib/directory';
 import type {
   Classification,
   Grant,
@@ -234,30 +235,23 @@ export function CreateGrantDialog({
   const [daysError, setDaysError] = useState<string | undefined>();
   const [subjectError, setSubjectError] = useState<string | undefined>();
 
-  // 加载依赖：项目列表、授权（判断管理权）、组、用户（仅管理员）
+  // 加载依赖：项目列表、授权（判断管理权）、组、用户（管理员全部；非管理员仅自己 + 自己作为 owner 的组成员）
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setDepsLoading(true);
       setDepsError(null);
       try {
-        const tasks: [
-          Promise<ProjectCard[]>,
-          Promise<GrantView[]>,
-          Promise<Group[]>,
-          Promise<User[]>,
-        ] = [
+        const [projectItems, grantItems, directory] = await Promise.all([
           fixed ? Promise.resolve([]) : api.search({ page_size: 200, page: 1 }).then((p) => p.items),
           api.listGrants() as Promise<GrantView[]>,
-          api.listGroups(),
-          isAdmin ? api.listUsers() : Promise.resolve([]),
-        ];
-        const [projectItems, grantItems, groupItems, userItems] = await Promise.all(tasks);
+          loadDirectoryData(api, me, isAdmin),
+        ]);
         if (cancelled) return;
         setProjects(projectItems);
         setGrants(grantItems);
-        setGroups(groupItems);
-        setUsers(userItems);
+        setGroups(directory.groups);
+        setUsers(directory.users);
       } catch (err) {
         if (!cancelled) setDepsError(describeError(err));
       } finally {
@@ -267,7 +261,7 @@ export function CreateGrantDialog({
     return () => {
       cancelled = true;
     };
-  }, [api, fixed, isAdmin]);
+  }, [api, fixed, isAdmin, me]);
 
   // 文件模式下加载所选项目详情
   useEffect(() => {
@@ -706,7 +700,7 @@ export function CreateGrantDialog({
                   htmlFor="grant-subject-user-id"
                   required
                   error={subjectError}
-                  hint="非管理员无法列出全部用户；可填写对方用户 ID（如从待办/审计中获得的 UUID），或改为授权给用户组。"
+                  hint="非管理员不会列出全部用户；已列出你自己以及你作为组 owner 的组成员。其他用户可填写用户 ID（UUID），或改为授权给用户组。"
                 >
                   <input
                     id="grant-subject-user-id"

@@ -7,6 +7,7 @@ import { ApplyAccessDialog, CreateGrantDialog, type ApplyTarget, type FixedGrant
 import { EditFileModal, EditProjectModal } from '../components/EditModals';
 import { FileAccessActions } from '../components/FileAccessActions';
 import { actionTone, grantStateTone } from '../components/GrantCard';
+import { loadDirectoryData } from '../lib/directory';
 import {
   Badge,
   ConfirmDialog,
@@ -238,17 +239,13 @@ export function ManagePage() {
 
   useEffect(() => {
     void loadTree();
-    void api
-      .listGroups()
-      .then(setGroups)
+    void loadDirectoryData(api, user, isAdmin)
+      .then((directory) => {
+        setGroups(directory.groups);
+        setUsers(directory.users);
+      })
       .catch(() => undefined);
-    if (isAdmin) {
-      void api
-        .listUsers()
-        .then(setUsers)
-        .catch(() => undefined);
-    }
-  }, [api, isAdmin, loadTree]);
+  }, [api, isAdmin, user, loadTree]);
 
   const expandProject = useCallback(
     (projectId: string, expand = true) => {

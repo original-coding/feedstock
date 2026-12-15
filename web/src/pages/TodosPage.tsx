@@ -12,6 +12,7 @@ import {
   PageHeader,
 } from '../components/ui';
 import { subjectDisplay } from '../lib/format';
+import { loadDirectoryData } from '../lib/directory';
 import { canApproveGrant, canRevokeGrant, type GrantView } from '../lib/permissions';
 import { describeError } from '../lib/problem';
 import { loadResourceIndex, type ResourceIndex } from '../lib/resourceIndex';
@@ -49,8 +50,7 @@ export function TodosPage() {
     try {
       const grants = await api.listGrants({ state: 'pending' });
       const index = await loadResourceIndex(api, grants, user ?? undefined);
-      const groups = await api.listGroups().catch(() => [] as Group[]);
-      const users = isAdmin ? await api.listUsers().catch(() => [] as User[]) : [];
+      const { users, groups } = await loadDirectoryData(api, user, isAdmin);
       setData({ grants, index, groups, users });
     } catch (err) {
       setError(describeError(err));

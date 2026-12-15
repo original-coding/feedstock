@@ -1,6 +1,6 @@
 # T09 平台：Compose、证书、本地验证与后端 E2E
 
-> Status: ready-for-agent
+> Status: in-progress
 > Blocked by: 无（可先落 Compose/证书/脚本/E2E 骨架；完整运行需 T02/T03/T04/T05/T06 合入后）
 > Branch: `t09-platform`（worktree `.worktrees/09-platform`，从 `integration/mvp-v1` 创建）
 > 写入范围：`docker/`、`scripts/`（`gen-certs.sh`、`dev-up.sh`、`dev-down.sh`、`e2e*.sh`、`e2e-backend.py`、`package-connector.sh`、`test-db.sh` 等）、`tests/e2e/`、`docs/deployment.md`、`.gitignore` 补充（如 `tmp/` 已有）、根 `docker-compose` 相关说明。不改业务实现与 `spec/`。

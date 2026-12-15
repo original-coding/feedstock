@@ -16,28 +16,78 @@
     "request_id"
   ],
   "properties": {
-    "schema_version": { "const": "1" },
-    "event_id": { "type": "string", "format": "uuid" },
-    "occurred_at": { "type": "string", "format": "date-time" },
+    "schema_version": {
+      "const": "1"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
     "actor": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "id"],
+      "required": [
+        "type",
+        "id"
+      ],
       "properties": {
-        "type": { "enum": ["user", "connector", "system"] },
-        "id": { "type": "string", "minLength": 1 }
+        "type": {
+          "enum": [
+            "user",
+            "connector",
+            "system"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     },
     "action": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
+      "enum": [
+        "auth.login",
+        "auth.logout",
+        "auth.password_change",
+        "user.create",
+        "user.update",
+        "user.disable",
+        "user.enable",
+        "user.password_reset",
+        "group.create",
+        "group.update",
+        "group.member_add",
+        "group.member_remove",
+        "pat.create",
+        "pat.revoke",
+        "connector.create",
+        "connector.credential_reset",
+        "connector.credential_revoke",
+        "ingest.submit",
+        "search.execute",
+        "project.view",
+        "file.view",
+        "ticket.issue",
+        "ticket.redeem",
+        "grant.request",
+        "grant.create",
+        "grant.approve",
+        "grant.reject",
+        "grant.revoke",
+        "grant.expire"
+      ],
       "description": "使用 audit-actions.md 中列出的 v1 动作名"
     },
     "resource": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type"],
+      "required": [
+        "type"
+      ],
       "properties": {
         "type": {
           "enum": [
@@ -54,16 +104,40 @@
             "system"
           ]
         },
-        "id": { "type": "string", "minLength": 1 },
-        "connector_id": { "type": "string", "format": "uuid" },
-        "project_id": { "type": "string", "format": "uuid" },
-        "path": { "type": "string", "minLength": 1, "maxLength": 4096 }
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "connector_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
       }
     },
     "decision": {
-      "enum": ["allow", "deny", "pending", "recorded", "expired"]
+      "enum": [
+        "allow",
+        "deny",
+        "pending",
+        "recorded",
+        "expired"
+      ]
     },
-    "reason": { "type": "string" },
-    "request_id": { "type": "string", "minLength": 1 }
+    "reason": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    }
   }
 }

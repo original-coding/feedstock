@@ -8,7 +8,7 @@
 - 动作名使用小写英文和下划线，格式为 `domain.verb`。
 - `resource.type` 使用 [audit-event.json](schemas/audit-event.json) 中定义的类型。
 - 下表的 `decision` 是典型值；实际事件可以是 `allow`、`deny`、`pending`、`recorded` 或 `expired`。
-- 未列出的动作不得在没有更新本表的前提下加入 v1。新增动作需要同批更新本表、事件示例和契约测试。
+- 未列出的动作不得在没有更新本表的前提下加入 v1。新增动作需要同批更新本表、事件 schema、示例和契约测试。
 - 审计事件仍然不得包含原文、凭据、ticket 明文或未脱敏个人信息。
 
 ## 2. 动作表

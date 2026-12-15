@@ -954,7 +954,36 @@ paths:
         in: query
         required: false
         schema:
-          type: string
+          enum:
+          - auth.login
+          - auth.logout
+          - auth.password_change
+          - user.create
+          - user.update
+          - user.disable
+          - user.enable
+          - user.password_reset
+          - group.create
+          - group.update
+          - group.member_add
+          - group.member_remove
+          - pat.create
+          - pat.revoke
+          - connector.create
+          - connector.credential_reset
+          - connector.credential_revoke
+          - ingest.submit
+          - search.execute
+          - project.view
+          - file.view
+          - ticket.issue
+          - ticket.redeem
+          - grant.request
+          - grant.create
+          - grant.approve
+          - grant.reject
+          - grant.revoke
+          - grant.expire
       - name: actor_id
         in: query
         required: false
@@ -974,7 +1003,12 @@ paths:
         in: query
         required: false
         schema:
-          type: string
+          enum:
+          - allow
+          - deny
+          - pending
+          - recorded
+          - expired
       - name: from
         in: query
         required: false

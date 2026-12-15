@@ -31,7 +31,8 @@
     "action": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 128
+      "maxLength": 128,
+      "description": "使用 audit-actions.md 中列出的 v1 动作名"
     },
     "resource": {
       "type": "object",

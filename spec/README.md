@@ -16,6 +16,7 @@
 | [canonicalization.md](canonicalization.md) | 内容 hash、快照规范化和快照 hash |
 | [versioning.md](versioning.md) | 版本字段与兼容边界 |
 | [errors.md](errors.md) | 错误响应和错误码 |
+| [audit-actions.md](audit-actions.md) | 审计动作命名表 |
 | [schemas/](schemas/) | 共享 JSON Schema（2020-12） |
 | [fixtures/](fixtures/) | 固定测试向量 |
 

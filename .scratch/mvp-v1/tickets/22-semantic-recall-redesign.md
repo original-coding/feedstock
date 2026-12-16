@@ -1,6 +1,6 @@
 # T22 语义召回重构设计：描述符摘要多向量 + 元数据优先 RRF（讨论稿 v2）
 
-> Status: proposed（设计讨论中；等待参数/公开集范围等拍板后实施；本轮不改运行时代码）
+> Status: proposed（设计已按 2026-12-16 确认定稿：方案 C、默认参数、查询参数、公开集范围、中文范围；待进入实现）
 > Blocked by: 21
 > 写入范围（设计阶段）：`notes/kb-semantic-recall-research.md`、`notes/semantic-recall-design.md`、`notes/public-ecom-benchmark.md`、`notes/public-ecom-results.json`、`scripts/public-recall-eval.py`、本 ticket。
 
@@ -45,3 +45,4 @@
 
 - 2026-12-16：完成开源调研、EcomRetrieval 公开评测与设计 v2；未改运行时代码/未重部署演示。
 - 2026-12-16：完成 NFCorpus 快速补充验证与体量/耗时评估；公开集验收建议 Ecom 为主，NFCorpus 仅基线/权重敏感性，MIRACL/T2 暂不跑。
+- 2026-12-16：产品确认**当前不考虑英文** → 不引入英文/多语言模型、不做英文语义承诺/门禁；语义以中文 `bge-small-zh-v1.5` 为准，英文仅词法/精确匹配附带能力；NFCorpus 保留为背景证据。

@@ -110,6 +110,12 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await adminAddInput.fill('不存在的候选人-xyz');
   await groupCard.getByTestId('group-add-no-match').waitFor({ timeout: 12000 });
   await expect(groupCard.getByTestId('group-add-option').filter({ hasText: bob.username })).toBeVisible();
+  // 系统管理员不得出现在候选中（输入 admin 搜索或回退全部候选都不出现）。
+  const adminCandidateOption = groupCard.locator(`[data-testid="group-add-option"][data-user-id="${adminUserId}"]`);
+  await expect(adminCandidateOption).toHaveCount(0);
+  await adminAddInput.fill(admin.username);
+  await adminPage.waitForTimeout(300);
+  await expect(adminCandidateOption).toHaveCount(0);
   const dropdownOverflow = await groupCard.getByTestId('group-add-dropdown').evaluate((el) => getComputedStyle(el).overflowY);
   expect(dropdownOverflow).toBe('auto');
   // 2) 按显示名匹配：仅显示匹配项，点击选中后回显到输入框。

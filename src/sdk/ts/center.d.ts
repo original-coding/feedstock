@@ -378,8 +378,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 查询可添加的候选用户（管理员或组 owner）
-         * @description 返回启用且尚未在该组内的用户，按 username 升序、user_id 升序。
+         * 查询可添加的候选用户（管理员或组 owner；不含系统管理员）
+         * @description 返回启用、非系统管理员且尚未在该组内的用户，按 username 升序、user_id 升序；系统管理员不作为组成员候选。
          */
         post: operations["listGroupMemberCandidates"];
         delete?: never;
@@ -397,7 +397,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 添加组成员（管理员或组 owner） */
+        /**
+         * 添加组成员（管理员或组 owner）
+         * @description 目标用户不存在或是系统管理员时返回 422 validation.failed（field=user_id）；已是成员时幂等成功。
+         */
         post: operations["addGroupMember"];
         delete?: never;
         options?: never;

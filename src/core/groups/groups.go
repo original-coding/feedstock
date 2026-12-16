@@ -282,7 +282,7 @@ ORDER BY u.username ASC, u.user_id ASC`, groupID)
 	return out, nil
 }
 
-// MemberCandidates 返回可添加到该组的候选用户（启用且尚未在组内），按 username、user_id 升序；
+// MemberCandidates 返回可添加到该组的候选用户（启用、非系统管理员且尚未在组内），按 username、user_id 升序；
 // 仅 admin 或该组 owner 可调用，其他人 → 403 access.denied；组不存在 → 404。
 // 只读查询，不写审计。
 func (s *Service) MemberCandidates(ctx context.Context, actor *model.User, groupID uuid.UUID) ([]model.User, *apperr.Error) {
@@ -297,6 +297,7 @@ func (s *Service) MemberCandidates(ctx context.Context, actor *model.User, group
 SELECT u.user_id, u.username, u.display_name, u.password_hash, u.is_admin, u.enabled, u.password_change_required, u.created_at, u.updated_at
 FROM users u
 WHERE u.enabled = true
+  AND u.is_admin = false
   AND NOT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = $1 AND gm.user_id = u.user_id)
 ORDER BY u.username ASC, u.user_id ASC`, groupID)
 	if err != nil {
@@ -321,7 +322,7 @@ ORDER BY u.username ASC, u.user_id ASC`, groupID)
 	return out, nil
 }
 
-// AddMember 添加组成员（admin 或组 owner）。目标用户不存在 → 422 field=user_id；
+// AddMember 添加组成员（admin 或组 owner）。目标用户不存在或是系统管理员 → 422 field=user_id；
 // 已是成员时幂等成功（不重复写审计）。写 group.member_add 审计。
 func (s *Service) AddMember(ctx context.Context, actor *model.User, groupID, userID uuid.UUID) *apperr.Error {
 	g, aerr := s.Get(ctx, groupID)
@@ -341,6 +342,14 @@ func (s *Service) AddMember(ctx context.Context, actor *model.User, groupID, use
 	}
 	if !ok {
 		return apperr.Validation(apperr.FieldError{Field: "user_id", Message: "user not found"})
+	}
+	var targetIsAdmin bool
+	if err := s.pool.QueryRow(ctx, `SELECT is_admin FROM users WHERE user_id = $1`, userID).Scan(&targetIsAdmin); err != nil {
+		s.logger.Error("group member admin lookup failed", "error", err.Error())
+		return apperr.FromCode(apperr.CodeInternalError)
+	}
+	if targetIsAdmin {
+		return apperr.Validation(apperr.FieldError{Field: "user_id", Message: "admin user cannot be added to a group"})
 	}
 	now := app.NowUTC(s.clock)
 	tx, err := s.pool.Begin(ctx)

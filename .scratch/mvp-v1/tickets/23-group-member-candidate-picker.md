@@ -10,7 +10,7 @@
 
 ## 实现
 
-- **后端候选 API**：`POST /api/v1/groups/members/candidates?group_id=<uuid>`，仅管理员或该组 owner；返回启用且尚未在组内的用户（username/user_id 升序）；不写审计；非授权 403、非法 group_id 422、组不存在 404。契约/OpenAPI/SDK 同批更新。
+- **后端候选 API**：`POST /api/v1/groups/members/candidates?group_id=<uuid>`，仅管理员或该组 owner；返回启用、**非系统管理员**且尚未在组内的用户（username/user_id 升序）；不写审计；非授权 403、非法 group_id 422、组不存在 404。`AddMember` 同步拒绝系统管理员（422 field=user_id）。契约/OpenAPI/SDK 同批更新。
 - **前端**：
   - `UserCombobox`：输入框 + 可滚动候选下拉；匹配 `display_name`、`username`、`user_id`（大小写不敏感、trim）；输入无匹配时保留全部候选并提示“未找到匹配…已显示全部可添加用户”；空输入/回显已选用户聚焦时展示全部候选。
   - 支持鼠标点击、方向键上下/Enter/Esc、点击外部关闭；选中后回显 `显示名（@用户名）`，`添加成员` 仅在选中候选后可用。
@@ -27,5 +27,6 @@
 
 ## 备注
 
-- 候选仅排除已在组成员、仅含启用用户；组 owner 若不自动为成员，也会出现在自己的候选列表中（与既有 AddMember 语义一致）。
+- 候选排除已在组成员、已停用用户与系统管理员；组 owner 若不自动为成员，也会出现在自己的候选列表中（与既有 AddMember 语义一致）。
+- 后续修正（2026-12-16）：按反馈将系统管理员（`is_admin=true`）从候选列表排除，并在 `AddMember` 拒绝把系统管理员加入用户组；候选 API 与 E2E 同步断言 admin 不出现。
 - 不涉及历史兼容/迁移；新增端点与前端交互均为当前版本能力。

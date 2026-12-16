@@ -1,6 +1,7 @@
 package center
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
@@ -412,8 +413,8 @@ func TestGroupMemberCandidates(t *testing.T) {
 	// 候选查询为只读：不新增任何审计事件。
 	before := countRows(t, h, `SELECT count(*) FROM audit_events`)
 
-	// admin 与组 owner 均可查询；候选仅启用且非成员（admin、alice、charlie、zed），按 username 升序。
-	wantNames := "admin,alice,charlie,zed"
+	// admin 与组 owner 均可查询；候选仅启用、非系统管理员且非成员（alice、charlie、zed），按 username 升序。
+	wantNames := "alice,charlie,zed"
 	for _, tc := range []struct {
 		name   string
 		client *Client
@@ -433,7 +434,10 @@ func TestGroupMemberCandidates(t *testing.T) {
 			if !u.Enabled {
 				t.Errorf("%s: candidate %q must be enabled", tc.name, u.Username)
 			}
-			if u.UserID == bob.UserID.String() || u.UserID == dave.UserID.String() {
+			if u.IsAdmin {
+				t.Errorf("%s: candidate %q must not be admin", tc.name, u.Username)
+			}
+			if u.UserID == bob.UserID.String() || u.UserID == dave.UserID.String() || u.UserID == h.AdminUser.UserID.String() {
 				t.Errorf("%s: candidate %q must be excluded", tc.name, u.Username)
 			}
 			if u.CreatedAt == "" {
@@ -482,8 +486,27 @@ func TestGroupMemberCandidates(t *testing.T) {
 	for _, u := range afterRemove {
 		gotNames = append(gotNames, u.Username)
 	}
-	if got := strings.Join(gotNames, ","); got != "admin,alice,bob,charlie,zed" {
-		t.Errorf("candidates after remove=%q want admin,alice,bob,charlie,zed", got)
+	if got := strings.Join(gotNames, ","); got != "alice,bob,charlie,zed" {
+		t.Errorf("candidates after remove=%q want alice,bob,charlie,zed", got)
+	}
+
+	// 系统管理员不能作为组成员候选，也不能被直接加入用户组（admin 或组 owner 调用均拒绝）。
+	for _, tc := range []struct {
+		name   string
+		client *Client
+	}{
+		{name: "admin", client: admin},
+		{name: "owner", client: charlieClient},
+	} {
+		res := tc.client.PostJSON("/api/v1/groups/members/add?group_id="+group.GroupID, map[string]string{"user_id": h.AdminUser.UserID.String()})
+		res.ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	}
+	var adminMemberships int
+	if err := h.Pool.QueryRow(context.Background(), `SELECT count(*) FROM group_members WHERE group_id = $1 AND user_id = $2`, group.GroupID, h.AdminUser.UserID).Scan(&adminMemberships); err != nil {
+		t.Fatalf("query admin membership: %v", err)
+	}
+	if adminMemberships != 0 {
+		t.Errorf("admin must not be a group member, got %d rows", adminMemberships)
 	}
 }
 

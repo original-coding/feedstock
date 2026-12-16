@@ -1,32 +1,45 @@
-# T22 语义召回重构设计：描述符摘要多向量 + 元数据优先 RRF（讨论稿）
+# T22 语义召回重构设计：描述符摘要多向量 + 元数据优先 RRF（讨论稿 v2）
 
-> Status: proposed（等待设计讨论通过后实施；本轮不改代码）
+> Status: proposed（设计讨论中；等待参数/公开集范围等拍板后实施；本轮不改运行时代码）
 > Blocked by: 21
-> 写入范围（设计阶段）：`.scratch/mvp-v1/notes/kb-semantic-recall-research.md`、`.scratch/mvp-v1/notes/semantic-recall-design.md`、本 ticket、`.scratch/mvp-v1/README.md`。
+> 写入范围（设计阶段）：`notes/kb-semantic-recall-research.md`、`notes/semantic-recall-design.md`、`notes/public-ecom-benchmark.md`、`notes/public-ecom-results.json`、`scripts/public-recall-eval.py`、本 ticket。
 
-## 背景与目标
+## 背景与已确认决策
 
-- 产品明确：描述符就是知识库场景的 chunk；摘要就是向量化的原始内容，不切正文；只要能匹配到即可。
-- 现有 T20/T21 实现仍为“名称+标签+摘要”单向量 + 文件摘要向量 + 绝对阈值 0.50：纯 semantic Recall@5 98.2%（漏标签型 FAQ）；用户要求提高召回并参考开源知识库项目。
-- 产品已确认（1–5）：
-  1. 方案 C：摘要向量为主 + 轻量元数据向量（项目 name+tags；文件 path）；
-  2. 允许词法/元数据参与召回与排序，且排序权重高于语义本身；**不新增匹配原因字段**；
-  3. 文件走同样方式；文件元数据只用文件自身信息（路径），不继承项目名称/标签；
-  4. 阈值/返回量参考开源知识库项目的多路召回/top-K 设计；semantic 的词法只限元数据（名称/标签/路径），摘要关键词归 keyword/hybrid；
-  5. 摘要写作规范纳入约定。
+- 产品明确：描述符 = 知识库 chunk；摘要 = 向量化原始内容（不切正文）；召回优先、能匹配到即可。
+- 已确认：
+  1. 方案 C：摘要向量 + 元数据向量（项目 name+tags；文件 path）。
+  2. 词法/元数据参与召回与排序，权重高于语义；不新增匹配原因字段。
+  3. 文件同样方式；文件元数据只用自身路径，不继承项目名/标签；**不要求匹配项目内文件**（项目级命中即可，`matched_files` 可空，文件级 Recall 不作门禁）。
+  4. 参考开源知识库设计；用**公开数据集**测试并参考同类项目召回。
+  5. **查询时允许传相关参数，未传用系统默认值**。
+  6. 摘要/标签写作规范纳入约定；semantic 词法仅限元数据；升级仅在向量方案/模型/索引字段变化时重建（不无条件重建）；docs/design/ADR 等前序完成后再落。
 
-## 设计产出
+## 调研与公开评测产出
 
-- 调研：`.scratch/mvp-v1/notes/kb-semantic-recall-research.md`（RAGFlow、Dify、FastGPT、Onyx、Haystack、LlamaIndex、Qdrant/Weaviate/Milvus；2026-12-15 官方文档/源码）。
-- 设计草案：`.scratch/mvp-v1/notes/semantic-recall-design.md`：
-  - 索引：项目摘要向量 + 项目元数据向量（name+tags）；文件摘要向量 + 文件元数据向量（path）；名称/标签/路径词法；独立重嵌入触发；
-  - 检索：8 信号通道加权 RRF（name 2.5 / tag 2.0 / path 1.5 / summary-keyword 1.2 / project-meta-vec 1.5 / file-meta-vec 1.2 / project-summary 1.0 / file-summary 0.8），k=60（扫 20/60/61）；META_FLOOR=0.58、SEMANTIC_FLOOR=0.50 仅作各向量通道准入，不套 RRF 分；词法/元数据命中无条件保留；best-per-channel 项目聚合；文件级 matched_files；契约不变、无新匹配原因字段；
-  - 评测：项目+文件双级标注、Recall@1/3/5/10、MRR、nDCG@10、候选 Recall@100、分类别、反例、dev/holdout、bootstrap CI；扩展至 150–300 条真实查询；
-  - 离线原型（演示 56+4）：semantic Recall@1 98.2% / @3,@5 100%；hybrid @1,@3,@5 100%；MRR 0.988/1.000；反例 1/4。
-- 待确认：文件级标注范围、门禁值、参数初值、升级重建向量、固化 docs/design+ADR。
+- 调研：`notes/kb-semantic-recall-research.md`（RAGFlow/Dify/FastGPT/Onyx/Haystack/LlamaIndex + Qdrant/Weaviate/Milvus；2026-12-15 源码/文档）。
+- 公开集：`notes/public-ecom-benchmark.md`、`notes/public-ecom-results.json`、脚本 `scripts/public-recall-eval.py`。
+  - C-MTEB/EcomRetrieval：100,902 商品标题 / 1,000 查询 / 1 qrel 每查询；embedding `bge-small-zh-v1.5`。
+  - 公开基线对齐：dense+BGE 指令 nDCG@10 **55.72** vs C-MTEB 公开 **55.71**。
+  - 校准 RRF（BM25 0.5 / dense 1.0，k=5）：R@5 66.8%、R@10 76.7%、R@100 91.6%、nDCG 58.19；优于 dense（65.0/73.2/89.2/56.86）与 BM25（51.1/58.3/80.7/44.02）。
+  - FastGPT 默认 equal RRF k=60：R@100 91.2%、nDCG 53.41；RAGFlow 权重比 0.7/0.3：nDCG 51.01（线性近似 47.39）→ 默认参数依赖数据，需查询时覆盖。
+  - 通用 BM25 权重高于语义在 Ecom 上降低 R@5/R@10/nDCG（最佳 0.4–0.6×语义）；k=2–5 优于 60；floor 0.50 在混合下基本无损。
+- 设计 v2：`notes/semantic-recall-design.md`：
+  - 8 通道加权 RRF：名称 2.5 / 标签 2.0 / 路径 1.5 / 项目元数据向量 1.5 / 文件元数据向量 1.2 / 项目摘要向量 1.0 / 文件摘要向量 0.8 / 摘要关键词 0.5；**身份元数据 > 语义，通用摘要关键词按公开集校准为 0.5**。
+  - k=5（扫 2/5/10/20/60）；候选 100/路、融合池 100；META_FLOOR=0.58、SEMANTIC_FLOOR=0.50（仅向量通道准入）；词法/元数据命中无条件；无词法且无向量候选才空。
+  - 项目级命中即可；best-per-channel 聚合；`matched_by` 不变。
+  - 查询参数：`search_mode`、`top_k`、`candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`（缺省用系统默认；契约/SDK/审计同批更新）。
+  - 评测：演示 56+4 回归 + EcomRetrieval 公开集 + 真实语料 150–300 条 dev/holdout + bootstrap CI；项目 Recall@k 主门禁、候选 Recall@100、MRR/nDCG、反例、分类别、消融。
 
-## 下一步（待拍板）
+## 待拍板
 
-1. 确认设计稿与参数初值；
-2. 落 `docs/design/semantic-recall.md` + ADR；
-3. 实施迁移/索引/检索/评测（拆子 ticket），影子对比后切默认并更新文档/演示。
+1. 是否接受“描述符身份元数据 > 语义；通用摘要关键词默认 0.5 < 语义”（基于公开集）？
+2. 默认参数初值（权重/k=5/候选 100/池 100/floors 0.58/0.50）是否接受？
+3. 查询参数 `top_k` 与 `page/page_size` 的互斥规则；组权重缩放是否够用；是否占位 `rerank`（默认 off，不实现）？
+4. 文件级 expected_files 是否仅作可选统计（不作门禁）？
+5. 真实语料门禁值；公开集是否仅 Ecom 或需再加带 title+body 的公开集验证元数据通道？
+6. 前序完成后：落 `docs/design/semantic-recall.md` + ADR + 实施子 ticket。
+
+## Comments
+
+- 2026-12-16：完成开源调研、EcomRetrieval 公开评测与设计 v2；未改运行时代码/未重部署演示。

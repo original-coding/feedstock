@@ -130,5 +130,4 @@
 ## 连接器接入与本地管理
 
 - **Any Connectors（独立项目）**：整个解决方案会大量用到连接器（MCP）；本地需要一个应用来解决连接器接入与管理问题，降低接入门槛。关联项目：[original-coding/any-connectors](https://github.com/original-coding/any-connectors)——本地 MCP 连接器管理网关：每用户本机运行，统一连接器接入、鉴权/扫码引导、连接器启停与 MCP 工具发现/转发；企业微信、禅道等作为首批连接器。
-  - **与 feedstock 的关系**：feedstock 继续负责数据供给中心与连接器接入标准；Any Connectors 面向客户端本地连接器接入管理。具体边界、集成方式与排期待规划，**不在本仓库实现**，也不进入当前版本。
-  - **状态**：待规划 / 关联项目。
+  - **与 feedstock 的关系**：feedstock 继续负责数据供给中心与连接器接入标准；Any Connectors 面向客户端本地连接器接入管理，**不在本仓库实现**，也不进入当前版本。

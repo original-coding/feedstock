@@ -182,7 +182,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 - **指标**：项目 Recall@1/3/5/10、strict Recall@5、MRR、nDCG@10（二值相关性，BEIR 口径）、候选 Recall@100、零结果率、平均返回数、反例命中、分类别指标；文件级 Recall 可选参考、不作门禁。
 - **工具**：`scripts/semantic-recall-eval.py`（纯 live API，经 `./demo.sh eval` 调用）支持 `--search-mode semantic|hybrid|keyword`、`--param key=value`、`--sweep` 单因子扫描（默认扫 `rrf_k`、组权重、`semantic_min_score`、`metadata_min_score`，不扫 `top_k`/`candidate_k`）、`--bootstrap`、`--json-out` 与门禁阈值；指标口径、扫描开关与实测基线以 [docs/semantic-recall.md](../semantic-recall.md) 为准。
 - **设计阶段离线原型（演示集）**：摘要-only + 元数据向量 + 路径向量 + 名称/标签/路径词法（最终权重见 §3.1；k=5、`META_FLOOR=0.58`、`SEMANTIC_FLOOR=0.50`）下，hybrid 项目级 Recall@5 100%、hit@1 98.2%、MRR 0.991；semantic Recall@5 100%、hit@1 98.2%；`k` 在 2–61 无差异。演示集很小，只用于回归与参数方向验证，不据此下强结论。
-- **演示集 T22 实测基线（2026-12-16，部署 `main@9ba374a40` / 文档提交 `7dab852`）**：semantic 与 hybrid 均为 Recall@5/10 100%、Recall@1 98.2%、候选 Recall@100 100%、零结果 0%、反例命中 1/4；semantic MRR 0.988 / nDCG@10 0.9876，hybrid MRR 0.991 / nDCG@10 0.9891；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。详见 [docs/semantic-recall.md](../semantic-recall.md) §5。
+- **演示集 T22 实测基线（2026-12-16，部署 `main@76c15f50`（实现 `9ba374a` + 兼容清理 `76c15f5`））**：semantic 与 hybrid 均为 Recall@5/10 100%、Recall@1 98.2%、候选 Recall@100 100%、零结果 0%、反例命中 1/4；semantic MRR 0.988 / nDCG@10 0.9876，hybrid MRR 0.991 / nDCG@10 0.9891；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。详见 [docs/semantic-recall.md](../semantic-recall.md) §5。
 
 ### 5.2 公开集：C-MTEB EcomRetrieval（中文主验证）
 

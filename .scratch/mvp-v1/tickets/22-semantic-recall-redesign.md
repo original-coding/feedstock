@@ -2,7 +2,7 @@
 
 > Status: done（2026-12-16 实现、验证并部署演示；设计/公开集/验收证据见下）
 > Blocked by: 21
-> 交付：迁移/索引/检索/查询参数/评测/文档/演示（提交 `9ba374a`；演示部署 `main@9ba374a40`）。当前版本不保留历史版本/旧数据兼容，不提供回填或重建工具；四张向量表在 `0001_init.sql` 中定义。
+> 交付：迁移/索引/检索/查询参数/评测/文档/演示（实现提交 `9ba374a`；清理历史兼容/无回填工具提交 `76c15f5`；演示部署 `main@76c15f50`）。当前版本不保留历史版本/旧数据兼容，不提供回填或重建工具；四张向量表在 `0001_init.sql` 中定义。
 
 ## 背景与已确认决策
 
@@ -45,7 +45,7 @@
 
 - **代码**：`src/core/migrations/0001_init.sql`（含四张向量表）、`src/core/model/model.go`（`ProjectMetadataText`/`FileMetadataText`）、`src/core/ingest/service.go`、`src/core/catalog/patch.go`、`src/core/search/{search,retrieval}.go`、`src/surfaces/http/{search_handlers,server}.go`、`spec/openapi/center-v1.yaml` + SDK 生成物、`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh`。
 - **测试**：`go test ./...` 全绿；`tests/center` 全绿（新增 `search_t22_test.go` 元数据词法/向量、权重/查询参数/校验、模式、文件通道；ingest/catalog 按字段重嵌入测试）；`bash scripts/e2e.sh --with-gates` 全绿（后端 60/60、Web、日志 0、Go/契约/embedding/Web 门禁）；演示 UI 冒烟 **32/32**。
-- **演示部署**：`/home/lightning/work/feedstock-demo`，`main@9ba374a40`；演示集 semantic/hybrid Recall@5 100%、Recall@1 98.2%、候选 Recall@100 100%、反例 1/4；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。
+- **演示部署**：`/home/lightning/work/feedstock-demo`，`main@76c15f50`（无历史兼容清理后；检索行为与 `main@9ba374a40` 一致）；演示集 semantic/hybrid Recall@5 100%、Recall@1 98.2%、候选 Recall@100 100%、反例 1/4；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。
 - **兼容性**：按要求不保留历史版本/旧数据兼容；不提供回填、迁移或原地重建工具/命令；换模型或向量方案变化时重置数据卷并重新接入。
 - **文档**：`docs/design/semantic-recall.md`、`docs/adr/0009-descriptor-multivector-rrf-recall.md`、`docs/semantic-recall.md`、`docs/catalog-search.md`、`docs/current.md`、`docs/deployment.md`、`docs/embedding-eval.md`、`docs/demo.md`、`README.md`、`docs/README.md` 等。
 - **已知取舍**：仅中文语义；无 rerank/正文 chunk/BM25（摘要关键词仍为空白 token 子串）；审计 reason 仍为 mode/ok（不记录 q/参数）；名称/标签反向匹配仅限短关键词标签，长自然语言查询不做反向包含；`candidate_k` 同时限制每通道与融合池（`total` ≤ candidate_k）；不保留历史兼容/无回填/reindex。
@@ -56,3 +56,4 @@
 - 2026-12-16：完成 NFCorpus 快速补充验证与体量/耗时评估；公开集验收建议 Ecom 为主，NFCorpus 仅基线/权重敏感性，MIRACL/T2 暂不跑。
 - 2026-12-16：产品确认**当前不考虑英文** → 不引入英文/多语言模型、不做英文语义承诺/门禁；语义以中文 `bge-small-zh-v1.5` 为准，英文仅词法/精确匹配附带能力；NFCorpus 保留为背景证据。
 - 2026-12-16：实现合入 `main@9ba374a`；E2E/Go/契约/冒烟全绿；演示重部署并完成召回基线实测（见 docs/semantic-recall.md §5）；文档/ADR/验收补记完成。
+- 2026-12-16：按要求清理历史版本兼容：删除 reindex/回填、`0003` 迁移（四表并入 0001）、评测旧参数别名与旧设计对照；重新跑 Go/E2E/冒烟并重部署（`main@76c15f5`）。

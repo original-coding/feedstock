@@ -25,6 +25,14 @@ export function formatDateTime(iso: string | undefined | null): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+/** 与 formatDateTime 相同，但精确到秒（审计等需要秒级时间的场景）。 */
+export function formatDateTimeSeconds(iso: string | undefined | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+}
+
 export function formatDate(iso: string | undefined | null): string {
   if (!iso) return '—';
   const d = new Date(iso);

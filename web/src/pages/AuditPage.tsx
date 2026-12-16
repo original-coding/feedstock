@@ -16,7 +16,7 @@ import {
   actorTypeLabel,
   auditActionLabel,
   decisionLabel,
-  formatDateTime,
+  formatDateTimeSeconds,
   resourceTypeLabel,
 } from '../lib/format';
 import { describeError } from '../lib/problem';
@@ -352,8 +352,8 @@ export function AuditPage() {
                 <tbody>
                   {data.items.map((event) => (
                     <tr key={event.event_id} data-testid="audit-row" data-action={event.action} data-decision={event.decision}>
-                      <td title={event.occurred_at} className="cell-nowrap">
-                        {formatDateTime(event.occurred_at)}
+                      <td title={event.occurred_at} className="cell-nowrap" data-testid="audit-occurred-at">
+                        {formatDateTimeSeconds(event.occurred_at)}
                       </td>
                       <td>
                         <div className="cell-strong">{auditActionLabel(event.action)}</div>

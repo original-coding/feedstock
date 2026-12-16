@@ -10,6 +10,7 @@ import {
   effectiveAccessStatus,
   formatBytes,
   formatDateTime,
+  formatDateTimeSeconds,
   formatPercent,
   grantActionLabel,
   grantStateLabel,
@@ -28,6 +29,15 @@ test('formatDateTime 以本地时间显示 YYYY-MM-DD HH:mm，空/非法为 —'
   assert.equal(formatDateTime(undefined), '—');
   assert.equal(formatDateTime(''), '—');
   assert.equal(formatDateTime('not-a-date'), '—');
+});
+
+test('formatDateTimeSeconds 以本地时间显示 YYYY-MM-DD HH:mm:ss，空/非法为 —', () => {
+  const d = new Date(2026, 11, 15, 9, 5, 7);
+  assert.equal(formatDateTimeSeconds(d.toISOString()), '2026-12-15 09:05:07');
+  assert.equal(formatDateTimeSeconds('2026-12-15T09:05:07.987Z'), formatDateTimeSeconds('2026-12-15T09:05:07.000Z'));
+  assert.equal(formatDateTimeSeconds(undefined), '—');
+  assert.equal(formatDateTimeSeconds(''), '—');
+  assert.equal(formatDateTimeSeconds('not-a-date'), '—');
 });
 
 test('formatBytes / formatPercent 处理边界', () => {

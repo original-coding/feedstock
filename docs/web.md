@@ -31,7 +31,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/pats` | PAT | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；撤销；期限 1–3650 天 | `POST /pats/list|create|revoke` |
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
-| `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与 owner；成员查看/加/删（admin 或组 owner）；非 owner 仅见组名/owner，看不到成员；组 owner 不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|add|remove`、`/users/list`（仅 admin） |
+| `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与 owner；成员查看/加/删（admin 或组 owner）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选，无匹配时下拉展示全部可添加用户（可滚动选择）；非 owner 仅见组名/owner，看不到成员；组 owner 不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
 | `/audit` | 审计 | 过滤（action/actor_id/resource_type/resource_id/decision/from/to）+ 分页表格；展示全部约定字段（时间、动作、操作者、资源含 connector/project/path、决策、原因、请求 ID、事件 ID）；范围完全由服务端控制，只读 | `POST /audit/query` |
 
 状态与体验：
@@ -277,7 +277,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
    - `subject.id` 只有用户 ID/组 ID：非管理员无法调用 `/users/list`，因此用户主体在待办/授权中可能显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析全部姓名；**非管理员若为某个组的 owner，会通过 `/groups/members/list` 解析自己与该组成员**（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。
    - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
 2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
-3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）；组 owner 添加成员同理需填写用户 UUID。授权/组成员管理仍可用，但体验受限。
+3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）。组 owner **添加成员**时改由 `POST /groups/members/candidates` 获取本组可添加候选（启用且未在组内），可在输入框按姓名/用户名/用户 ID 搜索；该接口仅管理员或该组 owner 可调用（其他用户 403），不能用于枚举全部用户。主动授权给个人仍受此限制。
 4. **`access_status` / `is_admin`**：为 T01 补充字段；Web 已按 notes 实现并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
 5. **审计事件 `project.update`/`file.update`**：由 T01 补充；Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 
@@ -285,7 +285,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ## 9. 安全与验收要点
 
-- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；普通用户添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
+- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询候选用户或添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
 - 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（T07 A5 起只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。

@@ -474,6 +474,28 @@ paths:
                   $ref: '#/components/schemas/User'
         default:
           $ref: '#/components/responses/Problem'
+  /groups/members/candidates:
+    post:
+      tags:
+      - Groups
+      operationId: listGroupMemberCandidates
+      security:
+      - bearerAuth: []
+      summary: 查询可添加的候选用户（管理员或组 owner）
+      description: 返回启用且尚未在该组内的用户，按 username 升序、user_id 升序。
+      parameters:
+      - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 候选用户
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
   /groups/members/add:
     post:
       tags:

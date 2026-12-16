@@ -282,6 +282,45 @@ ORDER BY u.username ASC, u.user_id ASC`, groupID)
 	return out, nil
 }
 
+// MemberCandidates 返回可添加到该组的候选用户（启用且尚未在组内），按 username、user_id 升序；
+// 仅 admin 或该组 owner 可调用，其他人 → 403 access.denied；组不存在 → 404。
+// 只读查询，不写审计。
+func (s *Service) MemberCandidates(ctx context.Context, actor *model.User, groupID uuid.UUID) ([]model.User, *apperr.Error) {
+	g, aerr := s.Get(ctx, groupID)
+	if aerr != nil {
+		return nil, aerr
+	}
+	if !canManageMembers(actor, g) {
+		return nil, apperr.FromCode(apperr.CodeAccessDenied)
+	}
+	rows, err := s.pool.Query(ctx, `
+SELECT u.user_id, u.username, u.display_name, u.password_hash, u.is_admin, u.enabled, u.password_change_required, u.created_at, u.updated_at
+FROM users u
+WHERE u.enabled = true
+  AND NOT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = $1 AND gm.user_id = u.user_id)
+ORDER BY u.username ASC, u.user_id ASC`, groupID)
+	if err != nil {
+		s.logger.Error("list group member candidates failed", "error", err.Error())
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	defer rows.Close()
+	out := []model.User{}
+	for rows.Next() {
+		var u model.User
+		if err := rows.Scan(&u.UserID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.IsAdmin, &u.Enabled, &u.PasswordChangeRequired, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			s.logger.Error("scan group member candidate failed", "error", err.Error())
+			return nil, apperr.FromCode(apperr.CodeInternalError)
+		}
+		u.CreatedAt = u.CreatedAt.UTC()
+		u.UpdatedAt = u.UpdatedAt.UTC()
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	return out, nil
+}
+
 // AddMember 添加组成员（admin 或组 owner）。目标用户不存在 → 422 field=user_id；
 // 已是成员时幂等成功（不重复写审计）。写 group.member_add 审计。
 func (s *Service) AddMember(ctx context.Context, actor *model.User, groupID, userID uuid.UUID) *apperr.Error {

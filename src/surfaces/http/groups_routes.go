@@ -14,6 +14,7 @@ func registerGroupRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST "+APIPrefix+"/groups/detail", s.handleGroupDetail)
 	mux.HandleFunc("POST "+APIPrefix+"/groups/update", s.handleGroupUpdate)
 	mux.HandleFunc("POST "+APIPrefix+"/groups/members/list", s.handleGroupMembersList)
+	mux.HandleFunc("POST "+APIPrefix+"/groups/members/candidates", s.handleGroupMemberCandidates)
 	mux.HandleFunc("POST "+APIPrefix+"/groups/members/add", s.handleGroupMemberAdd)
 	mux.HandleFunc("POST "+APIPrefix+"/groups/members/remove", s.handleGroupMemberRemove)
 }
@@ -135,6 +136,24 @@ func (s *Server) handleGroupMembersList(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.writeJSON(w, http.StatusOK, members)
+}
+
+func (s *Server) handleGroupMemberCandidates(w http.ResponseWriter, r *http.Request) {
+	actor := s.requireUser(r)
+	if actor == nil {
+		return
+	}
+	groupID, _, aerr := queryUUID(r, "group_id", true)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	candidates, aerr := s.groups.MemberCandidates(r.Context(), actor, groupID)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, candidates)
 }
 
 type groupMemberRequest struct {

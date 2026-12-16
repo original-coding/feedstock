@@ -1,7 +1,7 @@
 'use strict';
 // 06 用户/用户组管理与审计/错误状态：
-//  - admin 创建用户（初始密码只显示一次）、改显示名；admin 创建用户组、加成员；组 owner（charlie）管理成员；
-//    非 owner 无法查看成员/添加成员（UI 与 API 403）；
+//  - admin 创建用户（初始密码只显示一次）、改显示名；admin 创建用户组、加成员（输入框按名称/用户名/用户 ID 搜索，
+//    无匹配回退全部候选并滚动选择）；组 owner（charlie）同样可搜索候选并管理成员；非 owner 无法查看成员/添加成员（UI 与 API 403）；
 //  - 审计范围：admin 全部、alice（资源所有者）相关、bob（普通用户）自己的操作与参与授权；查询过滤与字段展示；
 //    不显示敏感信息；q 不进入审计；
 //  - 错误/空/离线：普通用户 /users 无权限页、中心不可用（网络失败）错误态与重试、离线启动态恢复。
@@ -104,8 +104,19 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   if ((await groupCard.getByTestId('group-members').count()) === 0) {
     await groupCard.getByTestId('group-members-btn').click();
   }
-  await groupCard.getByTestId('group-add-select').waitFor({ timeout: 12000 });
-  await groupCard.getByTestId('group-add-select').selectOption(bob.user_id);
+  const adminAddInput = groupCard.getByTestId('group-add-input');
+  await adminAddInput.waitFor({ timeout: 12000 });
+  // 1) 无匹配：回退展示全部可添加用户（可滚动下拉），仍可从候选中选择 bob。
+  await adminAddInput.fill('不存在的候选人-xyz');
+  await groupCard.getByTestId('group-add-no-match').waitFor({ timeout: 12000 });
+  await expect(groupCard.getByTestId('group-add-option').filter({ hasText: bob.username })).toBeVisible();
+  const dropdownOverflow = await groupCard.getByTestId('group-add-dropdown').evaluate((el) => getComputedStyle(el).overflowY);
+  expect(dropdownOverflow).toBe('auto');
+  // 2) 按显示名匹配：仅显示匹配项，点击选中后回显到输入框。
+  await adminAddInput.fill(bob.display_name);
+  await expect(groupCard.getByTestId('group-add-no-match')).toHaveCount(0);
+  await groupCard.getByTestId('group-add-option').filter({ hasText: bob.username }).click();
+  await expect(adminAddInput).toHaveValue(`${bob.display_name}（@${bob.username}）`);
   await groupCard.getByTestId('group-add-member-btn').click();
   await ui.waitToast(adminPage, '已添加组成员');
   const bobMemberRow = groupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username });
@@ -119,7 +130,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await bobGroupCard.waitFor({ timeout: 15000 });
   await bobGroupCard.getByTestId('group-members-btn').click();
   await expect(bobGroupCard.getByTestId('group-members-restricted')).toContainText('仅管理员或组 owner');
-  await expect(bobGroupCard.getByTestId('group-add-select')).toHaveCount(0);
+  await expect(bobGroupCard.getByTestId('group-add-input')).toHaveCount(0);
   await expect(bobGroupCard.getByTestId('group-edit-btn')).toHaveCount(0);
   const bobToken = await api.loginAs(state, 'bob');
   const bobAddApi = await api.apiPost(state.base_url, bobToken.accessToken, '/groups/members/add', {
@@ -151,9 +162,12 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
     })
     .toBe(0);
 
-  // 组 owner 用用户 ID（UUID）重新添加 bob（非管理员无用户列表）
-  await charlieGroupCard.getByTestId('group-add-input').waitFor({ timeout: 12000 });
-  await charlieGroupCard.getByTestId('group-add-input').fill(bob.user_id);
+  // 组 owner 同样通过候选下拉按用户 ID 匹配并重新添加 bob（候选来自 /groups/members/candidates）
+  const charlieAddInput = charlieGroupCard.getByTestId('group-add-input');
+  await charlieAddInput.waitFor({ timeout: 12000 });
+  await charlieAddInput.fill(bob.user_id);
+  await charlieGroupCard.getByTestId('group-add-option').filter({ hasText: bob.username }).click();
+  await expect(charlieAddInput).toHaveValue(`${bob.display_name}（@${bob.username}）`);
   await charlieGroupCard.getByTestId('group-add-member-btn').click();
   await ui.waitToast(charliePage, '已添加组成员');
   await charlieGroupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username }).waitFor({ timeout: 12000 });

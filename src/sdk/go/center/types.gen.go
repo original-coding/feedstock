@@ -1060,6 +1060,11 @@ type AddGroupMemberParams struct {
 	GroupId GroupId `form:"group_id" json:"group_id"`
 }
 
+// ListGroupMemberCandidatesParams defines parameters for ListGroupMemberCandidates.
+type ListGroupMemberCandidatesParams struct {
+	GroupId GroupId `form:"group_id" json:"group_id"`
+}
+
 // ListGroupMembersParams defines parameters for ListGroupMembers.
 type ListGroupMembersParams struct {
 	GroupId GroupId `form:"group_id" json:"group_id"`

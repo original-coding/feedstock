@@ -382,6 +382,111 @@ func TestGroupManagement(t *testing.T) {
 	}
 }
 
+// TestGroupMemberCandidates 覆盖“添加用户到组”的候选用户接口：仅 admin 或组 owner 可查询，
+// 候选仅含启用且尚未在组内的用户，按 username/user_id 升序；查询只读、不写审计；
+// 未认证 401、缺/非法 group_id 422、组不存在 404；既有 /users/list 仍仅 admin。
+func TestGroupMemberCandidates(t *testing.T) {
+	h := NewHarness(t)
+	admin := h.AdminClient()
+	charlie := h.SeedUser("charlie", "Charlie")
+	bob := h.SeedUser("bob", "Bob")
+	h.SeedUser("alice", "Alice")
+	dave := h.SeedUser("dave", "Dave")
+	h.SeedUser("zed", "Zed")
+	charlieClient := h.UserClient("charlie")
+	bobClient := h.UserClient("bob")
+	aliceClient := h.UserClient("alice")
+
+	createRes := admin.PostJSON("/api/v1/groups/create", map[string]string{"name": "候选组", "owner_id": charlie.UserID.String()})
+	createRes.ExpectStatus(t, http.StatusCreated)
+	var group struct {
+		GroupID string `json:"group_id"`
+	}
+	createRes.Decode(t, &group)
+	candidatesPath := "/api/v1/groups/members/candidates?group_id=" + group.GroupID
+
+	// bob 已在组内、dave 已停用：两者都不应出现在候选中。
+	admin.PostJSON("/api/v1/groups/members/add?group_id="+group.GroupID, map[string]string{"user_id": bob.UserID.String()}).ExpectStatus(t, http.StatusNoContent)
+	admin.PostJSON("/api/v1/users/update?user_id="+dave.UserID.String(), map[string]any{"enabled": false}).ExpectStatus(t, http.StatusOK)
+
+	// 候选查询为只读：不新增任何审计事件。
+	before := countRows(t, h, `SELECT count(*) FROM audit_events`)
+
+	// admin 与组 owner 均可查询；候选仅启用且非成员（admin、alice、charlie、zed），按 username 升序。
+	wantNames := "admin,alice,charlie,zed"
+	for _, tc := range []struct {
+		name   string
+		client *Client
+	}{
+		{name: "admin", client: admin},
+		{name: "owner", client: charlieClient},
+	} {
+		res := tc.client.Post(candidatesPath)
+		res.ExpectStatus(t, http.StatusOK)
+		if raw := res.Text(); strings.Contains(raw, "password") || strings.Contains(raw, "$2a$") {
+			t.Errorf("%s: candidates must not expose password data: %s", tc.name, raw)
+		}
+		var users []userJSON
+		res.Decode(t, &users)
+		names := make([]string, 0, len(users))
+		for _, u := range users {
+			if !u.Enabled {
+				t.Errorf("%s: candidate %q must be enabled", tc.name, u.Username)
+			}
+			if u.UserID == bob.UserID.String() || u.UserID == dave.UserID.String() {
+				t.Errorf("%s: candidate %q must be excluded", tc.name, u.Username)
+			}
+			if u.CreatedAt == "" {
+				t.Errorf("%s: candidate %q missing created_at", tc.name, u.Username)
+			}
+			names = append(names, u.Username)
+		}
+		if got := strings.Join(names, ","); got != wantNames {
+			t.Errorf("%s: candidate usernames=%q want %q", tc.name, got, wantNames)
+		}
+	}
+
+	// 普通成员（bob）与非 owner（alice）→ 403 access.denied。
+	bobClient.Post(candidatesPath).ExpectProblem(t, http.StatusForbidden, apperr.CodeAccessDenied)
+	aliceClient.Post(candidatesPath).ExpectProblem(t, http.StatusForbidden, apperr.CodeAccessDenied)
+
+	// 未认证 → 401 login_required（沿用 requireUser 行为）。
+	h.NewClient().Post(candidatesPath).ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthLoginRequired)
+
+	// 缺/非法 group_id → 422 validation.failed。
+	admin.Post("/api/v1/groups/members/candidates").ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	admin.Post("/api/v1/groups/members/candidates?group_id=bad").ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	admin.Post("/api/v1/groups/members/candidates?group_id="+uuid.Nil.String()).ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+
+	// 组不存在 → 404 resource.not_found。
+	admin.Post("/api/v1/groups/members/candidates?group_id="+uuid.NewString()).ExpectProblem(t, http.StatusNotFound, apperr.CodeResourceNotFound)
+	charlieClient.Post("/api/v1/groups/members/candidates?group_id="+uuid.NewString()).ExpectProblem(t, http.StatusNotFound, apperr.CodeResourceNotFound)
+
+	// 既有规则不变：/users/list 仍仅 admin；普通成员与组 owner 都 403 auth.forbidden。
+	for _, client := range []*Client{charlieClient, bobClient, aliceClient} {
+		client.Post("/api/v1/users/list").ExpectProblem(t, http.StatusForbidden, apperr.CodeAuthForbidden)
+	}
+	admin.Post("/api/v1/users/list").ExpectStatus(t, http.StatusOK)
+
+	if after := countRows(t, h, `SELECT count(*) FROM audit_events`); after != before {
+		t.Errorf("candidate queries must not create audit events: before=%d after=%d", before, after)
+	}
+
+	// 移出组后重新成为候选（排除仅基于当前成员关系）。
+	admin.Post("/api/v1/groups/members/remove?group_id="+group.GroupID+"&user_id="+bob.UserID.String()).ExpectStatus(t, http.StatusNoContent)
+	res := charlieClient.Post(candidatesPath)
+	res.ExpectStatus(t, http.StatusOK)
+	var afterRemove []userJSON
+	res.Decode(t, &afterRemove)
+	gotNames := make([]string, 0, len(afterRemove))
+	for _, u := range afterRemove {
+		gotNames = append(gotNames, u.Username)
+	}
+	if got := strings.Join(gotNames, ","); got != "admin,alice,bob,charlie,zed" {
+		t.Errorf("candidates after remove=%q want admin,alice,bob,charlie,zed", got)
+	}
+}
+
 type userRefJ struct {
 	UserID      string `json:"user_id"`
 	DisplayName string `json:"display_name"`

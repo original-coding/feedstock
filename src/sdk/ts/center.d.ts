@@ -368,6 +368,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/groups/members/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查询可添加的候选用户（管理员或组 owner）
+         * @description 返回启用且尚未在该组内的用户，按 username 升序、user_id 升序。
+         */
+        post: operations["listGroupMemberCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/groups/members/add": {
         parameters: {
             query?: never;
@@ -1755,6 +1775,29 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description 组成员 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listGroupMemberCandidates: {
+        parameters: {
+            query: {
+                group_id: components["parameters"]["GroupId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 候选用户 */
             200: {
                 headers: {
                     [name: string]: unknown;

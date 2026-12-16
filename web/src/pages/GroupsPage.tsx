@@ -1,7 +1,8 @@
 // 用户组：列表（任意登录用户）、创建/改名称与 owner（admin）、成员查看/加/删（admin 或组 owner）。
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
+import { UserCombobox } from '../components/UserCombobox';
 import {
   Badge,
   ConfirmDialog,
@@ -15,6 +16,7 @@ import {
 } from '../components/ui';
 import { formatDateTime } from '../lib/format';
 import { describeError } from '../lib/problem';
+import { userOptionLabel } from '../lib/userPicker';
 import { validateGroupName } from '../lib/validation';
 import type { Group, User } from '../types';
 
@@ -30,6 +32,8 @@ export function GroupsPage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [members, setMembers] = useState<Record<string, User[]>>({});
   const [membersLoading, setMembersLoading] = useState<Record<string, boolean>>({});
+  const [memberCandidates, setMemberCandidates] = useState<Record<string, User[]>>({});
+  const [memberCandidatesLoading, setMemberCandidatesLoading] = useState<Record<string, boolean>>({});
   const [cardError, setCardError] = useState<{ groupId: string; message: string } | null>(null);
   const [addSelection, setAddSelection] = useState<Record<string, string>>({});
   const [addInput, setAddInput] = useState<Record<string, string>>({});
@@ -92,6 +96,21 @@ export function GroupsPage() {
     [api],
   );
 
+  const loadMemberCandidates = useCallback(
+    async (groupId: string) => {
+      setMemberCandidatesLoading((prev) => ({ ...prev, [groupId]: true }));
+      try {
+        const list = await api.listGroupMemberCandidates(groupId);
+        setMemberCandidates((prev) => ({ ...prev, [groupId]: list }));
+      } catch (err) {
+        setCardError({ groupId, message: `加载候选用户失败：${describeError(err)}` });
+      } finally {
+        setMemberCandidatesLoading((prev) => ({ ...prev, [groupId]: false }));
+      }
+    },
+    [api],
+  );
+
   const toggleGroup = (group: Group) => {
     setCardError(null);
     const isOpen = expanded.has(group.group_id);
@@ -104,15 +123,18 @@ export function GroupsPage() {
       return;
     }
     setExpanded((prev) => new Set(prev).add(group.group_id));
-    if (canManage(group)) void loadMembers(group.group_id);
+    if (canManage(group)) {
+      void loadMembers(group.group_id);
+      void loadMemberCandidates(group.group_id);
+    }
   };
 
   const submitAddMember = async (group: Group) => {
     const groupId = group.group_id;
     setCardError(null);
-    const userId = isAdmin ? (addSelection[groupId] ?? '') : (addInput[groupId] ?? '').trim();
+    const userId = addSelection[groupId] ?? '';
     if (!userId) {
-      setCardError({ groupId, message: isAdmin ? '请选择要添加的用户' : '请填写要添加的用户 ID（UUID）' });
+      setCardError({ groupId, message: '请从候选下拉列表选择要添加的用户' });
       return;
     }
     setAddBusyId(groupId);
@@ -121,7 +143,7 @@ export function GroupsPage() {
       notify('已添加组成员', 'success');
       setAddSelection((prev) => ({ ...prev, [groupId]: '' }));
       setAddInput((prev) => ({ ...prev, [groupId]: '' }));
-      await loadMembers(groupId);
+      await Promise.all([loadMembers(groupId), loadMemberCandidates(groupId)]);
     } catch (err) {
       setCardError({ groupId, message: `添加成员失败：${describeError(err)}` });
     } finally {
@@ -138,7 +160,7 @@ export function GroupsPage() {
       notify(`已将 ${removeTarget.member.display_name} 移出「${removeTarget.group.name}」`, 'success');
       const groupId = removeTarget.group.group_id;
       setRemoveTarget(null);
-      await loadMembers(groupId);
+      await Promise.all([loadMembers(groupId), loadMemberCandidates(groupId)]);
     } catch (err) {
       setRemoveError(describeError(err));
     } finally {
@@ -172,7 +194,7 @@ export function GroupsPage() {
       notify(`用户组「${created.name}」已创建`, 'success');
       await load();
       setExpanded((prev) => new Set(prev).add(created.group_id));
-      await loadMembers(created.group_id);
+      await Promise.all([loadMembers(created.group_id), loadMemberCandidates(created.group_id)]);
     } catch (err) {
       setCreateError(describeError(err));
     } finally {
@@ -216,8 +238,6 @@ export function GroupsPage() {
       setEditBusy(false);
     }
   };
-
-  const enabledUsers = useMemo(() => users.filter((u) => u.enabled), [users]);
 
   return (
     <div className="page" data-testid="groups-page">
@@ -272,8 +292,8 @@ export function GroupsPage() {
             const isOwner = !!me && group.owner.user_id === me.user_id;
             const groupMembers = members[group.group_id];
             const loadingMembers = !!membersLoading[group.group_id];
-            const existingIds = new Set((groupMembers ?? []).map((m) => m.user_id));
-            const candidates = enabledUsers.filter((u) => !existingIds.has(u.user_id));
+            const groupCandidates = memberCandidates[group.group_id];
+            const loadingCandidates = !!memberCandidatesLoading[group.group_id];
             const cardErr = cardError?.groupId === group.group_id ? cardError.message : null;
             return (
               <article key={group.group_id} className="card group-card" data-testid="group-card" data-group-id={group.group_id}>
@@ -334,7 +354,7 @@ export function GroupsPage() {
                       <>
                         {(groupMembers ?? []).length === 0 ? (
                           <div className="empty-inline" data-testid="group-members-empty">
-                            该组暂无成员。{isAdmin ? '从下方选择用户添加。' : '可在下方输入用户 ID 添加成员。'}
+                            该组暂无成员。从下方输入姓名、用户名或用户 ID 搜索并添加成员。
                           </div>
                         ) : (
                           <div className="member-list" data-testid="group-member-list">
@@ -363,55 +383,46 @@ export function GroupsPage() {
                         )}
 
                         <div className="member-add">
-                          {isAdmin ? (
-                            <>
-                              <select
-                                className="input"
-                                value={addSelection[group.group_id] ?? ''}
-                                onChange={(e) => setAddSelection((prev) => ({ ...prev, [group.group_id]: e.target.value }))}
-                                aria-label="选择要添加的用户"
-                                data-testid="group-add-select"
-                              >
-                                <option value="">选择用户…</option>
-                                {candidates.map((u) => (
-                                  <option key={u.user_id} value={u.user_id}>
-                                    {u.display_name}（{u.username}）
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => void submitAddMember(group)}
-                                disabled={addBusyId === group.group_id || !addSelection[group.group_id]}
-                                data-testid="group-add-member-btn"
-                              >
-                                {addBusyId === group.group_id ? '添加中…' : '添加成员'}
-                              </button>
-                              {candidates.length === 0 ? <span className="muted small">所有启用用户已在组内</span> : null}
-                            </>
-                          ) : (
-                            <>
-                              <input
-                                className="input"
-                                type="text"
-                                placeholder="输入要添加的用户 ID（UUID）"
-                                value={addInput[group.group_id] ?? ''}
-                                onChange={(e) => setAddInput((prev) => ({ ...prev, [group.group_id]: e.target.value }))}
-                                data-testid="group-add-input"
-                              />
-                              <button
-                                type="button"
-                                className="btn btn-primary btn-sm"
-                                onClick={() => void submitAddMember(group)}
-                                disabled={addBusyId === group.group_id || !(addInput[group.group_id] ?? '').trim()}
-                                data-testid="group-add-member-btn"
-                              >
-                                {addBusyId === group.group_id ? '添加中…' : '添加成员'}
-                              </button>
-                              <span className="muted small">非管理员无法列出全部用户，请填写对方用户 ID（UUID）。</span>
-                            </>
-                          )}
+                          <UserCombobox
+                            users={groupCandidates ?? []}
+                            value={addSelection[group.group_id] ?? ''}
+                            inputValue={addInput[group.group_id] ?? ''}
+                            onInputChange={(text) => {
+                              setAddInput((prev) => ({ ...prev, [group.group_id]: text }));
+                              setAddSelection((prev) => ({ ...prev, [group.group_id]: '' }));
+                            }}
+                            onSelect={(u) => {
+                              setAddSelection((prev) => ({ ...prev, [group.group_id]: u.user_id }));
+                              setAddInput((prev) => ({ ...prev, [group.group_id]: userOptionLabel(u) }));
+                            }}
+                            loading={loadingCandidates}
+                            disabled={!groupCandidates || groupCandidates.length === 0}
+                            placeholder={groupCandidates && groupCandidates.length === 0 ? '暂无可添加用户' : '输入姓名、用户名或用户 ID 搜索'}
+                            ariaLabel="搜索要添加的组成员"
+                            inputTestId="group-add-input"
+                            dropdownTestId="group-add-dropdown"
+                            optionTestId="group-add-option"
+                            noMatchTestId="group-add-no-match"
+                            emptyTestId="group-add-empty"
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => void submitAddMember(group)}
+                            disabled={addBusyId === group.group_id || !(addSelection[group.group_id] ?? '')}
+                            data-testid="group-add-member-btn"
+                          >
+                            {addBusyId === group.group_id ? '添加中…' : '添加成员'}
+                          </button>
+                          {loadingCandidates ? <span className="muted small">正在加载候选用户…</span> : null}
+                          {groupCandidates && groupCandidates.length === 0 ? (
+                            <span className="muted small" data-testid="group-add-empty-note">
+                              所有启用用户已在组内或没有可添加用户
+                            </span>
+                          ) : null}
+                          {!loadingCandidates && groupCandidates && groupCandidates.length > 0 ? (
+                            <span className="muted small">支持按姓名、用户名或用户 ID 搜索；输入无匹配时显示全部可添加用户。</span>
+                          ) : null}
                         </div>
                       </>
                     )}

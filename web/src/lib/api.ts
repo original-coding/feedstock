@@ -423,6 +423,9 @@ export class ApiClient {
   async listGroupMembers(groupId: string): Promise<User[]> {
     return this.post<User[]>('/groups/members/list', { query: { group_id: groupId } });
   }
+  async listGroupMemberCandidates(groupId: string): Promise<User[]> {
+    return this.post<User[]>('/groups/members/candidates', { query: { group_id: groupId } });
+  }
   async addGroupMember(groupId: string, userId: string): Promise<void> {
     await this.post<void>('/groups/members/add', { query: { group_id: groupId }, body: { user_id: userId } });
   }

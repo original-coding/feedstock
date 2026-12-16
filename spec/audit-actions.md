@@ -10,6 +10,7 @@
 - 下表的 `decision` 是典型值；实际事件可以是 `allow`、`deny`、`pending`、`recorded` 或 `expired`。
 - 未列出的动作不得在没有更新本表的前提下加入 v1。新增动作需要同批更新本表、事件 schema、示例和契约测试。
 - 审计事件仍然不得包含原文、凭据、ticket 明文或未脱敏个人信息。
+- 审计查询响应按当前用户/组记录补充 `actor.username`（仅 `user` actor）与 `resource.group_name`（仅 `group` 资源）；二者是可选查询期字段，不写入事件存储、不保存名称快照；只对查询方可见的事件补充。
 
 ## 2. 动作表
 

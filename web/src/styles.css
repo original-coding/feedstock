@@ -2116,6 +2116,11 @@ textarea {
 .audit-table {
   min-width: 1080px;
 }
+.audit-actor-name {
+  margin-top: 2px;
+  font-size: 13px;
+  word-break: break-all;
+}
 .audit-id {
   word-break: break-all;
   display: inline-block;

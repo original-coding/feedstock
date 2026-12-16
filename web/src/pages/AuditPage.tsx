@@ -80,6 +80,7 @@ function toApiFilters(form: AuditFormState, page: number): AuditFilters {
 function renderResource(event: AuditEvent) {
   const r = event.resource;
   const parts: string[] = [];
+  if (r.group_name) parts.push(`组名：${r.group_name}`);
   if (r.id) parts.push(`ID：${r.id}`);
   if (r.project_id) parts.push(`项目：${r.project_id}`);
   if (r.connector_id) parts.push(`连接器：${r.connector_id}`);
@@ -362,6 +363,11 @@ export function AuditPage() {
                         <div>
                           <Badge tone="gray">{actorTypeLabel(event.actor.type)}</Badge>
                         </div>
+                        {event.actor.username ? (
+                          <div className="cell-strong audit-actor-name" data-testid="audit-actor-username" title="操作者用户名">
+                            {event.actor.username}
+                          </div>
+                        ) : null}
                         <code className="mono small audit-id" data-testid="audit-actor-id-cell">
                           {event.actor.id}
                         </code>
@@ -401,7 +407,8 @@ export function AuditPage() {
       ) : null}
 
       <div className="muted small">
-        审计事件字段：event_id、occurred_at、actor（type / id）、action、resource（type / id / connector_id / project_id / path）、decision、reason、request_id。
+        审计事件字段：event_id、occurred_at、actor（type / id / username）、action、resource（type / id / group_name / connector_id / project_id / path）、decision、reason、request_id。
+        操作者用户名与组名由服务端在查询时按当前用户/组记录补充（只对可见事件补充，不存名称快照）；未找到对应记录时仅展示 ID。
         取数审计以 ticket 签发（ticket.issue）与核销（ticket.redeem）为准，不记录下载完成结果；审计查询本身不产生审计。
       </div>
     </div>

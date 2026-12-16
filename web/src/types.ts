@@ -187,6 +187,8 @@ export interface Ticket {
 export interface AuditActor {
   type: 'user' | 'connector' | 'system' | string;
   id: string;
+  /** 服务端按当前用户记录补充的操作者用户名（仅 user actor）。 */
+  username?: string;
 }
 
 export interface AuditResource {
@@ -195,6 +197,8 @@ export interface AuditResource {
   connector_id?: string;
   project_id?: string;
   path?: string;
+  /** 服务端按当前组记录补充的组名（仅 group 资源）。 */
+  group_name?: string;
 }
 
 export interface AuditEvent {

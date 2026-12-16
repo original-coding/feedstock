@@ -32,8 +32,9 @@ type auditItemJSON struct {
 	EventID       string `json:"event_id"`
 	OccurredAt    string `json:"occurred_at"`
 	Actor         struct {
-		Type string `json:"type"`
-		ID   string `json:"id"`
+		Type     string `json:"type"`
+		ID       string `json:"id"`
+		Username string `json:"username"`
 	} `json:"actor"`
 	Action    string          `json:"action"`
 	Resource  json.RawMessage `json:"resource"`
@@ -434,5 +435,134 @@ func TestAuditQueryScopeFiltersAndShape(t *testing.T) {
 	// 审计结果不含敏感值：响应体不包含任何密码、令牌、凭据、请求头值。
 	if raw := allRes.Text(); strings.Contains(raw, HarnessUserPassword) || strings.Contains(raw, "fspat_") || strings.Contains(raw, "fsc_") {
 		t.Error("audit query response must not contain credentials/tokens")
+	}
+}
+
+// TestAuditQueryEnrichesActorUsernameAndGroupName 验证审计查询按当前用户/组记录补充
+// actor.username 与 resource.group_name（仅对可见事件；不改变存储字段与 scope）。
+func TestAuditQueryEnrichesActorUsernameAndGroupName(t *testing.T) {
+	h := NewHarness(t)
+	admin := h.AdminClient()
+	charlie := h.SeedUser("charlie", "Charlie")
+	bob := h.SeedUser("bob", "Bob")
+	charlieClient := h.UserClient("charlie")
+
+	createRes := admin.PostJSON("/api/v1/groups/create", map[string]string{"name": "审计组", "owner_id": charlie.UserID.String()})
+	createRes.ExpectStatus(t, http.StatusCreated)
+	var group struct {
+		GroupID string `json:"group_id"`
+	}
+	createRes.Decode(t, &group)
+	charlieClient.PostJSON("/api/v1/groups/members/add?group_id="+group.GroupID, map[string]string{"user_id": bob.UserID.String()}).ExpectStatus(t, http.StatusNoContent)
+	admin.PostJSON("/api/v1/users/create", map[string]string{"username": "auditee", "display_name": "Auditee"}).ExpectStatus(t, http.StatusCreated)
+
+	type enrichedEvent struct {
+		EventID string `json:"event_id"`
+		Action  string `json:"action"`
+		Actor   struct {
+			Type     string `json:"type"`
+			ID       string `json:"id"`
+			Username string `json:"username"`
+		} `json:"actor"`
+		Resource struct {
+			Type      string `json:"type"`
+			ID        string `json:"id"`
+			GroupName string `json:"group_name"`
+		} `json:"resource"`
+	}
+	type enrichedPage struct {
+		Items []enrichedEvent `json:"items"`
+	}
+	query := func(c *Client, rawQuery string) enrichedPage {
+		t.Helper()
+		res := c.Post("/api/v1/audit/query" + rawQuery)
+		res.ExpectStatus(t, http.StatusOK)
+		var page enrichedPage
+		res.Decode(t, &page)
+		return page
+	}
+
+	// group.create（admin 操作）：actor.username=admin、resource.group_name=审计组。
+	var createEv *enrichedEvent
+	for _, ev := range query(admin, "?action=group.create&page_size=200").Items {
+		if ev.Resource.ID == group.GroupID {
+			e := ev
+			createEv = &e
+			break
+		}
+	}
+	if createEv == nil {
+		t.Fatal("group.create audit event not found")
+	}
+	if createEv.Actor.Type != "user" || createEv.Actor.ID != h.AdminUser.UserID.String() || createEv.Actor.Username != "admin" {
+		t.Errorf("group.create actor=%+v want admin username/admin id", createEv.Actor)
+	}
+	if createEv.Resource.Type != "group" || createEv.Resource.GroupName != "审计组" {
+		t.Errorf("group.create resource=%+v want group_name=审计组", createEv.Resource)
+	}
+
+	// group.member_add（charlie 操作）：admin 与组 owner 查询均能看到用户名与组名。
+	for _, tc := range []struct {
+		name   string
+		client *Client
+	}{
+		{name: "admin", client: admin},
+		{name: "owner", client: charlieClient},
+	} {
+		var addEv *enrichedEvent
+		for _, ev := range query(tc.client, "?action=group.member_add&page_size=200").Items {
+			if ev.Resource.ID == group.GroupID {
+				e := ev
+				addEv = &e
+				break
+			}
+		}
+		if addEv == nil {
+			t.Fatalf("%s: group.member_add audit event not found", tc.name)
+		}
+		if addEv.Actor.Username != "charlie" || addEv.Actor.ID != charlie.UserID.String() {
+			t.Errorf("%s: group.member_add actor=%+v want charlie", tc.name, addEv.Actor)
+		}
+		if addEv.Resource.Type != "group" || addEv.Resource.GroupName != "审计组" {
+			t.Errorf("%s: group.member_add resource=%+v want group_name=审计组", tc.name, addEv.Resource)
+		}
+	}
+
+	// 非 group 资源不补充 group_name；user.create 的 actor 仍能解析用户名。
+	userCreate := query(admin, "?action=user.create&page_size=200")
+	if len(userCreate.Items) == 0 {
+		t.Fatal("user.create audit event not found")
+	}
+	foundAdmin := false
+	for _, ev := range userCreate.Items {
+		if ev.Actor.Username == "admin" {
+			foundAdmin = true
+		}
+		if ev.Resource.Type != "group" && ev.Resource.GroupName != "" {
+			t.Errorf("non-group resource must omit group_name: %+v", ev.Resource)
+		}
+	}
+	if !foundAdmin {
+		t.Error("user.create audit event missing actor.username=admin")
+	}
+
+	// 系统/连接器 actor 没有 username 字段（omitempty —— 反序列化为空）。
+	// 通过存储写入一个 system 事件后查询，确认不会误补用户名。
+	if err := h.Audit.Write(context.Background(), audit.Event{
+		Actor:    audit.Actor{Type: model.ActorTypeSystem, ID: "scheduler"},
+		Action:   audit.ActionGrantExpire,
+		Resource: audit.Resource{Type: "grant", ID: uuid.NewString()},
+		Decision: model.DecisionExpired,
+	}); err != nil {
+		t.Fatalf("write system audit: %v", err)
+	}
+	sysEvents := query(admin, "?action=grant.expire&page_size=200")
+	if len(sysEvents.Items) == 0 {
+		t.Fatal("grant.expire audit event not found")
+	}
+	for _, ev := range sysEvents.Items {
+		if ev.Actor.Type == "system" && ev.Actor.Username != "" {
+			t.Errorf("system actor must not have username: %+v", ev.Actor)
+		}
 	}
 }

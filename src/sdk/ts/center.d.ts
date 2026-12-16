@@ -1188,6 +1188,8 @@ export interface components {
                 /** @enum {string} */
                 type: "user" | "connector" | "system";
                 id: string;
+                /** @description 查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省 */
+                username?: string;
             };
             /**
              * @description 使用 audit-actions.md 中列出的 v1 动作名
@@ -1203,6 +1205,8 @@ export interface components {
                 /** Format: uuid */
                 project_id?: string;
                 path?: string;
+                /** @description 查询时按当前组记录补充的组名；仅 group 资源，可能缺省 */
+                group_name?: string;
             };
             /** @enum {string} */
             decision: "allow" | "deny" | "pending" | "recorded" | "expired";

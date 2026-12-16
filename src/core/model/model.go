@@ -241,8 +241,9 @@ type Ticket struct {
 
 // AuditActor 是审计事件操作者。
 type AuditActor struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Type     string `json:"type"`
+	ID       string `json:"id"`
+	Username string `json:"username,omitempty"` // 查询时按当前用户记录补充；仅 user actor
 }
 
 // AuditResource 是审计事件资源定位。
@@ -252,6 +253,7 @@ type AuditResource struct {
 	ConnectorID string `json:"connector_id,omitempty"`
 	ProjectID   string `json:"project_id,omitempty"`
 	Path        string `json:"path,omitempty"`
+	GroupName   string `json:"group_name,omitempty"` // 查询时按当前组记录补充；仅 group 资源
 }
 
 // AuditEvent 是审计事件（只追加）。OccurredAt 在 API 中以 UTC RFC3339 输出。

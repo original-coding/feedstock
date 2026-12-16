@@ -453,10 +453,15 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 	args = append(args, f.PageSize, (f.Page-1)*f.PageSize)
 	limitIdx := len(args) - 1
 	offsetIdx := len(args)
+	// 查询时按当前用户/组记录补充 actor.username 与 resource.group_name（不存名称快照；
+	// 仅对已可见事件补充，避免暴露额外目录信息）。
 	sel := `SELECT e.event_id, e.occurred_at, e.actor_type, e.actor_id, e.action, e.resource_type,
 	               COALESCE(e.resource_id, ''), COALESCE(e.connector_id::text, ''), COALESCE(e.project_id::text, ''),
-	               COALESCE(e.path, ''), e.decision, e.reason, e.request_id
-	        FROM audit_events e` + whereSQL +
+	               COALESCE(e.path, ''), e.decision, e.reason, e.request_id,
+	               COALESCE(au.username, ''), COALESCE(rg.name, '')
+	        FROM audit_events e
+	        LEFT JOIN users au ON e.actor_type = 'user' AND au.user_id::text = e.actor_id
+	        LEFT JOIN groups rg ON e.resource_type = 'group' AND rg.group_id::text = e.resource_id` + whereSQL +
 		fmt.Sprintf(" ORDER BY e.occurred_at DESC, e.event_id DESC LIMIT $%d OFFSET $%d", limitIdx, offsetIdx)
 
 	rows, err := w.pool.Query(ctx, sel, args...)
@@ -466,16 +471,16 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 	defer rows.Close()
 	for rows.Next() {
 		var ev model.AuditEvent
-		var actorType, actorID, action, resType, resID, connID, projID, path, decision, reason, reqID string
+		var actorType, actorID, action, resType, resID, connID, projID, path, decision, reason, reqID, actorUsername, groupName string
 		if err := rows.Scan(&ev.EventID, &ev.OccurredAt, &actorType, &actorID, &action, &resType,
-			&resID, &connID, &projID, &path, &decision, &reason, &reqID); err != nil {
+			&resID, &connID, &projID, &path, &decision, &reason, &reqID, &actorUsername, &groupName); err != nil {
 			return page, fmt.Errorf("scan audit event: %w", err)
 		}
 		ev.SchemaVersion = "1"
 		ev.OccurredAt = ev.OccurredAt.UTC()
-		ev.Actor = model.AuditActor{Type: actorType, ID: actorID}
+		ev.Actor = model.AuditActor{Type: actorType, ID: actorID, Username: actorUsername}
 		ev.Action = action
-		ev.Resource = model.AuditResource{Type: resType, ID: resID, ConnectorID: connID, ProjectID: projID, Path: path}
+		ev.Resource = model.AuditResource{Type: resType, ID: resID, ConnectorID: connID, ProjectID: projID, Path: path, GroupName: groupName}
 		ev.Decision = decision
 		ev.Reason = reason
 		ev.RequestID = reqID

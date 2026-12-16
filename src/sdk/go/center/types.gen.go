@@ -418,6 +418,9 @@ type AuditEvent struct {
 	Actor  struct {
 		Id   string              `json:"id"`
 		Type AuditEventActorType `json:"type"`
+
+		// Username 查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省
+		Username *string `json:"username,omitempty"`
 	} `json:"actor"`
 	Decision   AuditEventDecision `json:"decision"`
 	EventId    openapi_types.UUID `json:"event_id"`
@@ -425,11 +428,14 @@ type AuditEvent struct {
 	Reason     string             `json:"reason"`
 	RequestId  string             `json:"request_id"`
 	Resource   struct {
-		ConnectorId *openapi_types.UUID    `json:"connector_id,omitempty"`
-		Id          *string                `json:"id,omitempty"`
-		Path        *string                `json:"path,omitempty"`
-		ProjectId   *openapi_types.UUID    `json:"project_id,omitempty"`
-		Type        AuditEventResourceType `json:"type"`
+		ConnectorId *openapi_types.UUID `json:"connector_id,omitempty"`
+
+		// GroupName 查询时按当前组记录补充的组名；仅 group 资源，可能缺省
+		GroupName *string                `json:"group_name,omitempty"`
+		Id        *string                `json:"id,omitempty"`
+		Path      *string                `json:"path,omitempty"`
+		ProjectId *openapi_types.UUID    `json:"project_id,omitempty"`
+		Type      AuditEventResourceType `json:"type"`
 	} `json:"resource"`
 	SchemaVersion AuditEventSchemaVersion `json:"schema_version"`
 }

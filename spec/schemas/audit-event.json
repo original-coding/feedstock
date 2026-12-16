@@ -47,6 +47,12 @@
         "id": {
           "type": "string",
           "minLength": 1
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省"
         }
       }
     },
@@ -126,6 +132,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "group_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "查询时按当前组记录补充的组名；仅 group 资源，可能缺省"
         }
       }
     },

@@ -32,7 +32,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
 | `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与 owner；成员查看/加/删（admin 或组 owner）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选（候选不含系统管理员），无匹配时下拉展示全部可添加用户（可滚动选择）；非 owner 仅见组名/owner，看不到成员；组 owner 不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
-| `/audit` | 审计 | 过滤（action/actor_id/resource_type/resource_id/decision/from/to）+ 分页表格；展示全部约定字段（时间、动作、操作者、资源含 connector/project/path、决策、原因、请求 ID、事件 ID）；范围完全由服务端控制，只读 | `POST /audit/query` |
+| `/audit` | 审计 | 过滤（action/actor_id/resource_type/resource_id/decision/from/to）+ 分页表格；展示全部约定字段（时间、动作、**操作者用户名 + ID**、资源含**组名**/connector/project/path、决策、原因、请求 ID、事件 ID）；范围完全由服务端控制，只读 | `POST /audit/query` |
 
 状态与体验：
 
@@ -274,7 +274,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 1. **`Grant` 响应缺创建者、项目 ID 与申请期限字段**：只有 `grant_id/resources/subject/action/state/purpose/created_at/expires_at/decided_*`。
    - 待办/授权页无法区分「我发起的申请」与「他人发起、我作为组受益人/管理者参与的授权」；也无法精确展示“申请期限（requested days）”，仅能展示待批截止/授权到期时间。
-   - `subject.id` 只有用户 ID/组 ID：非管理员无法调用 `/users/list`，因此用户主体在待办/授权中可能显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析全部姓名；**非管理员若为某个组的 owner，会通过 `/groups/members/list` 解析自己与该组成员**（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。
+   - `subject.id` 只有用户 ID/组 ID：非管理员无法调用 `/users/list`，因此用户主体在待办/授权中可能显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析全部姓名；**非管理员若为某个组的 owner，会通过 `/groups/members/list` 解析自己与该组成员**（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。**审计页不受此限制**：审计查询响应由服务端对可见事件补充 `actor.username` 与 `resource.group_name`（按当前用户/组记录解析，不存名称快照），因此普通用户/owner 也能看到可见事件中的操作者用户名与组名；待办/授权页的用户主体解析仍按上述规则。
    - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
 2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
 3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）。组 owner **添加成员**时改由 `POST /groups/members/candidates` 获取本组可添加候选（启用、非系统管理员且未在组内），可在输入框按姓名/用户名/用户 ID 搜索；该接口仅管理员或该组 owner 可调用（其他用户 403），不能用于枚举全部用户。主动授权给个人仍受此限制。

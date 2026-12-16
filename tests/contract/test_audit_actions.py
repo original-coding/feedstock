@@ -84,3 +84,16 @@ def test_audit_event_fixtures_use_known_actions() -> None:
         for path in (FIXTURE_DIR / "positive" / "audit-event").glob("*.json")
     }
     assert {"project.update", "file.update"} <= fixture_actions
+
+
+def test_audit_event_schema_has_optional_actor_username_and_group_name() -> None:
+    """审计查询补充字段：actor.username（user actor）与 resource.group_name（group 资源）为可选。"""
+    schema = load_json(SCHEMA_DIR / "audit-event.json")
+    actor = schema["properties"]["actor"]
+    assert "username" in actor["properties"]
+    assert actor["properties"]["username"]["type"] == "string"
+    assert "username" not in actor["required"]
+    resource = schema["properties"]["resource"]
+    assert "group_name" in resource["properties"]
+    assert resource["properties"]["group_name"]["type"] == "string"
+    assert "group_name" not in resource["required"]

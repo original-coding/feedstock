@@ -222,6 +222,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
         action: e.getAttribute('data-action'),
         decision: e.getAttribute('data-decision'),
         text: e.textContent || '',
+        actorUsername: (e.querySelector('[data-testid="audit-actor-username"]')?.textContent || '').trim(),
         cells: [...e.querySelectorAll('td')].map((td) => td.textContent || ''),
       })),
     );
@@ -241,6 +242,8 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   expect(rows.every((r) => r.action === 'user.create')).toBe(true);
   expect(rows.every((r) => r.decision === 'recorded')).toBe(true);
   expect(rows.every((r) => r.text.includes(adminUserId))).toBe(true);
+  // 操作者列同时显示用户名（不只是 ID）。
+  expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
   // 全部约定字段：8 列且请求 ID / 事件 ID 非空
   for (const r of rows) {
     expect(r.cells.length).toBe(8);
@@ -259,6 +262,17 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
     expect(r.text).not.toContain(setup.runId);
     for (const cell of r.cells) expect(cell).not.toContain(setup.runId);
   }
+  // 用户组操作：操作者显示用户名，资源列显示组名（不是只有组 ID）。
+  const groupName = `WebE2E组-${setup.runId}`;
+  await queryAudit(adminPage, { action: 'group.member_add', pageSize: 50 });
+  rows = await auditRows(adminPage);
+  const groupRows = rows.filter((r) => r.text.includes(groupName));
+  expect(groupRows.length).toBeGreaterThan(0);
+  for (const r of groupRows) {
+    expect([admin.username, charlie.username]).toContain(r.actorUsername);
+    expect(r.cells[3]).toContain(`组名：${groupName}`);
+  }
+
   // 分页控件：至少展示页码；若有多页则翻页
   await adminPage.getByTestId('audit-pagination').waitFor();
   const info1 = await adminPage.getByTestId('audit-pagination').innerText();
@@ -305,7 +319,10 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   await queryAudit(alicePage, { action: 'ticket.issue' });
   rows = await auditRows(alicePage);
   expect(rows.length).toBeGreaterThan(0);
-  expect(rows.some((r) => r.text.includes(bob.user_id) && r.text.includes('收入/周报.md'))).toBe(true);
+  const bobTicketRow = rows.find((r) => r.text.includes(bob.user_id) && r.text.includes('收入/周报.md'));
+  expect(bobTicketRow).toBeTruthy();
+  // 非管理员 owner 也能看到可见事件中操作者的用户名（无需 /users/list）。
+  expect(bobTicketRow.actorUsername).toBe(bob.username);
 
   // ---- bob（普通用户/受益人）：看不到 admin 的用户管理；可见自己的申请/操作与参与授权的审批 ----
   await openAudit(bobPage);
@@ -322,6 +339,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   rows = await auditRows(bobPage);
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.some((r) => r.text.includes(alice.user_id))).toBe(true);
+  expect(rows.some((r) => r.actorUsername === alice.username)).toBe(true);
   await ui.shot(bobPage, 'audit-04-bob-scope');
 
   // 普通用户全量视图也不含敏感信息

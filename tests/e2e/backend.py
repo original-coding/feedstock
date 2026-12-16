@@ -2892,6 +2892,21 @@ def run(ctx: Ctx) -> int:
             expect(bool(e.get("request_id")), "audit request_id 缺失")
             expect(isinstance(e.get("reason"), str) and len(e["reason"]) > 0, "audit reason 缺失")
             expect(e.get("decision") in ("allow", "deny", "pending", "recorded", "expired"), f"audit decision 非法: {e.get('decision')}")
+        # 查询补充字段：user actor 带 username；group 资源带 group_name；非 user actor 不带 username。
+        user_acts = [e for e in all_events if (e.get("actor") or {}).get("type") == "user"]
+        expect(user_acts, "审计缺少 user actor 事件")
+        expect(all(bool((e.get("actor") or {}).get("username")) for e in user_acts), "user actor 审计缺少 username")
+        group_evs = [e for e in all_events if (e.get("resource") or {}).get("type") == "group"]
+        expect(group_evs, "审计缺少 group 资源事件")
+        expect(all(bool((e.get("resource") or {}).get("group_name")) for e in group_evs), "group 资源审计缺少 group_name")
+        expect(
+            all("username" not in (e.get("actor") or {}) for e in all_events if (e.get("actor") or {}).get("type") != "user"),
+            "非 user actor 不应带 username",
+        )
+        expect(
+            all("group_name" not in (e.get("resource") or {}) for e in all_events if (e.get("resource") or {}).get("type") != "group"),
+            "非 group 资源不应带 group_name",
+        )
         # 无敏感信息：审计全量文本扫描已知秘密。
         scan = ctx.build_scan_secrets()
         text = json.dumps(all_events, ensure_ascii=False)

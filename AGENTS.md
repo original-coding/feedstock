@@ -23,6 +23,7 @@
 | 本地部署、验收脚本、排障、演示、Windows | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
 | 连接器 / Embedding / Web 实现 | [docs/connector.md](docs/connector.md) · [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
 | 验收标准、证据与未完成项 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) |
+| 设计测试验收、搭建快慢环、前后端并行迭代方法 | [docs/playbooks/testing-and-iteration.md](docs/playbooks/testing-and-iteration.md) |
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 
 ## 改动流程

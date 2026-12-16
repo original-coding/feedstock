@@ -24,6 +24,10 @@
 - [架构决策记录（ADR）](adr/)（0001–0009）；T22 语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
 - [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
 
+## 方法沉淀（可复用）
+
+- [测试验收与前后端迭代 Playbook](playbooks/testing-and-iteration.md)：面向其它项目可整篇复制的测试分层、快慢环门禁、验收设计、前后端并行契约、质量评测与落地清单；附 feedstock 实例映射与耗时参考。
+
 ## 实现与运维
 
 - [独立演示部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）一键部署长期演示环境（仓库外快照、独立项目/端口/镜像/卷/连接器，与开发栈并存）。

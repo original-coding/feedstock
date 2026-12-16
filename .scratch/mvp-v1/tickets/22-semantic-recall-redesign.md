@@ -24,6 +24,7 @@
   - 校准 RRF（BM25 0.5 / dense 1.0，k=5）：R@5 66.8%、R@10 76.7%、R@100 91.6%、nDCG 58.19；优于 dense（65.0/73.2/89.2/56.86）与 BM25（51.1/58.3/80.7/44.02）。
   - FastGPT 默认 equal RRF k=60：R@100 91.2%、nDCG 53.41；RAGFlow 权重比 0.7/0.3：nDCG 51.01（线性近似 47.39）→ 默认参数依赖数据，需查询时覆盖。
   - 通用 BM25 权重高于语义在 Ecom 上降低 R@5/R@10/nDCG（最佳 0.4–0.6×语义）；k=2–5 优于 60；floor 0.50 在混合下基本无损。
+- 补充公开集 NFCorpus（title+body，3,633 docs / 323 queries / 12,334 qrels，约 1–2 分钟）：`notes/public-nfcorpus-benchmark.md`、脚本 `scripts/public-title-recall-eval.py`；BM25 title+body nDCG@10 0.3102（BEIR 公开约 0.325）；中文模型 dense 仅 0.0806，元数据优先 RRF 0.198 低于 BM25/RAGFlow 比例 0.282 → 英文/弱语义场景需调高词法、调低语义；不构成元数据设计公平验证。MIRACL-zh（~733MB 压缩/10 分片/15–30+ 分钟）与 T2Retrieval（118k 长文/无 title）不建议现在跑。
 - 设计 v2：`notes/semantic-recall-design.md`：
   - 8 通道加权 RRF：名称 2.5 / 标签 2.0 / 路径 1.5 / 项目元数据向量 1.5 / 文件元数据向量 1.2 / 项目摘要向量 1.0 / 文件摘要向量 0.8 / 摘要关键词 0.5；**身份元数据 > 语义，通用摘要关键词按公开集校准为 0.5**。
   - k=5（扫 2/5/10/20/60）；候选 100/路、融合池 100；META_FLOOR=0.58、SEMANTIC_FLOOR=0.50（仅向量通道准入）；词法/元数据命中无条件；无词法且无向量候选才空。
@@ -43,3 +44,4 @@
 ## Comments
 
 - 2026-12-16：完成开源调研、EcomRetrieval 公开评测与设计 v2；未改运行时代码/未重部署演示。
+- 2026-12-16：完成 NFCorpus 快速补充验证与体量/耗时评估；公开集验收建议 Ecom 为主，NFCorpus 仅基线/权重敏感性，MIRACL/T2 暂不跑。

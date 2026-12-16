@@ -157,7 +157,15 @@ score(p) = Σ_c  w_c / (k + rank_c(p))
   3. **k 需按数据调**：1 个相关文档/查询时 k=2–5 优；k=60 明显降 R@5/R@10；默认 k=5，支持查询覆盖/扫描。
   4. **floor**：0.50 对 dense R@100 略损（-0.7pp），混合 RRF 下基本无损；0.45 无损但噪声略增；保留 0.50 默认 + 查询覆盖。
   5. 同类项目默认参数在 Ecom 上表现分化（FastGPT equal RRF 候选召回高、nDCG 低；RAGFlow 关键词重在本数据差）；说明默认值必须按数据标定并可查询时覆盖。
-- 局限：Ecom 只有标题文本，无独立 name/tags/path，元数据通道未在公开集验证；单一数据集；BM25 为 bigram 近似；无 rerank；后续补 title+body 公开集或真实业务语料。
+- 局限：Ecom 只有标题文本，无独立 name/tags/path，元数据通道未在公开集验证；BM25 为 bigram 近似；无 rerank；后续补 title+body 公开集或真实业务语料。
+
+#### 4.3.1 补充公开集：BEIR/NFCorpus（title+body 快速验证，2026-12-16）
+
+详见 `.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md` 与 `public-nfcorpus-results.json`；脚本 `scripts/public-title-recall-eval.py`。
+
+- 体量/耗时：3,633 docs / 323 test queries / 12,334 qrels，约 1–2 分钟跑完；有 title + 正文。
+- 结果：BM25 title+body nDCG@10 **0.3102**（BEIR 公开 BM25 约 0.325，协议基本对齐）；生产中文模型 `bge-small-zh` 在英文上 dense 仅 0.0806；此时元数据优先 RRF（nDCG 0.198）低于 BM25，RAGFlow 比例 0.7 BM25/0.3 dense 为 0.282；说明**语义通道弱/语言不匹配时，通用词法权重应更高、语义权重更低**，默认权重须按模型/语料/语言标定，查询参数覆盖必要。
+- 结论：NFCorpus 不是元数据优先设计的公平验证（英文 + 中文模型），仅验证 BM25 基线与权重敏感性；公开集验收以 Ecom 为主。MIRACL-zh（10 分片约 733MB 压缩、全量预计 15–30+ 分钟）与 T2Retrieval（118k 长文、无 title）不建议现在投入；元数据通道正式验证优先用真实中文业务语料（L5），其次再用匹配语言的 title+body 公开集/子集。
 
 ## 5. 风险与限制
 
@@ -199,4 +207,4 @@ score(p) = Σ_c  w_c / (k + rank_c(p))
 3. **查询参数语义**：`top_k`（最终条数）与现有 `page/page_size` 的互斥规则；组权重缩放是否够用（不暴露 8 个单通道权重）；是否需要 `rerank` 参数占位（默认 off，暂不实现）？
 4. **文件级标注**：确认 `matched_files` 可空、文件级 Recall 不做门禁；是否仍需为文件型查询（如“上线检查单”）标注 expected_files 作为可选指标？
 5. **真实语料门禁**：项目 Recall@5 ≥95%？候选 Recall@100 目标？反例上限？演示集是否要求 Recall@5 100%？
-6. **公开集范围**：EcomRetrieval 是否足够作为公开数据集验收？是否需要再加带 title+body 的公开集（如 BEIR NFCorpus / MIRACL）验证元数据通道？
+6. **公开集范围**：EcomRetrieval 已做（中文主验证）；NFCorpus 已快速验证（英文 + 中文模型不匹配，仅作基线/权重敏感性）；MIRACL-zh/T2Retrieval 不建议现在全量跑；元数据通道公开验证是否接受留待真实中文语料（或后续用匹配语言模型补）？

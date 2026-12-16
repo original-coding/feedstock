@@ -120,9 +120,9 @@
   1. 中文短查询、同义/简称查询的 Hit@1 与 MRR 明显更好（5/5、MRR 1.000），直接对应 MVP 的中文运营/项目检索场景；
   2. 模型体积、内存与延迟约为候选的 1/3～1/2，更适合单机 CPU Compose 与后续扩容；
   3. 英文标识符/缩写弱点可由中心词法通道（名称/标签/路径/摘要关键词）命中缓解；`OKR`/`SLA` 等精确 token 不会只依赖语义。T22 当前范围仅中文语义，英文语义不在承诺内。
-- **候选 MiniLM 的价值**：整体 Hit@1/MRR 略高（主要来自英文标识符 6/6），且 384 维略省索引空间；但中文短查询不稳定、资源占用明显更高。若后续真实语料显示英文查询占比高，可重新评估 MiniLM，或采用“bge + 英文别名/关键词增强”的组合；T22 当前不考虑英文语义，如改变范围需另立方案、重标定默认参数并重建索引。
+- **候选 MiniLM 的价值**：整体 Hit@1/MRR 略高（主要来自英文标识符 6/6），且 384 维略省索引空间；但中文短查询不稳定、资源占用明显更高。若后续真实语料显示英文查询占比高，可重新评估 MiniLM，或采用“bge + 英文别名/关键词增强”的组合；T22 当前不考虑英文语义，如改变范围需另立方案、重标定默认参数并重置数据卷重新接入。
 - **真实业务语料验收未完成**：本结论只覆盖 16 文档/18 查询的合成回归集与单机资源指标；本对比未跑公开基准（T22 另行用 EcomRetrieval 完成公开召回验证，见 [design/semantic-recall.md](design/semantic-recall.md)），未覆盖真实项目/文件摘要的措辞、长度与分布，也未做并发 HTTP 压测。领域验收需在使用方提供真实语料后按 `docs/design/acceptance.md` 的 L5 流程补做，并记录模型版本与快照 revision。
-- **模型版本与重建**：本次评测对应的权重快照 revision 已记录在上表；部署/换模型时按 `docs/embedding.md` §4 处理：提升 `EMBEDDING_MODEL_VERSION`（或换 `model_id`），运行 `center reindex` 一次性重建四类向量（摘要 + 元数据），旧向量不与新向量混用；详见 [deployment.md](deployment.md) 第 6.4 节与 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
+- **模型版本与数据生命周期**：本次评测对应的权重快照 revision 已记录在上表；部署/换模型时按 `docs/embedding.md` §4 处理：提升 `EMBEDDING_MODEL_VERSION`（或换 `model_id`），重建并重启 embedding 服务后重置数据卷并重新接入（当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具），检索只加载当前模型版本的向量；详见 [deployment.md](deployment.md) 第 6.4 节与 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
 
 ## 8. 复现
 
@@ -153,4 +153,4 @@ uv run python eval/run_eval.py --offline --model BAAI/bge-small-zh-v1.5 --runs 2
 - 英文语义不在 T22 范围：NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作权重敏感性与背景证据；英文查询只保留词法/精确匹配的附带能力，不承诺语义召回。
 - 延迟/内存是单进程、无并发、CPU 的进程内测量；未测并发吞吐、长文本（接近 4096 字符）与超过 512 token 截断的真实行为。
 - 模型许可证取自 fastembed 元数据，未逐文件复核上游模型卡；分发前需核对实际快照。
-- 未评估不同的 query/passage 前缀（两个模型在 fastembed 描述中均标注不需要前缀）；若后续引入前缀策略，需连同索引重建一起重新评测。
+- 未评估不同的 query/passage 前缀（两个模型在 fastembed 描述中均标注不需要前缀）；若后续引入前缀策略，需连同重新接入一起重新评测。

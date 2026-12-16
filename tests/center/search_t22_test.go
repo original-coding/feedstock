@@ -1,7 +1,6 @@
 package center
 
 import (
-	"context"
 	"fmt"
 	"math"
 	"net/http"
@@ -10,12 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/original-coding/feedstock/src/core/app"
-	"github.com/original-coding/feedstock/src/core/reindex"
 	"github.com/original-coding/feedstock/src/core/search"
 )
 
-// 本文件覆盖 T22 语义召回重构：元数据词法、元数据向量、加权 RRF、查询参数、文件命中与 reindex。
+// 本文件覆盖 T22 语义召回重构：元数据词法、元数据向量、加权 RRF、查询参数与文件命中。
 
 func t22Vec(x float64) []float32 {
 	return []float32{float32(x), float32(math.Sqrt(1 - x*x))}
@@ -353,81 +350,5 @@ func TestT22RequestParamsUnaffectedByNoQ(t *testing.T) {
 	}
 	if fmt.Sprint(t05CardNames(page)) != "[新项目 老项目]" {
 		t.Errorf("no-q order=%v want [新项目 老项目]", t05CardNames(page))
-	}
-}
-
-// TestT22ReindexRebuildsVectors 验证 center reindex 按当前摘要/标签/路径重建四类向量。
-func TestT22ReindexRebuildsVectors(t *testing.T) {
-	h := NewHarness(t)
-	alice := h.SeedUser("alice", "Alice")
-	conn, cred := h.SeedConnector(alice.UserID)
-	aliceC := h.UserClient("alice")
-	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
-		vecs := make([][]float32, len(texts))
-		for i, text := range texts {
-			// 用文本长度生成区分度（仅测试用），便于确认按字段重建。
-			n := float64((len([]rune(text))%7)+1) / 8.0
-			vecs[i] = t22Vec(n)
-		}
-		return app.EmbedResult{ModelID: "fake-model", ModelVersion: "v1", Dimension: 2, Vectors: vecs}, nil
-	})
-	m := t05Manifest(t, "重建项目", "重建摘要", []string{"标签B", "标签A"}, []map[string]any{
-		t05File("x/a.md", "文件摘要A", "L1"),
-		t05File("x/b.md", "文件摘要B", "L1"),
-	})
-	t05MustIngest(t, aliceC, cred, m, "created")
-	proj := h.t05ProjectByKey(conn.ConnectorID, "重建项目")
-	if proj == nil {
-		t.Fatalf("project missing")
-	}
-
-	// 模拟旧库：清空四类向量（或至少元数据/摘要），reindex 应全部重建。
-	for _, table := range []string{"project_embeddings", "project_meta_embeddings", "file_embeddings", "file_meta_embeddings"} {
-		if _, err := h.Pool.Exec(context.Background(), "DELETE FROM "+table); err != nil {
-			t.Fatalf("clear %s: %v", table, err)
-		}
-	}
-	res, err := reindex.Run(context.Background(), h.Pool, h.Embedder, nil)
-	if err != nil {
-		t.Fatalf("reindex.Run: %v", err)
-	}
-	if res.Projects != 1 || res.Files != 2 {
-		t.Errorf("reindex result projects=%d files=%d want 1/2", res.Projects, res.Files)
-	}
-	counts := map[string]int{
-		"project_embeddings":      1,
-		"project_meta_embeddings": 1,
-		"file_embeddings":         2,
-		"file_meta_embeddings":    2,
-	}
-	for table, want := range counts {
-		var got int
-		if err := h.Pool.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&got); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		if got != want {
-			t.Errorf("%s rows=%d want %d", table, got, want)
-		}
-	}
-	// 文件元数据向量来自 path：用 fake 向量按长度可区分 x/a.md 与 x/b.md（同长度同向量，仅验证存在且维度一致）。
-	var dim int
-	if err := h.Pool.QueryRow(context.Background(), `SELECT dimension FROM file_meta_embeddings WHERE file_id = (SELECT file_id FROM files WHERE path='x/a.md')`).Scan(&dim); err != nil {
-		t.Fatalf("query file meta dim: %v", err)
-	}
-	if dim != 2 {
-		t.Errorf("file meta dimension=%d want 2", dim)
-	}
-	// 幂等：重跑不产生重复行/错误。
-	if _, err := reindex.Run(context.Background(), h.Pool, h.Embedder, nil); err != nil {
-		t.Fatalf("reindex rerun: %v", err)
-	}
-	for table, want := range counts {
-		var got int
-		if err := h.Pool.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&got); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		if got != want {
-			t.Errorf("after rerun %s rows=%d want %d", table, got, want)
-		}
 	}
 }

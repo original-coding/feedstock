@@ -26,7 +26,7 @@ MVP 不含 MCP、检索 CLI、检索 SKILL、备份恢复和登录失败锁定�
 
 | 工作流 | 交付物 | 主要负责 | 不负责 | 目录 |
 | --- | --- | --- | --- | --- |
-| 契约 | `spec/`、生成客户端、契约测试 | 唯一事实源、协议兼容、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/` |
+| 契约 | `spec/`、生成客户端、契约测试 | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/` |
 | 检索中心 | 中心服务、PostgreSQL schema、HTTP API | 控制面：身份、授权、目录、检索、ticket、审计 | 保存原文、直连外部业务系统 | `src/core/`、`src/surfaces/http/` |
 | 连接器 | 三平台自包含安装包、本机存储 | 数据面：快照、原文、取数、状态上报、接入 CLI | 全局授权裁决、搜索 | `src/connector/` |
 | Embedding | Python 推理服务 | 文本向量、模型版本和内部 HTTP 接口 | 业务索引、授权和检索裁决 | `src/embedding/` |
@@ -58,7 +58,7 @@ flowchart LR
 | 契约与描述符 | OpenAPI 3.1 + JSON Schema；v1 和 schema_version 预留；MVP 只需定位与取数 | [ADR-0006](../adr/0006-contract-and-descriptor-scope.md) |
 | 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期只验证 Linux；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
-| 语义召回（T22） | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入 + `center reindex` | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
+| 语义召回（T22） | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
 
 ## 4. 尚未定稿的技术事项
 
@@ -66,7 +66,7 @@ flowchart LR
 
 - 连接器自包含安装包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；安装/升级、服务化和代码签名仍需验证。
 - 中文关键词分词实现：T22 先沿用空白 token 子串匹配（摘要关键词）与名称/标签/路径规则，不做中文分词；在公开基准、真实业务语料和回归用例对比后再决定是否引入分词或下推 SQL。
-- Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需运行 `center reindex`（[ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
+- Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段已在 `spec` 与实现中确认。
 - 真实业务语料：T22 已用公开集 EcomRetrieval 与演示集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
 
@@ -83,7 +83,7 @@ flowchart LR
   - [Embedding](systems/embedding.md)
   - [Web](systems/web.md)
   - [平台](systems/platform.md)
-- [语义召回设计（T22）](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与 reindex、评测与限制。
+- [语义召回设计（T22）](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与数据生命周期、评测与限制。
 - [功能验收方式](acceptance.md)
 - [Worktree 与分支规则](worktrees.md)
 - [架构决策记录](../adr/)

@@ -37,7 +37,7 @@ python3 scripts/semantic-recall-eval.py --dir <部署目录> --param semantic_we
 python3 scripts/semantic-recall-eval.py --dir <部署目录> --queries <真实查询集.json> --bootstrap 1000 --json-out <报告.json>
 ```
 
-兼容旧参数：`--threshold <0..1>` 等价于 `--param semantic_min_score=<值>`；裸数值 `--sweep 0.45,0.50,0.55` 等价于 `semantic_min_score=...`。`--min-recall`、`--max-negative-hits`、`--sweep`/`--no-sweep`、`--json-out`、`--queries`、`--dir` 保持可用。
+参数覆盖与扫描只使用 `--param key=value` 与 `--sweep 'name=v1,v2;name2=v1,v2'` 形式；`--min-recall`、`--max-negative-hits`、`--sweep`/`--no-sweep`、`--json-out`、`--queries`、`--dir` 可用。
 
 常用选项一览：
 
@@ -48,7 +48,6 @@ python3 scripts/semantic-recall-eval.py --dir <部署目录> --queries <真实�
 | `--search-mode semantic\|hybrid\|keyword` | 检索模式（默认 `semantic`） |
 | `--candidate-k <1..500>` / `--page-size <1..200>` | 评测取候选深度（默认 `100` / `100`；候选 Recall@100 需要均 ≥100） |
 | `--param KEY=VALUE` | 基线查询参数覆盖（可重复）；支持的键为 `candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`（不含 `top_k`，见 2.2） |
-| `--threshold <0..1>` | 兼容旧参数，等价 `--param semantic_min_score=...` |
 | `--min-recall <0..1>` / `--max-negative-hits <n>` | 门禁（默认 `0.95` / `2`） |
 | `--sweep <spec>` / `--no-sweep` | 单因子参数扫描（默认开启，见第 4 节）；`--no-sweep` 只跑基线 |
 | `--bootstrap <n>` / `--bootstrap-seed <n>` | bootstrap 重采样 95% CI（默认关闭；真实语料 holdout 建议 `1000`） |
@@ -85,7 +84,7 @@ score(p) = Σ_c  w_c / (k + rank_c(p))        # k = rrf_k，默认 5
 - 每通道候选深度与融合池默认 `candidate_k=100`；最终返回由 `page_size` 或 `top_k` 决定（上限 200）。
 - **项目级命中即可**：项目名称/标签/元数据命中即返回项目卡片，`matched_files` 可为空；文件命中通过 best-per-channel 把项目带入候选并写入 `matched_files`。
 - 排序并列：RRF 分降序 → 精确层次 → `updated_at` 降序 → `project_id`/路径升序。
-- 响应契约与 `matched_by`（`keyword`/`semantic`/`both`）不变；审计 `reason` 仍为 `mode`/`ok`。
+- 响应字段保持不变是当前设计；`matched_by` 仍为 `keyword`/`semantic`/`both`；审计 `reason` 仍为 `mode`/`ok`。
 
 `semantic` 不含摘要关键词；`keyword` 不调用 embedding；`hybrid` 启用全部 8 通道。
 
@@ -149,20 +148,19 @@ semantic_min_score=0.45,0.50,0.55
 metadata_min_score=0.55,0.58,0.62
 ```
 
-`--sweep` 格式为 `name=v1,v2;name2=v1,v2`（`;` 分隔参数，`,` 分隔取值）；可只扫部分维度，如 `--sweep 'rrf_k=2,5,20,60;lexical_weight=0.5,1,2'`。默认维度共 19 个变体 + 基线（约 1200 次查询；并发默认 4，实际耗时取决于部署，`--no-sweep` 可只跑基线）。`candidate_k` 也可显式扫描/覆盖，但默认不扫；`top_k` 与评测取候选的分页互斥，不接受作为扫描参数。`--no-sweep` 只跑当前默认基线。`--param key=value` 可设置自定义基线（扫描围绕该基线进行）；`--threshold` 等价于 `--param semantic_min_score=...`。
+`--sweep` 格式为 `name=v1,v2;name2=v1,v2`（`;` 分隔参数，`,` 分隔取值）；可只扫部分维度，如 `--sweep 'rrf_k=2,5,20,60;lexical_weight=0.5,1,2'`。默认维度共 19 个变体 + 基线（约 1200 次查询；并发默认 4，实际耗时取决于部署，`--no-sweep` 可只跑基线）。`candidate_k` 也可显式扫描/覆盖，但默认不扫；`top_k` 与评测取候选的分页互斥，不接受作为扫描参数。`--no-sweep` 只跑当前默认基线。`--param key=value` 可设置自定义基线（扫描围绕该基线进行）。
 
 扫描表列：`R@1 / R@5 / R@10 / strict@5 / MRR / nDCG@10 / 候选R@100 / 零结果 / 平均返回 / 反例`；各变体 95% CI（如启用）见 JSON 的 `sweep.rows[].ci95`。扫描全部通过 `/search` 查询参数完成，不改变服务端默认配置；若某组参数需要成为新默认，改部署 env/配置并重新部署后再跑基线。
 
 ## 5. 当前基线（2026-12-16 实测）
 
-> **部署**：独立演示 `main@9ba374a40`（T22 实现；12 项目 / 29 文件；查询集 56 正例 + 4 反例；12 条可选文件级标注）。
+> **部署**：独立演示 `main@9ba374a40`（T22 实现；12 项目 / 29 文件；查询集 56 正例 + 4 反例；12 条可选文件级标注）；文档提交 `7dab852`。
 > **命令**：
 > ```bash
 > ./demo.sh eval --json-out app/tmp/demo/semantic-recall-semantic.json
 > ./demo.sh eval --search-mode hybrid --json-out app/tmp/demo/semantic-recall-hybrid.json
 > ```
 > 基线为**不传检索参数**（系统默认：`rrf_k=5`、`candidate_k=100`、`semantic_min_score=0.50`、`metadata_min_score=0.58`、三组权重 1.0）；评测额外传 `candidate_k=100&page_size=100` 取满融合候选池。报告在部署目录 `app/tmp/demo/`（运行产物，不入库）。
-> **历史对照**：T21 旧设计（单摘要向量 + 关键词、0.50 阈值）semantic Recall@5 98.2%，仅作历史；T22 起不可直接与旧口径比较。
 
 | 指标 | semantic | hybrid（默认） |
 | --- | --- | --- |
@@ -259,5 +257,5 @@ metadata_min_score=0.55,0.58,0.62
 - 文件级指标依赖 `matched_files`，而项目级命中时 `matched_files` 可为空；因此文件级 Recall 可能偏低，仅作参考、不作门禁。
 - 评测只看期望项目是否进入 top-k 与排序指标，不评估摘要可读性、回答质量或细粒度相关性等级；排序质量由 MRR、nDCG@10 与人工演示补充观察。
 - 参数扫描为单因子扫描，不覆盖参数组合/交互；如需网格或消融组合，可多次指定 `--sweep`/`--param` 或后续扩展。
-- 系统默认参数以部署 env/配置为准；脚本展示的默认值由 `compose.env` 推断（缺失项用设计默认），基线指标始终以实际 API 响应为准；修改权重/floors/k 需重新部署或查询时覆盖，不改变已建向量；模型/向量方案变化需按 T22 约定重嵌入/回填。
+- 系统默认参数以部署 env/配置为准；脚本展示的默认值由 `compose.env` 推断（缺失项用设计默认），基线指标始终以实际 API 响应为准；修改权重/floors/k 需重新部署或查询时覆盖，不改变已建向量；模型/向量方案变化需重置数据卷并重新接入（当前版本不提供回填/重建工具，见 [deployment.md](deployment.md) 第 6.4 节）。
 - 演示集过小，不据此下强结论；真实语料（L5）完成前不宣称领域检索验收通过。

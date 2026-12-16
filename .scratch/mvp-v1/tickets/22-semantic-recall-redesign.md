@@ -2,7 +2,7 @@
 
 > Status: done（2026-12-16 实现、验证并部署演示；设计/公开集/验收证据见下）
 > Blocked by: 21
-> 交付：迁移/索引/检索/查询参数/reindex/评测/文档/演示（提交 `9ba374a`；演示部署 `main@9ba374a40`）。
+> 交付：迁移/索引/检索/查询参数/评测/文档/演示（提交 `9ba374a`；演示部署 `main@9ba374a40`）。当前版本不保留历史版本/旧数据兼容，不提供回填或重建工具；四张向量表在 `0001_init.sql` 中定义。
 
 ## 背景与已确认决策
 
@@ -43,12 +43,12 @@
 
 ## 实现与验证（2026-12-16）
 
-- **代码**：`src/core/migrations/0003_metadata_embeddings.sql`、`src/core/model/model.go`（`ProjectMetadataText`/`FileMetadataText`）、`src/core/ingest/service.go`、`src/core/catalog/patch.go`、`src/core/search/{search,retrieval}.go`、`src/surfaces/http/{search_handlers,server}.go`、`spec/openapi/center-v1.yaml` + SDK 生成物、`src/core/reindex/reindex.go` + `center reindex`、`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh`。
-- **测试**：`go test ./...` 全绿；`tests/center` 全绿（新增 `search_t22_test.go` 元数据词法/向量、权重/查询参数/校验、模式、文件通道、reindex；ingest/catalog 按字段重嵌入测试）；`bash scripts/e2e.sh --with-gates` 全绿（后端 60/60、Web、日志 0、Go/契约/embedding/Web 门禁）；演示 UI 冒烟 **32/32**。
+- **代码**：`src/core/migrations/0001_init.sql`（含四张向量表）、`src/core/model/model.go`（`ProjectMetadataText`/`FileMetadataText`）、`src/core/ingest/service.go`、`src/core/catalog/patch.go`、`src/core/search/{search,retrieval}.go`、`src/surfaces/http/{search_handlers,server}.go`、`spec/openapi/center-v1.yaml` + SDK 生成物、`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh`。
+- **测试**：`go test ./...` 全绿；`tests/center` 全绿（新增 `search_t22_test.go` 元数据词法/向量、权重/查询参数/校验、模式、文件通道；ingest/catalog 按字段重嵌入测试）；`bash scripts/e2e.sh --with-gates` 全绿（后端 60/60、Web、日志 0、Go/契约/embedding/Web 门禁）；演示 UI 冒烟 **32/32**。
 - **演示部署**：`/home/lightning/work/feedstock-demo`，`main@9ba374a40`；演示集 semantic/hybrid Recall@5 100%、Recall@1 98.2%、候选 Recall@100 100%、反例 1/4；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。
-- **reindex**：在开发栈实际执行 `feedstock-center reindex`（9 项目/14 文件，幂等完成）；生产升级存量需一次性运行（新部署/重部署演示无需）。
+- **兼容性**：按要求不保留历史版本/旧数据兼容；不提供回填、迁移或原地重建工具/命令；换模型或向量方案变化时重置数据卷并重新接入。
 - **文档**：`docs/design/semantic-recall.md`、`docs/adr/0009-descriptor-multivector-rrf-recall.md`、`docs/semantic-recall.md`、`docs/catalog-search.md`、`docs/current.md`、`docs/deployment.md`、`docs/embedding-eval.md`、`docs/demo.md`、`README.md`、`docs/README.md` 等。
-- **已知取舍**：仅中文语义；无 rerank/正文 chunk/BM25（摘要关键词仍为空白 token 子串）；审计 reason 仍为 mode/ok（不记录 q/参数）；名称/标签反向匹配仅限短关键词标签，长自然语言查询不做反向包含；`candidate_k` 同时限制每通道与融合池（`total` ≤ candidate_k）。
+- **已知取舍**：仅中文语义；无 rerank/正文 chunk/BM25（摘要关键词仍为空白 token 子串）；审计 reason 仍为 mode/ok（不记录 q/参数）；名称/标签反向匹配仅限短关键词标签，长自然语言查询不做反向包含；`candidate_k` 同时限制每通道与融合池（`total` ≤ candidate_k）；不保留历史兼容/无回填/reindex。
 
 ## Comments
 

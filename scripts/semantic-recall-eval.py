@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """feedstock 语义召回评测（纯 live API；T22：8 通道加权 RRF）。
 
-评测对象是演示部署（或任意兼容 T22 `/search` 查询参数的部署），**不直连 Docker DB / embedding**：
+评测对象是当前版本的演示部署（`/search` 查询参数与当前 T22 实现一致），**不直连 Docker DB / embedding**：
 
   1. 复用 `tests/e2e/e2e_common.py` 的登录 + OAuth2 PKCE 流程（默认 zhangwei / DemoUser123）。
   2. 对查询集每条正例/反例调用 `POST /api/v1/search`，带 `search_mode`（默认 semantic）、
@@ -267,11 +267,6 @@ def parse_param_value(name: str, raw: str, origin: str) -> int | float:
 
 def parse_baseline_overrides(args: argparse.Namespace) -> dict[str, int | float]:
     overrides: dict[str, int | float] = {}
-    if args.threshold is not None:
-        # 兼容旧参数：等价于 --param semantic_min_score=<值>（后续 --param 可覆盖）。
-        if not (0.0 <= args.threshold <= 1.0):
-            raise EvalEnvError(f"--threshold 超出范围 [0, 1]: {args.threshold}")
-        overrides["semantic_min_score"] = float(args.threshold)
     for raw in args.param or []:
         if "=" not in raw:
             raise EvalEnvError(f"--param 需要 key=value 形式: {raw!r}")
@@ -297,22 +292,12 @@ def build_request_params(args: argparse.Namespace, overrides: dict[str, int | fl
 def parse_sweep_spec(spec: str, baseline_params: dict[str, object]) -> list[dict]:
     """解析 `--sweep` 为单因子变体列表。
 
-    格式：`name=v1,v2;name2=v1,v2`（; 分隔参数，, 分隔取值）。兼容旧写法：裸逗号数值列表
-    视为 `semantic_min_score=...`。每个变体基于基线参数，只覆盖一个参数。
+    格式：`name=v1,v2;name2=v1,v2`（; 分隔参数，, 分隔取值）。每个变体基于基线参数，只覆盖一个参数。
     """
     spec = spec.strip()
     if not spec:
         return []
     parts = [p.strip() for p in spec.split(";") if p.strip()]
-    if len(parts) == 1 and "=" not in parts[0]:
-        tokens = [t.strip() for t in parts[0].split(",") if t.strip()]
-        try:
-            floats = [float(t) for t in tokens]
-        except ValueError as exc:
-            raise EvalEnvError(f"--sweep 需要 name=v1,v2;name2=v1,v2 形式（或旧写法数值列表）: {spec!r}") from exc
-        if not tokens or any(math.isnan(v) or math.isinf(v) for v in floats):
-            raise EvalEnvError(f"--sweep 数值列表非法: {spec!r}")
-        parts = ["semantic_min_score=" + ",".join(tokens)]
 
     variants: list[dict] = []
     seen: set[tuple[str, int | float]] = set()
@@ -869,7 +854,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--candidate-k", type=int, default=100, help="评测取候选深度，作为 candidate_k 传给 /search（默认 100）")
     ap.add_argument("--page-size", type=int, default=100, help="取候选分页大小（默认 100；与 candidate_k 共同决定候选 Recall@100 深度）")
     ap.add_argument("--param", action="append", default=[], metavar="KEY=VALUE", help="基线查询参数覆盖（可重复；如 metadata_weight=1.5）")
-    ap.add_argument("--threshold", type=float, default=None, help="兼容旧参数：等价于 --param semantic_min_score=<值>")
     ap.add_argument("--min-recall", type=float, default=0.95, help="Recall@5 门禁（默认 0.95）")
     ap.add_argument("--max-negative-hits", type=int, default=2, help="反例允许的有命中条数（默认 2）")
     ap.add_argument(
@@ -961,8 +945,6 @@ def main(argv: list[str]) -> int:
         sweep_rows: list[dict] | None = None
         if variants:
             log(f"\n== 参数扫描（单因子；每次只改一个参数，其余保持基线/系统默认；共 {len(variants)} 个变体）==")
-            if sweep_spec and "=" not in sweep_spec:
-                log("（旧写法数值列表已按 semantic_min_score=... 处理）")
             sweep_rows = []
             for i, variant in enumerate(variants, start=2):
                 log(f"[{i}/{total}] {variant['label']}（{format_params(variant['params'])}）...")

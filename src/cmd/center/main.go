@@ -3,7 +3,6 @@
 //	center serve    启动 HTTP(S) 服务（自动执行迁移与 admin bootstrap；优雅退出）
 //	center migrate  执行数据库迁移后退出
 //	center health   请求 /api/v1/health 健康检查（--url、--ca）
-//	center reindex  重建全部项目/文件的摘要向量与元数据向量（向量方案或模型变化时一次性运行）
 //
 // 日志为 JSON lines 到 stdout；绝不打印密码、令牌、凭据、请求体或原文。
 package main
@@ -30,7 +29,6 @@ import (
 	"github.com/original-coding/feedstock/src/core/auth"
 	"github.com/original-coding/feedstock/src/core/embedclient"
 	"github.com/original-coding/feedstock/src/core/policy"
-	"github.com/original-coding/feedstock/src/core/reindex"
 	"github.com/original-coding/feedstock/src/core/store"
 	centerhttp "github.com/original-coding/feedstock/src/surfaces/http"
 )
@@ -51,8 +49,6 @@ func run(args []string) int {
 		return runMigrate(args[1:])
 	case "health":
 		return runHealth(args[1:])
-	case "reindex":
-		return runReindex(args[1:])
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return 0
@@ -71,8 +67,6 @@ Usage:
   center migrate                     apply embedded database migrations and exit
   center health   --url <health-url> [--ca <ca-file>] [--timeout 10s]
                                      GET the center health endpoint; exit 0 on 2xx, non-zero otherwise
-  center reindex                     rebuild all project/file summary + metadata embeddings
-                                     (one-off migration when the vector scheme or model changes; idempotent)
 
 Configuration is read from environment variables (DATABASE_URL, HTTP_ADDR, TLS_CERT_FILE,
 TLS_KEY_FILE, WEB_ORIGIN, WEB_DIST_DIR, JWT_SECRET, ADMIN_*, EMBEDDING_URL, ...).`)
@@ -253,52 +247,6 @@ func runServe(args []string) int {
 		return 1
 	}
 	logger.Info("center stopped")
-	return 0
-}
-
-// ---------------- reindex ----------------
-
-func runReindex(args []string) int {
-	fs := flag.NewFlagSet("reindex", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "config error:", err)
-		return 1
-	}
-	if err := cfg.ValidateForMigrate(); err != nil {
-		fmt.Fprintln(os.Stderr, "config error:", err)
-		return 1
-	}
-	if strings.TrimSpace(cfg.EmbeddingURL) == "" {
-		fmt.Fprintln(os.Stderr, "config error: EMBEDDING_URL is required")
-		return 1
-	}
-	logger := newLogger(cfg.LogLevel)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	pool, err := store.Open(ctx, cfg.DatabaseURL)
-	if err != nil {
-		logger.Error("database connection failed", "error", err.Error())
-		return 1
-	}
-	defer pool.Close()
-	if applied, err := store.Migrate(ctx, pool); err != nil {
-		logger.Error("migration failed", "error", err.Error())
-		return 1
-	} else if len(applied) > 0 {
-		logger.Info("migrations applied", "versions", applied)
-	}
-	embedder := embedclient.NewFromConfig(cfg, logger)
-	res, err := reindex.Run(ctx, pool, embedder, logger)
-	if err != nil {
-		logger.Error("reindex failed", "error", err.Error(), "projects_done", res.Projects, "files_done", res.Files)
-		return 1
-	}
-	logger.Info("reindex complete", "projects", res.Projects, "files", res.Files)
 	return 0
 }
 

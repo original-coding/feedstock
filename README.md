@@ -32,7 +32,7 @@ AGENTS.md        指向 README.md 的符号链接（仓库约定与入口）
 .agents/skills/  项目专用 SKILL 预留目录（MVP 未新增）
 spec/            数据接入标准：OpenAPI、JSON Schema、错误码、审计动作、固定向量
 src/             实现源码
-  cmd/center/    中心可执行入口（migrate / serve / health / reindex；reindex 用于向量方案/模型变化时重建）
+  cmd/center/    中心可执行入口（migrate / serve / health）
   core/          中心核心：账户、组、连接器、目录、接入、检索、授权、ticket、审计、策略等
   surfaces/http/ HTTP 协议适配层（MVP 唯一表面；cli/、mcp/ 后续再建）
   sdk/           面向接入方与调用方的 SDK（Go/TS 生成物与无漂移检查）
@@ -161,12 +161,10 @@ bash tests/web/run.sh
 
 # 连接器打包 + 解压验证 + 冒烟（冒烟需后端 E2E 产出的 state）
 bash scripts/package-connector.sh --smoke
-
-# T22 升级/更换 embedding 模型/索引字段变化后：一次性重建四类向量（幂等；新部署与重部署演示数据无需运行）
-docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center /usr/local/bin/feedstock-center reindex
 ```
 
 - 环境变量、证书信任、故障排查与各脚本细节见 [docs/deployment.md](docs/deployment.md)；Web 测试细节见 [docs/web.md](docs/web.md) 第 6 节。
+- 向量方案或 embedding 模型/版本变化：当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具；重置数据卷并重新接入（见 [docs/deployment.md](docs/deployment.md) 第 6.4 节）。
 - 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen`（点目录，不被 `go test ./...` 扫描），因此可以先跑契约检查再跑 Go 测试；`scripts/e2e.sh --with-gates` 已固定“先 Go 后 contract-check 并清理临时目录”的顺序。
 - 日常迭代只跑与改动相关的测试；全量测试、异常边界与完整门禁在集成节点或全量验收时执行（[docs/design/acceptance.md](docs/design/acceptance.md) 第 6 节）。
 
@@ -181,7 +179,7 @@ MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取�
 - 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
 - 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
 - 演示：[docs/demo-deploy.md](docs/demo-deploy.md)（独立演示部署：指定目录、与开发栈隔离、长期可用）、[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）、[docs/semantic-recall.md](docs/semantic-recall.md)（语义检索召回率评测：`./demo.sh eval`）
-- 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)（含 T22 8 通道 RRF、查询参数与 reindex）、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
+- 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)（含 T22 8 通道 RRF 与查询参数）、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
 - 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/semantic-recall.md](docs/design/semantic-recall.md)（描述符多向量与加权 RRF 语义召回设计）、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)（0001–0009，含 [ADR-0009 描述符多向量与加权 RRF](docs/adr/0009-descriptor-multivector-rrf-recall.md)）
 
 ## 约定

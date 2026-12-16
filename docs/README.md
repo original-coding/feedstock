@@ -12,20 +12,21 @@
 ## 技术设计与决策
 
 - [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。
+- [语义召回设计（T22）](design/semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与 `center reindex`、公开集评测与限制。
 - [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁。
 - [Worktree 与分支推进规则](design/worktrees.md)：设计期规则与实现期实际执行方式。
-- [架构决策记录（ADR）](adr/)（0001–0008）
+- [架构决策记录（ADR）](adr/)（0001–0009）；T22 语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
 - [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
 
 ## 实现与运维
 
 - [独立演示部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）一键部署长期演示环境（仓库外快照、独立项目/端口/镜像/卷/连接器，与开发栈并存）。
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
-- [语义检索召回率评测](semantic-recall.md)：查询集 + `scripts/semantic-recall-eval.py`（`./demo.sh eval`）：Recall@1/3/5、反例、阈值扫描与真实语料扩展。
+- [语义检索召回率评测](semantic-recall.md)：T22 8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
 - [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
 - [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、CLI、打包与偏差。
-- [中心目录、接入、嵌入索引与检索](catalog-search.md)：接入校验顺序、快照规范化、可见性与检索语义、实现取舍。
+- [中心目录、接入、嵌入索引与检索](catalog-search.md)：接入校验顺序、快照规范化、T22 四类向量/8 通道 RRF/查询参数、可见性与检索语义、`center reindex`、实现取舍。
 - [Embedding 推理服务](embedding.md)：接口、模型与版本、配置、Docker、日志与遗留。
 - [Embedding 模型对比评测](embedding-eval.md)：合成中文回归集上的模型对比、资源指标与限制。
 - [Web 管理与发现界面](web.md)：页面、PKCE 会话、下载校验、Playwright 规格、已知限制与契约缺口（8.2）。

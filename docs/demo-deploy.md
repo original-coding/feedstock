@@ -40,7 +40,7 @@ cd /home/lightning/work/feedstock-demo
 | --- | --- | --- |
 | `deploy --dir <目录>` | 部署/更新独立演示环境（在开发仓库执行） | `--ref`、`--center-port`、`--connector-ports`、`--project-name`、`--no-build`、`--force` |
 | `info` | **单独输出访问地址与演示账号**（不含健康检查/日志；脚本或演示时随时查看） | `--dir <目录>` |
-| `eval` | 语义检索召回率评测（真实 semantic API 的 Recall@1/3/5、MRR、反例 + 离线阈值扫描） | `--dir <目录>`、`--min-recall`、`--max-negative-hits`、`--sweep`、`--no-sweep`、`--json-out`、`--queries` |
+| `eval` | 语义检索召回率评测（纯 live API：Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例 + 参数扫描） | `--dir <目录>`、`--queries`、`--search-mode`、`--min-recall`、`--max-negative-hits`、`--sweep`、`--no-sweep`、`--param`、`--bootstrap`、`--json-out` |
 | `status` | 访问地址、账号、版本、健康检查、容器状态 | `--dir <目录>` |
 | `up` | 重置演示数据并重启（CA 不变） | `--dir <目录>`、`--no-build` |
 | `down` | 停止演示环境 | `--dir <目录>`、`--volumes`、`--purge` |
@@ -112,7 +112,7 @@ bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo-b --center
 cd /home/lightning/work/feedstock-demo
 ./demo.sh --help          # 先看帮助：当前访问地址、账号、版本、命令
 ./demo.sh info            # 只输出访问地址与演示账号
-./demo.sh eval            # 语义召回率评测（Recall@1/3/5 + 反例 + 阈值扫描；见 docs/semantic-recall.md）
+./demo.sh eval            # 语义召回率评测（Recall@1/3/5/10、nDCG@10、反例 + 参数扫描；见 docs/semantic-recall.md）
 ./demo.sh status          # 健康检查 + 容器状态
 ./demo.sh up              # 重置演示数据并重启（约 1–2 分钟）
 ./demo.sh down            # 停止（保留数据卷）
@@ -121,7 +121,7 @@ cd /home/lightning/work/feedstock-demo
 ./demo.sh windows         # 检查/安装 Windows 测试 CA 与端口（WSL 内调用 PowerShell）
 ```
 
-- 语义召回率评测：`./demo.sh eval`（56 正例 + 4 反例；当前基线 Recall@5 98.2% @0.50；真实语料替换查询集后重跑）；详见 [semantic-recall.md](semantic-recall.md)。
+- 语义召回率评测：`./demo.sh eval`（纯 live API；56 正例 + 4 反例；T22 8 通道加权 RRF 与查询参数扫描；新基线待 T22 部署后实测并写入 [semantic-recall.md](semantic-recall.md)，T21 旧设计为 Recall@5 98.2% @0.50；真实语料替换查询集后重跑）。
 - 演示栈/连接器容器均设置 `restart: unless-stopped`；WSL/Docker 重启后会自动拉起（前提是目标目录仍在、镜像/卷仍在）。
 - 重新演示一遍：`./demo.sh up`（重置数据；固定测试 CA 不变，Windows 无需重装信任）。
 - 只重启不重置：`docker restart feedstock-demo-center-1` 等；但不要手工拼装数据；需要干净数据时直接用 `./demo.sh up`。

@@ -1131,6 +1131,30 @@ type SearchProjectsParams struct {
 	AccessStatus   *SearchProjectsParamsAccessStatus   `form:"access_status,omitempty" json:"access_status,omitempty"`
 	Page           *int                                `form:"page,omitempty" json:"page,omitempty"`
 	PageSize       *int                                `form:"page_size,omitempty" json:"page_size,omitempty"`
+
+	// TopK 最终返回项目数（单页）；与 page_size 互斥，且不能与 page > 1 同用。未传时按 page/page_size 分页。
+	TopK *int `form:"top_k,omitempty" json:"top_k,omitempty"`
+
+	// CandidateK 每通道候选深度与融合池上限；仅在提供 q 时生效。
+	CandidateK *int `form:"candidate_k,omitempty" json:"candidate_k,omitempty"`
+
+	// RrfK 加权 RRF 平滑常数；仅在提供 q 时生效。
+	RrfK *int `form:"rrf_k,omitempty" json:"rrf_k,omitempty"`
+
+	// SemanticMinScore 摘要向量通道准入下限（只作用于摘要向量候选，不作用于 RRF 分）；仅在提供 q 且使用语义通道时生效。
+	SemanticMinScore *float32 `form:"semantic_min_score,omitempty" json:"semantic_min_score,omitempty"`
+
+	// MetadataMinScore 元数据向量通道准入下限（只作用于元数据向量候选，不作用于 RRF 分）；仅在提供 q 且使用语义通道时生效。
+	MetadataMinScore *float32 `form:"metadata_min_score,omitempty" json:"metadata_min_score,omitempty"`
+
+	// LexicalWeight 词法通道组（名称/标签/路径/摘要关键词）权重缩放；仅在提供 q 时生效。
+	LexicalWeight *float32 `form:"lexical_weight,omitempty" json:"lexical_weight,omitempty"`
+
+	// MetadataWeight 元数据向量通道组（项目名称+标签 / 文件路径）权重缩放；仅在提供 q 时生效。
+	MetadataWeight *float32 `form:"metadata_weight,omitempty" json:"metadata_weight,omitempty"`
+
+	// SemanticWeight 摘要向量通道组（项目摘要 / 文件摘要）权重缩放；仅在提供 q 时生效。
+	SemanticWeight *float32 `form:"semantic_weight,omitempty" json:"semantic_weight,omitempty"`
 }
 
 // SearchProjectsParamsSearchMode defines parameters for SearchProjects.

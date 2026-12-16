@@ -385,11 +385,20 @@ func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Con
 		}
 	}
 
-	// ---- 11：嵌入（项目检索文本[名称+标签+摘要] + 本次快照全部文件摘要；≤64/批；失败 503 且不切快照）----
-	texts := make([]string, 0, 1+len(manifest.Canonical.Files))
-	texts = append(texts, model.ProjectSearchText(manifest.Project.Name, manifest.Project.Summary, manifest.Project.Tags))
-	for _, cf := range manifest.Canonical.Files {
+	// ---- 11：嵌入（T22 摘要向量 + 元数据向量；≤64/批；失败 503 且不切快照）----
+	// 文本顺序固定为：[项目摘要, 项目元数据（名称+排序标签）, 各文件摘要（按 Canonical.Files 顺序）...,
+	// 各文件路径（同顺序）...]；摘要向量与元数据向量分别落 project_embeddings / project_meta_embeddings
+	// 与 file_embeddings / file_meta_embeddings。
+	canonicalFiles := manifest.Canonical.Files
+	nFiles := len(canonicalFiles)
+	texts := make([]string, 0, 2+2*nFiles)
+	texts = append(texts, manifest.Project.Summary)
+	texts = append(texts, model.ProjectMetadataText(manifest.Project.Name, manifest.Project.Tags))
+	for _, cf := range canonicalFiles {
 		texts = append(texts, cf.Summary)
+	}
+	for _, cf := range canonicalFiles {
+		texts = append(texts, model.FileMetadataText(cf.Path))
 	}
 	embedRes, err := embedclient.EmbedBatched(ctx, s.embedder, texts)
 	if err != nil {
@@ -401,10 +410,13 @@ func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Con
 		return rollbackAndFail(pid, apperr.CodeServiceUnavailable, err,
 			fmt.Errorf("%w: ingest embedding failed", app.ErrEmbeddingUnavailable))
 	}
-	projectVec := embedRes.Vectors[0]
-	fileVecs := make(map[string][]float32, len(manifest.Canonical.Files))
-	for j, cf := range manifest.Canonical.Files {
-		fileVecs[cf.Path] = embedRes.Vectors[1+j]
+	projectSummaryVec := embedRes.Vectors[0]
+	projectMetaVec := embedRes.Vectors[1]
+	fileSummaryVecs := make(map[string][]float32, nFiles)
+	fileMetaVecs := make(map[string][]float32, nFiles)
+	for j, cf := range canonicalFiles {
+		fileSummaryVecs[cf.Path] = embedRes.Vectors[2+j]
+		fileMetaVecs[cf.Path] = embedRes.Vectors[2+nFiles+j]
 	}
 
 	// ---- 12：同一事务写入项目、文件、版本、嵌入与 allow 审计 ----
@@ -493,7 +505,8 @@ WHERE project_id = $1 AND present = true AND path <> ALL($2::text[])`, projectID
 		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
 	}
 
-	// 嵌入索引：项目与本次快照每个文件各一条当前模型向量；移除文件保留旧向量。
+	// 嵌入索引（T22）：摘要向量与元数据向量分表存储；项目与本次快照每个文件在每类表各一条
+	// 当前模型向量（先删该项目/文件的旧模型行再插入）；不在快照中的移除文件保留旧向量（含元数据向量）。
 	if _, err := tx.Exec(ctx, `DELETE FROM project_embeddings WHERE project_id = $1`, projectID); err != nil {
 		s.logger.Error("ingest clear project embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
 		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
@@ -501,11 +514,22 @@ WHERE project_id = $1 AND present = true AND path <> ALL($2::text[])`, projectID
 	if _, err := tx.Exec(ctx, `
 INSERT INTO project_embeddings (project_id, model_id, model_version, dimension, embedding, updated_at)
 VALUES ($1, $2, $3, $4, $5::vector, $6)`,
-		projectID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(projectVec), now); err != nil {
+		projectID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(projectSummaryVec), now); err != nil {
 		s.logger.Error("ingest insert project embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
 		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
 	}
-	for _, cf := range manifest.Canonical.Files {
+	if _, err := tx.Exec(ctx, `DELETE FROM project_meta_embeddings WHERE project_id = $1`, projectID); err != nil {
+		s.logger.Error("ingest clear project meta embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
+		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO project_meta_embeddings (project_id, model_id, model_version, dimension, embedding, updated_at)
+VALUES ($1, $2, $3, $4, $5::vector, $6)`,
+		projectID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(projectMetaVec), now); err != nil {
+		s.logger.Error("ingest insert project meta embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
+		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
+	}
+	for _, cf := range canonicalFiles {
 		fileID := fileIDs[cf.Path]
 		if _, err := tx.Exec(ctx, `DELETE FROM file_embeddings WHERE file_id = $1`, fileID); err != nil {
 			s.logger.Error("ingest clear file embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
@@ -514,8 +538,19 @@ VALUES ($1, $2, $3, $4, $5::vector, $6)`,
 		if _, err := tx.Exec(ctx, `
 INSERT INTO file_embeddings (file_id, model_id, model_version, dimension, embedding, updated_at)
 VALUES ($1, $2, $3, $4, $5::vector, $6)`,
-			fileID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(fileVecs[cf.Path]), now); err != nil {
+			fileID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(fileSummaryVecs[cf.Path]), now); err != nil {
 			s.logger.Error("ingest insert file embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
+			return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM file_meta_embeddings WHERE file_id = $1`, fileID); err != nil {
+			s.logger.Error("ingest clear file meta embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
+			return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
+		}
+		if _, err := tx.Exec(ctx, `
+INSERT INTO file_meta_embeddings (file_id, model_id, model_version, dimension, embedding, updated_at)
+VALUES ($1, $2, $3, $4, $5::vector, $6)`,
+			fileID, embedRes.ModelID, embedRes.ModelVersion, embedRes.Dimension, vectorLiteral(fileMetaVecs[cf.Path]), now); err != nil {
+			s.logger.Error("ingest insert file meta embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())
 			return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
 		}
 	}

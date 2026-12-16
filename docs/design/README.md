@@ -1,6 +1,6 @@
 # feedstock 技术设计（MVP）
 
-> 状态：已确认 · 2026-12-15
+> 状态：已确认 · 2026-12-15（2026-12-16 增补 T22 语义召回基线）
 > 业务规则：[docs/current.md](../current.md)
 > 决策记录：[docs/adr/](../adr/)
 > 范围：feedstock 本仓库的 MVP 系统与技术验收
@@ -58,16 +58,17 @@ flowchart LR
 | 契约与描述符 | OpenAPI 3.1 + JSON Schema；v1 和 schema_version 预留；MVP 只需定位与取数 | [ADR-0006](../adr/0006-contract-and-descriptor-scope.md) |
 | 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期只验证 Linux；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
+| 语义召回（T22） | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入 + `center reindex` | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
 
 ## 4. 尚未定稿的技术事项
 
 以下事项不阻塞契约草案和工程脚手架，但会阻塞对应实现或验收锁定：
 
 - 连接器自包含安装包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；安装/升级、服务化和代码签名仍需验证。
-- 中文关键词分词实现：在公开基准、真实业务语料和回归用例对比后再定；若 PostgreSQL 路线质量不达标，按 ADR 再评估独立搜索服务。
-- Embedding 模型：按相同分层基准对比后再定；模型版本必须随索引记录。
-- 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段先在 `spec` 草案中给出，评审时确认。
-- 真实业务语料：人工验收时由使用方按接入标准组织；在此之前只能完成通用基准、方案对比和回归，不能宣称领域检索验收通过。
+- 中文关键词分词实现：T22 先沿用空白 token 子串匹配（摘要关键词）与名称/标签/路径规则，不做中文分词；在公开基准、真实业务语料和回归用例对比后再决定是否引入分词或下推 SQL。
+- Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需运行 `center reindex`（[ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
+- 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段已在 `spec` 与实现中确认。
+- 真实业务语料：T22 已用公开集 EcomRetrieval 与演示集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
 
 ## 5. 工作流与并行推进
 
@@ -82,6 +83,7 @@ flowchart LR
   - [Embedding](systems/embedding.md)
   - [Web](systems/web.md)
   - [平台](systems/platform.md)
+- [语义召回设计（T22）](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与 reindex、评测与限制。
 - [功能验收方式](acceptance.md)
 - [Worktree 与分支规则](worktrees.md)
 - [架构决策记录](../adr/)

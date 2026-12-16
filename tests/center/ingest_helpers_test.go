@@ -306,6 +306,90 @@ ON CONFLICT (file_id, model_id, model_version) DO UPDATE SET dimension = EXCLUDE
 	}
 }
 
+// t05SeedProjectMetaEmbedding 直接写入项目元数据向量（T22；测试用，不经过接入端点）。
+func (h *Harness) t05SeedProjectMetaEmbedding(projectID uuid.UUID, modelID, modelVersion string, vec []float32) {
+	h.T.Helper()
+	if _, err := h.Pool.Exec(context.Background(), `
+INSERT INTO project_meta_embeddings (project_id, model_id, model_version, dimension, embedding, updated_at)
+VALUES ($1, $2, $3, $4, $5::vector, $6)
+ON CONFLICT (project_id, model_id, model_version) DO UPDATE SET dimension = EXCLUDED.dimension, embedding = EXCLUDED.embedding, updated_at = EXCLUDED.updated_at`,
+		projectID, modelID, modelVersion, len(vec), t05VectorLiteral(vec), h.Now()); err != nil {
+		h.T.Fatalf("seed project meta embedding: %v", err)
+	}
+}
+
+// t05SeedFileMetaEmbedding 直接写入文件元数据向量（T22；测试用）。
+func (h *Harness) t05SeedFileMetaEmbedding(fileID uuid.UUID, modelID, modelVersion string, vec []float32) {
+	h.T.Helper()
+	if _, err := h.Pool.Exec(context.Background(), `
+INSERT INTO file_meta_embeddings (file_id, model_id, model_version, dimension, embedding, updated_at)
+VALUES ($1, $2, $3, $4, $5::vector, $6)
+ON CONFLICT (file_id, model_id, model_version) DO UPDATE SET dimension = EXCLUDED.dimension, embedding = EXCLUDED.embedding, updated_at = EXCLUDED.updated_at`,
+		fileID, modelID, modelVersion, len(vec), t05VectorLiteral(vec), h.Now()); err != nil {
+		h.T.Fatalf("seed file meta embedding: %v", err)
+	}
+}
+
+// t05EmbeddingRow 是某 project/file 在单张嵌入表中的当前行快照（T22 测试用）。
+type t05EmbeddingRow struct {
+	Text         string
+	UpdatedAt    time.Time
+	ModelID      string
+	ModelVersion string
+	Dimension    int
+}
+
+// t05EmbeddingBy 读取某嵌入表中指定 project/file 的当前行；不存在返回 nil。
+func (h *Harness) t05EmbeddingBy(query string, id uuid.UUID) *t05EmbeddingRow {
+	h.T.Helper()
+	var row t05EmbeddingRow
+	err := h.Pool.QueryRow(context.Background(), query, id).
+		Scan(&row.Text, &row.UpdatedAt, &row.ModelID, &row.ModelVersion, &row.Dimension)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return nil
+		}
+		h.T.Fatalf("read embedding: %v", err)
+	}
+	row.UpdatedAt = row.UpdatedAt.UTC()
+	return &row
+}
+
+// t05ProjectEmbedding 读取项目摘要向量当前行；不存在返回 nil。
+func (h *Harness) t05ProjectEmbedding(projectID uuid.UUID) *t05EmbeddingRow {
+	return h.t05EmbeddingBy(`SELECT embedding::text, updated_at, model_id, model_version, dimension FROM project_embeddings WHERE project_id = $1`, projectID)
+}
+
+// t05ProjectMetaEmbedding 读取项目元数据向量当前行；不存在返回 nil。
+func (h *Harness) t05ProjectMetaEmbedding(projectID uuid.UUID) *t05EmbeddingRow {
+	return h.t05EmbeddingBy(`SELECT embedding::text, updated_at, model_id, model_version, dimension FROM project_meta_embeddings WHERE project_id = $1`, projectID)
+}
+
+// t05FileEmbedding 读取文件摘要向量当前行；不存在返回 nil。
+func (h *Harness) t05FileEmbedding(fileID uuid.UUID) *t05EmbeddingRow {
+	return h.t05EmbeddingBy(`SELECT embedding::text, updated_at, model_id, model_version, dimension FROM file_embeddings WHERE file_id = $1`, fileID)
+}
+
+// t05FileMetaEmbedding 读取文件元数据向量当前行；不存在返回 nil。
+func (h *Harness) t05FileMetaEmbedding(fileID uuid.UUID) *t05EmbeddingRow {
+	return h.t05EmbeddingBy(`SELECT embedding::text, updated_at, model_id, model_version, dimension FROM file_meta_embeddings WHERE file_id = $1`, fileID)
+}
+
+// t05AssertEmbeddingUnchanged 断言嵌入行在操作后与之前完全一致（含行存在性）。
+func t05AssertEmbeddingUnchanged(t *testing.T, label string, before, after *t05EmbeddingRow) {
+	t.Helper()
+	if before == nil || after == nil {
+		if (before == nil) != (after == nil) {
+			t.Errorf("%s embedding existence changed: before=%+v after=%+v", label, before, after)
+		}
+		return
+	}
+	if before.Text != after.Text || before.ModelID != after.ModelID || before.ModelVersion != after.ModelVersion ||
+		before.Dimension != after.Dimension || !before.UpdatedAt.Equal(after.UpdatedAt) {
+		t.Errorf("%s embedding changed: before=%+v after=%+v", label, before, after)
+	}
+}
+
 // t05AssertKeys 断言 JSON 对象的键集合恰为 want（用于校验响应字段与 schema 一致、
 // 无多余字段）。
 func t05AssertKeys(t *testing.T, raw []byte, want ...string) {

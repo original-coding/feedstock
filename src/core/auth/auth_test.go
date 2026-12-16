@@ -128,7 +128,7 @@ func newJWTTestService(secret string, ttl time.Duration, clock app.Clock) *Servi
 }
 
 func TestJWTAccessTokenIssueAndParse(t *testing.T) {
-	clock := app.NewFakeClock(time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC))
+	clock := app.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	svc := newJWTTestService("0123456789abcdef0123456789abcdef", 30*time.Minute, clock)
 	uid := uuid.New()
 	tok, exp, err := svc.IssueAccessToken(uid)
@@ -185,7 +185,7 @@ func TestJWTAccessTokenIssueAndParse(t *testing.T) {
 }
 
 func TestJWTRejections(t *testing.T) {
-	clock := app.NewFakeClock(time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC))
+	clock := app.NewFakeClock(time.Now().UTC().Truncate(time.Second))
 	const secret = "0123456789abcdef0123456789abcdef"
 	svc := newJWTTestService(secret, 30*time.Minute, clock)
 	uid := uuid.New()

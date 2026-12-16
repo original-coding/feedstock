@@ -14,6 +14,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/app"
 	"github.com/original-coding/feedstock/src/core/apperr"
 	"github.com/original-coding/feedstock/src/core/audit"
+	"github.com/original-coding/feedstock/src/core/embedclient"
 	"github.com/original-coding/feedstock/src/core/model"
 	"github.com/original-coding/feedstock/src/core/policy"
 )
@@ -25,7 +26,9 @@ import (
 //   - 有效项目级 manage_grants 可改 project_summary/tags，不可改 discoverability（403）；
 //   - 不可见 → 404；可见但无权 → 403；均写 project.update deny 审计。
 //
-// 摘要或标签实际变化时先成功重算项目 embedding（名称+标签+摘要）才落库；失败 503 且不写入任何变更。
+// 按字段重嵌入（T22）：摘要变化只重算并替换项目摘要向量（project_embeddings，文本=新摘要）；
+// 标签变化只重算并替换项目元数据向量（project_meta_embeddings，文本=名称+排序标签）；两者同时
+// 变化时用一次批量嵌入（摘要在前、元数据在后）分别替换。嵌入失败 503 且不写入任何变更。
 // 成功写 project.update allow 审计（与业务写入同事务）。返回更新后的 ProjectDetail。
 func (s *Service) UpdateProject(ctx context.Context, actor *model.User, projectID uuid.UUID, patch ProjectPatch) (*ProjectDetail, error) {
 	if actor == nil {
@@ -88,16 +91,40 @@ func (s *Service) UpdateProject(ctx context.Context, actor *model.User, projectI
 	changed := summaryChanged || tagsChanged || discChanged
 	now := app.NowUTC(s.clock)
 
-	// 摘要或标签变化先重算项目 embedding（名称+标签+摘要；标签参与检索）；失败 503 且不落库。
-	var embedRes *app.EmbedResult
+	// 按压字段重嵌入（T22）：摘要向量只由摘要生成，元数据向量只由名称+排序标签生成。
+	// 两者同时变化时用一次 EmbedBatched（摘要在前、元数据在后），按索引映射；失败 503 且不落库。
+	var summaryRes, metaRes *app.EmbedResult
 	if summaryChanged || tagsChanged {
-		res, err := embedSummary(ctx, s.embedder, model.ProjectSearchText(rec.Project.ProjectName, newSummary, newTags))
+		texts := make([]string, 0, 2)
+		summaryIdx, metaIdx := -1, -1
+		if summaryChanged {
+			summaryIdx = len(texts)
+			texts = append(texts, newSummary)
+		}
+		if tagsChanged {
+			metaIdx = len(texts)
+			texts = append(texts, model.ProjectMetadataText(rec.Project.ProjectName, newTags))
+		}
+		res, err := embedclient.EmbedBatched(ctx, s.embedder, texts)
 		if err != nil {
 			s.logger.Warn("project embedding failed", "error", err.Error())
 			s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeServiceUnavailable)
 			return nil, fmt.Errorf("%w: project embedding failed", app.ErrEmbeddingUnavailable)
 		}
-		embedRes = &res
+		single := func(idx int) *app.EmbedResult {
+			return &app.EmbedResult{
+				ModelID:      res.ModelID,
+				ModelVersion: res.ModelVersion,
+				Dimension:    res.Dimension,
+				Vectors:      [][]float32{res.Vectors[idx]},
+			}
+		}
+		if summaryIdx >= 0 {
+			summaryRes = single(summaryIdx)
+		}
+		if metaIdx >= 0 {
+			metaRes = single(metaIdx)
+		}
 	}
 
 	if changed {
@@ -116,9 +143,16 @@ WHERE project_id = $1`, projectID, newSummary, newTags, newDisc, now); err != ni
 			s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeInternalError)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
-		if (summaryChanged || tagsChanged) && embedRes != nil {
-			if err := replaceProjectEmbedding(ctx, tx, projectID, *embedRes, now); err != nil {
+		if summaryChanged && summaryRes != nil {
+			if err := replaceProjectEmbedding(ctx, tx, projectID, *summaryRes, now); err != nil {
 				s.logger.Error("project embedding update failed", "error", err.Error())
+				s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeInternalError)
+				return nil, apperr.FromCode(apperr.CodeInternalError)
+			}
+		}
+		if tagsChanged && metaRes != nil {
+			if err := replaceProjectMetaEmbedding(ctx, tx, projectID, *metaRes, now); err != nil {
+				s.logger.Error("project meta embedding update failed", "error", err.Error())
 				s.auditDeny(ctx, actor, audit.ActionProjectUpdate, projectResource(rec), apperr.CodeInternalError)
 				return nil, apperr.FromCode(apperr.CodeInternalError)
 			}
@@ -163,7 +197,8 @@ WHERE project_id = $1`, projectID, newSummary, newTags, newDisc, now); err != ni
 //   - 有效项目级/文件级 manage_grants 可改 summary，不可改 discoverability（403）；
 //   - 文件不存在/已移出快照/不可见 → 404；可见但无权 → 403；均写 file.update deny 审计。
 //
-// 摘要或标签实际变化时先成功重算项目 embedding（名称+标签+摘要）才落库；失败 503 且不写入任何变更。
+// 按字段重嵌入（T22）：摘要实际变化时只重算并替换文件摘要向量（file_embeddings，文本=新摘要）才落库；
+// 文件路径不变，文件元数据向量（file_meta_embeddings）不动。嵌入失败 503 且不写入任何变更。
 // 成功写 file.update allow 审计（与业务写入同事务）。返回更新后的 FileDetail。
 func (s *Service) UpdateFile(ctx context.Context, actor *model.User, fileID uuid.UUID, patch FilePatch) (*FileDetail, error) {
 	if actor == nil {
@@ -235,6 +270,7 @@ func (s *Service) UpdateFile(ctx context.Context, actor *model.User, fileID uuid
 	changed := summaryChanged || discChanged
 	now := app.NowUTC(s.clock)
 
+	// 仅摘要变化时重算文件摘要向量；路径不变，文件元数据向量不重算、不替换。
 	var embedRes *app.EmbedResult
 	if summaryChanged {
 		res, err := embedSummary(ctx, s.embedder, newSummary)
@@ -337,7 +373,7 @@ func (s *Service) auditFileUpdateFailure(ctx context.Context, actor *model.User,
 
 // ---------------- 嵌入持久化辅助 ----------------
 
-// replaceProjectEmbedding 用当前模型向量替换项目嵌入（删除旧模型行，保持“当前模型一条”）。
+// replaceProjectEmbedding 用当前模型摘要向量替换项目摘要嵌入（删除旧模型行，保持“当前模型一条”）。
 func replaceProjectEmbedding(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, res app.EmbedResult, now time.Time) error {
 	vec := res.Vectors[0]
 	if _, err := tx.Exec(ctx, `DELETE FROM project_embeddings WHERE project_id = $1`, projectID); err != nil {
@@ -352,7 +388,22 @@ VALUES ($1, $2, $3, $4, $5::vector, $6)`,
 	return nil
 }
 
-// replaceFileEmbedding 用当前模型向量替换文件嵌入。
+// replaceProjectMetaEmbedding 用当前模型元数据向量替换项目元数据嵌入（删除旧模型行，保持“当前模型一条”）。
+func replaceProjectMetaEmbedding(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, res app.EmbedResult, now time.Time) error {
+	vec := res.Vectors[0]
+	if _, err := tx.Exec(ctx, `DELETE FROM project_meta_embeddings WHERE project_id = $1`, projectID); err != nil {
+		return fmt.Errorf("clear project meta embedding: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+INSERT INTO project_meta_embeddings (project_id, model_id, model_version, dimension, embedding, updated_at)
+VALUES ($1, $2, $3, $4, $5::vector, $6)`,
+		projectID, res.ModelID, res.ModelVersion, res.Dimension, vectorLiteral(vec), now); err != nil {
+		return fmt.Errorf("insert project meta embedding: %w", err)
+	}
+	return nil
+}
+
+// replaceFileEmbedding 用当前模型摘要向量替换文件摘要嵌入。
 func replaceFileEmbedding(ctx context.Context, tx pgx.Tx, fileID uuid.UUID, res app.EmbedResult, now time.Time) error {
 	vec := res.Vectors[0]
 	if _, err := tx.Exec(ctx, `DELETE FROM file_embeddings WHERE file_id = $1`, fileID); err != nil {

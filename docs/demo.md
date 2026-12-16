@@ -32,8 +32,8 @@ bash scripts/demo-up.sh
 - 访问地址：**`https://localhost:8443/`**
 - 演示账号与固定密码见下表；**无需首次改密**（脚本已改密）。
 - 停止/重置：`bash scripts/demo-down.sh --volumes --purge`；重新准备：`bash scripts/demo-up.sh`。连接器容器日志：`docker logs feedstock-dev-demo-connector-zhangwei` / `docker logs feedstock-dev-demo-connector-wangqiang`（独立部署用其 `./demo.sh logs --service connector-zhangwei --lines 100`）。
-- 语义召回率评测：`/home/lightning/work/feedstock-demo/demo.sh eval`（或 `python3 scripts/semantic-recall-eval.py --dir ...`；56 正例 + 4 反例、Recall@1/3/5、阈值扫描），见 [semantic-recall.md](semantic-recall.md)。
-- 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；校验各账号登录、检索/待办/下载 hash 等，并把 26 张页面截图写到 `tmp/demo/screenshots/`，演示时可提前预览）。
+- 语义召回率评测：`/home/lightning/work/feedstock-demo/demo.sh eval`（或 `python3 scripts/semantic-recall-eval.py --dir ...`；T22 纯 live API：56 正例 + 4 反例、项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例与权重/k/floors 参数扫描；T22 实测基线以 [semantic-recall.md](semantic-recall.md) 为准），见 [semantic-recall.md](semantic-recall.md)。
+- 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；32 项检查、26 张页面截图写到 `tmp/demo/screenshots/`；校验各账号登录、检索/待办/下载 hash，以及 T22 语义 `招聘数据`/`FAQ` 与查询参数断言）。
 - 注意：`scripts/e2e.sh`、`scripts/dev-down.sh --volumes` 会重置数据，不要在演示环境上跑 E2E。
 
 ## 2. 浏览器与证书（安装一次，长期有效）
@@ -172,7 +172,7 @@ foreach ($p in 8443,9443,9444) {
 
 1. 登录 `lina`，进入 **发现**：
    - 默认列表显示 11 个可见项目（看不到 `高管驾驶舱`）；
-   - 搜索关键词 `收入` → 命中 `运营周会`；切换 **语义** 搜 `回款` → 命中 `运营周会`；语义搜 `招聘数据` → 首位为 `招聘面试题库`（项目名称/标签已纳入检索，默认语义阈值 0.50 召回优先；`数据治理规范` 等相关弱匹配会排在后面）；混合搜 `客户案例` → 命中 `客户成功案例库`；`FAQ` 等标签型查询可用混合/关键词；
+   - 搜索关键词 `收入` → 命中 `运营周会`；切换 **语义** 搜 `回款` → 命中 `运营周会`；语义搜 `招聘数据` → 首位为 `招聘面试题库`（T22 按名称/标签/路径词法与元数据/摘要向量加权 RRF 排序，`数据治理规范` 若出现排在其后）；语义/混合搜 `FAQ` → 命中 `客服常见问题`（标签/路径词法；默认元数据准入下限 0.58、摘要准入下限 0.50）；混合搜 `客户案例` → 命中 `客户成功案例库`；
    - 演示过滤：密级 `L2`、标签、访问状态；切换每页 5/10/20 条演示分页；
    - 卡片展示连接器、摘要、标签、最高密级、所有者、更新时间、离线标记、命中文件与摘要片段、访问状态汇总。
 2. 展开 `运营周会` 详情：`收入/周报.md` 显示 **审批中**（已有 pending 申请）；`项目/计划.md` 显示 **可直接获取**（L1）；离线标记为在线。

@@ -570,7 +570,7 @@ export interface paths {
         put?: never;
         /**
          * 项目检索
-         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时由 search_mode 控制关键词、语义或混合匹配，默认 hybrid；结果按项目分页。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 T22 多路加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
          */
         post: operations["searchProjects"];
         delete?: never;
@@ -2015,6 +2015,22 @@ export interface operations {
                 access_status?: "owner" | "direct" | "granted" | "pending" | "requestable";
                 page?: number;
                 page_size?: number;
+                /** @description 最终返回项目数（单页）；与 page_size 互斥，且不能与 page > 1 同用。未传时按 page/page_size 分页。 */
+                top_k?: number;
+                /** @description 每通道候选深度与融合池上限；仅在提供 q 时生效。 */
+                candidate_k?: number;
+                /** @description 加权 RRF 平滑常数；仅在提供 q 时生效。 */
+                rrf_k?: number;
+                /** @description 摘要向量通道准入下限（只作用于摘要向量候选，不作用于 RRF 分）；仅在提供 q 且使用语义通道时生效。 */
+                semantic_min_score?: number;
+                /** @description 元数据向量通道准入下限（只作用于元数据向量候选，不作用于 RRF 分）；仅在提供 q 且使用语义通道时生效。 */
+                metadata_min_score?: number;
+                /** @description 词法通道组（名称/标签/路径/摘要关键词）权重缩放；仅在提供 q 时生效。 */
+                lexical_weight?: number;
+                /** @description 元数据向量通道组（项目名称+标签 / 文件路径）权重缩放；仅在提供 q 时生效。 */
+                metadata_weight?: number;
+                /** @description 摘要向量通道组（项目摘要 / 文件摘要）权重缩放；仅在提供 q 时生效。 */
+                semantic_weight?: number;
             };
             header?: never;
             path?: never;

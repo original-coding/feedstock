@@ -43,10 +43,16 @@ type Config struct {
 	AdminInitialPassword string
 	AdminPasswordFile    string
 
-	// Embedding 与检索
+	// Embedding 与检索（T22：摘要/元数据向量 + 多路加权 RRF）
 	EmbeddingURL     string
 	EmbeddingTimeout time.Duration
-	SemanticMinScore float64
+	SemanticMinScore float64 // 摘要向量通道准入下限
+	MetadataMinScore float64 // 元数据向量通道准入下限
+	RRFK             int     // RRF 平滑常数
+	CandidateK       int     // 每通道/融合候选深度
+	LexicalWeight    float64 // 词法组默认缩放
+	MetadataWeight   float64 // 元数据向量组默认缩放
+	SemanticWeight   float64 // 摘要向量组默认缩放
 
 	// 时钟偏移与日志
 	ClockOffset time.Duration
@@ -73,6 +79,12 @@ const (
 	DefaultEmbeddingURL          = "http://127.0.0.1:8080"
 	DefaultEmbeddingTimeout      = 10 * time.Second
 	DefaultSemanticMinScore      = 0.50
+	DefaultMetadataMinScore      = 0.58
+	DefaultRRFK                  = 5
+	DefaultCandidateK            = 100
+	DefaultLexicalWeight         = 1.0
+	DefaultMetadataWeight        = 1.0
+	DefaultSemanticWeight        = 1.0
 	DefaultLogLevel              = "info"
 	DefaultDatabaseURL           = "postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable"
 )
@@ -100,6 +112,12 @@ func DefaultConfig() *Config {
 		EmbeddingURL:          DefaultEmbeddingURL,
 		EmbeddingTimeout:      DefaultEmbeddingTimeout,
 		SemanticMinScore:      DefaultSemanticMinScore,
+		MetadataMinScore:      DefaultMetadataMinScore,
+		RRFK:                  DefaultRRFK,
+		CandidateK:            DefaultCandidateK,
+		LexicalWeight:         DefaultLexicalWeight,
+		MetadataWeight:        DefaultMetadataWeight,
+		SemanticWeight:        DefaultSemanticWeight,
 		LogLevel:              DefaultLogLevel,
 	}
 }
@@ -160,6 +178,24 @@ func LoadConfig() (*Config, error) {
 	if cfg.SemanticMinScore, err = envFloat("SEMANTIC_MIN_SCORE", cfg.SemanticMinScore); err != nil {
 		return nil, err
 	}
+	if cfg.MetadataMinScore, err = envFloat("METADATA_MIN_SCORE", cfg.MetadataMinScore); err != nil {
+		return nil, err
+	}
+	if cfg.RRFK, err = envInt("RRF_K", cfg.RRFK); err != nil {
+		return nil, err
+	}
+	if cfg.CandidateK, err = envInt("CANDIDATE_K", cfg.CandidateK); err != nil {
+		return nil, err
+	}
+	if cfg.LexicalWeight, err = envFloat("LEXICAL_WEIGHT", cfg.LexicalWeight); err != nil {
+		return nil, err
+	}
+	if cfg.MetadataWeight, err = envFloat("METADATA_WEIGHT", cfg.MetadataWeight); err != nil {
+		return nil, err
+	}
+	if cfg.SemanticWeight, err = envFloat("SEMANTIC_WEIGHT", cfg.SemanticWeight); err != nil {
+		return nil, err
+	}
 
 	// E2E 通过 FEEDSTOCK_CLOCK_OFFSET 注入时钟偏移；同时接受 CLOCK_OFFSET。
 	offsetRaw := os.Getenv("FEEDSTOCK_CLOCK_OFFSET")
@@ -202,8 +238,20 @@ func (c *Config) ValidateForServe() error {
 	if c.GrantDefaultDays < 1 || c.GrantDefaultDays > 3650 {
 		return errors.New("GRANT_DEFAULT_DAYS must be between 1 and 3650")
 	}
-	if c.SemanticMinScore < -1 || c.SemanticMinScore > 1 {
-		return errors.New("SEMANTIC_MIN_SCORE must be between -1 and 1")
+	if c.SemanticMinScore < 0 || c.SemanticMinScore > 1 {
+		return errors.New("SEMANTIC_MIN_SCORE must be between 0 and 1")
+	}
+	if c.MetadataMinScore < 0 || c.MetadataMinScore > 1 {
+		return errors.New("METADATA_MIN_SCORE must be between 0 and 1")
+	}
+	if c.RRFK < 1 || c.RRFK > 1000 {
+		return errors.New("RRF_K must be between 1 and 1000")
+	}
+	if c.CandidateK < 1 || c.CandidateK > 500 {
+		return errors.New("CANDIDATE_K must be between 1 and 500")
+	}
+	if c.LexicalWeight < 0 || c.LexicalWeight > 5 || c.MetadataWeight < 0 || c.MetadataWeight > 5 || c.SemanticWeight < 0 || c.SemanticWeight > 5 {
+		return errors.New("LEXICAL_WEIGHT/METADATA_WEIGHT/SEMANTIC_WEIGHT must be between 0 and 5")
 	}
 	if c.AdminUsername == "" {
 		return errors.New("ADMIN_USERNAME must not be empty")

@@ -409,6 +409,7 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	f1 := h.SeedFile(SeedFileSpec{ProjectID: proj.ProjectID, Path: "f1.md", Summary: "F1", Classification: "L1", Discoverability: "public"})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: proj.ProjectID, Path: "f2.md", Summary: "F2", Classification: "L2", Discoverability: "public"})
 	h.t05SeedProjectEmbedding(proj.ProjectID, "fake-model", "v1", []float32{9, 9, 9, 9, 9, 9, 9, 9})
+	h.t05SeedProjectMetaEmbedding(proj.ProjectID, "fake-model", "v1", []float32{7, 7, 7, 7, 7, 7, 7, 7})
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: dave.UserID, Action: "manage_grants", State: "active",
 		Resources: []SeedGrantResourceSpec{{Type: "project", ProjectID: proj.ProjectID}}})
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: eve.UserID, Action: "manage_grants", State: "active",
@@ -436,7 +437,8 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("unauthorized update must not embed; calls=%d", h.Embedder.CallCount())
 	}
 
-	// ---- 项目级 manage_grants：可改摘要+标签（标签排序、保留重复），摘要变化重嵌入 ----
+	// ---- 项目级 manage_grants：可改摘要+标签（标签排序、保留重复）；摘要与标签都变 →
+	// 一次 EmbedBatched（摘要在前、元数据在后），分别替换摘要向量与元数据向量 ----
 	h.Advance(time.Second)
 	t1 := h.Now()
 	res = t05PostUpdate(daveC, path, map[string]any{"project_summary": "管理者新摘要", "tags": []string{"b", "a", "b"}})
@@ -459,25 +461,32 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if statuses["f1.md"] != "direct" || statuses["f2.md"] != "requestable" {
 		t.Errorf("manager update response access_status mismatch: %v", statuses)
 	}
-	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != "[更新项目\na b b\n管理者新摘要]" {
-		t.Errorf("expected one re-embed of project text (name+tags+summary); calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	wantBothTexts := []string{"管理者新摘要", "更新项目\na b b"}
+	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantBothTexts) {
+		t.Errorf("summary+tags update must batch [summary, metadata] once; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
-	var embText string
-	var embAt time.Time
-	var embModel, embVersion string
-	var embDim int
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text, updated_at, model_id, model_version, dimension FROM project_embeddings WHERE project_id = $1`, proj.ProjectID).
-		Scan(&embText, &embAt, &embModel, &embVersion, &embDim); err != nil {
-		t.Fatalf("read project embedding: %v", err)
+	embSum := h.t05ProjectEmbedding(proj.ProjectID)
+	embMeta := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	if embSum == nil || embSum.ModelID != "fake-model" || embSum.ModelVersion != "v1" || embSum.Dimension != 8 || !embSum.UpdatedAt.Equal(t1) {
+		t.Errorf("project summary embedding metadata mismatch: %+v", embSum)
 	}
-	if embModel != "fake-model" || embVersion != "v1" || embDim != 8 || !embAt.UTC().Equal(t1) {
-		t.Errorf("project embedding metadata mismatch: model=%s/%s dim=%d at=%v", embModel, embVersion, embDim, embAt)
+	if embSum == nil || embSum.Text == "[9,9,9,9,9,9,9,9]" {
+		t.Errorf("project summary embedding was not replaced: %+v", embSum)
 	}
-	if embText == "[9,9,9,9,9,9,9,9]" {
-		t.Errorf("project embedding was not replaced: %s", embText)
+	if embMeta == nil || embMeta.ModelID != "fake-model" || embMeta.ModelVersion != "v1" || embMeta.Dimension != 8 || !embMeta.UpdatedAt.Equal(t1) {
+		t.Errorf("project meta embedding metadata mismatch: %+v", embMeta)
+	}
+	if embMeta == nil || embMeta.Text == "[7,7,7,7,7,7,7,7]" {
+		t.Errorf("project meta embedding was not replaced: %+v", embMeta)
+	}
+	if embSum != nil && embMeta != nil && embSum.Text == embMeta.Text {
+		t.Errorf("summary and metadata embeddings must come from different texts: %s", embSum.Text)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
-		t.Errorf("project embeddings=%d want 1", n)
+		t.Errorf("project summary embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project meta embeddings=%d want 1", n)
 	}
 	a = t05LastAudit(t, h, "project.update")
 	if a.Decision != "allow" || a.Reason != "ok" || a.ActorID != dave.UserID.String() || a.ResourceID != proj.ProjectID.String() || a.ConnectorID != conn.ConnectorID.String() {
@@ -521,9 +530,15 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.Discoverability != "hidden" || detail.ProjectSummary != "管理员摘要" {
 		t.Errorf("admin update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 2 {
-		t.Errorf("admin summary update must embed; calls=%d", h.Embedder.CallCount())
+	// 仅摘要变化：只嵌入新摘要文本并只替换摘要向量；元数据向量自 t1 起保持不变。
+	if h.Embedder.CallCount() != 2 || fmt.Sprint(h.Embedder.LastTexts) != "[管理员摘要]" {
+		t.Errorf("admin summary-only update must embed only new summary; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
+	embSum2 := h.t05ProjectEmbedding(proj.ProjectID)
+	if embSum2 == nil || !embSum2.UpdatedAt.Equal(t2) || embSum == nil || embSum2.Text == embSum.Text {
+		t.Errorf("admin summary-only update must replace summary embedding: %+v", embSum2)
+	}
+	t05AssertEmbeddingUnchanged(t, "project meta after summary-only update", embMeta, h.t05ProjectMetaEmbedding(proj.ProjectID))
 	if p := h.t05ProjectByKey(conn.ConnectorID, "更新项目"); p.OwnerID != alice.UserID || !p.UpdatedAt.Equal(t2) {
 		t.Errorf("admin update changed owner/updated_at: %+v", p)
 	}
@@ -547,6 +562,14 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.ProjectSummary != "owner 摘要" || !detail.UpdatedAt.Equal(t3) || h.Embedder.CallCount() != 3 {
 		t.Errorf("owner hidden update mismatch: summary=%q updated=%v calls=%d", detail.ProjectSummary, detail.UpdatedAt, h.Embedder.CallCount())
 	}
+	if fmt.Sprint(h.Embedder.LastTexts) != "[owner 摘要]" {
+		t.Errorf("owner summary-only update must embed only new summary; texts=%v", h.Embedder.LastTexts)
+	}
+	embSum3 := h.t05ProjectEmbedding(proj.ProjectID)
+	if embSum3 == nil || !embSum3.UpdatedAt.Equal(t3) || embSum2 == nil || embSum3.Text == embSum2.Text {
+		t.Errorf("owner summary-only update must replace summary embedding: %+v", embSum3)
+	}
+	t05AssertEmbeddingUnchanged(t, "project meta after owner summary-only update", embMeta, h.t05ProjectMetaEmbedding(proj.ProjectID))
 
 	// 管理员仅改 discoverability 回 public：不需要重嵌入。
 	h.Advance(time.Second)
@@ -567,14 +590,24 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.ProjectSummary != "owner 新摘要" || detail.Discoverability != "restricted" || fmt.Sprint(detail.Tags) != "[z]" || !detail.UpdatedAt.Equal(t4) {
 		t.Errorf("owner update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 4 {
-		t.Errorf("owner summary update must embed; calls=%d", h.Embedder.CallCount())
+	wantOwnerBothTexts := []string{"owner 新摘要", "更新项目\nz"}
+	if h.Embedder.CallCount() != 4 || fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantOwnerBothTexts) {
+		t.Errorf("owner summary+tags update must batch [summary, metadata]; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	embSum4 := h.t05ProjectEmbedding(proj.ProjectID)
+	embMeta4 := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	if embSum4 == nil || !embSum4.UpdatedAt.Equal(t4) {
+		t.Errorf("owner summary+tags update must replace summary embedding: %+v", embSum4)
+	}
+	if embMeta4 == nil || !embMeta4.UpdatedAt.Equal(t4) {
+		t.Errorf("owner summary+tags update must replace meta embedding: %+v", embMeta4)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_versions`); n != 0 {
 		t.Errorf("patch must not create file_versions; count=%d", n)
 	}
 
-	// ---- 摘要不变、标签变化：标签参与检索文本 → 重嵌入并更新 updated_at ----
+	// ---- 摘要不变、标签变化（tags ["z"] → ["z","z"]）：只重算/替换元数据向量（文本=名称+排序标签），
+	// 摘要向量不动 ----
 	h.Advance(time.Second)
 	t5 := h.Now()
 	res = t05PostUpdate(aliceC, path, map[string]any{"project_summary": "owner 新摘要", "tags": []string{"z", "z"}})
@@ -583,8 +616,19 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if fmt.Sprint(detail.Tags) != "[z z]" || !detail.UpdatedAt.Equal(t5) {
 		t.Errorf("tags-only update mismatch: tags=%v updated=%v", detail.Tags, detail.UpdatedAt)
 	}
-	if h.Embedder.CallCount() != 5 || fmt.Sprint(h.Embedder.LastTexts) != "[更新项目\nz z\nowner 新摘要]" {
-		t.Errorf("tags-only update must re-embed project text; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	if h.Embedder.CallCount() != 5 || fmt.Sprint(h.Embedder.LastTexts) != "[更新项目\nz z]" {
+		t.Errorf("tags-only update must re-embed only metadata text; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	t05AssertEmbeddingUnchanged(t, "project summary after tags-only update", embSum4, h.t05ProjectEmbedding(proj.ProjectID))
+	embMeta5 := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	if embMeta5 == nil || !embMeta5.UpdatedAt.Equal(t5) || embMeta4 == nil || embMeta5.Text == embMeta4.Text {
+		t.Errorf("tags-only update must replace meta embedding: %+v", embMeta5)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project meta embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project summary embeddings=%d want 1", n)
 	}
 
 	// ---- 无实际变化：200、allow 审计、updated_at 不变、不重嵌入 ----
@@ -602,11 +646,12 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("no-op update must write allow audit: %+v", a)
 	}
 
-	// ---- 摘要重嵌入失败：503，项目/嵌入不变，写 deny 审计 ----
+	// ---- 摘要+标签重嵌入失败：503，项目/摘要向量/元数据向量均不变，写 deny 审计 ----
 	before := h.t05ProjectByKey(conn.ConnectorID, "更新项目")
-	var beforeEmbText string
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text FROM project_embeddings WHERE project_id = $1`, proj.ProjectID).Scan(&beforeEmbText); err != nil {
-		t.Fatalf("read project embedding: %v", err)
+	beforeSummaryEmb := h.t05ProjectEmbedding(proj.ProjectID)
+	beforeMetaEmb := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	if beforeSummaryEmb == nil || beforeMetaEmb == nil {
+		t.Fatalf("project embeddings missing before failure: summary=%+v meta=%+v", beforeSummaryEmb, beforeMetaEmb)
 	}
 	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
 		return app.EmbedResult{}, fmt.Errorf("%w: down", app.ErrEmbeddingUnavailable)
@@ -618,12 +663,8 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	if after.Summary != before.Summary || fmt.Sprint(after.Tags) != fmt.Sprint(before.Tags) || !after.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Errorf("embedding failure changed project: before=%+v after=%+v", before, after)
 	}
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text FROM project_embeddings WHERE project_id = $1`, proj.ProjectID).Scan(&embText); err != nil {
-		t.Fatalf("read project embedding: %v", err)
-	}
-	if embText != beforeEmbText {
-		t.Errorf("embedding failure changed project embedding")
-	}
+	t05AssertEmbeddingUnchanged(t, "project summary after embedding failure", beforeSummaryEmb, h.t05ProjectEmbedding(proj.ProjectID))
+	t05AssertEmbeddingUnchanged(t, "project meta after embedding failure", beforeMetaEmb, h.t05ProjectMetaEmbedding(proj.ProjectID))
 	if a := t05LastAudit(t, h, "project.update"); a.Decision != "deny" || a.Reason != "service.unavailable" || a.ResourceID != proj.ProjectID.String() {
 		t.Errorf("embedding failure audit unexpected: %+v", a)
 	}
@@ -636,6 +677,198 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	last := t05LastAudit(t, h, "project.update")
 	if last.Decision != "deny" || last.Reason != "resource.not_found" || last.ResourceID != missing.String() {
 		t.Errorf("missing project update audit unexpected: %+v", last)
+	}
+}
+
+// TestProjectUpdateReembedVectorsByField 用「文本→固定向量」的可控 embedder 验证 T22 项目/文件
+// patch 的按字段重嵌入映射：
+//   - tags-only → 只嵌入项目元数据文本，只替换 project_meta_embeddings（摘要向量不动）；
+//   - summary-only → 只嵌入新摘要，只替换 project_embeddings（元数据向量不动）；
+//   - 两者同时变化 → 一次 EmbedBatched，摘要在前、元数据在后，分别落到对应表；
+//   - 文件 summary 变化 → 只替换 file_embeddings（file_meta_embeddings 不动）；
+//   - 嵌入失败 503 → 项目与摘要/元数据向量均不变（不落库）。
+func TestProjectUpdateReembedVectorsByField(t *testing.T) {
+	h := NewHarness(t)
+	alice := h.SeedUser("alice", "Alice")
+	conn, _ := h.SeedConnector(alice.UserID)
+	aliceC := h.UserClient("alice")
+
+	proj := h.SeedProject(SeedProjectSpec{
+		ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "映射项目",
+		Summary: "原始摘要", Tags: []string{"旧"}, Discoverability: "public",
+	})
+	f := h.SeedFile(SeedFileSpec{ProjectID: proj.ProjectID, Path: "docs/a.md", Summary: "原始文件摘要", Classification: "L1", Discoverability: "public"})
+	// 旧占位向量：便于断言未触碰的表保持原值。
+	h.t05SeedProjectEmbedding(proj.ProjectID, "fake-model", "v1", []float32{9, 9, 9, 9})
+	h.t05SeedProjectMetaEmbedding(proj.ProjectID, "fake-model", "v1", []float32{9, 9, 9, 9})
+	h.t05SeedFileEmbedding(f.FileID, "fake-model", "v1", []float32{9, 9, 9, 9})
+	h.t05SeedFileMetaEmbedding(f.FileID, "fake-model", "v1", []float32{9, 9, 9, 9})
+
+	vecFor := map[string][]float32{
+		"摘要一":           {1, 0, 0, 0},
+		"摘要二":           {2, 0, 0, 0},
+		"映射项目\n标签X 标签Y": {0, 1, 0, 0},
+		"映射项目\n标签Z":     {0, 3, 0, 0},
+		"文件摘要一":         {0, 0, 1, 0},
+	}
+	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
+		vecs := make([][]float32, len(texts))
+		for i, text := range texts {
+			v, ok := vecFor[text]
+			if !ok {
+				return app.EmbedResult{}, fmt.Errorf("unexpected embedding text %q", text)
+			}
+			vecs[i] = v
+		}
+		return app.EmbedResult{ModelID: "map-model", ModelVersion: "v1", Dimension: 4, Vectors: vecs}, nil
+	})
+	assertRow := func(label string, row *t05EmbeddingRow, wantText, wantModel string) {
+		t.Helper()
+		if row == nil {
+			t.Errorf("%s embedding missing", label)
+			return
+		}
+		if row.Text != wantText {
+			t.Errorf("%s embedding=%s want %s", label, row.Text, wantText)
+		}
+		if row.ModelID != wantModel || row.ModelVersion != "v1" || row.Dimension != 4 {
+			t.Errorf("%s embedding metadata=%s/%s/%d want %s/v1/4", label, row.ModelID, row.ModelVersion, row.Dimension, wantModel)
+		}
+	}
+	projPath := "/api/v1/projects/update?project_id=" + proj.ProjectID.String()
+	filePath := "/api/v1/files/update?file_id=" + f.FileID.String()
+
+	// 1) tags-only：标签排序后元数据文本 = 名称+标签；只替换项目元数据向量。
+	res := t05PostUpdate(aliceC, projPath, map[string]any{"tags": []string{"标签Y", "标签X"}})
+	res.ExpectStatus(t, 200)
+	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != "[映射项目\n标签X 标签Y]" {
+		t.Errorf("tags-only update must embed only metadata text; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	assertRow("project summary after tags-only", h.t05ProjectEmbedding(proj.ProjectID), "[9,9,9,9]", "fake-model")
+	assertRow("project meta after tags-only", h.t05ProjectMetaEmbedding(proj.ProjectID), "[0,1,0,0]", "map-model")
+
+	// 2) summary-only：只嵌入新摘要；只替换项目摘要向量，元数据向量不动。
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, projPath, map[string]any{"project_summary": "摘要一"})
+	res.ExpectStatus(t, 200)
+	if h.Embedder.CallCount() != 2 || fmt.Sprint(h.Embedder.LastTexts) != "[摘要一]" {
+		t.Errorf("summary-only update must embed only new summary; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	assertRow("project summary after summary-only", h.t05ProjectEmbedding(proj.ProjectID), "[1,0,0,0]", "map-model")
+	assertRow("project meta after summary-only", h.t05ProjectMetaEmbedding(proj.ProjectID), "[0,1,0,0]", "map-model")
+
+	// 3) 摘要+标签同时变化：一次 batch，摘要在前、元数据在后，分别落到对应表。
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, projPath, map[string]any{"project_summary": "摘要二", "tags": []string{"标签Z"}})
+	res.ExpectStatus(t, 200)
+	wantBoth := []string{"摘要二", "映射项目\n标签Z"}
+	if h.Embedder.CallCount() != 3 || fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantBoth) {
+		t.Errorf("summary+tags update must batch [summary, metadata]; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	assertRow("project summary after both", h.t05ProjectEmbedding(proj.ProjectID), "[2,0,0,0]", "map-model")
+	assertRow("project meta after both", h.t05ProjectMetaEmbedding(proj.ProjectID), "[0,3,0,0]", "map-model")
+
+	// 4) 文件 summary 变化：只替换文件摘要向量；文件元数据向量（path）不动。
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, filePath, map[string]any{"summary": "文件摘要一"})
+	res.ExpectStatus(t, 200)
+	if h.Embedder.CallCount() != 4 || fmt.Sprint(h.Embedder.LastTexts) != "[文件摘要一]" {
+		t.Errorf("file summary update must embed only new summary; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
+	}
+	assertRow("file summary after summary update", h.t05FileEmbedding(f.FileID), "[0,0,1,0]", "map-model")
+	assertRow("file meta after summary update", h.t05FileMetaEmbedding(f.FileID), "[9,9,9,9]", "fake-model")
+
+	// 5) 摘要+标签重嵌入失败：503，摘要/元数据向量与项目字段均不变；旧占位向量仍保留。
+	beforeSum := h.t05ProjectEmbedding(proj.ProjectID)
+	beforeMeta := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
+		return app.EmbedResult{}, fmt.Errorf("%w: down", app.ErrEmbeddingUnavailable)
+	})
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, projPath, map[string]any{"project_summary": "摘要三", "tags": []string{"标签X"}})
+	res.ExpectProblem(t, 503, "service.unavailable")
+	t05AssertEmbeddingUnchanged(t, "project summary after failure", beforeSum, h.t05ProjectEmbedding(proj.ProjectID))
+	t05AssertEmbeddingUnchanged(t, "project meta after failure", beforeMeta, h.t05ProjectMetaEmbedding(proj.ProjectID))
+	if p := h.t05ProjectByKey(conn.ConnectorID, "映射项目"); p.Summary != "摘要二" || fmt.Sprint(p.Tags) != "[标签Z]" {
+		t.Errorf("embedding failure changed project: %+v", p)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project summary embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project meta embeddings=%d want 1", n)
+	}
+}
+
+// TestUpdateReplacesOldModelRows 验证 catalog patch 重嵌入的“当前模型一行”语义：
+// 对应表先删除该项目/文件的旧模型行再插入当前模型一行；未被触碰的表保持原行。
+func TestUpdateReplacesOldModelRows(t *testing.T) {
+	h := NewHarness(t)
+	alice := h.SeedUser("alice", "Alice")
+	conn, _ := h.SeedConnector(alice.UserID)
+	aliceC := h.UserClient("alice")
+
+	proj := h.SeedProject(SeedProjectSpec{
+		ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "旧模型项目",
+		Summary: "旧摘要", Tags: []string{"旧标签"}, Discoverability: "public",
+	})
+	f := h.SeedFile(SeedFileSpec{ProjectID: proj.ProjectID, Path: "a.md", Summary: "旧文件摘要", Classification: "L1", Discoverability: "public"})
+	// 四个表先各放一条旧模型（old-model/v0）向量；默认 fake embedder 为 fake-model/v1/8 维。
+	h.t05SeedProjectEmbedding(proj.ProjectID, "old-model", "v0", []float32{5, 5, 5, 5})
+	h.t05SeedProjectMetaEmbedding(proj.ProjectID, "old-model", "v0", []float32{5, 5, 5, 5})
+	h.t05SeedFileEmbedding(f.FileID, "old-model", "v0", []float32{5, 5, 5, 5})
+	h.t05SeedFileMetaEmbedding(f.FileID, "old-model", "v0", []float32{5, 5, 5, 5})
+	projPath := "/api/v1/projects/update?project_id=" + proj.ProjectID.String()
+	filePath := "/api/v1/files/update?file_id=" + f.FileID.String()
+
+	// 1) tags-only：只替换 project_meta_embeddings（旧模型行删除）；project_embeddings 旧行不动。
+	res := t05PostUpdate(aliceC, projPath, map[string]any{"tags": []string{"新标签"}})
+	res.ExpectStatus(t, 200)
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1'`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings current model=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_embeddings=%d want 1 (old model untouched)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'old-model'`, proj.ProjectID); n != 1 {
+		t.Errorf("project_embeddings old model=%d want 1 (untouched by tags-only)", n)
+	}
+
+	// 2) summary-only：只替换 project_embeddings（旧模型行删除）；project_meta_embeddings 保持当前模型一行。
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, projPath, map[string]any{"project_summary": "新摘要"})
+	res.ExpectStatus(t, 200)
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1'`, proj.ProjectID); n != 1 {
+		t.Errorf("project_embeddings current model=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1 AND model_id = 'fake-model'`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings current model=%d want 1 (untouched by summary-only)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings=%d want 1", n)
+	}
+
+	// 3) 文件 summary：只替换 file_embeddings（旧模型行删除）；file_meta_embeddings 旧行保留不动。
+	h.Advance(time.Second)
+	res = t05PostUpdate(aliceC, filePath, map[string]any{"summary": "新文件摘要"})
+	res.ExpectStatus(t, 200)
+	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1`, f.FileID); n != 1 {
+		t.Errorf("file_embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1 AND model_id = 'fake-model' AND model_version = 'v1'`, f.FileID); n != 1 {
+		t.Errorf("file_embeddings current model=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1`, f.FileID); n != 1 {
+		t.Errorf("file_meta_embeddings=%d want 1 (old model retained)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1 AND model_id = 'old-model'`, f.FileID); n != 1 {
+		t.Errorf("file_meta_embeddings old model=%d want 1 (untouched by file summary update)", n)
 	}
 }
 
@@ -727,6 +960,11 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	fAbsent := h.SeedFile(SeedFileSpec{ProjectID: proj.ProjectID, Path: "fabsent.md", Summary: "已移除", Classification: "L1", Discoverability: "public", Present: &absent})
 	h.t05SeedFileEmbedding(f1.FileID, "fake-model", "v1", []float32{9, 9, 9, 9, 9, 9, 9, 9})
 	h.t05SeedFileEmbedding(f2.FileID, "fake-model", "v1", []float32{8, 8, 8, 8, 8, 8, 8, 8})
+	h.t05SeedFileMetaEmbedding(f1.FileID, "fake-model", "v1", []float32{7, 7, 7, 7, 7, 7, 7, 7})
+	h.t05SeedFileMetaEmbedding(f2.FileID, "fake-model", "v1", []float32{6, 6, 6, 6, 6, 6, 6, 6})
+	fileMetaF1 := h.t05FileMetaEmbedding(f1.FileID)
+	fileMetaF2 := h.t05FileMetaEmbedding(f2.FileID)
+	fileSumF2 := h.t05FileEmbedding(f2.FileID)
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: dave.UserID, Action: "manage_grants", State: "active",
 		Resources: []SeedGrantResourceSpec{{Type: "project", ProjectID: proj.ProjectID}}})
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: eve.UserID, Action: "manage_grants", State: "active",
@@ -772,19 +1010,17 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != "[F1 新摘要]" {
 		t.Errorf("owner file summary update must re-embed once: calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
-	var embText string
-	var embAt time.Time
-	var embModel, embVersion string
-	var embDim int
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text, updated_at, model_id, model_version, dimension FROM file_embeddings WHERE file_id = $1`, f1.FileID).
-		Scan(&embText, &embAt, &embModel, &embVersion, &embDim); err != nil {
-		t.Fatalf("read file embedding: %v", err)
-	}
-	if embModel != "fake-model" || embVersion != "v1" || embDim != 8 || !embAt.UTC().Equal(t1) || embText == "[9,9,9,9,9,9,9,9]" {
-		t.Errorf("file embedding not replaced correctly: model=%s/%s dim=%d at=%v text=%s", embModel, embVersion, embDim, embAt, embText)
+	// 只替换文件摘要向量；文件路径不变，元数据向量保持原值（[7,...] 与原始 updated_at）。
+	embF1 := h.t05FileEmbedding(f1.FileID)
+	if embF1 == nil || embF1.ModelID != "fake-model" || embF1.ModelVersion != "v1" || embF1.Dimension != 8 || !embF1.UpdatedAt.Equal(t1) || embF1.Text == "[9,9,9,9,9,9,9,9]" {
+		t.Errorf("file summary embedding not replaced correctly: %+v", embF1)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1`, f1.FileID); n != 1 {
-		t.Errorf("file embeddings=%d want 1", n)
+		t.Errorf("file summary embeddings=%d want 1", n)
+	}
+	t05AssertEmbeddingUnchanged(t, "file f1 meta after summary update", fileMetaF1, h.t05FileMetaEmbedding(f1.FileID))
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1`, f1.FileID); n != 1 {
+		t.Errorf("file meta embeddings=%d want 1", n)
 	}
 	a = t05LastAudit(t, h, "file.update")
 	if a.Decision != "allow" || a.Reason != "ok" || a.ActorID != alice.UserID.String() || a.ResourceID != f1.FileID.String() || a.ProjectID != proj.ProjectID.String() || a.ConnectorID != conn.ConnectorID.String() {
@@ -800,9 +1036,10 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if detail.Summary != "dave 修改" || detail.AccessStatus != "direct" || !detail.UpdatedAt.Equal(t2) {
 		t.Errorf("project manager file update mismatch: %+v", detail)
 	}
-	if h.Embedder.CallCount() != 2 {
-		t.Errorf("project manager file summary update must embed; calls=%d", h.Embedder.CallCount())
+	if h.Embedder.CallCount() != 2 || fmt.Sprint(h.Embedder.LastTexts) != "[dave 修改]" {
+		t.Errorf("project manager file summary update must embed only new summary; calls=%d texts=%v", h.Embedder.CallCount(), h.Embedder.LastTexts)
 	}
+	t05AssertEmbeddingUnchanged(t, "file f1 meta after dave summary update", fileMetaF1, h.t05FileMetaEmbedding(f1.FileID))
 
 	// ---- 项目级 manage_grants 改 discoverability → 403 + deny ----
 	h.Advance(time.Second)
@@ -847,6 +1084,9 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if h.Embedder.CallCount() != 2 {
 		t.Errorf("discoverability-only update must not embed; calls=%d", h.Embedder.CallCount())
 	}
+	// 仅改 discoverability 时摘要与元数据向量均不动。
+	t05AssertEmbeddingUnchanged(t, "file f2 summary after discoverability-only update", fileSumF2, h.t05FileEmbedding(f2.FileID))
+	t05AssertEmbeddingUnchanged(t, "file f2 meta after discoverability-only update", fileMetaF2, h.t05FileMetaEmbedding(f2.FileID))
 
 	h.Advance(time.Second)
 	res = t05PostUpdate(bobC, path(f2.FileID), map[string]any{"summary": "bob hidden"})
@@ -904,11 +1144,12 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("no-op file update must write allow audit: %+v", a)
 	}
 
-	// ---- 嵌入失败：503，文件与嵌入不变，写 deny 审计 ----
+	// ---- 嵌入失败：503，文件与摘要/元数据向量均不变，写 deny 审计 ----
 	beforeF := h.t05FileByPath(proj.ProjectID, "f1.md")
-	var beforeEmb string
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text FROM file_embeddings WHERE file_id = $1`, f1.FileID).Scan(&beforeEmb); err != nil {
-		t.Fatalf("read file embedding: %v", err)
+	beforeSummaryEmb := h.t05FileEmbedding(f1.FileID)
+	beforeMetaEmb := h.t05FileMetaEmbedding(f1.FileID)
+	if beforeSummaryEmb == nil || beforeMetaEmb == nil {
+		t.Fatalf("file embeddings missing before failure: summary=%+v meta=%+v", beforeSummaryEmb, beforeMetaEmb)
 	}
 	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
 		return app.EmbedResult{}, fmt.Errorf("%w: down", app.ErrEmbeddingUnavailable)
@@ -920,12 +1161,8 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 	if afterF.Summary != beforeF.Summary || !afterF.UpdatedAt.Equal(beforeF.UpdatedAt) || afterF.Discoverability != beforeF.Discoverability {
 		t.Errorf("embedding failure changed file: before=%+v after=%+v", beforeF, afterF)
 	}
-	if err := h.Pool.QueryRow(context.Background(), `SELECT embedding::text FROM file_embeddings WHERE file_id = $1`, f1.FileID).Scan(&embText); err != nil {
-		t.Fatalf("read file embedding: %v", err)
-	}
-	if embText != beforeEmb {
-		t.Errorf("embedding failure changed file embedding")
-	}
+	t05AssertEmbeddingUnchanged(t, "file f1 summary after embedding failure", beforeSummaryEmb, h.t05FileEmbedding(f1.FileID))
+	t05AssertEmbeddingUnchanged(t, "file f1 meta after embedding failure", beforeMetaEmb, h.t05FileMetaEmbedding(f1.FileID))
 	if a := t05LastAudit(t, h, "file.update"); a.Decision != "deny" || a.Reason != "service.unavailable" || a.ResourceID != f1.FileID.String() {
 		t.Errorf("file embedding failure audit unexpected: %+v", a)
 	}

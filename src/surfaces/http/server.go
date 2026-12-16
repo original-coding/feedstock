@@ -16,11 +16,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -585,6 +587,22 @@ func queryInt(r *http.Request, name string, required bool, min, max int) (int, b
 		return 0, false, apperr.Validation(apperr.FieldError{Field: name, Message: fmt.Sprintf("must be at least %d", min)})
 	}
 	return n, true, nil
+}
+
+// queryFloat 读取浮点查询参数并校验范围（min/max 闭区间；拒绝 NaN/Inf）。
+func queryFloat(r *http.Request, name string, required bool, min, max float64) (float64, bool, *apperr.Error) {
+	v, present, aerr := queryString(r, name, required, 0)
+	if aerr != nil || !present {
+		return 0, present, aerr
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false, apperr.Validation(apperr.FieldError{Field: name, Message: "must be a finite number"})
+	}
+	if f < min || f > max {
+		return 0, false, apperr.Validation(apperr.FieldError{Field: name, Message: fmt.Sprintf("must be between %g and %g", min, max)})
+	}
+	return f, true, nil
 }
 
 // parsePage 解析 page/page_size（默认 page=1、page_size=defaultSize；page_size 上限 200）。

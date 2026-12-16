@@ -1,8 +1,8 @@
 # feedstock MVP 部署与验收手册
 
-> 适用版本：MVP（`integration/mvp-v1`）· 2026-12-15
+> 适用版本：MVP（`integration/mvp-v1`）· 2026-12-15（2026-12-16 增补 T22 语义召回配置、升级与 reindex）
 > 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、连接器原生包安装、TLS 证书、验收脚本与运维注意事项。
-> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)。
+> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)。
 
 本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows/macOS 连接器与浏览器验收不在本轮自动化验证范围（见第 13 节）。
 
@@ -155,7 +155,7 @@ bash scripts/dev-down.sh --volumes --purge
 
 - 命名卷实际名为 `feedstock_pgdata`、`feedstock_center-data`（Compose 项目名 `feedstock`）。
 - 所有服务非 root 运行（center 运行用户 uid `10001`；主组为 `HOST_GID`，用于读取 `tmp/certs` 下宿主机属主的 `0640` 私钥；`/data` 与 `/app` 属主为 `10001`，无需 root）。
-- `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。
+- `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。`center reindex` 是一次性运维子命令（不随 `serve` 自动运行）；T22 升级/换模型后的重建步骤见第 6.4 节。
 - 网络：自定义桥接网络 `feedstock`；仅 center 发布端口；db/embedding 仅容器网络内可达。
 - 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`.worktrees/`、`node_modules`、构建产物、证书/秘密等）。
 
@@ -205,7 +205,13 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `GRANT_PENDING_TTL` / `GRANT_DEFAULT_DAYS` | `168h`（7 天）/ `90` | 待审批有效期 / 授权默认天数（1–3650） |
 | `TICKET_TTL` / `CONNECTOR_OFFLINE_AFTER` | `5m` / `60s` | ticket 有效期 / 连接器离线阈值 |
 | `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`192h` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
-| `SEMANTIC_MIN_SCORE` | `0.50` | 语义检索余弦相似度阈值（召回优先；短词/标签型查询建议用 hybrid 或 keyword；见 [semantic-recall.md](semantic-recall.md)） |
+| `SEMANTIC_MIN_SCORE` | `0.50` | **摘要向量**通道准入下限（只作用于摘要向量候选的 cosine，不作用于 RRF 分；`0..1`；见 [semantic-recall.md](semantic-recall.md)、[design/semantic-recall.md](design/semantic-recall.md)） |
+| `METADATA_MIN_SCORE` | `0.58` | **元数据向量**通道准入下限（项目名称+标签、文件路径向量；只作用于对应向量候选，不作用于 RRF 分；`0..1`） |
+| `RRF_K` | `5` | 加权 RRF 平滑常数 `k`（`1..1000`；`score = Σ w/(k+rank)`；按公开集/演示集校准，非 60） |
+| `CANDIDATE_K` | `100` | 每通道候选深度、融合池与 `total` 上限（`1..500`） |
+| `LEXICAL_WEIGHT` | `1.0` | 词法组（名称/标签/路径/摘要关键词）默认缩放（`0..5`，组内比例不变） |
+| `METADATA_WEIGHT` | `1.0` | 元数据向量组（项目/文件）默认缩放（`0..5`） |
+| `SEMANTIC_WEIGHT` | `1.0` | 摘要向量组（项目/文件）默认缩放（`0..5`） |
 | `EMBEDDING_TIMEOUT` | `30s` | 中心调用 embedding 超时 |
 | `LOG_LEVEL` | `info` | 日志级别 |
 
@@ -234,6 +240,29 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `EMBEDDING_DOCKERFILE` | `src/embedding/Dockerfile` | embedding 镜像 Dockerfile 路径 |
 
 > 验收脚本用 `CLOCK_OFFSET` 修改 `tmp/compose.env` 并重建 center；**不要在共享环境/生产设置非零偏移**。
+
+### 6.4 T22 语义召回参数、升级与 reindex
+
+- 6.1 的 7 个检索参数（`SEMANTIC_MIN_SCORE`、`METADATA_MIN_SCORE`、`RRF_K`、`CANDIDATE_K`、`LEXICAL_WEIGHT`、`METADATA_WEIGHT`、`SEMANTIC_WEIGHT`）是**系统默认值**，由 `docker/compose.yaml` 与 `scripts/dev-up.sh` 写入默认；`POST /api/v1/search` 可用同名查询参数按请求覆盖（`top_k` 仅查询时可用，无 env）。参数含义、校验与响应语义见 [design/semantic-recall.md](design/semantic-recall.md) 与 [catalog-search.md](catalog-search.md)。
+- **何时重嵌入/重建**：
+  - 接入、项目摘要/标签 patch、文件摘要 patch 会自动按字段增量重嵌入（摘要变化只换摘要向量；标签变化只换项目元数据向量；文件摘要变化只换文件摘要向量；路径/名称不变则元数据向量不动）；仅修改 discoverability 不重嵌入。
+  - 数据未更新且向量方案/模型未变 → **无需重建**；演示/新部署由接入自然生成四类向量。
+  - **仅当向量方案、embedding 模型/版本或索引字段变化时**才需要运行 `center reindex`；不做无条件重建。
+  - **本次 T22 升级需要一次性回填**：`0003_metadata_embeddings.sql` 只新增元数据向量表，存量摘要向量仍是旧方案（名称+标签+摘要），且 `model_id/model_version` 未变，旧摘要向量仍会被加载。**升级到 T22 后必须运行一次 `center reindex`**（或重新接入全部项目 / 重置演示数据），否则元数据向量为空、摘要向量仍是旧文本。
+- **升级步骤（已有数据卷的本地/演示环境）**：
+  1. `bash scripts/dev-up.sh`（构建并启动新镜像；center 入口自动执行迁移 `0003`）；
+  2. 在栈运行且 `db`/`embedding` 健康时执行一次性重建（二选一）：
+     ```bash
+     DC="docker compose --env-file tmp/compose.env -f docker/compose.yaml"
+     $DC exec center /usr/local/bin/feedstock-center reindex    # 栈已运行
+     # 或：$DC run --rm center reindex                          # 一次性容器（入口透传子命令，自动带起依赖）
+     ```
+     `reindex` 会按当前库内摘要/标签/路径重算全部项目与 `present=true` 文件的四类向量；每项目一个事务（先清该实体旧模型行再写入当前模型行）；幂等、可重跑；需要 `DATABASE_URL` 可达、`EMBEDDING_URL` 可用（会先执行迁移）。
+  3. 确认日志出现 `reindex complete`（只打印 `projects`/`files` 计数，不打印摘要/路径）且退出码为 0；
+  4. 验证：直接调用 `/api/v1/search`（或冒烟/中心测试）确认四类向量召回与查询参数正常；在独立演示部署（已重新部署并灌入 T22 数据）用 `./demo.sh eval` 对比基线；开发内置演示可用 `scripts/demo-up.sh` 重置后验证。评测口径与命令见 [semantic-recall.md](semantic-recall.md)。
+- **更换 embedding 模型/版本**：更新 embedding 服务的 `EMBEDDING_MODEL`/`EMBEDDING_MODEL_ID`/`EMBEDDING_MODEL_VERSION`，重建并重启 embedding 服务，再运行 `center reindex`（center 从 embedding 响应读取模型身份，无需改 center 配置）。检索只加载当前 `(model_id, model_version)` 的向量：在重建完成前向量通道看不到旧模型向量（不会混用，词法/元数据词法仍可用），不要把它当作最终召回结果。
+- **运行期行为与注意**：`reindex` 按项目提交，中途失败返回非零，已提交项目保留、可重跑；移除文件（`present=false`）保留旧向量、不在重建范围；重建期间未处理项目仍使用旧向量（T22 场景下即旧摘要向量），建议在升级窗口执行并在完成后验证。`dev-up.sh`、`docker compose up` 不会自动执行 `reindex`。
+- **独立演示部署**：`scripts/demo.sh deploy` / `./demo.sh up` 会重置演示数据并重新灌入，接入时自然生成 T22 四类向量，无需手工 reindex；若在保留数据的前提下原地升级，使用其 Compose 工程执行等价的 `reindex` 命令。开发内置演示 `scripts/demo-up.sh` 同样重置并重新接入。
 
 ---
 
@@ -370,7 +399,7 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
   3. 连接器启动、心跳、online、CORS 预检；
   4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级；失败后快照/文件/updated_at 与既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
   5. 第二项目 `研发知识库`（L1）、`管理员临时库`（admin 所有）、跨 owner/权限对比；
-  6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；
+  6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；T22 8 通道加权 RRF、元数据词法/向量、`matched_files` 可空与查询参数（`top_k`/`candidate_k`/`rrf_k`/floors/组权重）由 `tests/center/search_t22_test.go` 覆盖，E2E 保留上述检索回归与向后兼容验证；
   7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=192h`）；
   8. 越权拒绝（未授权 L2、hidden、管理端点、越权改摘要）与审计范围（bob/alice/admin）、字段完整、无敏感、只读、无下载回执；
   9. 连接器离线/恢复、重启数据保留、时钟恢复；
@@ -420,7 +449,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 ## 9. 日志与最小披露
 
 - 所有服务日志写 stdout/stderr（Compose `json-file` 驱动），连接器日志为 JSON lines；不写请求体、Authorization/cookie、密码、PAT、连接器凭据、ticket 明文、原文内容、access/refresh token。
-- 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q`。
+- 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q` 与查询参数（也不记录响应内容）。
 - 日志扫描（`tests/e2e/logscan.py`）：
   - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
   - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `tmp/e2e/web-e2e-setup.json` 或 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
@@ -473,8 +502,10 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
 | 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |
 | 非回环接入负向测试未按预期（返回 200） | 连接器监听在 127.0.0.1 或测试连的是回环；或证书 SAN 缺主机 IP | 确认 `listen_host: 0.0.0.0`、证书 SAN 含主机非回环 IP、测试连 `https://<主机IP>:9443`；重跑 `scripts/gen-certs.sh` |
-| 检索 semantic 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此） |
-| 检索结果为空/语义不命中 | `SEMANTIC_MIN_SCORE` 太高（默认 0.50）、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见、项目向量未按新文本重建 | 检查 q 与 `search_mode`（短词/标签型查询用 hybrid 或 keyword）、过滤条件 AND、项目 discoverability、授权；不同模型版本向量不比较；升级后旧项目需重新接入或 patch 重建向量；跑 `./demo.sh eval` 看召回与阈值扫描 |
+| 检索 semantic/hybrid 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此）；`keyword` 模式与无 q 不调用 embedding |
+| 检索结果为空/语义或元数据不命中 | 准入下限过高（摘要 `SEMANTIC_MIN_SCORE=0.50`、元数据 `METADATA_MIN_SCORE=0.58`）、组权重被设为 0、模型/版本不一致、q 为空被当无 q、hidden/restricted 不可见、T22 升级后未 `center reindex`（或换模型/版本后未回填） | 检查 q、`search_mode`、过滤条件 AND、项目 discoverability/授权；确认 `center reindex` 成功（日志 `reindex complete`）且 `EMBEDDING_MODEL_ID`/`EMBEDDING_MODEL_VERSION` 与库内向量一致；按 [semantic-recall.md](semantic-recall.md) 跑 `./demo.sh eval` 看召回与参数扫描；升级与重建见 6.4 节 |
+| T22 升级后旧项目语义/元数据不命中，新接入项目正常 | 未运行 `center reindex`；存量项目摘要向量仍是旧方案（名称+标签+摘要）且元数据向量表为空 | 运行 `center reindex`（见 6.4 节）并确认项目/文件计数；换模型后未回填时检索只认当前模型，回填完成前向量通道为空（词法/元数据词法仍可用） |
+| 检索返回 422 `validation.failed`（`top_k` 字段） | `top_k` 与 `page_size` 同用，或与 `page > 1` 同用 | `top_k` 是单页返回条数，只能单独使用（`page=1` 可同用）；需要翻页时改用 `page`/`page_size` |
 | E2E 报“已有 e2e-state.json/非干净状态” | 之前跑过 E2E，数据卷未重置 | `bash scripts/e2e.sh`（默认重置）或 `bash scripts/e2e-backend.sh --fresh`；不要手工删 `tmp/e2e` 而不清数据库卷（admin 密码已改） |
 | 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（仅停止 pid 文件或 cmdline 确为 `server.js --config <本 worktree connector.json>` 的连接器进程，不误杀编辑器/tail）或结束占用进程；再重试 |
 | `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如 T04 并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |
@@ -490,7 +521,8 @@ cd web && npm run check                 # typecheck + 单测 + build
 - **证书**：本地自建固定测试 CA（`docker/certs/test-ca.crt`，仅本机/演示）；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，MVP 开发阶段不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
 - **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
-- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测。
+- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测，T22 公开集（EcomRetrieval、NFCorpus）与演示集评测见 [design/semantic-recall.md](design/semantic-recall.md) 与 [semantic-recall.md](semantic-recall.md)。
+- **语义召回（T22）**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；不做 rerank/LLM 重排、查询改写、正文 chunk、中文分词；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；升级/换模型后的 `center reindex` 为手动一次性操作，不提供在线双版本并行。
 - **范围外**：MCP、检索 CLI/SKILL、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、系统配置管理 API/界面。
 - **本轮验证记录**：构建/运行耗时、用例统计与日志扫描结果见 `.scratch/mvp-v1/tickets/09-platform-e2e.md` 的 Comments 与 `docs/acceptance-record.md`（由 lead/T10 汇总）。
 
@@ -515,5 +547,7 @@ bash scripts/test-db.sh                    # 临时 pgvector + go test
 $DC ps
 $DC logs --no-color -f center
 $DC exec center cat /data/admin-initial-password   # 初始密码（首次有效；勿外传）
+$DC exec center /usr/local/bin/feedstock-center reindex   # T22 升级/换模型后一次性重建四类向量（见 6.4；或 $DC run --rm center reindex）
+bash scripts/demo.sh eval                  # 语义召回评测（独立演示部署；或部署目录内 ./demo.sh eval；开发内置演示见 docs/semantic-recall.md）
 curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 ```

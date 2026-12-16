@@ -50,13 +50,19 @@ const (
 	MatchedByBoth     = "both"
 )
 
-// 相关度权重（notes 3.3）：keyword 命中 1.0；both = 1.0 + 余弦 + 0.5。
-const (
-	keywordScore = 1.0
-	bothBonus    = 0.5
-)
+// Options 是检索服务的系统默认参数（T22；查询参数可逐次覆盖）。
+type Options struct {
+	SemanticMinScore float64 // 摘要向量通道准入下限
+	MetadataMinScore float64 // 元数据向量通道准入下限
+	RRFK             int     // RRF 平滑常数
+	CandidateK       int     // 每通道候选深度与融合池上限
+	LexicalWeight    float64 // 词法组默认缩放
+	MetadataWeight   float64 // 元数据向量组默认缩放
+	SemanticWeight   float64 // 摘要向量组默认缩放
+}
 
-// Params 是已由 HTTP 层完成语法校验的检索参数。
+// Params 是已由 HTTP 层完成语法校验的检索参数。T22 新增可选检索参数：
+// 缺省（nil）时使用 Service 的系统默认值；仅影响本次请求。
 type Params struct {
 	Query          string
 	SearchMode     string // hybrid（默认）| keyword | semantic
@@ -70,6 +76,16 @@ type Params struct {
 	AccessStatus   string
 	Page           int
 	PageSize       int
+
+	// T22 查询时参数（nil = 系统默认）。
+	TopK             *int
+	CandidateK       *int
+	RRFK             *int
+	SemanticMinScore *float64
+	MetadataMinScore *float64
+	LexicalWeight    *float64
+	MetadataWeight   *float64
+	SemanticWeight   *float64
 }
 
 // MatchedFile 是项目卡片中的命中文件（spec search-result.json $defs.matchedFile）。
@@ -112,17 +128,17 @@ type Page struct {
 
 // Service 执行检索。
 type Service struct {
-	pool             *pgxpool.Pool
-	clock            app.Clock
-	audit            *audit.Writer
-	embedder         app.Embedder
-	semanticMinScore float64
-	offlineAfter     time.Duration
-	logger           *slog.Logger
+	pool         *pgxpool.Pool
+	clock        app.Clock
+	audit        *audit.Writer
+	embedder     app.Embedder
+	opts         Options
+	offlineAfter time.Duration
+	logger       *slog.Logger
 }
 
-// NewService 构造检索服务。semanticMinScore 为余弦相似度命中阈值（Config.SemanticMinScore）。
-func NewService(pool *pgxpool.Pool, clock app.Clock, auditWriter *audit.Writer, embedder app.Embedder, semanticMinScore float64, offlineAfter time.Duration, logger *slog.Logger) *Service {
+// NewService 构造检索服务；opts 为 T22 检索系统默认参数（Config 中读取）。
+func NewService(pool *pgxpool.Pool, clock app.Clock, auditWriter *audit.Writer, embedder app.Embedder, opts Options, offlineAfter time.Duration, logger *slog.Logger) *Service {
 	if clock == nil {
 		clock = app.NewClock(0)
 	}
@@ -132,9 +148,15 @@ func NewService(pool *pgxpool.Pool, clock app.Clock, auditWriter *audit.Writer, 
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(discard{}, &slog.HandlerOptions{Level: slog.LevelError}))
 	}
+	if opts.RRFK <= 0 {
+		opts.RRFK = app.DefaultRRFK
+	}
+	if opts.CandidateK <= 0 {
+		opts.CandidateK = app.DefaultCandidateK
+	}
 	return &Service{
 		pool: pool, clock: clock, audit: auditWriter, embedder: embedder,
-		semanticMinScore: semanticMinScore, offlineAfter: offlineAfter, logger: logger,
+		opts: opts, offlineAfter: offlineAfter, logger: logger,
 	}
 }
 
@@ -152,11 +174,13 @@ type scoredFile struct {
 	file      model.File
 	score     float64
 	matchedBy string
+	exactTier int
 }
 
 type resultEntry struct {
 	card      ProjectCard
 	relevance float64
+	exactTier int
 	updatedAt time.Time
 	projectID uuid.UUID
 }
@@ -181,8 +205,9 @@ func (s *Service) auditSearch(ctx context.Context, actor *model.User, decision, 
 	})
 }
 
-// Search 执行检索并返回分页结果。q 未提供或 trim 后为空时忽略 search_mode，按
-// updated_at 倒序、project_id 升序；有 q 时按相关度降序、updated_at 倒序、project_id 升序。
+// Search 执行检索并返回分页结果。q 未提供或 trim 后为空时忽略 search_mode 与检索参数，
+// 按 updated_at 倒序、project_id 升序；有 q 时按 T22 多路加权 RRF 相关度降序、精确层次、
+// updated_at 倒序、project_id 升序。分页与候选上限见 Params / Options。
 func (s *Service) Search(ctx context.Context, actor *model.User, params Params) (*Page, error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -198,6 +223,16 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 	if pageSize > MaxPageSize {
 		pageSize = MaxPageSize
 	}
+	if params.TopK != nil {
+		if *params.TopK < 1 || *params.TopK > MaxPageSize {
+			return nil, apperr.Validation(apperr.FieldError{Field: "top_k", Message: "must be between 1 and 200"})
+		}
+		if params.Page > 1 {
+			return nil, apperr.Validation(apperr.FieldError{Field: "top_k", Message: "cannot be combined with page > 1"})
+		}
+		page = 1
+		pageSize = *params.TopK
+	}
 
 	mode := params.SearchMode
 	if mode == "" {
@@ -211,6 +246,12 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 	q := strings.TrimSpace(params.Query)
 	hasQuery := q != ""
 
+	// T22：解析/校验本次检索参数（缺省取系统默认）。
+	settings, fieldErrs := s.resolveRetrieval(mode, q, hasQuery, params)
+	if len(fieldErrs) > 0 {
+		return nil, apperr.Validation(fieldErrs...)
+	}
+
 	now := s.clock.Now()
 	grants, err := policy.LoadUserGrants(ctx, s.pool, actor.UserID, now)
 	if err != nil {
@@ -219,38 +260,40 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
 
-	// 有 q 且模式需要语义时，先取查询向量；失败直接 503（不静默降级、不关键字兜底）。
-	var (
-		queryVec    []float64
-		projectEmb  map[uuid.UUID][]float64
-		fileEmb     map[uuid.UUID][]float64
-		useSemantic bool
-		useKeyword  bool
-	)
-	if hasQuery {
-		useKeyword = mode == ModeKeyword || mode == ModeHybrid
-		useSemantic = mode == ModeSemantic || mode == ModeHybrid
-	}
-	if useSemantic {
+	// 有 q 且模式需要语义时，先取查询向量并加载四类向量；失败直接 503（不静默降级、不关键字兜底）。
+	var embeds retrievalEmbeds
+	if settings.useSemantic {
 		res, err := embedclient.EmbedBatched(ctx, s.embedder, []string{q})
 		if err != nil {
 			s.logger.Warn("search embedding failed", "error", err.Error())
 			s.auditSearch(ctx, actor, model.DecisionDeny, apperr.CodeServiceUnavailable)
 			return nil, fmt.Errorf("%w: search embedding failed", app.ErrEmbeddingUnavailable)
 		}
-		queryVec = make([]float64, len(res.Vectors[0]))
+		queryVec := make([]float64, len(res.Vectors[0]))
 		for i, v := range res.Vectors[0] {
 			queryVec[i] = float64(v)
 		}
-		projectEmb, err = s.loadEmbeddings(ctx, `SELECT project_id, embedding::text FROM project_embeddings WHERE model_id = $1 AND model_version = $2`, res.ModelID, res.ModelVersion, res.Dimension)
-		if err != nil {
+		embeds.queryVec = queryVec
+		load := func(table, idCol string) (map[uuid.UUID][]float64, error) {
+			return s.loadEmbeddings(ctx, `SELECT `+idCol+`, embedding::text FROM `+table+` WHERE model_id = $1 AND model_version = $2`, res.ModelID, res.ModelVersion, res.Dimension)
+		}
+		if embeds.projectSummary, err = load("project_embeddings", "project_id"); err != nil {
 			s.logger.Error("search load project embeddings failed", "error", err.Error())
 			s.auditSearch(ctx, actor, model.DecisionDeny, apperr.CodeInternalError)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
-		fileEmb, err = s.loadEmbeddings(ctx, `SELECT file_id, embedding::text FROM file_embeddings WHERE model_id = $1 AND model_version = $2`, res.ModelID, res.ModelVersion, res.Dimension)
-		if err != nil {
+		if embeds.projectMetadata, err = load("project_meta_embeddings", "project_id"); err != nil {
+			s.logger.Error("search load project metadata embeddings failed", "error", err.Error())
+			s.auditSearch(ctx, actor, model.DecisionDeny, apperr.CodeInternalError)
+			return nil, apperr.FromCode(apperr.CodeInternalError)
+		}
+		if embeds.fileSummary, err = load("file_embeddings", "file_id"); err != nil {
 			s.logger.Error("search load file embeddings failed", "error", err.Error())
+			s.auditSearch(ctx, actor, model.DecisionDeny, apperr.CodeInternalError)
+			return nil, apperr.FromCode(apperr.CodeInternalError)
+		}
+		if embeds.fileMetadata, err = load("file_meta_embeddings", "file_id"); err != nil {
+			s.logger.Error("search load file metadata embeddings failed", "error", err.Error())
 			s.auditSearch(ctx, actor, model.DecisionDeny, apperr.CodeInternalError)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
@@ -268,20 +311,17 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
 
-	tokens := []string{}
-	if useKeyword {
-		tokens = keywordTokens(q)
-	}
 	requiredTags := map[string]int{}
 	for _, tag := range params.Tags {
 		requiredTags[tag]++
 	}
 
-	results := make([]resultEntry, 0, len(projects))
+	// 可见性 + 精确条件（AND）过滤；有 q 时 access_status 在匹配后按 matched_files 判定。
+	visibleProjects := make([]searchProject, 0, len(projects))
+	visibleFiles := make(map[uuid.UUID][]model.File, len(projects))
 	for i := range projects {
-		sp := &projects[i]
+		sp := projects[i]
 		project := &sp.Project
-
 		if !policy.CanSeeProject(actor, project, grants) {
 			continue
 		}
@@ -298,8 +338,6 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 		if !ownerAdmin && len(visible) == 0 {
 			continue
 		}
-
-		// ---- 精确条件（AND；可见性过滤之后）----
 		if params.ConnectorID != nil && project.ConnectorID != *params.ConnectorID {
 			continue
 		}
@@ -321,83 +359,125 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 		if params.UpdatedTo != nil && project.UpdatedAt.After(*params.UpdatedTo) {
 			continue
 		}
+		visibleProjects = append(visibleProjects, sp)
+		visibleFiles[project.ProjectID] = visible
+	}
 
-		if !hasQuery {
-			considered := visible
-			if params.AccessStatus != "" && !anyFileAccessStatus(actor, project, considered, grants, params.AccessStatus) {
+	// ---------------- 无 q：按更新时间排序的目录浏览 ----------------
+	if !hasQuery {
+		results := make([]resultEntry, 0, len(visibleProjects))
+		for i := range visibleProjects {
+			sp := &visibleProjects[i]
+			project := &sp.Project
+			visible := visibleFiles[project.ProjectID]
+			if params.AccessStatus != "" && !anyFileAccessStatus(actor, project, visible, grants, params.AccessStatus) {
 				continue
 			}
-			summary := policy.AccessSummary(actor, project, considered, grants)
+			summary := policy.AccessSummary(actor, project, visible, grants)
 			card := buildCard(sp, nil, summary, actor, grants)
 			results = append(results, resultEntry{card: card, updatedAt: project.UpdatedAt, projectID: project.ProjectID})
-			continue
 		}
+		sort.SliceStable(results, func(i, j int) bool {
+			if !results[i].updatedAt.Equal(results[j].updatedAt) {
+				return results[i].updatedAt.After(results[j].updatedAt)
+			}
+			return results[i].projectID.String() < results[j].projectID.String()
+		})
+		return s.finishPage(ctx, actor, mode, false, results, page, pageSize), nil
+	}
 
-		// ---- 有 q：keyword / semantic / hybrid ----
-		projectMatched, projectScore := false, 0.0
-		// 项目名称与标签与摘要一起参与关键词匹配（与项目向量的检索文本口径一致）。
-		projectText := model.ProjectSearchText(project.ProjectName, project.Summary, project.Tags)
-		if useKeyword && keywordMatch(tokens, projectText) {
-			projectMatched = true
-			projectScore = keywordScore
-		}
-		if useSemantic {
-			if sim, ok := similarity(projectEmb[project.ProjectID], queryVec); ok && sim >= s.semanticMinScore {
-				if mode == ModeHybrid && projectMatched {
-					projectScore = keywordScore + sim + bothBonus
+	// ---------------- 有 q：8 通道加权 RRF ----------------
+	states := buildChannelStates(visibleProjects, visibleFiles, settings, embeds)
+	results := make([]resultEntry, 0, len(visibleProjects))
+	for i := range visibleProjects {
+		sp := &visibleProjects[i]
+		project := &sp.Project
+		pid := project.ProjectID
+
+		// 文件级通道：路径词法、摘要关键词、文件元数据向量、文件摘要向量。
+		scored := make([]scoredFile, 0)
+		for j := range visibleFiles[pid] {
+			f := visibleFiles[pid][j]
+			fScore := 0.0
+			kwHit, semHit := false, false
+			exactTier := 0
+			addFile := func(ch channelID, lexical bool) {
+				st := states[ch]
+				if st == nil {
+					return
+				}
+				r := st.fileRank[f.FileID]
+				if r == 0 {
+					return
+				}
+				fScore += settings.weight(channelSpecByID(ch)) / float64(settings.rrfK+r)
+				if lexical {
+					kwHit = true
+					if st.fileTier[f.FileID] > exactTier {
+						exactTier = st.fileTier[f.FileID]
+					}
 				} else {
-					projectScore = sim
-				}
-				projectMatched = true
-			}
-		}
-
-		scored := make([]scoredFile, 0, len(visible))
-		for j := range visible {
-			f := visible[j]
-			kw := false
-			if useKeyword {
-				kw = keywordMatch(tokens, f.Summary)
-			}
-			sem := false
-			sim := 0.0
-			if useSemantic {
-				if v, ok := similarity(fileEmb[f.FileID], queryVec); ok && v >= s.semanticMinScore {
-					sem = true
-					sim = v
+					semHit = true
 				}
 			}
-			switch {
-			case mode == ModeKeyword:
-				if kw {
-					scored = append(scored, scoredFile{file: f, score: keywordScore, matchedBy: MatchedByKeyword})
-				}
-			case mode == ModeSemantic:
-				if sem {
-					scored = append(scored, scoredFile{file: f, score: sim, matchedBy: MatchedBySemantic})
-				}
-			default: // hybrid
+			addFile(chPathLexical, true)
+			addFile(chSummaryKeyword, true)
+			addFile(chFileMetaVector, false)
+			addFile(chFileSummaryVector, false)
+			if fScore > 0 {
+				matchedBy := MatchedBySemantic
 				switch {
-				case kw && sem:
-					scored = append(scored, scoredFile{file: f, score: keywordScore + sim + bothBonus, matchedBy: MatchedByBoth})
-				case kw:
-					scored = append(scored, scoredFile{file: f, score: keywordScore, matchedBy: MatchedByKeyword})
-				case sem:
-					scored = append(scored, scoredFile{file: f, score: sim, matchedBy: MatchedBySemantic})
+				case kwHit && semHit:
+					matchedBy = MatchedByBoth
+				case kwHit:
+					matchedBy = MatchedByKeyword
 				}
+				scored = append(scored, scoredFile{file: f, score: fScore, matchedBy: matchedBy, exactTier: exactTier})
 			}
-		}
-		if !projectMatched && len(scored) == 0 {
-			continue
 		}
 		sort.SliceStable(scored, func(a, b int) bool {
 			if scored[a].score != scored[b].score {
 				return scored[a].score > scored[b].score
 			}
+			if scored[a].exactTier != scored[b].exactTier {
+				return scored[a].exactTier > scored[b].exactTier
+			}
+			if !scored[a].file.UpdatedAt.Equal(scored[b].file.UpdatedAt) {
+				return scored[a].file.UpdatedAt.After(scored[b].file.UpdatedAt)
+			}
 			return scored[a].file.Path < scored[b].file.Path
 		})
 
-		// access_status 过滤：有 q 时按 matched_files 考虑（notes 3.3）。
+		// 项目级融合：每通道取“项目自身或任一文件”的最佳名次。
+		projectScore := 0.0
+		projectTier := 0
+		for _, spec := range channelSpecs {
+			st := states[spec.id]
+			if st == nil {
+				continue
+			}
+			rank := 0
+			if r := st.projectRank[pid]; r > 0 {
+				rank = r
+				if st.projectTier[pid] > projectTier {
+					projectTier = st.projectTier[pid]
+				}
+			}
+			if r := st.projectBestFileRank[pid]; r > 0 && (rank == 0 || r < rank) {
+				rank = r
+			}
+			if st.projectBestFileTier[pid] > projectTier {
+				projectTier = st.projectBestFileTier[pid]
+			}
+			if rank > 0 {
+				projectScore += settings.weight(spec) / float64(settings.rrfK+rank)
+			}
+		}
+		if projectScore <= 0 && len(scored) == 0 {
+			continue
+		}
+
+		// access_status 过滤：有 q 时按 matched_files 考虑（保持既有语义）。
 		matchedModels := make([]model.File, 0, len(scored))
 		for k := range scored {
 			matchedModels = append(matchedModels, scored[k].file)
@@ -406,33 +486,108 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 			continue
 		}
 
-		relevance := projectScore
-		if len(scored) > 0 && scored[0].score > relevance {
-			relevance = scored[0].score
-		}
-
-		// access_summary：考虑中的文件集合 = 有 q 且 matched_files 非空时用 matched_files，
-		// 否则用调用者可见的 present 文件（notes 3.2）。
-		summaryFiles := visible
+		summaryFiles := visibleFiles[pid]
 		if len(matchedModels) > 0 {
 			summaryFiles = matchedModels
 		}
 		summary := policy.AccessSummary(actor, project, summaryFiles, grants)
 		card := buildCard(sp, scored, summary, actor, grants)
-		results = append(results, resultEntry{card: card, relevance: relevance, updatedAt: project.UpdatedAt, projectID: project.ProjectID})
+		results = append(results, resultEntry{card: card, relevance: projectScore, exactTier: projectTier, updatedAt: project.UpdatedAt, projectID: pid})
 	}
 
-	// ---- 排序 ----
 	sort.SliceStable(results, func(i, j int) bool {
-		if hasQuery && results[i].relevance != results[j].relevance {
+		if results[i].relevance != results[j].relevance {
 			return results[i].relevance > results[j].relevance
+		}
+		if results[i].exactTier != results[j].exactTier {
+			return results[i].exactTier > results[j].exactTier
 		}
 		if !results[i].updatedAt.Equal(results[j].updatedAt) {
 			return results[i].updatedAt.After(results[j].updatedAt)
 		}
 		return results[i].projectID.String() < results[j].projectID.String()
 	})
+	// 融合池上限（候选深度）：candidateK 同时限制每通道候选与最终融合候选数。
+	if len(results) > settings.candidateK {
+		results = results[:settings.candidateK]
+	}
+	return s.finishPage(ctx, actor, mode, true, results, page, pageSize), nil
+}
 
+// channelSpecByID 返回通道定义（权重/分组）。
+func channelSpecByID(id channelID) channelSpec {
+	for _, spec := range channelSpecs {
+		if spec.id == id {
+			return spec
+		}
+	}
+	return channelSpec{id: id}
+}
+
+// resolveRetrieval 合并系统默认与查询时参数并校验范围。
+func (s *Service) resolveRetrieval(mode, q string, hasQuery bool, params Params) (retrievalSettings, []apperr.FieldError) {
+	r := retrievalSettings{
+		mode: mode, query: q, queryLower: normalizeQuery(q), tokens: keywordTokens(q),
+		useKeyword:  hasQuery && (mode == ModeKeyword || mode == ModeHybrid),
+		useSemantic: hasQuery && (mode == ModeSemantic || mode == ModeHybrid),
+		rrfK:        s.opts.RRFK, candidateK: s.opts.CandidateK,
+		semanticFloor: s.opts.SemanticMinScore, metadataFloor: s.opts.MetadataMinScore,
+		lexicalScale: s.opts.LexicalWeight, metadataScale: s.opts.MetadataWeight, semanticScale: s.opts.SemanticWeight,
+	}
+	if r.rrfK <= 0 {
+		r.rrfK = app.DefaultRRFK
+	}
+	if r.candidateK <= 0 {
+		r.candidateK = app.DefaultCandidateK
+	}
+	fields := []apperr.FieldError{}
+	if params.RRFK != nil {
+		r.rrfK = *params.RRFK
+	}
+	if r.rrfK < 1 || r.rrfK > 1000 {
+		fields = append(fields, apperr.FieldError{Field: "rrf_k", Message: "must be between 1 and 1000"})
+	}
+	if params.CandidateK != nil {
+		r.candidateK = *params.CandidateK
+	}
+	if r.candidateK < 1 || r.candidateK > 500 {
+		fields = append(fields, apperr.FieldError{Field: "candidate_k", Message: "must be between 1 and 500"})
+	}
+	if params.SemanticMinScore != nil {
+		r.semanticFloor = *params.SemanticMinScore
+	}
+	if r.semanticFloor < 0 || r.semanticFloor > 1 {
+		fields = append(fields, apperr.FieldError{Field: "semantic_min_score", Message: "must be between 0 and 1"})
+	}
+	if params.MetadataMinScore != nil {
+		r.metadataFloor = *params.MetadataMinScore
+	}
+	if r.metadataFloor < 0 || r.metadataFloor > 1 {
+		fields = append(fields, apperr.FieldError{Field: "metadata_min_score", Message: "must be between 0 and 1"})
+	}
+	if params.LexicalWeight != nil {
+		r.lexicalScale = *params.LexicalWeight
+	}
+	if r.lexicalScale < 0 || r.lexicalScale > 5 {
+		fields = append(fields, apperr.FieldError{Field: "lexical_weight", Message: "must be between 0 and 5"})
+	}
+	if params.MetadataWeight != nil {
+		r.metadataScale = *params.MetadataWeight
+	}
+	if r.metadataScale < 0 || r.metadataScale > 5 {
+		fields = append(fields, apperr.FieldError{Field: "metadata_weight", Message: "must be between 0 and 5"})
+	}
+	if params.SemanticWeight != nil {
+		r.semanticScale = *params.SemanticWeight
+	}
+	if r.semanticScale < 0 || r.semanticScale > 5 {
+		fields = append(fields, apperr.FieldError{Field: "semantic_weight", Message: "must be between 0 and 5"})
+	}
+	return r, fields
+}
+
+// finishPage 负责审计、分页切片与响应组装。
+func (s *Service) finishPage(ctx context.Context, actor *model.User, mode string, hasQuery bool, results []resultEntry, page, pageSize int) *Page {
 	total := len(results)
 	// 避免 (page-1)*pageSize 在超大 page 下整数溢出：仅当页起始行确实落在总数内才相乘。
 	start := total
@@ -447,20 +602,12 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 	for i := start; i < end; i++ {
 		items = append(items, results[i].card)
 	}
-
 	reason := "ok"
 	if hasQuery {
 		reason = mode
 	}
 	s.auditSearch(ctx, actor, model.DecisionAllow, reason)
-
-	return &Page{
-		SchemaVersion: "1",
-		Items:         items,
-		Page:          page,
-		PageSize:      pageSize,
-		Total:         total,
-	}, nil
+	return &Page{SchemaVersion: "1", Items: items, Page: page, PageSize: pageSize, Total: total}
 }
 
 // ---------------- 数据加载 ----------------

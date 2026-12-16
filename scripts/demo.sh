@@ -161,7 +161,7 @@ feedstock 独立演示环境 — 单脚本部署与管理
 $(print_accounts)
   CA 证书:    ${ca}（固定测试 CA；Windows 安装一次即可，无需重复安装）
   账号/地址:  ./demo.sh info（单独输出访问地址与演示账号；脚本/演示时可随时查看）
-  召回评测:   ./demo.sh eval（语义检索召回率 Recall@1/3/5、反例与阈值扫描；见 app/docs/semantic-recall.md）
+  召回评测:   ./demo.sh eval（T22 语义召回：Recall@1/3/5/10、MRR、nDCG@10、反例与参数扫描；见 app/docs/semantic-recall.md）
   Windows:    ./demo.sh windows  （WSL 内调用 PowerShell 检查 CA 与端口；也可手动运行）
               ${ps_hint}
 
@@ -176,10 +176,12 @@ $(print_accounts)
                       --force                     允许写入非空且非既有演示部署的目录
   info        单独输出访问地址与演示账号（便于演示时直接查看/复制；不含健康检查与日志）
                 选项: --dir <目录>
-  eval        语义检索召回率评测：真实 semantic API（Recall@1/3/5、MRR、反例）+ 离线阈值扫描
-                选项: --dir <目录>  --min-recall <0-1>（默认 0.95）  --max-negative-hits <n>（默认 2）
-                      --sweep <0.45,0.50,...>  --no-sweep  --json-out <文件>  --queries <查询集.json>
-                （默认查询集 tests/semantic-recall/queries-demo.json；真实语料验收可替换/扩充）
+  eval        语义检索召回率评测（纯 live API）：Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、分类别 + 参数扫描
+                选项: --dir <目录>  --queries <查询集.json>  --search-mode <semantic|hybrid|keyword>（默认 semantic）
+                      --min-recall <0-1>（默认 0.95）  --max-negative-hits <n>（默认 2）
+                      --sweep <rrf_k=2,5,20,60;lexical_weight=0.5,1,2;...>  --no-sweep
+                      --param <key=value>  --bootstrap <n>  --json-out <文件>  --concurrency <n>
+                （默认查询集 tests/semantic-recall/queries-demo.json；全部参数通过 /search 查询参数传递；真实语料可替换/扩充）
   status      查看部署状态、访问地址、账号、健康检查与容器
                 选项: --dir <目录>
   up          重置演示数据并重启（约 1-2 分钟；固定测试 CA 不变，无需重装信任）
@@ -435,7 +437,7 @@ EOF
 cd ${TARGET}
 ./demo.sh --help                          # 访问地址、账号、命令与选项
 ./demo.sh info                            # 单独输出访问地址与演示账号
-./demo.sh eval                            # 语义检索召回率评测（Recall@1/3/5 + 阈值扫描）
+./demo.sh eval                            # 语义召回率评测（Recall@1/3/5/10、MRR、nDCG@10、反例 + 参数扫描）
 ./demo.sh status                          # 健康检查 + 容器状态
 ./demo.sh up                              # 重置演示数据并重启（CA 不变）
 ./demo.sh down                            # 停止（保留数据卷）
@@ -520,7 +522,7 @@ cmd_eval() {
       *) break ;;
     esac
   done
-  require_cmd python3 docker
+  require_cmd python3
   local target; target="$(resolve_target)"
   load_target_env "$target"
   local eval_script="$APP_DIR/scripts/semantic-recall-eval.py"

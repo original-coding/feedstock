@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/original-coding/feedstock/src/core/app"
 	"github.com/original-coding/feedstock/src/core/ingest"
 	"github.com/original-coding/feedstock/src/core/model"
@@ -77,17 +79,26 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("plan versions=%d want 1", n)
 	}
 
-	// 嵌入：项目检索文本（名称+标签+摘要）+ 每个快照文件摘要各一条；默认 fake 模型 fake-model/v1/8 维。
+	// 嵌入（T22）：一次 batch 覆盖项目摘要、项目元数据（名称+排序标签）、各文件摘要、各文件路径；
+	// 分别落 project_embeddings / project_meta_embeddings / file_embeddings / file_meta_embeddings。
+	// 默认 fake 模型 fake-model/v1/8 维。
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1' AND dimension = 8`, proj.ProjectID); n != 1 {
-		t.Errorf("project embeddings=%d want 1", n)
+		t.Errorf("project summary embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1' AND dimension = 8`, proj.ProjectID); n != 1 {
+		t.Errorf("project meta embeddings=%d want 1", n)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id IN ($1, $2) AND model_id = 'fake-model' AND model_version = 'v1'`, fIncome.FileID, fPlan.FileID); n != 2 {
-		t.Errorf("file embeddings=%d want 2", n)
+		t.Errorf("file summary embeddings=%d want 2", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id IN ($1, $2) AND model_id = 'fake-model' AND model_version = 'v1'`, fIncome.FileID, fPlan.FileID); n != 2 {
+		t.Errorf("file meta embeddings=%d want 2", n)
 	}
 	if h.Embedder.CallCount() != 1 {
 		t.Errorf("embedder calls=%d want 1", h.Embedder.CallCount())
 	}
-	wantTexts := []string{"运营周会\n人员 收入 项目\n公司级运营管理周会材料", "收入周报", "项目计划"}
+	// 顺序固定：项目摘要 → 项目元数据 → 文件摘要（按 path 排序）→ 文件路径（同顺序）。
+	wantTexts := []string{"公司级运营管理周会材料", "运营周会\n人员 收入 项目", "收入周报", "项目计划", "收入/周报.md", "项目/计划.md"}
 	if fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts) {
 		t.Errorf("embedding texts=%q want %q", h.Embedder.LastTexts, wantTexts)
 	}
@@ -189,7 +200,10 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("removed file versions=%d want 1", n)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1`, fPlan.FileID); n != 1 {
-		t.Errorf("removed file embedding must be retained; count=%d", n)
+		t.Errorf("removed file summary embedding must be retained; count=%d", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1`, fPlan.FileID); n != 1 {
+		t.Errorf("removed file meta embedding must be retained; count=%d", n)
 	}
 
 	// 人员/名单.md：新文件、present=true、L1、版本 1。
@@ -201,32 +215,49 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("roster versions=%d want 1", n)
 	}
 
-	// 嵌入：仅为当前快照项目+文件重算；移除文件保留旧向量。
+	// 嵌入：仅为当前快照项目+文件重算（摘要与元数据各一组）；移除文件保留旧向量。
 	if h.Embedder.CallCount() != 2 {
 		t.Errorf("embedder calls=%d want 2", h.Embedder.CallCount())
 	}
-	wantTexts2 := []string{"运营周会\n人员 收入 项目\n公司级运营管理周会材料", "人员名单", "收入周报（第二版）"}
+	wantTexts2 := []string{
+		"公司级运营管理周会材料", "运营周会\n人员 收入 项目",
+		"人员名单", "收入周报（第二版）", // 文件摘要按 path 排序
+		"人员/名单.md", "收入/周报.md", // 文件路径同顺序
+	}
 	if fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts2) {
 		t.Errorf("embedding texts=%q want %q", h.Embedder.LastTexts, wantTexts2)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id IN ($1, $2, $3)`, fIncome.FileID, fPlan.FileID, fRoster.FileID); n != 3 {
-		t.Errorf("file embeddings total=%d want 3 (removed retained)", n)
+		t.Errorf("file summary embeddings total=%d want 3 (removed retained)", n)
 	}
-	var incomeEmbAt, planEmbAt, rosterEmbAt time.Time
-	if err := h.Pool.QueryRow(context.Background(), `SELECT updated_at FROM file_embeddings WHERE file_id = $1`, fIncome.FileID).Scan(&incomeEmbAt); err != nil {
-		t.Fatalf("read income embedding updated_at: %v", err)
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id IN ($1, $2, $3)`, fIncome.FileID, fPlan.FileID, fRoster.FileID); n != 3 {
+		t.Errorf("file meta embeddings total=%d want 3 (removed retained)", n)
 	}
-	if err := h.Pool.QueryRow(context.Background(), `SELECT updated_at FROM file_embeddings WHERE file_id = $1`, fPlan.FileID).Scan(&planEmbAt); err != nil {
-		t.Fatalf("read plan embedding updated_at: %v", err)
-	}
-	if err := h.Pool.QueryRow(context.Background(), `SELECT updated_at FROM file_embeddings WHERE file_id = $1`, fRoster.FileID).Scan(&rosterEmbAt); err != nil {
-		t.Fatalf("read roster embedding updated_at: %v", err)
-	}
-	if !incomeEmbAt.UTC().Equal(t1) || !rosterEmbAt.UTC().Equal(t1) {
-		t.Errorf("active file embeddings not refreshed: income=%v roster=%v want %v", incomeEmbAt, rosterEmbAt, t1)
-	}
-	if !planEmbAt.UTC().Equal(t0) {
-		t.Errorf("removed file embedding updated_at=%v want %v", planEmbAt, t0)
+	// 当前快照的项目与文件向量刷新到 t1；移除文件保留 t0 的旧向量（摘要与元数据均不变）。
+	for _, tc := range []struct {
+		name string
+		row  *t05EmbeddingRow
+		want time.Time
+	}{
+		{name: "project summary", row: h.t05ProjectEmbedding(proj.ProjectID), want: t1},
+		{name: "project meta", row: h.t05ProjectMetaEmbedding(proj.ProjectID), want: t1},
+		{name: "income summary", row: h.t05FileEmbedding(fIncome.FileID), want: t1},
+		{name: "income meta", row: h.t05FileMetaEmbedding(fIncome.FileID), want: t1},
+		{name: "roster summary", row: h.t05FileEmbedding(fRoster.FileID), want: t1},
+		{name: "roster meta", row: h.t05FileMetaEmbedding(fRoster.FileID), want: t1},
+		{name: "removed plan summary", row: h.t05FileEmbedding(fPlan.FileID), want: t0},
+		{name: "removed plan meta", row: h.t05FileMetaEmbedding(fPlan.FileID), want: t0},
+	} {
+		if tc.row == nil {
+			t.Errorf("%s embedding missing", tc.name)
+			continue
+		}
+		if !tc.row.UpdatedAt.Equal(tc.want) {
+			t.Errorf("%s embedding updated_at=%v want %v", tc.name, tc.row.UpdatedAt, tc.want)
+		}
+		if tc.row.ModelID != "fake-model" || tc.row.ModelVersion != "v1" || tc.row.Dimension != 8 {
+			t.Errorf("%s embedding metadata=%s/%s/%d want fake-model/v1/8", tc.name, tc.row.ModelID, tc.row.ModelVersion, tc.row.Dimension)
+		}
 	}
 
 	audits = h.t05IngestAudits()
@@ -257,7 +288,16 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("unchanged restore must not add version; count=%d", n)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1`, fPlan.FileID); n != 1 {
-		t.Errorf("restored file embedding count=%d want 1", n)
+		t.Errorf("restored file summary embedding count=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1`, fPlan.FileID); n != 1 {
+		t.Errorf("restored file meta embedding count=%d want 1", n)
+	}
+	if row := h.t05FileEmbedding(fPlan.FileID); row == nil || !row.UpdatedAt.Equal(t2) {
+		t.Errorf("restored file summary embedding not refreshed to %v: %+v", t2, row)
+	}
+	if row := h.t05FileMetaEmbedding(fPlan.FileID); row == nil || !row.UpdatedAt.Equal(t2) {
+		t.Errorf("restored file meta embedding not refreshed to %v: %+v", t2, row)
 	}
 }
 
@@ -694,7 +734,7 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	c := h.UserClient("alice")
 	t0 := h.Now()
 
-	// ---- 批量 ≤64：71 条文本（项目 + 70 文件）分 64 + 7 两批 ----
+	// ---- 批量 ≤64：142 条文本（项目摘要+元数据 2 + 70 文件摘要 + 70 文件路径）分 64 + 64 + 14 三批 ----
 	batchSizes := []int{}
 	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
 		batchSizes = append(batchSizes, len(texts))
@@ -710,15 +750,21 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	}
 	bigManifest := t05Manifest(t, "批量项目", "批量摘要", []string{}, files)
 	r := t05MustIngest(t, c, cred, bigManifest, "created")
-	if len(batchSizes) != 2 || batchSizes[0] != 64 || batchSizes[1] != 7 {
-		t.Errorf("embedding batch sizes=%v want [64 7]", batchSizes)
+	if len(batchSizes) != 3 || batchSizes[0] != 64 || batchSizes[1] != 64 || batchSizes[2] != 14 {
+		t.Errorf("embedding batch sizes=%v want [64 64 14]", batchSizes)
 	}
 	proj := h.t05ProjectByKey(conn.ConnectorID, "批量项目")
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'batch-model'`, proj.ProjectID); n != 1 {
-		t.Errorf("project embeddings=%d want 1", n)
+		t.Errorf("project summary embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1 AND model_id = 'batch-model'`, proj.ProjectID); n != 1 {
+		t.Errorf("project meta embeddings=%d want 1", n)
 	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE model_id = 'batch-model'`); n != 70 {
-		t.Errorf("file embeddings=%d want 70", n)
+		t.Errorf("file summary embeddings=%d want 70", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE model_id = 'batch-model'`); n != 70 {
+		t.Errorf("file meta embeddings=%d want 70", n)
 	}
 	_ = r
 
@@ -733,8 +779,15 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	beforeProj := h.t05ProjectByKey(conn.ConnectorID, "批量项目")
 	beforeFile0 := h.t05FileByPath(proj.ProjectID, "dir/f000.md")
 	versionsBefore := h.t05Count(`SELECT count(*) FROM file_versions`)
-	embBefore := h.t05Count(`SELECT count(*) FROM file_embeddings`)
+	summaryEmbBefore := h.t05Count(`SELECT count(*) FROM file_embeddings`)
+	metaEmbBefore := h.t05Count(`SELECT count(*) FROM file_meta_embeddings`)
+	projectEmbBefore := h.t05Count(`SELECT count(*) FROM project_embeddings`)
+	projectMetaEmbBefore := h.t05Count(`SELECT count(*) FROM project_meta_embeddings`)
 	grantsBefore := h.t05Count(`SELECT count(*) FROM grants`)
+	projSummaryEmbBefore := h.t05ProjectEmbedding(proj.ProjectID)
+	projMetaEmbBefore := h.t05ProjectMetaEmbedding(proj.ProjectID)
+	file0SummaryEmbBefore := h.t05FileEmbedding(file0.FileID)
+	file0MetaEmbBefore := h.t05FileMetaEmbedding(file0.FileID)
 
 	// 失败模式 1：ErrEmbeddingUnavailable。
 	h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
@@ -761,9 +814,22 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	if h.t05Count(`SELECT count(*) FROM file_versions`) != versionsBefore {
 		t.Errorf("embedding failure changed versions")
 	}
-	if h.t05Count(`SELECT count(*) FROM file_embeddings`) != embBefore {
-		t.Errorf("embedding failure changed embeddings")
+	if h.t05Count(`SELECT count(*) FROM file_embeddings`) != summaryEmbBefore {
+		t.Errorf("embedding failure changed file summary embeddings")
 	}
+	if h.t05Count(`SELECT count(*) FROM file_meta_embeddings`) != metaEmbBefore {
+		t.Errorf("embedding failure changed file meta embeddings")
+	}
+	if h.t05Count(`SELECT count(*) FROM project_embeddings`) != projectEmbBefore {
+		t.Errorf("embedding failure changed project summary embeddings")
+	}
+	if h.t05Count(`SELECT count(*) FROM project_meta_embeddings`) != projectMetaEmbBefore {
+		t.Errorf("embedding failure changed project meta embeddings")
+	}
+	t05AssertEmbeddingUnchanged(t, "project summary", projSummaryEmbBefore, h.t05ProjectEmbedding(proj.ProjectID))
+	t05AssertEmbeddingUnchanged(t, "project meta", projMetaEmbBefore, h.t05ProjectMetaEmbedding(proj.ProjectID))
+	t05AssertEmbeddingUnchanged(t, "file0 summary", file0SummaryEmbBefore, h.t05FileEmbedding(file0.FileID))
+	t05AssertEmbeddingUnchanged(t, "file0 meta", file0MetaEmbBefore, h.t05FileMetaEmbedding(file0.FileID))
 	if h.t05Count(`SELECT count(*) FROM grants`) != grantsBefore {
 		t.Errorf("embedding failure changed grants")
 	}
@@ -794,6 +860,10 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	if h.t05Count(`SELECT count(*) FROM file_versions`) != versionsBefore {
 		t.Errorf("new-project embedding failure changed versions")
 	}
+	if h.t05Count(`SELECT count(*) FROM project_embeddings`) != projectEmbBefore || h.t05Count(`SELECT count(*) FROM project_meta_embeddings`) != projectMetaEmbBefore ||
+		h.t05Count(`SELECT count(*) FROM file_embeddings`) != summaryEmbBefore || h.t05Count(`SELECT count(*) FROM file_meta_embeddings`) != metaEmbBefore {
+		t.Errorf("new-project embedding failure changed embedding tables")
+	}
 
 	// 恢复 embedder 后可正常更新（证明未残留部分状态）。
 	h.Advance(time.Second)
@@ -807,6 +877,186 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	t05MustIngest(t, c, cred, failUpdate, "updated")
 	if cur := h.t05ProjectByKey(conn.ConnectorID, "批量项目"); cur.Summary != "失败的新摘要" || !cur.UpdatedAt.After(t0) {
 		t.Errorf("recovery update failed: %+v", cur)
+	}
+	// 当前快照的 2 个项目向量与 2 个文件向量刷新为恢复后的 [0,1,0,0]；68 个移除文件保留旧向量。
+	if row := h.t05ProjectEmbedding(proj.ProjectID); row == nil || row.Text != "[0,1,0,0]" || row.UpdatedAt.Equal(projSummaryEmbBefore.UpdatedAt) {
+		t.Errorf("recovery project summary embedding unexpected: %+v", row)
+	}
+	if row := h.t05ProjectMetaEmbedding(proj.ProjectID); row == nil || row.Text != "[0,1,0,0]" || row.UpdatedAt.Equal(projMetaEmbBefore.UpdatedAt) {
+		t.Errorf("recovery project meta embedding unexpected: %+v", row)
+	}
+	if row := h.t05FileEmbedding(file0.FileID); row == nil || row.Text != "[0,1,0,0]" {
+		t.Errorf("recovery file0 summary embedding unexpected: %+v", row)
+	}
+	if row := h.t05FileMetaEmbedding(file0.FileID); row == nil || row.Text != "[0,1,0,0]" {
+		t.Errorf("recovery file0 meta embedding unexpected: %+v", row)
+	}
+	newFile := h.t05FileByPath(proj.ProjectID, "dir/new.md")
+	if newFile == nil {
+		t.Fatalf("recovery new file not created")
+	}
+	if row := h.t05FileEmbedding(newFile.FileID); row == nil || row.Text != "[0,1,0,0]" {
+		t.Errorf("recovery new file summary embedding unexpected: %+v", row)
+	}
+	if row := h.t05FileMetaEmbedding(newFile.FileID); row == nil || row.Text != "[0,1,0,0]" {
+		t.Errorf("recovery new file meta embedding unexpected: %+v", row)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_embeddings`); n != 71 {
+		t.Errorf("recovery file summary embeddings=%d want 71 (70 old + 1 new, removed retained)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings`); n != 71 {
+		t.Errorf("recovery file meta embeddings=%d want 71 (70 old + 1 new, removed retained)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings`); n != 1 {
+		t.Errorf("recovery project summary embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings`); n != 1 {
+		t.Errorf("recovery project meta embeddings=%d want 1", n)
+	}
+}
+
+// TestIngestEmbeddingSplitTextsAndTables 验证 T22 接入写入：
+// 文本顺序固定为 [项目摘要, 项目元数据, 各文件摘要..., 各文件路径...]；4 类嵌入表分别落
+// 摘要/元数据向量且按文本位置正确映射；移除文件保留旧向量；重接入（模型升级）后每表仅
+// 当前模型一行（旧模型行先删）。
+func TestIngestEmbeddingSplitTextsAndTables(t *testing.T) {
+	h := NewHarness(t)
+	alice := h.SeedUser("alice", "Alice")
+	conn, cred := h.SeedConnector(alice.UserID)
+	c := h.UserClient("alice")
+	t0 := h.Now()
+
+	// helper：按批内位置返回可区分的整数向量（base 为每批起始编号），便于断言文本→表→向量映射。
+	installEmbedder := func(modelVersion string, start int) {
+		base := start
+		h.Embedder.SetEmbedFunc(func(ctx context.Context, texts []string) (app.EmbedResult, error) {
+			vecs := make([][]float32, len(texts))
+			for i := range texts {
+				vecs[i] = []float32{float32(base + i + 1), 0, 0, 0}
+			}
+			base += len(texts)
+			return app.EmbedResult{ModelID: "split-model", ModelVersion: modelVersion, Dimension: 4, Vectors: vecs}, nil
+		})
+	}
+	assertEmbedding := func(label string, row *t05EmbeddingRow, wantText, wantVersion string, wantAt time.Time) {
+		t.Helper()
+		if row == nil {
+			t.Errorf("%s embedding missing", label)
+			return
+		}
+		if row.Text != wantText {
+			t.Errorf("%s embedding=%s want %s", label, row.Text, wantText)
+		}
+		if row.ModelID != "split-model" || row.ModelVersion != wantVersion || row.Dimension != 4 || !row.UpdatedAt.Equal(wantAt) {
+			t.Errorf("%s embedding metadata=%s/%s/%d at=%v want split-model/%s/4 at=%v", label, row.ModelID, row.ModelVersion, row.Dimension, row.UpdatedAt, wantVersion, wantAt)
+		}
+	}
+
+	// ---- 首次接入：v1；提交顺序 b.md 在 a.md 前、标签乱序；Canonical.Files 按 path 排序为 a.md、b.md ----
+	installEmbedder("v1", 0)
+	m1 := t05Manifest(t, "元数据项目", "项目摘要正文", []string{"标签B", "标签A"}, []map[string]any{
+		t05File("b.md", "B 摘要", "L1"),
+		t05File("a.md", "A 摘要", "L1"),
+	})
+	r1 := t05MustIngest(t, c, cred, m1, "created")
+	proj := h.t05ProjectByKey(conn.ConnectorID, "元数据项目")
+	if proj == nil || proj.ProjectID != r1.ProjectID {
+		t.Fatalf("project not created: %+v", proj)
+	}
+	fA := h.t05FileByPath(proj.ProjectID, "a.md")
+	fB := h.t05FileByPath(proj.ProjectID, "b.md")
+	if fA == nil || fB == nil {
+		t.Fatalf("files not created: a=%v b=%v", fA, fB)
+	}
+
+	// 一次 EmbedBatched，顺序固定：项目摘要 → 项目元数据 → 文件摘要（a,b）→ 文件路径（a,b）。
+	wantTexts1 := []string{
+		"项目摘要正文",
+		"元数据项目\n标签A 标签B",
+		"A 摘要", "B 摘要",
+		"a.md", "b.md",
+	}
+	if h.Embedder.CallCount() != 1 || fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts1) {
+		t.Errorf("embedding calls=%d texts=%q want 1 call %q", h.Embedder.CallCount(), h.Embedder.LastTexts, wantTexts1)
+	}
+	assertEmbedding("project summary", h.t05ProjectEmbedding(proj.ProjectID), "[1,0,0,0]", "v1", t0)
+	assertEmbedding("project meta", h.t05ProjectMetaEmbedding(proj.ProjectID), "[2,0,0,0]", "v1", t0)
+	assertEmbedding("file a summary", h.t05FileEmbedding(fA.FileID), "[3,0,0,0]", "v1", t0)
+	assertEmbedding("file b summary", h.t05FileEmbedding(fB.FileID), "[4,0,0,0]", "v1", t0)
+	assertEmbedding("file a meta", h.t05FileMetaEmbedding(fA.FileID), "[5,0,0,0]", "v1", t0)
+	assertEmbedding("file b meta", h.t05FileMetaEmbedding(fB.FileID), "[6,0,0,0]", "v1", t0)
+
+	// ---- 重新接入（模型升级到 v2）：项目摘要/标签变化、a.md 摘要变化、移除 b.md、新增 c.md ----
+	h.Advance(2 * time.Second)
+	t1 := h.Now()
+	installEmbedder("v2", 10)
+	m2 := t05Manifest(t, "元数据项目", "新项目摘要", []string{"标签C"}, []map[string]any{
+		t05File("c.md", "C 摘要", "L1"),
+		t05File("a.md", "A 摘要 v2", "L1"),
+	})
+	t05MustIngest(t, c, cred, m2, "updated")
+	wantTexts2 := []string{
+		"新项目摘要",
+		"元数据项目\n标签C",
+		"A 摘要 v2", "C 摘要",
+		"a.md", "c.md",
+	}
+	if h.Embedder.CallCount() != 2 || fmt.Sprint(h.Embedder.LastTexts) != fmt.Sprint(wantTexts2) {
+		t.Errorf("re-ingest calls=%d texts=%q want 2 calls %q", h.Embedder.CallCount(), h.Embedder.LastTexts, wantTexts2)
+	}
+	fC := h.t05FileByPath(proj.ProjectID, "c.md")
+	if fC == nil {
+		t.Fatalf("c.md not created")
+	}
+
+	// 项目与当前快照文件：每表仅当前模型 v2 一行（旧 v1 行已删除）。
+	assertEmbedding("project summary v2", h.t05ProjectEmbedding(proj.ProjectID), "[11,0,0,0]", "v2", t1)
+	assertEmbedding("project meta v2", h.t05ProjectMetaEmbedding(proj.ProjectID), "[12,0,0,0]", "v2", t1)
+	assertEmbedding("file a summary v2", h.t05FileEmbedding(fA.FileID), "[13,0,0,0]", "v2", t1)
+	assertEmbedding("file c summary v2", h.t05FileEmbedding(fC.FileID), "[14,0,0,0]", "v2", t1)
+	assertEmbedding("file a meta v2", h.t05FileMetaEmbedding(fA.FileID), "[15,0,0,0]", "v2", t1)
+	assertEmbedding("file c meta v2", h.t05FileMetaEmbedding(fC.FileID), "[16,0,0,0]", "v2", t1)
+
+	// 移除文件 b.md：present=false，保留 v1 的摘要与元数据向量。
+	fBAfter := h.t05FileByPath(proj.ProjectID, "b.md")
+	if fBAfter == nil || fBAfter.Present {
+		t.Errorf("removed b.md must stay present=false: %+v", fBAfter)
+	}
+	assertEmbedding("removed b summary", h.t05FileEmbedding(fB.FileID), "[4,0,0,0]", "v1", t0)
+	assertEmbedding("removed b meta", h.t05FileMetaEmbedding(fB.FileID), "[6,0,0,0]", "v1", t0)
+
+	// 每表当前模型一行语义：项目表各 1 行且无旧模型；文件表 a/c 各 1 行 v2（无 v1），b 保留 1 行 v1。
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_version <> 'v2'`, proj.ProjectID); n != 0 {
+		t.Errorf("project_embeddings non-current=%d want 0", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings=%d want 1", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1 AND model_version <> 'v2'`, proj.ProjectID); n != 0 {
+		t.Errorf("project_meta_embeddings non-current=%d want 0", n)
+	}
+	for _, fileID := range []uuid.UUID{fA.FileID, fC.FileID} {
+		if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1`, fileID); n != 1 {
+			t.Errorf("file_embeddings file=%s count=%d want 1", fileID, n)
+		}
+		if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id = $1 AND model_version <> 'v2'`, fileID); n != 0 {
+			t.Errorf("file_embeddings file=%s non-current=%d want 0", fileID, n)
+		}
+		if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1`, fileID); n != 1 {
+			t.Errorf("file_meta_embeddings file=%s count=%d want 1", fileID, n)
+		}
+		if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id = $1 AND model_version <> 'v2'`, fileID); n != 0 {
+			t.Errorf("file_meta_embeddings file=%s non-current=%d want 0", fileID, n)
+		}
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_embeddings`); n != 3 {
+		t.Errorf("file_embeddings total=%d want 3 (a/c v2 + removed b v1)", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings`); n != 3 {
+		t.Errorf("file_meta_embeddings total=%d want 3 (a/c v2 + removed b v1)", n)
 	}
 }
 
@@ -982,7 +1232,7 @@ func TestIngestConcurrentSameSnapshot(t *testing.T) {
 		t.Errorf("unchanged=%d conflict=%d want exactly one of them", unchanged, conflict)
 	}
 
-	// 最终只应有一个项目、两个文件、两个版本与三条向量。
+	// 最终只应有一个项目、两个文件、两个版本与 6 条向量（项目摘要/元数据 + 2 文件摘要/路径）。
 	proj := h.t05ProjectByKey(conn.ConnectorID, "并发快照项目")
 	if proj == nil {
 		t.Fatalf("project not created")
@@ -996,8 +1246,14 @@ func TestIngestConcurrentSameSnapshot(t *testing.T) {
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
 		t.Errorf("project_embeddings=%d want 1", n)
 	}
+	if n := h.t05Count(`SELECT count(*) FROM project_meta_embeddings WHERE project_id = $1`, proj.ProjectID); n != 1 {
+		t.Errorf("project_meta_embeddings=%d want 1", n)
+	}
 	if n := h.t05Count(`SELECT count(*) FROM file_embeddings WHERE file_id IN (SELECT file_id FROM files WHERE project_id = $1)`, proj.ProjectID); n != 2 {
 		t.Errorf("file_embeddings=%d want 2", n)
+	}
+	if n := h.t05Count(`SELECT count(*) FROM file_meta_embeddings WHERE file_id IN (SELECT file_id FROM files WHERE project_id = $1)`, proj.ProjectID); n != 2 {
+		t.Errorf("file_meta_embeddings=%d want 2", n)
 	}
 	if h.Embedder.CallCount() != 1 {
 		t.Errorf("embedder calls=%d want 1 (only the created request embeds)", h.Embedder.CallCount())

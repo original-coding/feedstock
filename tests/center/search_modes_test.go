@@ -360,7 +360,8 @@ func TestSearchSemanticAndHybridModes(t *testing.T) {
 	// ================= hybrid 模式 =================
 	callsBefore := h.Embedder.CallCount()
 	page = t05DecodeSearch(t, t05Search(bobC, url.Values{"q": {"回款"}, "search_mode": {"hybrid"}}))
-	wantHybridOrder := []string{"pHybrid", "pKeywordOnly", "pSemHigh", "pProjOnly"}
+	// T22：摘要语义（项目 1.0 / 文件 0.8）权重高于摘要关键词（0.5）；pSemHigh/pProjOnly 排在仅关键词的 pKeywordOnly 前。
+	wantHybridOrder := []string{"pHybrid", "pSemHigh", "pProjOnly", "pKeywordOnly"}
 	if fmt.Sprint(t05CardNames(page)) != fmt.Sprint(wantHybridOrder) {
 		t.Fatalf("hybrid order=%v want %v", t05CardNames(page), wantHybridOrder)
 	}
@@ -371,8 +372,9 @@ func TestSearchSemanticAndHybridModes(t *testing.T) {
 	if cHybrid == nil {
 		t.Fatalf("pHybrid missing in hybrid")
 	}
-	if fmt.Sprint(t05CardPaths(cHybrid)) != "[a-both.md b-kwonly.md c-semonly.md]" {
-		t.Errorf("hybrid matched_files order=%v want relevance desc [a-both.md b-kwonly.md c-semonly.md]", t05CardPaths(cHybrid))
+	// T22：文件摘要向量（0.8）权重大于摘要关键词（0.5），故 c-semonly.md 排在仅关键词的 b-kwonly.md 前。
+	if fmt.Sprint(t05CardPaths(cHybrid)) != "[a-both.md c-semonly.md b-kwonly.md]" {
+		t.Errorf("hybrid matched_files order=%v want RRF desc [a-both.md c-semonly.md b-kwonly.md]", t05CardPaths(cHybrid))
 	}
 	mb := t05CardMatchedBy(cHybrid)
 	if mb["a-both.md"] != "both" || mb["b-kwonly.md"] != "keyword" || mb["c-semonly.md"] != "semantic" {

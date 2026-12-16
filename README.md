@@ -32,7 +32,7 @@ AGENTS.md        指向 README.md 的符号链接（仓库约定与入口）
 .agents/skills/  项目专用 SKILL 预留目录（MVP 未新增）
 spec/            数据接入标准：OpenAPI、JSON Schema、错误码、审计动作、固定向量
 src/             实现源码
-  cmd/center/    中心可执行入口（migrate / serve / health）
+  cmd/center/    中心可执行入口（migrate / serve / health / reindex；reindex 用于向量方案/模型变化时重建）
   core/          中心核心：账户、组、连接器、目录、接入、检索、授权、ticket、审计、策略等
   surfaces/http/ HTTP 协议适配层（MVP 唯一表面；cli/、mcp/ 后续再建）
   sdk/           面向接入方与调用方的 SDK（Go/TS 生成物与无漂移检查）
@@ -122,7 +122,7 @@ bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
 - 单脚本：部署与日常管理都在 `scripts/demo.sh`（部署后在目标目录内为 `<目录>/demo.sh`）；访问地址、演示账号、端口、CA 与全部命令见 `--help`，也可用 `./demo.sh info` 单独输出访问地址与演示账号。
 - 隔离：目标目录 `app/` 为 `main` 提交快照；独立 Compose 项目/网络 `feedstock-demo`、端口 8543/9543,9544、镜像 `feedstock-demo-*:<sha>`、卷 `feedstock-demo_*`、连接器 `feedstock-demo-connector-*`。部署只依赖 Docker/git/bash/openssl/curl/python3（不依赖开发 Go/Node/uv 工具链）。详见 [docs/demo-deploy.md](docs/demo-deploy.md)。
 - Windows：在部署目录运行 `./demo.sh windows`（同一固定测试 CA，无需重装信任）；打开 `https://localhost:8543/`，如之前开过旧页面请完全重启浏览器。
-- 语义召回：`./demo.sh eval` 运行召回率评测（Recall@1/3/5 + 反例 + 阈值扫描；当前演示集 0.50 下 Recall@5 98.2%），见 [docs/semantic-recall.md](docs/semantic-recall.md)。
+- 语义召回：`./demo.sh eval` 运行项目级召回评测（Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例与权重/k/floors 参数扫描；T22 多路加权 RRF 实测基线以 [docs/semantic-recall.md](docs/semantic-recall.md) 为准），设计与公开集结果见 [docs/design/semantic-recall.md](docs/design/semantic-recall.md)。
 
 **开发内置演示（本地迭代/验收）**：
 
@@ -161,6 +161,9 @@ bash tests/web/run.sh
 
 # 连接器打包 + 解压验证 + 冒烟（冒烟需后端 E2E 产出的 state）
 bash scripts/package-connector.sh --smoke
+
+# T22 升级/更换 embedding 模型/索引字段变化后：一次性重建四类向量（幂等；新部署与重部署演示数据无需运行）
+docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center /usr/local/bin/feedstock-center reindex
 ```
 
 - 环境变量、证书信任、故障排查与各脚本细节见 [docs/deployment.md](docs/deployment.md)；Web 测试细节见 [docs/web.md](docs/web.md) 第 6 节。
@@ -169,7 +172,7 @@ bash scripts/package-connector.sh --smoke
 
 ### 范围边界（不承诺）
 
-MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单。Windows/macOS 连接器、Edge 人工验收、真实 CA 浏览器信任与 systemd 服务化未完成；真实业务语料检索验收（L5）未完成，不宣称领域检索验收通过。详见 [docs/acceptance-record.md](docs/acceptance-record.md) 的未完成项与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单。语义检索仅覆盖中文（不考虑英文、不承诺英文语义召回），不做 rerank/LLM 重排、正文 chunk、中文分词，不新增匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）。Windows/macOS 连接器、Edge 人工验收、真实 CA 浏览器信任与 systemd 服务化未完成；真实业务语料检索验收（L5）未完成，不宣称领域检索验收通过。详见 [docs/acceptance-record.md](docs/acceptance-record.md) 的未完成项与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 
 ## 文档索引
 
@@ -178,8 +181,8 @@ MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取�
 - 业务规则与范围：[docs/current.md](docs/current.md)、[docs/roadmap.md](docs/roadmap.md)、[docs/backlog.md](docs/backlog.md)
 - 部署与验收：[docs/deployment.md](docs/deployment.md)（部署/证书/连接器/脚本/排查）、[docs/acceptance-record.md](docs/acceptance-record.md)（本次验收记录）
 - 演示：[docs/demo-deploy.md](docs/demo-deploy.md)（独立演示部署：指定目录、与开发栈隔离、长期可用）、[docs/demo.md](docs/demo.md)（演示环境、固定演示账号、示例数据、演示动线与证书处理）、[docs/semantic-recall.md](docs/semantic-recall.md)（语义检索召回率评测：`./demo.sh eval`）
-- 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
-- 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)
+- 实现说明：[docs/connector.md](docs/connector.md)、[docs/catalog-search.md](docs/catalog-search.md)（含 T22 8 通道 RRF、查询参数与 reindex）、[docs/embedding.md](docs/embedding.md)、[docs/embedding-eval.md](docs/embedding-eval.md)、[docs/web.md](docs/web.md)
+- 技术设计与决策：[docs/design/README.md](docs/design/README.md)、[docs/design/semantic-recall.md](docs/design/semantic-recall.md)（描述符多向量与加权 RRF 语义召回设计）、[docs/design/acceptance.md](docs/design/acceptance.md)、[docs/design/worktrees.md](docs/design/worktrees.md)、[docs/adr/](docs/adr/)（0001–0009，含 [ADR-0009 描述符多向量与加权 RRF](docs/adr/0009-descriptor-multivector-rrf-recall.md)）
 
 ## 约定
 

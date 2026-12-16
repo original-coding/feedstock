@@ -72,8 +72,8 @@ T22 实现位于 `src/core/search/retrieval.go`（通道定义、词法/向量�
 
 | 通道（代码 id） | 分组 | 命中条件 | 默认权重 | semantic | keyword | hybrid |
 | --- | --- | --- | --- | --- | --- | --- |
-| 名称词法（`chNameLexical`） | 词法 | 项目名与查询全等/互为子串 | 2.5 | ✅ | ✅ | ✅ |
-| 标签词法（`chTagLexical`） | 词法 | 任一标签与查询全等/互为子串 | 2.0 | ✅ | ✅ | ✅ |
+| 名称词法（`chNameLexical`） | 词法 | 查询与项目名全等 / 查询是项目名子串 | 2.5 | ✅ | ✅ | ✅ |
+| 标签词法（`chTagLexical`） | 词法 | 标签与查询全等 / 查询是标签子串 / 短关键词查询含标签（≤8 rune、无空白） | 2.0 | ✅ | ✅ | ✅ |
 | 路径词法（`chPathLexical`） | 词法 | 文件路径/文件名/去扩展名/分段全等或子串 | 1.5 | ✅ | ✅ | ✅ |
 | 摘要关键词（`chSummaryKeyword`） | 词法 | 空白 token 全包含子串（项目文本=名称+标签+摘要；文件文本=摘要） | 0.5 | ❌ | ✅ | ✅ |
 | 项目元数据向量（`chProjectMetaVector`） | 元数据向量 | 项目 `名称+标签` cosine ≥ `metadata_min_score` | 1.5 | ✅ | ❌ | ✅ |
@@ -82,8 +82,8 @@ T22 实现位于 `src/core/search/retrieval.go`（通道定义、词法/向量�
 | 文件摘要向量（`chFileSummaryVector`） | 摘要向量 | 文件摘要 cosine ≥ `semantic_min_score` | 0.8 | ✅ | ❌ | ✅ |
 
 - **词法规则**：`normalizeQuery` = `TrimSpace` + 小写。
-  - 名称：全等 tier 2；名称含查询，或名称长度 ≥2 且查询含名称，tier 1。
-  - 标签：任一标签全等 tier 2；标签含查询，或标签长度 ≥2 且查询含标签，tier 1（取最高档）。
+  - 名称：全等 tier 2；查询是名称子串 tier 1（不做“名称包含于长查询”的反向匹配）。
+  - 标签：任一标签全等 tier 2；查询是标签子串 tier 1；短关键词查询（≤8 rune 且不含空白）包含标签也按 tier 1（取最高档），长查询不做反向包含。
   - 路径：与完整路径、文件名、去扩展名文件名或任一路径分段全等 tier 2；查询是上述任一文本/分段的子串 tier 1。
   - 摘要关键词：`keywordTokens` 按空白切分并小写，所有 token 都必须是文本的小写子串才命中（空 token 不命中）；无 BM25、无覆盖率阈值。项目文本用 `model.ProjectSearchText(name, summary, tags)`，文件文本为文件摘要；名称/标签命中也会进入该低权重通道。
   - 词法通道内排序：tier 降序 → `updated_at` 降序 → 项目 `project_id` 升序（文件：`project_id` 升序、`path` 升序）。

@@ -1,8 +1,8 @@
-# T22 语义召回重构设计：描述符摘要多向量 + 元数据优先 RRF（讨论稿 v2）
+# T22 语义召回重构：描述符摘要多向量 + 元数据优先加权 RRF（已实现）
 
-> Status: proposed（设计已按 2026-12-16 确认定稿：方案 C、默认参数、查询参数、公开集范围、中文范围；待进入实现）
+> Status: done（2026-12-16 实现、验证并部署演示；设计/公开集/验收证据见下）
 > Blocked by: 21
-> 写入范围（设计阶段）：`notes/kb-semantic-recall-research.md`、`notes/semantic-recall-design.md`、`notes/public-ecom-benchmark.md`、`notes/public-ecom-results.json`、`scripts/public-recall-eval.py`、本 ticket。
+> 交付：迁移/索引/检索/查询参数/reindex/评测/文档/演示（提交 `9ba374a`；演示部署 `main@9ba374a40`）。
 
 ## 背景与已确认决策
 
@@ -32,17 +32,27 @@
   - 查询参数：`search_mode`、`top_k`、`candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`（缺省用系统默认；契约/SDK/审计同批更新）。
   - 评测：演示 56+4 回归 + EcomRetrieval 公开集 + 真实语料 150–300 条 dev/holdout + bootstrap CI；项目 Recall@k 主门禁、候选 Recall@100、MRR/nDCG、反例、分类别、消融。
 
-## 待拍板
+## 设计确认（2026-12-16 已拍板）
 
-1. 是否接受“描述符身份元数据 > 语义；通用摘要关键词默认 0.5 < 语义”（基于公开集）？
-2. 默认参数初值（权重/k=5/候选 100/池 100/floors 0.58/0.50）是否接受？
-3. 查询参数 `top_k` 与 `page/page_size` 的互斥规则；组权重缩放是否够用；是否占位 `rerank`（默认 off，不实现）？
-4. 文件级 expected_files 是否仅作可选统计（不作门禁）？
-5. 真实语料门禁值；公开集是否仅 Ecom 或需再加带 title+body 的公开集验证元数据通道？
-6. 前序完成后：落 `docs/design/semantic-recall.md` + ADR + 实施子 ticket。
+1. 接受“描述符身份元数据 > 语义；通用摘要关键词默认 0.5 < 语义”（基于公开集）。
+2. 接受默认参数：权重 2.5/2.0/1.5/0.5/1.5/1.2/1.0/0.8、k=5、候选 100/路、融合池 100、floors 0.58/0.50。
+3. 接受查询参数：`top_k`（与 `page_size` 互斥、不与 `page>1` 同用）、`candidate_k`、`rrf_k`、floors、三组权重；组权重缩放；不实现 rerank。
+4. 文件级 `expected_files` 仅可选统计，不作门禁；`matched_files` 可空。
+5. 公开集以 EcomRetrieval 为主，NFCorpus 仅背景；真实语料门禁待 L5 标注后确定（建议项目 Recall@5 ≥95% + 候选 Recall@100 参考）。
+6. `docs/design/semantic-recall.md`、ADR-0009、文档与实现同批完成；后续实施子 ticket 视需要拆分。
+
+## 实现与验证（2026-12-16）
+
+- **代码**：`src/core/migrations/0003_metadata_embeddings.sql`、`src/core/model/model.go`（`ProjectMetadataText`/`FileMetadataText`）、`src/core/ingest/service.go`、`src/core/catalog/patch.go`、`src/core/search/{search,retrieval}.go`、`src/surfaces/http/{search_handlers,server}.go`、`spec/openapi/center-v1.yaml` + SDK 生成物、`src/core/reindex/reindex.go` + `center reindex`、`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh`。
+- **测试**：`go test ./...` 全绿；`tests/center` 全绿（新增 `search_t22_test.go` 元数据词法/向量、权重/查询参数/校验、模式、文件通道、reindex；ingest/catalog 按字段重嵌入测试）；`bash scripts/e2e.sh --with-gates` 全绿（后端 60/60、Web、日志 0、Go/契约/embedding/Web 门禁）；演示 UI 冒烟 **32/32**。
+- **演示部署**：`/home/lightning/work/feedstock-demo`，`main@9ba374a40`；演示集 semantic/hybrid Recall@5 100%、Recall@1 98.2%、候选 Recall@100 100%、反例 1/4；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。
+- **reindex**：在开发栈实际执行 `feedstock-center reindex`（9 项目/14 文件，幂等完成）；生产升级存量需一次性运行（新部署/重部署演示无需）。
+- **文档**：`docs/design/semantic-recall.md`、`docs/adr/0009-descriptor-multivector-rrf-recall.md`、`docs/semantic-recall.md`、`docs/catalog-search.md`、`docs/current.md`、`docs/deployment.md`、`docs/embedding-eval.md`、`docs/demo.md`、`README.md`、`docs/README.md` 等。
+- **已知取舍**：仅中文语义；无 rerank/正文 chunk/BM25（摘要关键词仍为空白 token 子串）；审计 reason 仍为 mode/ok（不记录 q/参数）；名称/标签反向匹配仅限短关键词标签，长自然语言查询不做反向包含；`candidate_k` 同时限制每通道与融合池（`total` ≤ candidate_k）。
 
 ## Comments
 
 - 2026-12-16：完成开源调研、EcomRetrieval 公开评测与设计 v2；未改运行时代码/未重部署演示。
 - 2026-12-16：完成 NFCorpus 快速补充验证与体量/耗时评估；公开集验收建议 Ecom 为主，NFCorpus 仅基线/权重敏感性，MIRACL/T2 暂不跑。
 - 2026-12-16：产品确认**当前不考虑英文** → 不引入英文/多语言模型、不做英文语义承诺/门禁；语义以中文 `bge-small-zh-v1.5` 为准，英文仅词法/精确匹配附带能力；NFCorpus 保留为背景证据。
+- 2026-12-16：实现合入 `main@9ba374a`；E2E/Go/契约/冒烟全绿；演示重部署并完成召回基线实测（见 docs/semantic-recall.md §5）；文档/ADR/验收补记完成。

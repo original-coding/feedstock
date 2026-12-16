@@ -13,8 +13,9 @@
 #   --no-build   Compose 不重新构建镜像（使用已有镜像）；连接器 npm 构建仍按需执行。
 #   --keep-data 不重置数据卷（要求当前为干净验收状态；已有 E2E 产物时后端会报错）。
 #   --fail-fast 后端首个失败即停止；Web 失败后仍执行日志检查。
-#   --with-gates 追加代码门禁：Go 测试（临时 PG，PG_PORT=${GATES_PG_PORT:-55439}）→
-#                contract-check（并清理 tmp/.sdk-gen）→ embedding pytest → web check。
+#   --with-gates 追加代码与文档门禁：docs check（README/AGENTS 预算与相对链接）→
+#                Go 测试（临时 PG，PG_PORT=${GATES_PG_PORT:-55439}）→ contract-check
+#                （并清理 tmp/.sdk-gen）→ embedding pytest → web check。
 #
 # 退出码：0 全绿；1 任一步失败；2 前置/结构性失败。
 # 产物：tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
@@ -307,10 +308,17 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 7. 可选代码门禁（--with-gates）：先 Go 测试，再 contract-check（清理 tmp/.sdk-gen），
-#    再 embedding pytest 与 web check。顺序固定，避免 contract-check 的临时目录干扰 go test。
+# 7. 可选代码与文档门禁（--with-gates）：先 docs check，再 Go 测试，再 contract-check
+#    （清理 tmp/.sdk-gen），再 embedding pytest 与 web check。顺序固定，避免临时目录干扰 go test。
 # ---------------------------------------------------------------------------
 if [ "$WITH_GATES" -eq 1 ]; then
+  if run_step "文档检查（README/AGENTS 入口预算 + 相对链接）" "$RUN_DIR/docs-check.log" -- bash "$ROOT/scripts/check-docs.sh"; then
+    record_step "gates:docs" "OK" "$(cat "$RUN_DIR/.last_secs")" "文档链接与入口预算全绿"
+  else
+    record_step "gates:docs" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/docs-check.log"
+    OVERALL=1
+  fi
+
   if run_step "Go 测试（tests/center/run.sh；临时 PG 端口 ${GATES_PG_PORT}）" "$RUN_DIR/go-test.log" -- env PG_PORT="$GATES_PG_PORT" bash "$ROOT/tests/center/run.sh" -count=1 ./...; then
     record_step "gates:go-test" "OK" "$(cat "$RUN_DIR/.last_secs")" "go test ./... 全绿"
   else

@@ -370,7 +370,7 @@ bash scripts/e2e.sh
 
 - 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
 - 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
-- `--with-gates` 追加代码门禁（顺序固定）：Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁（T07/验收记录会单独运行）；一键验收可用 `bash scripts/e2e.sh --with-gates`。
+- `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁（T07/验收记录会单独运行）；一键验收可用 `bash scripts/e2e.sh --with-gates`。
 - 产物：`tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
 
@@ -417,6 +417,9 @@ bash scripts/test-db.sh                 # 通用入口：起临时 pgvector（�
 bash scripts/test-db.sh --keep          # 仅起库并打印连接串（并行测试可 --port 55433 --name ...）
 bash scripts/test-db.sh -- sh -c 'go test ./tests/center/...'
 
+# 文档入口预算与相对链接（已纳入 e2e --with-gates 的 gates:docs）
+bash scripts/check-docs.sh
+
 # 契约与生成物（会生成 tmp/.sdk-gen；点目录不干扰 go test，建议仍跑完清理）
 bash scripts/contract-check.sh
 
@@ -430,7 +433,7 @@ cd src/embedding && uv run pytest
 cd web && npm run check                 # typecheck + 单测 + build
 ```
 
-> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore；T07 B6 由 `tmp/sdk-gen` 迁移而来，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source 当前 worktree 的 `tmp/toolchain/env.sh`，再回退主工作区/默认路径；`scripts/e2e.sh --with-gates` 已固定先 Go 后 contract-check 的顺序并在 contract-check 后清理 `tmp/.sdk-gen`（同时清理遗留 `tmp/sdk-gen`）。
+> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore；T07 B6 由 `tmp/sdk-gen` 迁移而来，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source 当前 worktree 的 `tmp/toolchain/env.sh`，再回退主工作区/默认路径；`scripts/e2e.sh --with-gates` 已固定先 docs check、Go 后 contract-check 的顺序并在 contract-check 后清理 `tmp/.sdk-gen`（同时清理遗留 `tmp/sdk-gen`）。
 
 > `scripts/test-db.sh` 默认端口 `55432` 与 `tests/center/run.sh` 一致；并行运行多个测试时请显式指定不同 `--port`/`--name`（如 `--port 55433`）。
 

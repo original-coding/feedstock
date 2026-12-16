@@ -1,6 +1,12 @@
 # 文档索引
 
-本目录是 feedstock 的业务规则、技术设计、实现说明与验收记录。仓库入口与命令见 [根 README](../README.md)（`AGENTS.md` 为指向它的符号链接）；接口事实源见 [spec/README.md](../spec/README.md)。
+本目录是 feedstock 的业务规则、技术设计、实现说明与验收记录。项目入口（介绍、快速开始、仓库结构）见 [根 README](../README.md)；agent 工作约定（不变量、改动流程、测试与 issue tracker）见 [AGENTS.md](../AGENTS.md)；接口事实源见 [spec/README.md](../spec/README.md)。
+
+## 仓库入口
+
+- [README.md](../README.md)：项目介绍、核心概念、快速开始、仓库结构与文档导航（面向使用者/贡献者）。
+- [AGENTS.md](../AGENTS.md)：coding agent 入口——不变量、按任务分支的导航指针、改动流程、测试命令、约定、issue tracker 与范围边界。
+- [spec/README.md](../spec/README.md)：接口与接入契约事实源。
 
 ## 业务规则与范围
 
@@ -41,5 +47,6 @@
 ## 文档约定
 
 - 文档与提交信息用中文；代码标识符与对外协议字段用英文。
+- 入口分层：`README.md` 只做项目入口、快速开始、仓库结构与导航（≤120 行）；`AGENTS.md` 只做 agent 工作入口（≤180 行）；长命令、规则与实现细节放在 `docs/`，由入口链接指向。`bash scripts/check-docs.sh`（已纳入 `e2e.sh --with-gates`）检查 README/AGENTS 预算与全部 Markdown 的相对链接。
 - 验收记录只保留结论、版本、环境、夹具标识、运行范围与脱敏证据，不保留真实原文和凭据。
 - 业务规则以 [current.md](current.md) 为准，接口以 [spec/](../spec/README.md) 为准；ADR 与本文档冲突时以 ADR 和 `docs/current.md` 为准。

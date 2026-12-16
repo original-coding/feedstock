@@ -40,6 +40,7 @@
 | 23 | 组成员添加：可搜索候选用户下拉（名称/用户名/用户 ID，无匹配回退全部；管理员与组 owner 统一） | 22 | T23 implementer |
 | 24 | 审计展示：操作者用户名 + 用户组资源组名（查询期补充，不存名称快照） | 23 | T24 implementer |
 | 25 | 审计时间精确到秒（`YYYY-MM-DD HH:mm:ss`） | 24 | T25 implementer |
+| 26 | 文档入口分层与文档门禁（retro：README 60 行 / AGENTS 独立入口 / check-docs 接入 E2E） | 25 | T26 implementer |
 
 ## 合并规则
 

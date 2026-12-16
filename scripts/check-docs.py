@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""文档门禁：README/AGENTS 入口预算、入口互链与 Markdown 相对链接存在性。
+
+说明：
+- 只检查仓库跟踪/未忽略的 Markdown（跳过 .scratch 历史工单、tmp、构建产物与依赖目录）。
+- 跳过 fenced code block、行内 code、外链（http/https/mailto）、纯锚点与带占位符的链接。
+- 链接只校验目标文件/目录存在，不校验锚点；文档内章节锚点按需人工维护。
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+README_MAX_LINES = 120
+AGENTS_MAX_LINES = 180
+SKIP_PATH_PARTS = {
+    ".scratch",
+    "node_modules",
+    ".venv",
+    "dist-package",
+    ".browser-tmp",
+    "tmp",
+}
+SKIP_PREFIXES = ("web/dist/", "src/connector/dist/")
+
+LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+INLINE_CODE_RE = re.compile(r"`[^`]*`")
+
+
+def markdown_files() -> list[Path]:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard", "--", "*.md"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"docs-check: 无法枚举 Markdown 文件: {exc}", file=sys.stderr)
+        sys.exit(2)
+    files: list[Path] = []
+    for rel in sorted(set(out.splitlines())):
+        if not rel:
+            continue
+        parts = rel.split("/")
+        if any(part in SKIP_PATH_PARTS for part in parts):
+            continue
+        if rel.startswith(SKIP_PREFIXES):
+            continue
+        p = ROOT / rel
+        if p.is_file():
+            files.append(p)
+    return files
+
+
+def strip_code(lines: list[str]) -> list[tuple[int, str]]:
+    """返回 (1-based 行号, 去掉 fenced code 与行内 code 后的文本)。"""
+    result: list[tuple[int, str]] = []
+    in_fence = False
+    fence = ""
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if not in_fence and (stripped.startswith("```") or stripped.startswith("~~~")):
+            in_fence = True
+            fence = stripped[:3]
+            continue
+        if in_fence:
+            if stripped.startswith(fence):
+                in_fence = False
+            continue
+        result.append((idx, INLINE_CODE_RE.sub("", line)))
+    return result
+
+
+def check_links(files: list[Path]) -> tuple[int, list[str]]:
+    errors: list[str] = []
+    total = 0
+    for md in files:
+        rel_md = md.relative_to(ROOT)
+        lines = md.read_text(encoding="utf-8").splitlines()
+        for lineno, text in strip_code(lines):
+            for m in LINK_RE.finditer(text):
+                raw = m.group(1).strip()
+                if raw.startswith("<") and ">" in raw:
+                    raw = raw[1 : raw.index(">")]
+                else:
+                    raw = raw.split()[0] if raw else ""
+                if not raw:
+                    continue
+                if raw.startswith(("#", "http://", "https://", "mailto:", "tel:", "data:")):
+                    continue
+                if any(ch in raw for ch in "{}<>$"):
+                    continue
+                target = urllib.parse.unquote(raw.split("#", 1)[0].split("?", 1)[0])
+                if not target or target.startswith("/"):
+                    continue
+                total += 1
+                resolved = (md.parent / target).resolve()
+                try:
+                    resolved.relative_to(ROOT.resolve())
+                except ValueError:
+                    errors.append(f"{rel_md}:{lineno}: 链接越出仓库: {raw}")
+                    continue
+                if not resolved.exists():
+                    errors.append(f"{rel_md}:{lineno}: 链接目标不存在: {raw}")
+    return total, errors
+
+
+def check_entry_budgets() -> list[str]:
+    errors: list[str] = []
+    readme = ROOT / "README.md"
+    agents = ROOT / "AGENTS.md"
+    if not readme.is_file():
+        errors.append("缺少 README.md")
+    if not agents.is_file():
+        errors.append("缺少 AGENTS.md")
+    if agents.is_symlink():
+        errors.append("AGENTS.md 应为独立文件（agent 入口），不应为符号链接")
+    for path, limit, name in ((readme, README_MAX_LINES, "README.md"), (agents, AGENTS_MAX_LINES, "AGENTS.md")):
+        if not path.is_file():
+            continue
+        lines = len(path.read_text(encoding="utf-8").splitlines())
+        if lines > limit:
+            errors.append(f"{name} 共 {lines} 行，超过入口预算 {limit} 行；细节请下沉到 docs/ 并用指针链接")
+    if readme.is_file() and agents.is_file():
+        rtext = readme.read_text(encoding="utf-8")
+        atext = agents.read_text(encoding="utf-8")
+        if "AGENTS.md" not in rtext:
+            errors.append("README.md 未指向 AGENTS.md（agent 工作入口）")
+        if "README.md" not in atext:
+            errors.append("AGENTS.md 未指向 README.md（项目入口）")
+        docs_index = ROOT / "docs/README.md"
+        if docs_index.is_file():
+            dtext = docs_index.read_text(encoding="utf-8")
+            if "../README.md" not in dtext or "../AGENTS.md" not in dtext:
+                errors.append("docs/README.md 应同时指向 ../README.md 与 ../AGENTS.md")
+    return errors
+
+
+def main() -> int:
+    files = markdown_files()
+    total_links, link_errors = check_links(files)
+    errors = check_entry_budgets() + link_errors
+    readme_lines = len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "README.md").is_file() else 0
+    agents_lines = len((ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "AGENTS.md").is_file() else 0
+    if errors:
+        print(f"docs-check: FAIL（{len(files)} 个 Markdown，{total_links} 条相对链接，{len(errors)} 个问题）", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+    print(f"docs-check: OK（{len(files)} 个 Markdown，{total_links} 条相对链接；README {readme_lines}/{README_MAX_LINES} 行，AGENTS {agents_lines}/{AGENTS_MAX_LINES} 行）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

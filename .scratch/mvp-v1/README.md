@@ -42,6 +42,7 @@
 | 25 | 审计时间精确到秒（`YYYY-MM-DD HH:mm:ss`） | 24 | T25 implementer |
 | 26 | 文档入口分层与文档门禁（retro：README 60 行 / AGENTS 独立入口 / check-docs 接入 E2E） | 25 | T26 implementer |
 | 27 | 测试验收与前后端迭代 Playbook（可复用方法沉淀） | 26 | T27 implementer |
+| 28 | Agent 全流程参与的全栈项目落地方法论（通用、与具体项目无关；取代 T27 的实例版） | 27 | T28 implementer |
 
 ## 合并规则
 

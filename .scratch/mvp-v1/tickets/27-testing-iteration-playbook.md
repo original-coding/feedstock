@@ -1,6 +1,6 @@
 # T27 测试验收与前后端迭代 Playbook（可复用方法沉淀）
 
-> Status: done（2026-12-16）
+> Status: superseded by T28（2026-12-16；本文偏本项目测试实践与实例映射，用户需要的是与项目无关的“全栈 + agent 全流程”落地方法论）
 > Blocked by: 26
 > 写入范围：`docs/playbooks/testing-and-iteration.md`（新增）、`docs/README.md`、`README.md`、`AGENTS.md`、`docs/design/acceptance.md`、本 ticket 与 `.scratch/mvp-v1/README.md`。
 
@@ -10,7 +10,7 @@
 
 ## 交付
 
-新增 [docs/playbooks/testing-and-iteration.md](../../../docs/playbooks/testing-and-iteration.md)（323 行，可整篇复制）：
+原交付 `docs/playbooks/testing-and-iteration.md` 已被 T28 的通用方法论 [docs/playbooks/agent-fullstack-delivery.md](../../../docs/playbooks/agent-fullstack-delivery.md) 取代（本文保留为历史记录；下述条目为该历史版本内容）：
 
 - **分层与预算**：L0 静态/一致性 → L1 单元 → L2 集成 → L3 后端闭环 → L4 浏览器 E2E → L5 部署/安全 → L6 质量效果；每层的定位、耗时预算、运行时机、失败产物。
 - **验收设计**：场景模板、六条原则（行为/服务端裁决/正常流程优先/契约 oracle/可复现/证据）、夹具与不确定性注入、契约与固定向量、证据与退出码、稳定版前不做历史兼容。

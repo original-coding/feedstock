@@ -51,7 +51,7 @@ docs/          业务规则、设计与 ADR、部署与验收、实现说明
 | 部署、演示、运维与排障 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
 | 连接器 / Embedding / Web 实现 | [docs/connector.md](docs/connector.md) · [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
 | 验收方式与验收记录 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) |
-| 测试验收设计、快速迭代与前后端协作方法（可复用） | [docs/playbooks/testing-and-iteration.md](docs/playbooks/testing-and-iteration.md) |
+| Agent 全流程参与的全栈项目落地方法论（通用、可复用） | [docs/playbooks/agent-fullstack-delivery.md](docs/playbooks/agent-fullstack-delivery.md) |
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 
 ## 当前状态与约定

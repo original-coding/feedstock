@@ -158,7 +158,7 @@ func (s *Server) middlewareRequestID(next http.Handler) http.Handler {
 	})
 }
 
-// middlewareNetwork 把操作请求的 TCP 对端网络信息写入审计 context（audit.WithNetwork）。
+// middlewareNetwork 把操作请求的 TCP 对端 IP 写入审计 context（audit.WithNetwork）。
 // 位于 requestID 之后、路由之前，因此所有 handler 产生的审计（含登录失败/拒绝/
 // 事务内审计）都能自动带上来源网络。只解析 r.RemoteAddr，不读取也不信任
 // X-Forwarded-For、Forwarded、X-Real-IP 等转发头；解析失败时不注入。
@@ -171,19 +171,17 @@ func (s *Server) middlewareNetwork(next http.Handler) http.Handler {
 	})
 }
 
-// remoteNetwork 从 TCP 连接对端地址（r.RemoteAddr）解析来源网络信息：
+// remoteNetwork 从 TCP 连接对端地址（r.RemoteAddr）提取来源 IP：
 // 支持 IPv4 "ip:port"、IPv6 "[::1]:port" 以及无端口的裸 IP；IPv4-mapped IPv6
-// 归一为 IPv4，IP 字符串用 net.ParseIP 规范化；端口必须为 1..65535。
+// 归一为 IPv4，IP 字符串用 net.ParseIP 规范化；按最小披露原则不使用也不记录端口。
 // 解析失败返回 false（不注入来源网络）。
 func remoteNetwork(remoteAddr string) (model.AuditNetwork, bool) {
 	if remoteAddr == "" {
 		return model.AuditNetwork{}, false
 	}
-	host, portStr, err := net.SplitHostPort(remoteAddr)
-	if err != nil {
-		// 兼容无端口的裸 IP；其余格式（如带非法端口/括号不匹配）交给 net.ParseIP 判定。
-		host = remoteAddr
-		portStr = ""
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
@@ -192,15 +190,7 @@ func remoteNetwork(remoteAddr string) (model.AuditNetwork, bool) {
 	if v4 := ip.To4(); v4 != nil {
 		ip = v4
 	}
-	port := 0
-	if portStr != "" {
-		p, perr := strconv.Atoi(portStr)
-		if perr != nil || p < 1 || p > 65535 {
-			return model.AuditNetwork{}, false
-		}
-		port = p
-	}
-	return model.AuditNetwork{IP: ip.String(), Port: port}, true
+	return model.AuditNetwork{IP: ip.String()}, true
 }
 
 func (s *Server) middlewareRecover(next http.Handler) http.Handler {

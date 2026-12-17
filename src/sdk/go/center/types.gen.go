@@ -425,13 +425,10 @@ type AuditEvent struct {
 	Decision AuditEventDecision `json:"decision"`
 	EventId  openapi_types.UUID `json:"event_id"`
 
-	// Network 操作请求的 TCP 对端网络信息；仅 HTTP 请求触发的审计事件携带，后台/系统事件缺省
+	// Network 操作请求的 TCP 对端 IP；仅 HTTP 请求触发的审计事件携带，后台/系统事件缺省
 	Network *struct {
-		// Ip TCP 对端 IP（已规范化，IPv4-mapped IPv6 归一为 IPv4）；不取自转发头
+		// Ip TCP 对端 IP（已规范化，IPv4-mapped IPv6 归一为 IPv4）；不取自转发头，不记录端口
 		Ip string `json:"ip"`
-
-		// Port TCP 对端端口；未知时缺省
-		Port *int `json:"port,omitempty"`
 	} `json:"network,omitempty"`
 	OccurredAt time.Time `json:"occurred_at"`
 	Reason     string    `json:"reason"`

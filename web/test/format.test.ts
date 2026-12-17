@@ -41,10 +41,10 @@ test('formatDateTimeSeconds 以本地时间显示 YYYY-MM-DD HH:mm:ss，空/非�
   assert.equal(formatDateTimeSeconds('not-a-date'), '—');
 });
 
-test('formatNetwork 展示 IPv4/IPv6 与端口，缺省为 —', () => {
-  assert.equal(formatNetwork({ ip: '127.0.0.1', port: 54321 }), '127.0.0.1:54321');
+test('formatNetwork 仅展示 IPv4/IPv6 地址，缺省为 —', () => {
+  assert.equal(formatNetwork({ ip: '127.0.0.1' }), '127.0.0.1');
   assert.equal(formatNetwork({ ip: '10.0.0.8' }), '10.0.0.8');
-  assert.equal(formatNetwork({ ip: '::1', port: 443 }), '[::1]:443');
+  assert.equal(formatNetwork({ ip: '::1' }), '::1');
   assert.equal(formatNetwork(undefined), '—');
   assert.equal(formatNetwork(null), '—');
   assert.equal(formatNetwork({ ip: '' }), '—');

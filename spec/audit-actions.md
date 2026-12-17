@@ -14,9 +14,9 @@
 
 ## 2. 来源网络（`network`）
 
-- 审计事件可通过可选顶层字段 `network` 记录操作请求的来源网络：`network.ip`（必填）与 `network.port`（可选，1..65535）取自中心接收 HTTP 请求时 TCP 连接的对端地址；由服务端解析并规范化（IPv4-mapped IPv6 归一为 IPv4）。
-- `network` 只记录 TCP 对端 IP/端口，**不读取也不信任** `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等转发头；这些请求头可由客户端伪造，不能作为来源依据。
-- 不记录 User-Agent、Cookie、请求体或其他请求内容；`network` 不改变"审计不记录原始数据、凭据或未脱敏个人信息"的约束。
+- 审计事件可通过可选顶层字段 `network` 记录操作请求的来源网络：`network.ip`（必填）取自中心接收 HTTP 请求时 TCP 连接的对端 IP；由服务端解析并规范化（IPv4-mapped IPv6 归一为 IPv4）。按最小披露原则仅记录 IP，不记录端口。
+- `network` 只记录 TCP 对端 IP，**不读取也不信任** `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等转发头；这些请求头可由客户端伪造，不能作为来源依据。
+- 不记录端口、User-Agent、Cookie、请求体或其他请求内容；`network` 不改变"审计不记录原始数据、凭据或未脱敏个人信息"的约束。
 - 后台/系统事件（没有 HTTP 请求上下文，例如后台调度扫描写入的 `grant.expire`）不含 `network`；事件级 `required` 也不包含 `network`。
 - 当前部署不内置反向代理；生产环境若在中心前放置反向代理，`network` 只能记录代理地址。记录真实客户端 IP 需要可信代理白名单/转发头信任策略（见 `docs/backlog.md`），不在 v1 范围。
 

@@ -161,7 +161,7 @@
     "network": {
       "type": "object",
       "additionalProperties": false,
-      "description": "操作请求的 TCP 对端网络信息；仅 HTTP 请求触发的审计事件携带，后台/系统事件缺省",
+      "description": "操作请求的 TCP 对端 IP；仅 HTTP 请求触发的审计事件携带，后台/系统事件缺省",
       "required": [
         "ip"
       ],
@@ -170,13 +170,7 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 45,
-          "description": "TCP 对端 IP（已规范化，IPv4-mapped IPv6 归一为 IPv4）；不取自转发头"
-        },
-        "port": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 65535,
-          "description": "TCP 对端端口；未知时缺省"
+          "description": "TCP 对端 IP（已规范化，IPv4-mapped IPv6 归一为 IPv4）；不取自转发头，不记录端口"
         }
       }
     }

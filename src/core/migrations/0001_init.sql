@@ -271,8 +271,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
     decision      text NOT NULL CHECK (decision IN ('allow', 'deny', 'pending', 'recorded', 'expired')),
     reason        text NOT NULL DEFAULT '',
     request_id    text NOT NULL,
-    network_ip    text,
-    network_port  integer
+    network_ip    text
 );
 CREATE INDEX IF NOT EXISTS audit_events_occurred_idx ON audit_events (occurred_at DESC, event_id DESC);
 CREATE INDEX IF NOT EXISTS audit_events_actor_idx ON audit_events (actor_type, actor_id);

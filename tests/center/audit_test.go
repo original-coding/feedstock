@@ -20,18 +20,13 @@ import (
 
 // 本文件覆盖 T04 审计查询：范围（admin/owner/actor/connector/grant 参与者）、过滤、
 // 排序分页、字段完整与无敏感信息、查询本身不写审计、无更新/删除接口，以及写入器
-// 的默认字段填充与操作请求来源网络（network.ip/network.port）。
+// 的默认字段填充与操作请求来源网络（network.ip，按最小披露原则仅 IP、无端口）。
 
 type auditPageJSON struct {
 	Items    []auditItemJSON `json:"items"`
 	Page     int             `json:"page"`
 	PageSize int             `json:"page_size"`
 	Total    int             `json:"total"`
-}
-
-type auditNetworkJSON struct {
-	IP   string `json:"ip"`
-	Port *int   `json:"port"`
 }
 
 type auditItemJSON struct {
@@ -43,12 +38,12 @@ type auditItemJSON struct {
 		ID       string `json:"id"`
 		Username string `json:"username"`
 	} `json:"actor"`
-	Action    string            `json:"action"`
-	Resource  json.RawMessage   `json:"resource"`
-	Decision  string            `json:"decision"`
-	Reason    string            `json:"reason"`
-	RequestID string            `json:"request_id"`
-	Network   *auditNetworkJSON `json:"network"`
+	Action    string          `json:"action"`
+	Resource  json.RawMessage `json:"resource"`
+	Decision  string          `json:"decision"`
+	Reason    string          `json:"reason"`
+	RequestID string          `json:"request_id"`
+	Network   json.RawMessage `json:"network"`
 }
 
 func (h *Harness) auditQuery(c *Client, query string) *Result {
@@ -589,61 +584,71 @@ func auditResourceID(t *testing.T, raw json.RawMessage) string {
 	return res.ID
 }
 
-// auditNetworkForEvent 直接读取 audit_events 的 network_ip/network_port 原始列（NULL ↔ nil）。
-func auditNetworkForEvent(t *testing.T, h *Harness, eventID string) (*string, *int) {
+// auditNetworkObject 解析事件的 network 原始对象；事件无 network 时返回 nil。
+func auditNetworkObject(t *testing.T, raw json.RawMessage) map[string]any {
+	t.Helper()
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode audit network: %v (raw=%s)", err, raw)
+	}
+	return m
+}
+
+// auditNetworkIPForEvent 直接读取 audit_events.network_ip 原始列（NULL ↔ nil）。
+func auditNetworkIPForEvent(t *testing.T, h *Harness, eventID string) *string {
 	t.Helper()
 	id, err := uuid.Parse(eventID)
 	if err != nil {
 		t.Fatalf("parse event id %q: %v", eventID, err)
 	}
 	var ip *string
-	var port *int
 	if err := h.Pool.QueryRow(context.Background(),
-		`SELECT network_ip, network_port FROM audit_events WHERE event_id = $1`, id).Scan(&ip, &port); err != nil {
-		t.Fatalf("query audit network for event %s: %v", eventID, err)
+		`SELECT network_ip FROM audit_events WHERE event_id = $1`, id).Scan(&ip); err != nil {
+		t.Fatalf("query audit network_ip for event %s: %v", eventID, err)
 	}
-	return ip, port
+	return ip
 }
 
-// requireHTTPNetwork 断言事件带合法来源网络（IP 为 wantIP、端口为 1..65535 的整数），
-// 且查询输出与存储列（network_ip/network_port）一致。
+// requireHTTPNetwork 断言事件带合法来源网络（仅含 ip、无 port 字段），
+// 且查询输出与存储列 network_ip 一致。
 func requireHTTPNetwork(t *testing.T, h *Harness, label string, ev *auditItemJSON, wantIP string) {
 	t.Helper()
 	if ev == nil {
 		t.Fatalf("%s: audit event not found", label)
 	}
-	if ev.Network == nil {
+	net := auditNetworkObject(t, ev.Network)
+	if net == nil {
 		t.Fatalf("%s: audit event missing network: %+v", label, ev)
 	}
-	if ev.Network.IP != wantIP {
-		t.Errorf("%s: network.ip=%q want %q", label, ev.Network.IP, wantIP)
+	if _, hasPort := net["port"]; hasPort {
+		t.Errorf("%s: network must not include port: %v", label, net)
 	}
-	if ev.Network.Port == nil || *ev.Network.Port < 1 || *ev.Network.Port > 65535 {
-		t.Errorf("%s: network.port=%v must be int in 1..65535", label, ev.Network.Port)
+	if len(net) != 1 {
+		t.Errorf("%s: network keys=%v want only ip", label, net)
 	}
-	ip, port := auditNetworkForEvent(t, h, ev.EventID)
-	if ip == nil {
+	ip, _ := net["ip"].(string)
+	if ip != wantIP {
+		t.Errorf("%s: network.ip=%q want %q", label, ip, wantIP)
+	}
+	stored := auditNetworkIPForEvent(t, h, ev.EventID)
+	if stored == nil {
 		t.Errorf("%s: stored network_ip is NULL", label)
-	} else if *ip != wantIP {
-		t.Errorf("%s: stored network_ip=%q want %q", label, *ip, wantIP)
-	}
-	if ev.Network.Port != nil {
-		if port == nil {
-			t.Errorf("%s: stored network_port is NULL want %d", label, *ev.Network.Port)
-		} else if *port != *ev.Network.Port {
-			t.Errorf("%s: stored network_port=%d want %d", label, *port, *ev.Network.Port)
-		}
+	} else if *stored != wantIP {
+		t.Errorf("%s: stored network_ip=%q want %q", label, *stored, wantIP)
 	}
 }
 
-// TestAuditNetworkSource 验证审计来源网络（TCP 对端 IP/端口）：
+// TestAuditNetworkSource 验证审计来源网络（TCP 对端 IP，仅 IP、无端口）：
 //   - 真实 HTTP 请求产生的审计（user.create、group.member_add、越权 file.update deny、
-//     登录失败 deny）自动携带 network，IP 为测试 server 对端 127.0.0.1、端口合法；
+//     登录失败 deny）自动携带 network:{ip}，IP 为测试 server 对端 127.0.0.1；
 //   - 携带伪造 X-Forwarded-For / Forwarded / X-Real-IP 时仍记录 TCP 对端，伪造 IP 不落库；
 //   - 后台/系统事件（直接写 grant.expire）无 network（存储 NULL、查询响应无字段）；
 //   - 查询期 enrichment（actor.username / resource.group_name）保留；
-//   - WithNetwork context 生效、显式 Network 优先、IPv6/IPv4-mapped 规范化、port 0 缺省；
-//   - 非法 IP/端口被拒绝且不写入。
+//   - WithNetwork context 生效、显式 Network 优先、IPv6/IPv4-mapped 规范化；
+//   - 非法 IP 被拒绝且不写入；network 对象仅含 ip，audit_events 无 network_port 列。
 func TestAuditNetworkSource(t *testing.T) {
 	h := NewHarness(t)
 	admin := h.AdminClient()
@@ -778,7 +783,16 @@ func TestAuditNetworkSource(t *testing.T) {
 		t.Errorf("group.member_add resource=%s want group_name=网络组", addEv.Resource)
 	}
 
-	// 存储层：伪造 IP 不存在于任何审计行。
+	// 存储层：只有 network_ip 列、没有 network_port 列；伪造 IP 不存在于任何审计行。
+	var networkPortCols int
+	if err := h.Pool.QueryRow(context.Background(), `
+SELECT count(*) FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'audit_events' AND column_name = 'network_port'`).Scan(&networkPortCols); err != nil {
+		t.Fatalf("check audit_events network_port column: %v", err)
+	}
+	if networkPortCols != 0 {
+		t.Errorf("audit_events must not have a network_port column")
+	}
 	var spoofCount int
 	if err := h.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE network_ip = $1`, spoofedIP).Scan(&spoofCount); err != nil {
 		t.Fatalf("count spoofed network_ip: %v", err)
@@ -805,18 +819,18 @@ func TestAuditNetworkSource(t *testing.T) {
 	if expireEv == nil {
 		t.Fatal("background grant.expire event not found in query")
 	}
-	if expireEv.Network != nil {
-		t.Errorf("background grant.expire must not have network: %+v", expireEv.Network)
+	if net := auditNetworkObject(t, expireEv.Network); net != nil {
+		t.Errorf("background grant.expire must not have network: %v", net)
 	}
-	if ip, port := auditNetworkForEvent(t, h, expireID.String()); ip != nil || port != nil {
-		t.Errorf("background grant.expire stored network columns must be NULL; ip=%v port=%v", ip, port)
+	if ip := auditNetworkIPForEvent(t, h, expireID.String()); ip != nil {
+		t.Errorf("background grant.expire stored network_ip must be NULL, got %q", *ip)
 	}
 
-	// ---- WithNetwork context 生效；显式 Network 优先；IP 规范化；port 0 缺省 ----
+	// ---- WithNetwork context 生效；显式 Network 优先；IPv6/IPv4-mapped 规范化 ----
 	if _, ok := audit.NetworkFromContext(context.Background()); ok {
 		t.Error("NetworkFromContext on empty ctx must report false")
 	}
-	ctxNet := model.AuditNetwork{IP: "192.0.2.10", Port: 43210}
+	ctxNet := model.AuditNetwork{IP: "192.0.2.10"}
 	ctx := audit.WithNetwork(context.Background(), ctxNet)
 	if got, ok := audit.NetworkFromContext(ctx); !ok || got != ctxNet {
 		t.Errorf("NetworkFromContext=%+v,%v want %+v,true", got, ok, ctxNet)
@@ -833,29 +847,32 @@ func TestAuditNetworkSource(t *testing.T) {
 	}
 	// 显式 network 优先于 context，且 IPv4-mapped IPv6 归一为 IPv4。
 	explicitEvID := uuid.New()
-	if err := h.Audit.Write(audit.WithNetwork(context.Background(), model.AuditNetwork{IP: "192.0.2.99", Port: 1111}), audit.Event{
+	if err := h.Audit.Write(audit.WithNetwork(context.Background(), model.AuditNetwork{IP: "192.0.2.99"}), audit.Event{
 		EventID:  explicitEvID,
 		Actor:    audit.Actor{Type: model.ActorTypeUser, ID: adminID},
 		Action:   audit.ActionPatCreate,
 		Resource: audit.Resource{Type: "pat", ID: uuid.NewString()},
 		Decision: model.DecisionRecorded,
-		Network:  &audit.Network{IP: "::ffff:198.51.100.20", Port: 12345},
+		Network:  &audit.Network{IP: "::ffff:198.51.100.20"},
 	}); err != nil {
 		t.Fatalf("write audit with explicit network: %v", err)
 	}
-	// context network 端口缺省（0）→ 存储 NULL，查询 JSON 省略 port；IPv6 规范化。
-	ctxNoPortEvID := uuid.New()
+	// context network 的 IPv6 规范化。
+	ctxIPv6EvID := uuid.New()
 	if err := h.Audit.Write(audit.WithNetwork(context.Background(), model.AuditNetwork{IP: "2001:0db8:0:0:0:0:0:1"}), audit.Event{
-		EventID:  ctxNoPortEvID,
+		EventID:  ctxIPv6EvID,
 		Actor:    audit.Actor{Type: model.ActorTypeUser, ID: adminID},
 		Action:   audit.ActionPatCreate,
 		Resource: audit.Resource{Type: "pat", ID: uuid.NewString()},
 		Decision: model.DecisionRecorded,
 	}); err != nil {
-		t.Fatalf("write audit with port-less network ctx: %v", err)
+		t.Fatalf("write audit with IPv6 network ctx: %v", err)
 	}
 	patRes := admin.Post("/api/v1/audit/query?action=pat.create&page_size=200")
 	patRes.ExpectStatus(t, http.StatusOK)
+	if strings.Contains(patRes.Text(), `"port"`) {
+		t.Errorf("audit response must not contain port field: %s", patRes.Text())
+	}
 	var patPage auditPageJSON
 	patRes.Decode(t, &patPage)
 	patByID := map[string]*auditItemJSON{}
@@ -864,29 +881,12 @@ func TestAuditNetworkSource(t *testing.T) {
 	}
 	ctxEv := patByID[ctxEvID.String()]
 	requireHTTPNetwork(t, h, "WithNetwork context", ctxEv, "192.0.2.10")
-	if ctxEv != nil && (ctxEv.Network.Port == nil || *ctxEv.Network.Port != 43210) {
-		t.Errorf("WithNetwork context port=%v want 43210", ctxEv.Network.Port)
-	}
 	explicitEv := patByID[explicitEvID.String()]
 	requireHTTPNetwork(t, h, "explicit network overrides ctx", explicitEv, "198.51.100.20")
-	if explicitEv != nil && (explicitEv.Network.Port == nil || *explicitEv.Network.Port != 12345) {
-		t.Errorf("explicit network port=%v want 12345", explicitEv.Network.Port)
-	}
-	noPortEv := patByID[ctxNoPortEvID.String()]
-	if noPortEv == nil || noPortEv.Network == nil {
-		t.Fatalf("port-less network event missing: %+v", noPortEv)
-	}
-	if noPortEv.Network.IP != "2001:db8::1" {
-		t.Errorf("normalized IPv6=%q want 2001:db8::1", noPortEv.Network.IP)
-	}
-	if noPortEv.Network.Port != nil {
-		t.Errorf("port-less network must omit port, got %d", *noPortEv.Network.Port)
-	}
-	if ip, port := auditNetworkForEvent(t, h, ctxNoPortEvID.String()); ip == nil || *ip != "2001:db8::1" || port != nil {
-		t.Errorf("port-less network stored columns ip=%v port=%v want 2001:db8::1/NULL", ip, port)
-	}
+	ipv6Ev := patByID[ctxIPv6EvID.String()]
+	requireHTTPNetwork(t, h, "normalized IPv6", ipv6Ev, "2001:db8::1")
 
-	// ---- 非法网络信息被拒绝（不写入） ----
+	// ---- 非法来源 IP 被拒绝（不写入） ----
 	beforeCount := countRows(t, h, `SELECT count(*) FROM audit_events`)
 	baseEv := func() audit.Event {
 		return audit.Event{
@@ -904,10 +904,7 @@ func TestAuditNetworkSource(t *testing.T) {
 		{name: "invalid ip", net: &audit.Network{IP: "203.0.113.999"}},
 		{name: "empty ip", net: &audit.Network{IP: ""}},
 		{name: "ip too long", net: &audit.Network{IP: strings.Repeat("1", 46)}},
-		{name: "port too large", net: &audit.Network{IP: "127.0.0.1", Port: 70000}},
-		{name: "negative port", net: &audit.Network{IP: "127.0.0.1", Port: -1}},
 		{name: "invalid ctx ip", net: nil, ctx: audit.WithNetwork(context.Background(), model.AuditNetwork{IP: "not-an-ip"})},
-		{name: "invalid ctx port", net: nil, ctx: audit.WithNetwork(context.Background(), model.AuditNetwork{IP: "127.0.0.1", Port: 65536})},
 	} {
 		ev := baseEv()
 		ev.Network = tc.net
@@ -925,8 +922,8 @@ func TestAuditNetworkSource(t *testing.T) {
 }
 
 // TestAuditNetworkRemoteAddr 通过完整 HTTP Handler 直接构造不同 r.RemoteAddr，
-// 验证 TCP 对端解析：IPv4、IPv6、[::1]:port、IPv4-mapped IPv6 归一、裸 IP、非法地址/端口
-// 不注入；并确认伪造转发头不参与解析。
+// 验证仅提取 TCP 对端 IP：IPv4、IPv6、[::1]:port、IPv4-mapped IPv6 归一、裸 IP；
+// 不解析/校验/记录端口；非法地址不注入；并确认伪造转发头不参与解析。
 func TestAuditNetworkRemoteAddr(t *testing.T) {
 	h := NewHarness(t)
 	// 用登录失败（写 auth.login deny 审计）作为可观测的审计来源，无需真实网络连接。
@@ -945,38 +942,37 @@ func TestAuditNetworkRemoteAddr(t *testing.T) {
 			t.Fatalf("direct login remote=%q: status=%d want 401 body=%s", remoteAddr, rec.Code, rec.Body.String())
 		}
 	}
-	networkByRequestID := func(requestID string) (*string, *int) {
+	networkByRequestID := func(requestID string) *string {
 		t.Helper()
 		var ip *string
-		var port *int
 		if err := h.Pool.QueryRow(context.Background(),
-			`SELECT network_ip, network_port FROM audit_events WHERE request_id = $1`, requestID).Scan(&ip, &port); err != nil {
-			t.Fatalf("query audit network by request_id %q: %v", requestID, err)
+			`SELECT network_ip FROM audit_events WHERE request_id = $1`, requestID).Scan(&ip); err != nil {
+			t.Fatalf("query audit network_ip by request_id %q: %v", requestID, err)
 		}
-		return ip, port
+		return ip
 	}
 	cases := []struct {
 		name       string
 		remoteAddr string
-		wantIP     string
-		wantPort   int // 0 表示无端口（NULL）
+		wantIP     string // 空表示解析失败、不注入 network
 	}{
-		{name: "ipv4 with port", remoteAddr: "198.51.100.7:2222", wantIP: "198.51.100.7", wantPort: 2222},
-		{name: "ipv6 with port", remoteAddr: "[2001:db8::1]:54321", wantIP: "2001:db8::1", wantPort: 54321},
-		{name: "ipv4-mapped ipv6 normalized", remoteAddr: "[::ffff:127.0.0.1]:4321", wantIP: "127.0.0.1", wantPort: 4321},
-		{name: "bare ipv4", remoteAddr: "127.0.0.1", wantIP: "127.0.0.1", wantPort: 0},
-		{name: "bare ipv6", remoteAddr: "::1", wantIP: "::1", wantPort: 0},
-		{name: "invalid address", remoteAddr: "not-an-address", wantIP: "", wantPort: 0},
-		{name: "invalid port", remoteAddr: "127.0.0.1:99999", wantIP: "", wantPort: 0},
-		{name: "empty address", remoteAddr: "", wantIP: "", wantPort: 0},
+		{name: "ipv4 with port", remoteAddr: "198.51.100.7:2222", wantIP: "198.51.100.7"},
+		{name: "ipv6 with port", remoteAddr: "[2001:db8::1]:54321", wantIP: "2001:db8::1"},
+		{name: "ipv4-mapped ipv6 normalized", remoteAddr: "[::ffff:127.0.0.1]:4321", wantIP: "127.0.0.1"},
+		{name: "bare ipv4", remoteAddr: "127.0.0.1", wantIP: "127.0.0.1"},
+		{name: "bare ipv6", remoteAddr: "::1", wantIP: "::1"},
+		// 仅提取 IP：端口值不参与解析，也不做范围校验。
+		{name: "port value ignored", remoteAddr: "198.51.100.9:99999", wantIP: "198.51.100.9"},
+		{name: "invalid address", remoteAddr: "not-an-address", wantIP: ""},
+		{name: "empty address", remoteAddr: "", wantIP: ""},
 	}
 	for i, tc := range cases {
 		reqID := fmt.Sprintf("netparse-%d", i)
 		postLogin(tc.remoteAddr, reqID, nil)
-		ip, port := networkByRequestID(reqID)
+		ip := networkByRequestID(reqID)
 		if tc.wantIP == "" {
-			if ip != nil || port != nil {
-				t.Errorf("%s: expected no network, got ip=%v port=%v", tc.name, ip, port)
+			if ip != nil {
+				t.Errorf("%s: expected no network, got ip=%q", tc.name, *ip)
 			}
 			continue
 		}
@@ -985,15 +981,6 @@ func TestAuditNetworkRemoteAddr(t *testing.T) {
 		} else if *ip != tc.wantIP {
 			t.Errorf("%s: network_ip=%q want %q", tc.name, *ip, tc.wantIP)
 		}
-		if tc.wantPort == 0 {
-			if port != nil {
-				t.Errorf("%s: network_port=%d want NULL", tc.name, *port)
-			}
-		} else if port == nil {
-			t.Errorf("%s: network_port is NULL want %d", tc.name, tc.wantPort)
-		} else if *port != tc.wantPort {
-			t.Errorf("%s: network_port=%d want %d", tc.name, *port, tc.wantPort)
-		}
 	}
 	// 伪造转发头不改变 TCP 对端解析结果。
 	postLogin("198.51.100.8:3333", "netparse-spoof", map[string]string{
@@ -1001,7 +988,7 @@ func TestAuditNetworkRemoteAddr(t *testing.T) {
 		"Forwarded":       "for=203.0.113.9",
 		"X-Real-IP":       "203.0.113.9",
 	})
-	if ip, port := networkByRequestID("netparse-spoof"); ip == nil || *ip != "198.51.100.8" || port == nil || *port != 3333 {
-		t.Errorf("forged headers changed parsed network: ip=%v port=%v want 198.51.100.8:3333", ip, port)
+	if ip := networkByRequestID("netparse-spoof"); ip == nil || *ip != "198.51.100.8" {
+		t.Errorf("forged headers changed parsed network: ip=%v want 198.51.100.8", ip)
 	}
 }

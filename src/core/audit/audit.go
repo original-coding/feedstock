@@ -161,8 +161,8 @@ func NetworkFromContext(ctx context.Context) (model.AuditNetwork, bool) {
 	return model.AuditNetwork{}, false
 }
 
-// validateNetwork 校验并规范化来源网络信息：IP 必须是合法 IP 且不超过 45 字符
-// （IPv4-mapped IPv6 归一为 IPv4）；port 为 0（未知/缺省）或 1..65535。
+// validateNetwork 校验并规范化来源 IP：必须是合法 IP 且不超过 45 字符
+// （IPv4-mapped IPv6 归一为 IPv4）；按最小披露原则不记录端口。
 func validateNetwork(n model.AuditNetwork) (model.AuditNetwork, error) {
 	if len(n.IP) > 45 {
 		return n, fmt.Errorf("audit: network ip exceeds 45 characters")
@@ -175,9 +175,6 @@ func validateNetwork(n model.AuditNetwork) (model.AuditNetwork, error) {
 		ip = v4
 	}
 	n.IP = ip.String()
-	if n.Port < 0 || n.Port > 65535 {
-		return n, fmt.Errorf("audit: invalid network port %d", n.Port)
-	}
 	return n, nil
 }
 
@@ -273,8 +270,8 @@ func (w *Writer) normalize(ctx context.Context, ev Event) (Event, error) {
 const insertSQL = `
 INSERT INTO audit_events (
     event_id, occurred_at, actor_type, actor_id, action, resource_type, resource_id,
-    connector_id, project_id, path, decision, reason, request_id, network_ip, network_port
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
+    connector_id, project_id, path, decision, reason, request_id, network_ip
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
 
 // Write 使用连接池单独写入一条审计事件（事务外）。返回写入错误。
 func (w *Writer) Write(ctx context.Context, ev Event) error {
@@ -306,18 +303,13 @@ func (w *Writer) WriteWith(ctx context.Context, db store.DBTX, ev Event) error {
 		path = &v
 	}
 	var networkIP *string
-	var networkPort *int
 	if ev.Network != nil {
 		v := ev.Network.IP
 		networkIP = &v
-		if ev.Network.Port != 0 {
-			p := ev.Network.Port
-			networkPort = &p
-		}
 	}
 	_, err = db.Exec(ctx, insertSQL,
 		ev.EventID, ev.OccurredAt, ev.Actor.Type, ev.Actor.ID, ev.Action, ev.Resource.Type, resourceID,
-		connectorID, projectID, path, ev.Decision, ev.Reason, ev.RequestID, networkIP, networkPort,
+		connectorID, projectID, path, ev.Decision, ev.Reason, ev.RequestID, networkIP,
 	)
 	if err != nil {
 		w.logger.Error("audit write failed", "action", ev.Action, "decision", ev.Decision, "request_id", ev.RequestID, "error", err.Error())
@@ -531,7 +523,7 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 	               COALESCE(e.resource_id, ''), COALESCE(e.connector_id::text, ''), COALESCE(e.project_id::text, ''),
 	               COALESCE(e.path, ''), e.decision, e.reason, e.request_id,
 	               COALESCE(au.username, ''), COALESCE(rg.name, ''),
-	               e.network_ip, e.network_port
+	               e.network_ip
 	        FROM audit_events e
 	        LEFT JOIN users au ON e.actor_type = 'user' AND au.user_id::text = e.actor_id
 	        LEFT JOIN groups rg ON e.resource_type = 'group' AND rg.group_id::text = e.resource_id` + whereSQL +
@@ -546,10 +538,9 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 		var ev model.AuditEvent
 		var actorType, actorID, action, resType, resID, connID, projID, path, decision, reason, reqID, actorUsername, groupName string
 		var networkIP *string
-		var networkPort *int
 		if err := rows.Scan(&ev.EventID, &ev.OccurredAt, &actorType, &actorID, &action, &resType,
 			&resID, &connID, &projID, &path, &decision, &reason, &reqID, &actorUsername, &groupName,
-			&networkIP, &networkPort); err != nil {
+			&networkIP); err != nil {
 			return page, fmt.Errorf("scan audit event: %w", err)
 		}
 		ev.SchemaVersion = "1"
@@ -561,11 +552,7 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 		ev.Reason = reason
 		ev.RequestID = reqID
 		if networkIP != nil && *networkIP != "" {
-			netw := model.AuditNetwork{IP: *networkIP}
-			if networkPort != nil {
-				netw.Port = *networkPort
-			}
-			ev.Network = &netw
+			ev.Network = &model.AuditNetwork{IP: *networkIP}
 		}
 		page.Items = append(page.Items, ev)
 	}

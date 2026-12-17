@@ -244,11 +244,11 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   expect(rows.every((r) => r.text.includes(adminUserId))).toBe(true);
   // 操作者列同时显示用户名（不只是 ID）。
   expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
-  // 全部约定字段：9 列且请求 ID / 事件 ID 非空；发生时间精确到秒；来源网络为 TCP 对端 IP:port。
+  // 全部约定字段：9 列且请求 ID / 事件 ID 非空；发生时间精确到秒；来源网络仅展示 TCP 对端 IP（不含端口）。
   for (const r of rows) {
     expect(r.cells.length).toBe(9);
     expect(r.cells[0].trim()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-    expect(r.cells[3].trim()).toMatch(/^(\[[0-9a-fA-F:]+\]|[0-9a-fA-F:.]+):\d+$/);
+    expect(r.cells[3].trim()).toMatch(/^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$/);
     expect(r.cells[7].trim().length).toBeGreaterThan(0);
     expect(r.cells[8].trim().length).toBeGreaterThan(0);
     expect(r.cells[6].trim().length).toBeGreaterThan(0);

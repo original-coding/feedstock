@@ -123,34 +123,29 @@ def _minimal_audit_event() -> dict:
 
 
 def test_audit_event_schema_has_optional_network() -> None:
-    """审计来源网络：network 为可选顶层对象，ip 必填、port 可选 1..65535，不在事件级 required。"""
+    """审计来源网络：network 为可选顶层对象、仅含 ip（必填、无 port 属性），不在事件级 required。"""
     schema = load_json(SCHEMA_DIR / "audit-event.json")
     assert "network" not in schema["required"]
     network = schema["properties"]["network"]
     assert network["type"] == "object"
     assert network["additionalProperties"] is False
     assert network["required"] == ["ip"]
-    assert set(network["properties"]) == {"ip", "port"}
+    assert set(network["properties"]) == {"ip"}
+    assert "port" not in network["properties"]
     ip = network["properties"]["ip"]
     assert ip["type"] == "string"
     assert ip["minLength"] == 2
     assert ip["maxLength"] == 45
-    port = network["properties"]["port"]
-    assert port["type"] == "integer"
-    assert port["minimum"] == 1
-    assert port["maximum"] == 65535
-    assert "port" not in network["required"]
 
     event_schema = load_contract_schema("audit-event")
     base = _minimal_audit_event()
-    # 后台/系统事件不带 network 仍合法；HTTP 事件可带 ip（port 可选）或 ip+port。
+    # 后台/系统事件不带 network 仍合法；HTTP 事件带 ip。
     assert validate_instance(event_schema, base) == []
-    with_ip = {**base, "network": {"ip": "127.0.0.1"}}
-    assert validate_instance(event_schema, with_ip) == []
-    with_ip_port = {**base, "network": {"ip": "::1", "port": 54321}}
-    assert validate_instance(event_schema, with_ip_port) == []
-    # ip 缺失、端口越界、额外字段均非法。
-    assert validate_instance(event_schema, {**base, "network": {"port": 54321}})
-    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 0}})
-    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 65536}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1"}}) == []
+    assert validate_instance(event_schema, {**base, "network": {"ip": "::1"}}) == []
+    # ip 缺失/过短/过长、携带 port 或其他额外字段均非法。
+    assert validate_instance(event_schema, {**base, "network": {}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "1"}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "1" * 46}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 54321}})
     assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "extra": 1}})

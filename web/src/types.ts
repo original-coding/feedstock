@@ -192,10 +192,8 @@ export interface AuditActor {
 }
 
 export interface AuditNetwork {
-  /** 请求的 TCP 对端 IP（服务端解析；不信任转发头）。 */
+  /** 请求的 TCP 对端 IP（服务端解析；不信任转发头；不记录端口）。 */
   ip: string;
-  /** 请求的 TCP 对端端口。 */
-  port?: number;
 }
 
 export interface AuditResource {
@@ -214,7 +212,7 @@ export interface AuditEvent {
   occurred_at: string;
   actor: AuditActor;
   action: string;
-  /** 操作请求的来源网络（TCP 对端 IP/端口）；后台/系统事件可能缺省。 */
+  /** 操作请求的来源网络（TCP 对端 IP）；后台/系统事件可能缺省。 */
   network?: AuditNetwork;
   resource: AuditResource;
   decision: AuditDecision;

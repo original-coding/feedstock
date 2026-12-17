@@ -1,6 +1,6 @@
 # T29 审计来源网络信息（network.ip / network.port）
 
-> Status: done（2026-12-17 实现、验证并部署演示）
+> Status: done（2026-12-17 实现、验证并部署演示）；**端口展示已由 T30 修正：来源网络仅保留 IP，不采集/存储/展示端口**
 > Blocked by: 28
 > 写入范围：`src/core/model/model.go`、`src/core/audit/audit.go`、`src/surfaces/http/server.go`、`src/core/migrations/0001_init.sql`、`spec/schemas/audit-event.json`、`spec/audit-actions.md`、`tests/center/audit_test.go`、`tests/contract/test_audit_actions.py`、`tests/e2e/backend.py`、`src/sdk/*` 生成物、`web/src/types.ts`、`web/src/lib/format.ts`、`web/src/pages/AuditPage.tsx`、`web/src/styles.css`、`web/test/format.test.ts`、`tests/web/e2e/06-users-groups-audit.spec.cjs`、`docs/current.md`、`docs/web.md`、`docs/backlog.md`、本 ticket。
 

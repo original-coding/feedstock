@@ -21,6 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SELF_TARGET=""
 IN_TARGET=0
 ROOT=""
+DEFAULT_TARGET=""
 if [ -f "$SCRIPT_DIR/deploy.env" ] && [ -d "$SCRIPT_DIR/app" ]; then
   SELF_TARGET="$SCRIPT_DIR"
   IN_TARGET=1
@@ -30,7 +31,6 @@ else
 fi
 
 TARGET_ARG="${DEMO_DIR:-}"
-DEFAULT_TARGET=""
 TARGET_POS=""
 REF="main"
 CENTER_PORT="8543"

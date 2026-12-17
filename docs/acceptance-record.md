@@ -1,8 +1,10 @@
 # feedstock 当前验收记录
 
 > 验收日期：2026-12-17（Asia/Shanghai）
-> 验收对象：当前工作区实现（检索中心、连接器、Embedding、Web、平台与验收脚本）
-> 验收命令：`bash scripts/e2e.sh --with-gates`
+> 验收基线：`main@a909e6d`
+> 验收环境：本地 Compose 栈（https://localhost:8443）；本轮已重建验收数据
+> 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本
+> 验收命令：`bash scripts/e2e.sh --with-gates --no-build`（复用当前提交构建的镜像）
 > 结论：**通过**。真实业务语料检索验收（L5）、Windows/macOS 连接器、真实 CA/Edge、跨设备取数和 systemd 服务化仍未完成。
 
 ## 1. 本次结果

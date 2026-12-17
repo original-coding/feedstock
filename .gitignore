@@ -1,8 +1,6 @@
 # 项目根目录下的 tmp/（前导 / 锚定仓库根目录，不是系统 /tmp）
 /tmp/
 
-# 本地并行 worktree
-/.worktrees/
 
 # Python 缓存（E2E/测试/embedding）
 __pycache__/

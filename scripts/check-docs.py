@@ -30,6 +30,26 @@ SKIP_PREFIXES = ("web/dist/", "src/connector/dist/")
 LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
+# 当前状态文档不允许保留过程历史或旧兼容说明。
+# 例外文件只允许陈述“不做兼容”的当前决策。
+HISTORY_ALLOWLIST = {
+    "AGENTS.md",
+    "docs/current.md",
+    "spec/versioning.md",
+    "docs/playbooks/agent-fullstack-delivery.md",
+}
+HISTORY_PATTERNS = [
+    (re.compile(r"\bT\d{2}\b"), "历史票据编号"),
+    (re.compile(r"worktree", re.IGNORECASE), "历史 worktree 引用"),
+    (re.compile(r"历史方案"), "历史方案"),
+    (re.compile(r"旧分支"), "旧分支记录"),
+    (re.compile(r"考虑过的替代方案"), "已否决方案记录"),
+    (re.compile(r"此前"), "此前状态描述"),
+    (re.compile(r"历史验收"), "历史验收过程"),
+    (re.compile(r"旧参数别名"), "旧参数别名"),
+    (re.compile(r"兼容层"), "兼容层说明"),
+]
+
 
 def markdown_files() -> list[Path]:
     try:
@@ -110,6 +130,20 @@ def check_links(files: list[Path]) -> tuple[int, list[str]]:
     return total, errors
 
 
+def check_current_state(files: list[Path]) -> list[str]:
+    errors: list[str] = []
+    for md in files:
+        rel = md.relative_to(ROOT).as_posix()
+        if rel in HISTORY_ALLOWLIST:
+            continue
+        lines = md.read_text(encoding="utf-8").splitlines()
+        for lineno, text in strip_code(lines):
+            for pattern, label in HISTORY_PATTERNS:
+                if pattern.search(text):
+                    errors.append(f"{rel}:{lineno}: 出现{label}；当前文档只保留最新状态与最终决策")
+    return errors
+
+
 def check_entry_budgets() -> list[str]:
     errors: list[str] = []
     readme = ROOT / "README.md"
@@ -144,7 +178,7 @@ def check_entry_budgets() -> list[str]:
 def main() -> int:
     files = markdown_files()
     total_links, link_errors = check_links(files)
-    errors = check_entry_budgets() + link_errors
+    errors = check_entry_budgets() + link_errors + check_current_state(files)
     readme_lines = len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "README.md").is_file() else 0
     agents_lines = len((ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "AGENTS.md").is_file() else 0
     if errors:

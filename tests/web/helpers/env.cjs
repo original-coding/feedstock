@@ -1,28 +1,10 @@
 'use strict';
-// 测试环境与产物路径：state 来自 T09 后端 E2E（tmp/e2e/e2e-state.json），setup 来自 global-setup。
+// 测试环境与产物路径：state 来自后端 E2E（tmp/e2e/e2e-state.json），setup 来自 global-setup。
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 
 const REPO_ROOT = process.env.E2E_REPO_ROOT || path.resolve(__dirname, '../../..');
 
-// 主工作区与 worktrees 目录：从 git common dir 推导，避免硬编码绝对路径（T07 B7）。
-// 主工作区运行时 MAIN_REPO === REPO_ROOT；worktree 运行时指向主仓库根。
-function resolveMainRepo(root) {
-  try {
-    const common = execFileSync('git', ['rev-parse', '--git-common-dir'], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (common) return path.resolve(root, path.dirname(common));
-  } catch {
-    // 非 git 环境/缺少 git：退回当前仓库根
-  }
-  return root;
-}
-const MAIN_REPO = resolveMainRepo(REPO_ROOT);
-const WORKTREES_DIR = path.join(MAIN_REPO, '.worktrees');
 const OUT_DIR = process.env.E2E_OUT_DIR || path.join(REPO_ROOT, '.browser-tmp', 'out');
 const SCREENSHOT_DIR = path.join(OUT_DIR, 'screenshots');
 const SETUP_FILE = path.join(OUT_DIR, 'web-e2e-setup.json');
@@ -120,8 +102,6 @@ function argValue(argv, flag, fallback) {
 
 module.exports = {
   REPO_ROOT,
-  MAIN_REPO,
-  WORKTREES_DIR,
   OUT_DIR,
   SCREENSHOT_DIR,
   SETUP_FILE,

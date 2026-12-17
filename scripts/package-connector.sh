@@ -4,7 +4,7 @@
 # 用法：
 #   bash scripts/package-connector.sh [--smoke] [--no-build]
 #
-#   （默认）    调用 T03 的构建/打包（src/connector 的 `npm run package`；若缺失则用内置回退打包），
+#  （默认）  调用 的构建/打包（src/connector 的 `npm run package`；若缺失则用内置回退打包），
 #               产出 tmp/connector-package/feedstock-connector-<platform>.tar.gz，解压后验证 --help/--version。
 #   --smoke     额外用解压后的包启动连接器并对既有 `研发知识库` 执行一次真实接入（需已完成
 #               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止）。
@@ -56,10 +56,10 @@ trap cleanup EXIT
 mkdir -p "$OUT_DIR"
 
 # ---------------------------------------------------------------------------
-# 1. 构建/打包（优先 T03 的 npm run package）
+# 1. 构建/打包（优先 的 npm run package）
 # ---------------------------------------------------------------------------
 if [ "$BUILD" -eq 1 ]; then
-  [ -d "$ROOT/src/connector" ] || die "缺少 src/connector（T03 尚未合入？）"
+ [ -d "$ROOT/src/connector" ] || die "缺少 src/connector（尚未合入？）"
   reg="${NPM_REGISTRY:-$(env_get NPM_REGISTRY)}"
   fb="${NPM_REGISTRY_FALLBACK:-$(env_get NPM_REGISTRY_FALLBACK)}"
   reg="${reg:-https://registry.npmjs.org}"
@@ -78,11 +78,11 @@ if [ "$BUILD" -eq 1 ]; then
     npm run build
   ) || die "连接器构建失败"
 
-  # T03 的 package 脚本（若存在）。
+ # 的 package 脚本（若存在）。
   if node -e 'const p=require(process.argv[1]); process.exit(p.scripts && p.scripts.package ? 0 : 1)' "$ROOT/src/connector/package.json" 2>/dev/null; then
     log "调用 src/connector 的 npm run package..."
     if (cd "$ROOT/src/connector" && npm run package); then
-      ok "T03 打包完成"
+   ok " 打包完成"
     else
       warn "npm run package 失败；将使用内置回退打包（记录为偏差）"
     fi
@@ -91,14 +91,14 @@ if [ "$BUILD" -eq 1 ]; then
   fi
 fi
 
-# 收集 T03 产出的 tar.gz（dist-package 下最新一个）；没有则回退自行打包。
+# 收集 产出的 tar.gz（dist-package 下最新一个）；没有则回退自行打包。
 T03_TAR="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name '*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
 if [ -n "$T03_TAR" ] && [ -s "$T03_TAR" ]; then
   cp -f "$T03_TAR" "$FINAL_TAR"
-  ok "使用 T03 打包产物: ${T03_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
+ ok "使用 打包产物: ${T03_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
 else
   [ "$BUILD" -eq 1 ] || die "未找到可复用的连接器包，且指定了 --no-build"
-  warn "未找到 T03 打包产物；执行内置回退打包（dist + node 运行时 + wrapper + 示例配置）"
+ warn "未找到 打包产物；执行内置回退打包（dist + node 运行时 + wrapper + 示例配置）"
   [ -f "$ROOT/src/connector/dist/server.js" ] && [ -f "$ROOT/src/connector/dist/cli.js" ] || die "缺少 src/connector/dist 构建产物"
   STAGE="$OUT_DIR/.stage/feedstock-connector-${PLATFORM}"
   rm -rf "$OUT_DIR/.stage"

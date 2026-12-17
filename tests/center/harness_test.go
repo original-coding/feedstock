@@ -1,6 +1,6 @@
 // Package center 是中心后端的集成测试包（真实 PostgreSQL + TLS httptest + 真实 HTTP）。
 //
-// 本文件（harness_test.go）是 T04 提供给 T05/T06 复用的测试 harness；T05/T06 只新增
+// 本文件（harness_test.go）是提供给 center 各测试复用的测试 harness；其他测试只新增
 // 自己的 *_test.go 文件（同 package center），不要修改本文件，也无需改动 harness。
 // 用法与可用辅助见 tests/center/README.md。需要真实数据库：设置 TEST_DATABASE_URL，
 // 或直接运行 tests/center/run.sh（自动启动临时 pgvector 容器）。
@@ -221,7 +221,7 @@ func (h *Harness) RedirectURI() string { return h.Cfg.WebOrigin + "/oauth/callba
 // ---------------- FakeEmbedder ----------------
 
 // FakeEmbedder 是 app.Embedder 的可控测试替身。默认返回维数 Dimension 的确定性
-// 单位向量（按文本 SHA-256 生成）；T05 可通过 EmbedFunc 注入自定义向量或错误。
+// 单位向量（按文本 SHA-256 生成）；可通过 EmbedFunc 注入自定义向量或错误。
 type FakeEmbedder struct {
 	mu           sync.Mutex
 	ModelID      string
@@ -617,7 +617,7 @@ func (h *Harness) AdminClient() *Client {
 			"new_password":     h.AdminPassword,
 		})
 		res.ExpectStatus(h.T, http.StatusNoContent)
-		// 改密结束全部登录会话（T07 A4）：必须用新密码重新登录后才能走 OAuth。
+		// 改密结束全部登录会话：必须用新密码重新登录后才能走 OAuth。
 		c = h.LoginSession(HarnessAdminUsername, h.AdminPassword)
 		code, verifier, _ := h.OAuthCode(c)
 		h.OAuthExchange(c, code, verifier)

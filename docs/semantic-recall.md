@@ -1,8 +1,8 @@
-# 语义检索召回率评测（T22：8 通道加权 RRF）
+# 语义检索召回率评测（8 通道加权 RRF）
 
 [返回文档索引](README.md) · [检索实现](catalog-search.md) · [独立演示部署](demo-deploy.md) · [演示脚本](demo.md)
 
-语义检索的第一目标是**不漏掉相关项目**（召回率），其次才是返回结果的数量与排序。T22 起检索改为**描述符摘要向量 + 元数据向量 + 词法**的 8 通道加权 RRF 多路召回；本文说明如何用 `./demo.sh eval` 在真实 API 上评测召回、扫描查询参数并设置门禁，以及演示集、公开集与真实语料（L5）的评测口径。
+语义检索的第一目标是**不漏掉相关项目**（召回率），其次才是返回结果的数量与排序。检索采用**描述符摘要向量 + 元数据向量 + 词法**的 8 通道加权 RRF 多路召回；本文说明如何用 `./demo.sh eval` 在真实 API 上评测召回、扫描查询参数并设置门禁，以及演示集、公开集与真实语料（L5）的评测口径。
 
 > 评测对象是**演示语料**（12 个项目 / 29 个文件，合成数据）。真实业务语料验收（L5）尚未完成；真实语料需按第 7 节替换/扩充查询集后重新评测与标定，不能直接引用演示集或公开集的数字作为领域验收结论。
 >
@@ -21,7 +21,7 @@ cd /home/lightning/work/feedstock-demo
 
 - 复用 `tests/e2e/e2e_common.py` 的登录 + OAuth2 PKCE 流程（默认 `zhangwei / DemoUser123`）；不创建 PAT、不修改账号状态。
 - 对查询集每条正例/反例调用 `POST /api/v1/search`：默认 `search_mode=semantic`、`candidate_k=100&page_size=100`（取满融合候选池）；也支持 `--search-mode hybrid|keyword`。
-- 所有参数扫描与基线覆盖都通过 `/search` 的 T22 查询参数传递（`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`、`candidate_k`），不再离线重算向量/融合。
+- 所有参数扫描与基线覆盖都通过 `/search` 的 查询参数传递（`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`、`candidate_k`），不再离线重算向量/融合。
 - 权限、可见性、过滤与排序完全走服务端；评测结果与 `zhangwei` 账号实际可见范围一致。
 - 门禁：默认 **Recall@5 ≥ 95%** 且 **反例有命中条数 ≤ 2**；不满足退出码 `1`，环境/登录/接口/参数失败退出码 `2`。可用 `--min-recall`、`--max-negative-hits` 调整。
 - 报告：`--json-out <文件>` 写出机器可读结果（`schema_version=2`，含基线、各扫描变体、bootstrap CI 与门禁）；例如 `./demo.sh eval --json-out app/tmp/demo/semantic-recall-report.json`。
@@ -55,7 +55,7 @@ python3 scripts/semantic-recall-eval.py --dir <部署目录> --queries <真实�
 | `--username` / `--password` | 评测账号（默认 `zhangwei / DemoUser123`） |
 | `--json-out <文件>` | 写出 JSON 报告 |
 
-## 2. T22 检索设计与查询参数
+## 2. 检索设计与查询参数
 
 ### 2.1 8 通道加权 RRF
 
@@ -154,7 +154,7 @@ metadata_min_score=0.55,0.58,0.62
 
 ## 5. 当前基线（2026-12-16 实测）
 
-> **部署**：独立演示 `main@76c15f50`（T22 实现 `9ba374a` + 历史兼容清理 `76c15f5`；12 项目 / 29 文件；查询集 56 正例 + 4 反例；12 条可选文件级标注）。
+> **部署**：独立演示部署（12 项目 / 29 文件；查询集 56 正例 + 4 反例；12 条可选文件级标注）。
 > **命令**：
 > ```bash
 > ./demo.sh eval --json-out app/tmp/demo/semantic-recall-semantic.json
@@ -246,7 +246,7 @@ metadata_min_score=0.55,0.58,0.62
 ## 8. 与其它测试的关系
 
 - **E2E**（`tests/e2e/backend.py` 6.4、Web `03-discover`）：验证真实 embedding 链路、`matched_by`、hybrid/keyword 与 semantic 基本命中（`回款`、`收入周报`）、查询参数校验（`top_k`、组权重、floors 等由中心测试覆盖）及权限/排序契约；不改演示数据。
-- **演示冒烟**（`scripts/demo-ui-smoke.cjs`，32 项检查 / 26 张截图）：验证页面语义检索 `回款`、`招聘数据`（首位招聘面试题库，数据治理规范若出现排其后）、`FAQ`（语义命中客服常见问题）与关键词 `招聘`；并通过同源 API 断言 T22 查询参数：`top_k=1` 生效、`top_k`+`page_size` 返回 `422 validation.failed`、`semantic_min_score=1&metadata_min_score=1` 时仅词法命中（招聘面试题库/数据治理规范）、`rrf_k`/`candidate_k`/三种组权重被接受。**不新增截图**，共 26 张。
+- **演示冒烟**（`scripts/demo-ui-smoke.cjs`，32 项检查/26 张截图）：验证页面语义检索 `回款`、`招聘数据`（首位招聘面试题库，数据治理规范若出现排其后）、`FAQ`（语义命中客服常见问题）与关键词 `招聘`；并通过同源 API 断言 查询参数：`top_k=1` 生效、`top_k`+`page_size` 返回 `422 validation.failed`、`semantic_min_score=1&metadata_min_score=1` 时仅词法命中（招聘面试题库/数据治理规范）、`rrf_k`/`candidate_k`/三种组权重被接受。**不新增截图**，共 26 张。
 - **召回评测**（本文）：在查询集上量化 Recall@k、nDCG@10、候选 Recall@100、反例与参数扫描；真实语料（L5）验收应以此为基础扩充查询集并保存报告。
 - **公开集脚本**：`scripts/public-recall-eval.py`、`scripts/public-title-recall-eval.py`（离线评测权重/k/floor，不依赖中心部署）；结果与结论见第 6 节。
 

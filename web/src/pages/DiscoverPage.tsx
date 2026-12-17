@@ -296,7 +296,7 @@ export function DiscoverPage() {
     <div className="page" data-testid="discover-page">
       <PageHeader
         title="发现数据"
-        description="按关键词、语义或混合模式检索可见项目；精确条件使用 AND 过滤。hidden 资源与不可见文件不会出现在结果中。"
+        description="按关键词、语义或混合模式检索可见项目；多个过滤条件同时生效。隐藏资源与不可见文件不会出现在结果中。"
       />
 
       <form className="card search-card" onSubmit={submitSearch} data-testid="discover-search-form">
@@ -447,7 +447,7 @@ export function DiscoverPage() {
           </label>
         </div>
         <div className="filter-help">
-          过滤条件在可见性过滤之后按 AND 组合；检索结果按项目分页。无关键词时按更新时间倒序展示可见项目。
+          过滤条件在可见性过滤之后同时生效；检索结果按项目分页。无关键词时按更新时间倒序展示可见项目。
         </div>
       </form>
 
@@ -486,7 +486,7 @@ export function DiscoverPage() {
           description={
             hasActiveFilter
               ? '当前关键词或过滤条件下没有可见项目。可尝试更换关键词/检索模式，或清除部分过滤条件。'
-              : '当前没有你可见的项目，或数据尚未接入。接入数据后请刷新页面；hidden 项目不会出现。'
+              : '当前没有你可见的项目，或数据尚未接入。接入数据后请刷新页面；隐藏项目不会出现。'
           }
           action={
             hasActiveFilter ? (

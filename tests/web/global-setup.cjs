@@ -3,15 +3,13 @@
 //  1. 创建测试专用连接器（alice 所有）并启动第二个真实连接器进程（独立端口/存储）；
 //  2. 用 alice 的 PAT 通过连接器本机接入接口创建 6 个唯一前缀测试项目（L1/L2、离线、管理权限、隐藏、分页）；
 //  3. 由管理员创建两个测试用户（首次登录强制改密 / 停用立即失效）。
-// 所有测试数据使用唯一 runId 前缀，可重复运行；不修改 T09 state 中已有项目/连接器/用户（除测试自建数据）。
+// 所有测试数据使用唯一 runId 前缀，可重复运行；不修改 e2e state 中已有项目/连接器/用户（除测试自建数据）。
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const env = require('./helpers/env.cjs');
 const api = require('./helpers/api.cjs');
-
-const CONNECTOR_FALLBACK = path.join(env.MAIN_REPO, 'src', 'connector', 'dist', 'server.js');
 
 function buildProjectDefs(runId) {
   return [
@@ -117,23 +115,12 @@ function buildProjectDefs(runId) {
 
 function resolveConnectorServer() {
   const explicit = process.env.FEEDSTOCK_CONNECTOR_SERVER;
-  const candidates = [explicit, path.join(env.REPO_ROOT, 'src', 'connector', 'dist', 'server.js'), CONNECTOR_FALLBACK].filter(Boolean);
-  // 回退：并行 worktree 中已构建的连接器（相对主仓库根的 .worktrees/*，不硬编码绝对路径）
-  const wtRoot = env.WORKTREES_DIR;
-  try {
-    if (fs.existsSync(wtRoot)) {
-      for (const name of fs.readdirSync(wtRoot)) {
-        candidates.push(path.join(wtRoot, name, 'src', 'connector', 'dist', 'server.js'));
-      }
-    }
-  } catch {
-    // 忽略：仅影响回退
-  }
+  const candidates = [explicit, path.join(env.REPO_ROOT, 'src', 'connector', 'dist', 'server.js')].filter(Boolean);
   for (const c of candidates.filter(Boolean)) {
     if (fs.existsSync(c)) return c;
   }
   throw new Error(
-    `未找到连接器构建产物（src/connector/dist/server.js）：已尝试 ${candidates.join(', ')}；请先构建 T03 连接器（cd src/connector && npm run build）或设置 FEEDSTOCK_CONNECTOR_SERVER`,
+    `未找到连接器构建产物（src/connector/dist/server.js）：已尝试 ${candidates.join(', ')}；请先构建连接器（cd src/connector && npm run build）或设置 FEEDSTOCK_CONNECTOR_SERVER`,
   );
 }
 
@@ -178,7 +165,7 @@ module.exports = async () => {
     const testConnectorId = createdConn.body.connector.connector_id;
     const testCredential = createdConn.body.credential;
 
-    // 2) 生成第二个连接器配置（克隆 T09 state 的 connector_config，改 ID/端口/存储）
+    // 2) 生成第二个连接器配置（克隆 e2e state 的 connector_config，改 ID/端口/存储）
     if (!state.connector_config || !fs.existsSync(state.connector_config)) {
       throw new Error(`e2e-state.json 的 connector_config 不存在：${state.connector_config}`);
     }

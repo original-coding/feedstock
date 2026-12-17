@@ -11,7 +11,7 @@ import os
 from dataclasses import dataclass
 from typing import Mapping
 
-# v1 contract limits (see notes/implementation.md §2.5 and spec/openapi/embedding-v1.yaml)
+# v1 contract limits (see spec/openapi/embedding-v1.yaml and docs/embedding.md)
 MAX_BATCH_LIMIT = 64
 MAX_TEXT_LEN_LIMIT = 4096
 

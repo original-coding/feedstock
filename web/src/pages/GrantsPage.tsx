@@ -160,7 +160,7 @@ export function GrantsPage() {
     <div className="page" data-testid="grants-page">
       <PageHeader
         title="授权"
-        description="查看访问授权与申请的状态；资源所有者、管理员或有效 manage_grants 持有者可发起主动授权，并按规则撤销。列表范围由服务端控制。"
+        description="查看访问授权与申请的状态；资源所有者、管理员或拥有授权管理权限的人可以发起主动授权，并按规则撤销。列表范围由服务端控制。"
         actions={
           <>
             <button
@@ -263,7 +263,7 @@ export function GrantsPage() {
           <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters} data-testid="grants-filter-reset">
             重置
           </button>
-          <span className="muted small">过滤条件按 AND 组合；按发起时间倒序展示。</span>
+          <span className="muted small">过滤条件同时生效；按发起时间倒序展示。</span>
         </div>
       </form>
 
@@ -361,7 +361,7 @@ export function GrantsPage() {
       ) : null}
 
       <InlineAlert kind="info" testId="grants-note">
-        说明：授权列表按服务端范围返回（管理员全部；其他人包含创建者、资源所有者、有效 manage_grants 持有者、受益人及审批人）。
+        说明：授权列表按服务端范围返回（管理员全部；其他人包含创建者、资源所有者、拥有授权管理权限的人、受益人及审批人）。
         非管理员无法列出全部用户，用户主体可能显示为用户 ID；组主体显示组名。组授权对成员动态生效，离组立即失效。
       </InlineAlert>
 

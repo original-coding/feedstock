@@ -11,7 +11,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件补充 T06 grant/ticket 审计事件在 T04 审计查询范围下的可见性：
+// 本文件补充 grant/ticket 审计事件在 审计查询范围下的可见性：
 // admin 全部；资源 owner 看自己资源；actor 看自己的操作；审批人/受益人/管理者看 grant；
 // 普通用户看不到他人 ticket 核销（除非是连接器/项目 owner）。
 

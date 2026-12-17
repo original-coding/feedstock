@@ -13,7 +13,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/search"
 )
 
-// 本文件覆盖 T05 检索参数严格校验与 search.execute 审计。
+// 本文件覆盖 检索参数严格校验与 search.execute 审计。
 
 func TestSearchParameterValidation(t *testing.T) {
 	h := NewHarness(t)

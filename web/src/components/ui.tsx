@@ -1,5 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Database } from 'lucide-react';
 import { Link } from '../router/router';
+
+export function BrandMark() {
+  return (
+    <span className="brand-mark" aria-hidden="true">
+      <Database size={16} strokeWidth={2.1} />
+    </span>
+  );
+}
 
 export type BadgeTone =
   | 'neutral'

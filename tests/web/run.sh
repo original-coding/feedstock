@@ -8,9 +8,9 @@
 #   WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 #
 # 前置：
-#   - tmp/e2e/e2e-state.json（T09 后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
-#     查找顺序：E2E_STATE → 当前 worktree tmp/e2e → 主工作区 tmp/e2e → 主工作区 .worktrees/*/tmp/e2e
-#   - 中心服务（同源提供当前 worktree 的 web/dist）与连接器构建产物 src/connector/dist/server.js
+#   - tmp/e2e/e2e-state.json（后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
+#     查找顺序：E2E_STATE → 当前仓库 tmp/e2e
+#   - 中心服务（同源提供当前仓库的 web/dist）与连接器构建产物 src/connector/dist/server.js
 #   - 全局 Playwright：/opt/dsh-e2e/node_modules（@playwright/test 1.64）；系统 Chrome：/opt/google/chrome/chrome
 # 行为：
 #   - 读取 state 的 base_url / ca_cert / connector_config；
@@ -22,23 +22,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# 主工作区根（从 git common dir 推导；主工作区运行时 MAIN_REPO == REPO_ROOT）。
-# 回退查找 state / 连接器构建产物时只使用相对 MAIN_REPO 的路径，不硬编码绝对路径（T07 B7）。
-GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --git-common-dir 2>/dev/null || true)"
-if [ -n "$GIT_COMMON_DIR" ]; then
-  MAIN_REPO="$(cd "$REPO_ROOT" && cd "$(dirname "$GIT_COMMON_DIR")" && pwd)"
-else
-  MAIN_REPO="$REPO_ROOT"
-fi
-
-# 环境脚本（工具链 PATH/npm cache 等）：显式 FEEDSTOCK_ENV_SH 优先；否则当前 worktree，
-# 再回退主工作区；均缺失时继续使用当前 PATH。
+# 环境脚本（工具链 PATH/npm cache 等）：显式 FEEDSTOCK_ENV_SH 优先；否则使用当前仓库工具链。
 if [ -n "${FEEDSTOCK_ENV_SH:-}" ]; then
   ENV_SH="$FEEDSTOCK_ENV_SH"
 elif [ -f "$REPO_ROOT/tmp/toolchain/env.sh" ]; then
   ENV_SH="$REPO_ROOT/tmp/toolchain/env.sh"
-elif [ -f "$MAIN_REPO/tmp/toolchain/env.sh" ]; then
-  ENV_SH="$MAIN_REPO/tmp/toolchain/env.sh"
 else
   ENV_SH=""
 fi
@@ -55,22 +43,13 @@ mkdir -p "$OUT_DIR" "$HOME_DIR"
 
 # ---------- 1. 读取 state ----------
 STATE_FILE="${E2E_STATE:-}"
-if [ -z "$STATE_FILE" ]; then
-  for candidate in "$REPO_ROOT/tmp/e2e/e2e-state.json" "$MAIN_REPO/tmp/e2e/e2e-state.json"; do
-    if [ -f "$candidate" ]; then
-      STATE_FILE="$candidate"
-      break
-    fi
-  done
-fi
-# 回退：并行 worktree 中的最新 state（相对主仓库根 $MAIN_REPO/.worktrees/*）
-if [ -z "$STATE_FILE" ] && [ -d "$MAIN_REPO/.worktrees" ]; then
-  STATE_FILE="$(ls -t "$MAIN_REPO"/.worktrees/*/tmp/e2e/e2e-state.json 2>/dev/null | head -n 1 || true)"
+if [ -z "$STATE_FILE" ] && [ -f "$REPO_ROOT/tmp/e2e/e2e-state.json" ]; then
+  STATE_FILE="$REPO_ROOT/tmp/e2e/e2e-state.json"
 fi
 if [ -z "$STATE_FILE" ] || [ ! -f "$STATE_FILE" ]; then
   cat >&2 <<'MSG'
 [web-e2e] 等待平台栈就绪：未找到 tmp/e2e/e2e-state.json。
-  该文件由 T09 后端 E2E（scripts/e2e-backend.sh / scripts/e2e.sh）生成；请先完成 Compose 栈启动与后端 E2E。
+  该文件由后端 E2E（scripts/e2e-backend.sh / scripts/e2e.sh）生成；请先完成 Compose 栈启动与后端 E2E。
   也可用 E2E_STATE=/abs/path/e2e-state.json 指定。未运行任何浏览器测试，退出码 2（非通过）。
 MSG
   exit 2
@@ -126,13 +105,13 @@ if ! curl -sk --max-time 10 -o /dev/null "$BASE_URL/"; then
   exit 2
 fi
 
-# 中心同源提供的 Web 静态资源必须与当前 worktree 的 web/dist 一致，避免“测到旧界面”的假通过
+# 中心同源提供的 Web 静态资源必须与当前仓库的 web/dist 一致，避免“测到旧界面”的假通过
 if [ "${WEB_E2E_SKIP_DIST_CHECK:-0}" != "1" ] && [ -f "$REPO_ROOT/web/dist/index.html" ]; then
   LOCAL_JS="$(grep -o '/assets/index-[A-Za-z0-9_-]*\.js' "$REPO_ROOT/web/dist/index.html" | head -n 1 || true)"
   SERVED_HTML="$(curl -sk --max-time 10 "$BASE_URL/" || true)"
   SERVED_JS="$(printf '%s' "$SERVED_HTML" | grep -o '/assets/index-[A-Za-z0-9_-]*\.js' | head -n 1 || true)"
   if [ -n "$LOCAL_JS" ] && [ "$LOCAL_JS" != "$SERVED_JS" ]; then
-    echo "[web-e2e] 中心提供的 Web 静态资源与当前 worktree 的 web/dist 不一致：" >&2
+    echo "[web-e2e] 中心提供的 Web 静态资源与当前仓库的 web/dist 不一致：" >&2
     echo "  本地: $LOCAL_JS" >&2
     echo "  中心: ${SERVED_JS:-<未找到>}" >&2
     echo "  请重新构建并重启中心（如 bash scripts/dev-up.sh --build，或重新 docker compose build center），" >&2
@@ -155,24 +134,15 @@ if node "$SCRIPT_DIR/helpers/connector-online.cjs" >/dev/null 2>&1; then
   echo "[web-e2e] 状态连接器已在线"
 else
   CONNECTOR_SERVER="${FEEDSTOCK_CONNECTOR_SERVER:-}"
-  if [ -z "$CONNECTOR_SERVER" ]; then
-    for candidate in "$REPO_ROOT/src/connector/dist/server.js" "$MAIN_REPO/src/connector/dist/server.js"; do
-      if [ -f "$candidate" ]; then
-        CONNECTOR_SERVER="$candidate"
-        break
-      fi
-    done
-  fi
-  # 回退：并行 worktree 中已构建的连接器（相对主仓库根 $MAIN_REPO/.worktrees/*）
-  if [ -z "$CONNECTOR_SERVER" ] && [ -d "$MAIN_REPO/.worktrees" ]; then
-    CONNECTOR_SERVER="$(ls -t "$MAIN_REPO"/.worktrees/*/src/connector/dist/server.js 2>/dev/null | head -n 1 || true)"
+  if [ -z "$CONNECTOR_SERVER" ] && [ -f "$REPO_ROOT/src/connector/dist/server.js" ]; then
+    CONNECTOR_SERVER="$REPO_ROOT/src/connector/dist/server.js"
   fi
   if [ -z "$CONNECTOR_CONFIG" ] || [ ! -f "$CONNECTOR_CONFIG" ]; then
     echo "[web-e2e] 状态连接器离线，且 e2e-state.json 的 connector_config 不存在：${CONNECTOR_CONFIG:-<empty>}" >&2
     exit 3
   fi
   if [ -z "$CONNECTOR_SERVER" ] || [ ! -f "$CONNECTOR_SERVER" ]; then
-    echo "[web-e2e] 状态连接器离线，且缺少连接器构建产物 src/connector/dist/server.js；请先构建 T03 连接器（cd src/connector && npm run build）。" >&2
+    echo "[web-e2e] 状态连接器离线，且缺少连接器构建产物 src/connector/dist/server.js；请先构建连接器（cd src/connector && npm run build）。" >&2
     exit 3
   fi
   echo "[web-e2e] 启动状态连接器：$CONNECTOR_SERVER --config $CONNECTOR_CONFIG"

@@ -266,7 +266,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (currentPassword: string, newPassword: string): Promise<void> => {
       const username = pendingUser?.username ?? user?.username;
       await api.changePassword(currentPassword, newPassword);
-      // 改密结束全部登录会话并撤销全部 refresh token（服务端同时过期两个 cookie，T07 A4）。
+      // 改密结束全部登录会话并撤销全部 refresh token（服务端同时过期两个 cookie）。
       api.clearSession();
       clearSessionHint();
       setUser(null);

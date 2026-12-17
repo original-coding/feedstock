@@ -163,7 +163,7 @@ FROM login_sessions WHERE token_hash = $1`, HashToken(rawToken)).
 		return nil, nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
 	}
 	// 停用优先于 session 撤销：停用联锁会撤销会话，此时返回 403 auth.account_disabled
-	// （与 notes 3.1 “停用 → 403 auth.account_disabled” 一致）；普通撤销/过期仍 401。
+	// （与 docs/current.md 第 3 节 “停用 → 403 auth.account_disabled” 一致）；普通撤销/过期仍 401。
 	if !user.Enabled {
 		return nil, nil, apperr.FromCode(apperr.CodeAuthAccountDisabled)
 	}
@@ -221,7 +221,7 @@ func revokeAllPATs(ctx context.Context, q store.DBTX, userID uuid.UUID, now time
 
 // ---------------- PAT ----------------
 
-// PAT 默认有效期与范围（notes 3.8）。
+// PAT 默认有效期与范围（docs/current.md）。
 const (
 	DefaultPATDays = 30
 	MinPATDays     = 1
@@ -396,7 +396,7 @@ func (s *Service) AuthenticateBearer(ctx context.Context, raw string) (*model.Us
 //   - 新密码必须满足策略（否则 422 validation.failed，field=new_password）；
 //   - 当前密码错误 → 401 auth.invalid_credentials；
 //   - 成功后清除 password_change_required，撤销**全部**登录会话（含当前）与全部 refresh
-//     token（spec/auth.md 2.2：登录会话在改密时结束；T07 A4）；PAT 维持现状不撤销。
+//     token（spec/auth.md 2.2：登录会话在改密时结束）；PAT 维持现状不撤销。
 //     调用方（HTTP 层）负责清除 feedstock_session / feedstock_refresh cookie；用户需用新密码
 //     重新登录后建立新会话。
 func (s *Service) ChangePassword(ctx context.Context, user *model.User, currentPassword, newPassword string) *apperr.Error {

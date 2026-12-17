@@ -13,7 +13,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T06 授权列表：范围过滤（admin/owner/creator/beneficiary/manager/审批人）、
+// 本文件覆盖 授权列表：范围过滤（admin/owner/creator/beneficiary/manager/审批人）、
 // 查询过滤（AND）、排序、响应字段与惰性过期。
 
 func t06GrantIDs(gs []t06GrantResp) []string {

@@ -193,7 +193,7 @@ type FileVersion struct {
 }
 
 // Grant 是授权记录。Resources 由 grant_resources 展开并保持 ordinal 顺序。
-// PendingExpiresAt 仅 pending 有意义；ExpiresAt 按 API 语义由 T06 计算输出。
+// PendingExpiresAt 仅 pending 有意义；ExpiresAt 按 API 语义由 计算输出。
 type Grant struct {
 	GrantID          uuid.UUID       `json:"grant_id"`
 	SubjectType      string          `json:"-"`
@@ -284,7 +284,7 @@ type AuditPage struct {
 	Total    int          `json:"total"`
 }
 
-// ProjectMetadataText 返回项目元数据文本（T22）：项目名称 + 排序后的标签（空格分隔），按行连接。
+// ProjectMetadataText 返回项目元数据文本：项目名称 + 排序后的标签（空格分隔），按行连接。
 // 只用于项目元数据向量与名称/标签词法匹配；摘要向量只由 ProjectSummary 生成，不包含名称/标签。
 func ProjectMetadataText(name string, tags []string) string {
 	parts := make([]string, 0, 2)
@@ -299,13 +299,13 @@ func ProjectMetadataText(name string, tags []string) string {
 	return strings.Join(parts, "\n")
 }
 
-// FileMetadataText 返回文件元数据文本（T22）：文件路径本身；文件元数据只用文件自身信息。
+// FileMetadataText 返回文件元数据文本：文件路径本身；文件元数据只用文件自身信息。
 func FileMetadataText(path string) string {
 	return path
 }
 
 // ProjectSearchText 返回项目检索文本：项目名称、标签（空格分隔）与项目摘要，按行连接。
-// 用于 keyword/hybrid 的摘要关键词匹配（名称+标签+摘要）；摘要向量只由项目摘要生成（T22）。
+// 用于 keyword/hybrid 的摘要关键词匹配（名称+标签+摘要）；摘要向量只由项目摘要生成。
 // 文件检索文本仍为文件摘要（file_embeddings 与 keyword 对文件摘要匹配）。
 func ProjectSearchText(name, summary string, tags []string) string {
 	parts := make([]string, 0, 3)

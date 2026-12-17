@@ -18,7 +18,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T04 审计查询：范围（admin/owner/actor/connector/grant 参与者）、过滤、
+// 本文件覆盖 审计查询：范围（admin/owner/actor/connector/grant 参与者）、过滤、
 // 排序分页、字段完整与无敏感信息、查询本身不写审计、无更新/删除接口，以及写入器
 // 的默认字段填充与操作请求来源网络（network.ip，按最小披露原则仅 IP、无端口）。
 

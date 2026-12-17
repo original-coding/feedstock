@@ -1,6 +1,6 @@
 # feedstock 技术设计（MVP）
 
-> 状态：已确认 · 2026-12-15（2026-12-16 增补 T22 语义召回基线）
+> 状态：已确认 · 2026-12-17
 > 业务规则：[docs/current.md](../current.md)
 > 决策记录：[docs/adr/](../adr/)
 > 范围：feedstock 本仓库的 MVP 系统与技术验收
@@ -58,21 +58,21 @@ flowchart LR
 | 契约与描述符 | OpenAPI 3.1 + JSON Schema；v1 和 schema_version 预留；MVP 只需定位与取数 | [ADR-0006](../adr/0006-contract-and-descriptor-scope.md) |
 | 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期只验证 Linux；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
-| 语义召回（T22） | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
+| 语义召回 | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
 
 ## 4. 尚未定稿的技术事项
 
 以下事项不阻塞契约草案和工程脚手架，但会阻塞对应实现或验收锁定：
 
 - 连接器自包含安装包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；安装/升级、服务化和代码签名仍需验证。
-- 中文关键词分词实现：T22 先沿用空白 token 子串匹配（摘要关键词）与名称/标签/路径规则，不做中文分词；在公开基准、真实业务语料和回归用例对比后再决定是否引入分词或下推 SQL。
+- 中文关键词分词实现：先沿用空白 token 子串匹配（摘要关键词）与名称/标签/路径规则，不做中文分词；在公开基准、真实业务语料和回归用例对比后再决定是否引入分词或下推 SQL。
 - Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段已在 `spec` 与实现中确认。
-- 真实业务语料：T22 已用公开集 EcomRetrieval 与演示集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
+- 真实业务语料：已用公开集 EcomRetrieval 与演示集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
 
 ## 5. 工作流与并行推进
 
-设计阶段规划了 6 个系统 worktree（`spec`、`center`、`connector`、`embedding`、`web`、`platform`）；实现期实际采用 `integration/mvp-v1` 集成分支 + 每 ticket 一个 worktree/分支（`tNN-*`），由 lead/merger 合入集成分支。旧 6 个系统 worktree 已移除，对应旧分支保留在 `a3d9917` 作为历史。具体写入范围、依赖顺序、清理方式与实际状态见 [worktrees.md](worktrees.md)。
+开发与验证统一在当前仓库工作区完成；分支与提交历史由 git 管理，不在文档中保留过程记录。
 
 ## 6. 文档索引
 
@@ -83,8 +83,7 @@ flowchart LR
   - [Embedding](systems/embedding.md)
   - [Web](systems/web.md)
   - [平台](systems/platform.md)
-- [语义召回设计（T22）](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与数据生命周期、评测与限制。
+- [语义召回设计](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与数据生命周期、评测与限制。
 - [功能验收方式](acceptance.md)
-- [Worktree 与分支规则](worktrees.md)
 - [架构决策记录](../adr/)
 - [验收记录](../acceptance-record.md)、[部署与验收手册](../deployment.md)、[文档总索引](../README.md)

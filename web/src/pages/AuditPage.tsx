@@ -160,7 +160,7 @@ export function AuditPage() {
         title="审计"
         description={
           isAdmin
-            ? '管理员可查询全部审计事件。审计只读，无更新/删除接口；事件不包含原文、凭据、ticket 明文或未脱敏个人信息。'
+            ? '管理员可查询全部审计事件。审计只读，无更新/删除接口；事件不包含原文、凭据、取数凭证明文或未脱敏个人信息。'
             : '审计查询范围由服务端控制：普通用户仅可见自己的操作记录及相关资源记录（资源所有者/审批人/管理权范围）。审计只读。'
         }
         actions={
@@ -285,7 +285,7 @@ export function AuditPage() {
           <button type="button" className="btn btn-secondary btn-sm" onClick={reset} data-testid="audit-reset">
             重置
           </button>
-          <span className="muted small">过滤条件按 AND 组合；按发生时间倒序（occurred_at, event_id）；范围为服务端过滤后的总数。</span>
+          <span className="muted small">过滤条件同时生效；按发生时间倒序；范围为服务端过滤后的总数。</span>
         </div>
       </form>
 
@@ -427,7 +427,7 @@ export function AuditPage() {
         审计事件字段：event_id、occurred_at、actor（type / id / username）、action、network（ip）、resource（type / id / group_name / connector_id / project_id / path）、decision、reason、request_id。
         操作者用户名与组名由服务端在查询时按当前用户/组记录补充（只对可见事件补充，不存名称快照）；未找到对应记录时仅展示 ID。
         来源网络为请求的 TCP 对端 IP（不记录端口，不信任 X-Forwarded-For/Forwarded 等转发头）；后台/系统事件无来源网络时显示 —。
-        取数审计以 ticket 签发（ticket.issue）与核销（ticket.redeem）为准，不记录下载完成结果；审计查询本身不产生审计。
+        取数审计以取数凭证的签发与核销为准，不记录下载完成结果；审计查询本身不产生审计。
       </div>
     </div>
   );

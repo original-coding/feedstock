@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 
 /** src/connector (the package root). */
 export const CONNECTOR_ROOT = resolve(__dirname, '../..');
-/** Repository root (worktree root). */
+/** Repository root. */
 export const REPO_ROOT = resolve(CONNECTOR_ROOT, '../..');
 /** Scratch directory inside the package (gitignored); never rely on system /tmp. */
 export const TMP_ROOT = join(CONNECTOR_ROOT, 'tmp');

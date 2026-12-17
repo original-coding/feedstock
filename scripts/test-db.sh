@@ -8,7 +8,7 @@
 #   -- <命令>     启动临时库 → 执行给定命令（环境含 TEST_DATABASE_URL、PG_PORT）→ 清理容器。
 #   --keep        不清理容器（便于手工调试/并行测试）；无命令时仅启动并打印连接串。
 #
-# 说明：T04 的 `tests/center/run.sh` 可自行管理临时库（见 tests/center/README.md）；
+# 说明：的 `tests/center/run.sh` 可自行管理临时库（见 tests/center/README.md）；
 #       本脚本是等价的通用入口，便于在没有 run.sh 或需要单独跑某一命令时使用。
 #       默认端口 55432 可覆盖；并行运行请显式指定不同 --port/--name。
 set -euo pipefail

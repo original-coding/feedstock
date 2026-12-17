@@ -3,7 +3,7 @@
 //
 // 请求体 JSON 的严格解码由 HTTP 层完成（未知字段/类型错误/畸形 JSON 映射为
 // ingest.invalid_snapshot）；本包的 ValidateManifest 负责字段约束、校验顺序与快照 hash。
-// 校验顺序与错误码见 .scratch/mvp-v1/notes/implementation.md 3.4：
+// 校验顺序与错误码见 docs/catalog-search.md 与 spec/errors.md：
 //
 //	结构（含缺 schema_version）→ 版本/算法 → 空列表 → 密级取值 → 字段约束 → hash 重算
 package ingest
@@ -101,7 +101,7 @@ func InvalidSnapshotFromDecode(aerr *apperr.Error) *apperr.Error {
 	return InvalidSnapshotError(fields...)
 }
 
-// ValidateManifest 按 notes 3.4 的顺序校验快照并重算规范化 hash。
+// ValidateManifest 按 docs/catalog-search.md 的顺序校验快照并重算规范化 hash。
 //
 // 返回的 *apperr.Error 可能是：ingest.invalid_snapshot、version.unsupported、
 // ingest.empty_files、ingest.unsupported_classification、ingest.hash_mismatch。

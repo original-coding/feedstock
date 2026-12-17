@@ -12,7 +12,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/audit"
 )
 
-// 本文件覆盖 T04 用户与用户组端点：权限（仅 admin / 组 owner）、admin 保护、
+// 本文件覆盖 用户与用户组端点：权限（仅 admin / 组 owner）、admin 保护、
 // 停用联锁、密码重置、组与成员管理、审计事件。
 
 func TestUserAndGroupEndpointsRequireAdmin(t *testing.T) {

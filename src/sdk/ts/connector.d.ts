@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * 提交项目完整快照
-         * @description 仅接受本机回环直连。请求需要用户 PAT 和连接器凭据；CLI 从本机配置读取连接器凭据。 连接器校验输入、复制/下载缺失文件、校验内容 hash、生成规范化快照和快照 hash， 再提交中心。中心成功前不切换当前快照。
+         * @description 仅接受本机回环直连。请求需要用户 PAT 和连接器凭据；CLI 从本机配置读取连接器凭据。连接器校验输入、复制/下载缺失文件、校验内容 hash、生成规范化快照和快照 hash，再提交中心。中心成功前不切换当前快照。
          */
         post: operations["ingestProject"];
         delete?: never;
@@ -35,7 +35,7 @@ export interface paths {
         put?: never;
         /**
          * 凭 ticket 取单个完整文件
-         * @description 连接器先向中心核销 ticket，中心不通过时不返回数据。核销通过后流式返回单文件； 当前版本不支持项目 ZIP、断点续传或 HTTP Range。调用方负责按文件 hash 校验完整性。
+         * @description 连接器先向中心核销 ticket，中心不通过时不返回数据。核销通过后流式返回单文件；当前版本不支持项目 ZIP、断点续传或 HTTP Range。调用方负责按文件 hash 校验完整性。
          */
         post: operations["fetchFile"];
         delete?: never;

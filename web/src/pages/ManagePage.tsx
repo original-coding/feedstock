@@ -566,7 +566,7 @@ export function ManagePage() {
     <div className="page" data-testid="manage-page">
       <PageHeader
         title="数据管理"
-        description="按连接器 → 项目 → 文件树浏览可见资源，查看详情并管理摘要、标签、发现性与授权。系统不提供数据删除入口；移除文件由接入快照控制。"
+        description="按连接器、项目和文件树浏览可见资源，查看详情并管理摘要、标签、发现性与授权。系统不提供数据删除入口；文件是否展示由数据接入时的文件清单决定。"
         actions={
           <button
             type="button"
@@ -1104,7 +1104,7 @@ export function ManagePage() {
                 {revokeTarget.label}。
               </p>
               <p className="muted small">
-                撤销后立即生效：受益人或组成员将立即失去对应访问权；已签发的 ticket 在核销时也会被拒绝。该操作会写入审计。
+                撤销后立即生效：受益人或组成员将立即失去对应访问权；已签发的取数凭证在核销时也会被拒绝。该操作会写入审计。
               </p>
             </>
           }

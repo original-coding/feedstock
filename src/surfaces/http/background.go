@@ -7,7 +7,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/audit"
 )
 
-// backgroundScanInterval 是授权过期扫描周期（notes 3.5：后台每 10 秒扫一次到期记录）。
+// backgroundScanInterval 是授权过期扫描周期（docs/current.md 第 8 节：后台每 10 秒扫一次到期记录）。
 const backgroundScanInterval = 10 * time.Second
 
 // StartBackground 启动后台任务：每 10 秒扫描到期未持久化的 pending/active 授权，

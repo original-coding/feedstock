@@ -2,7 +2,7 @@
 // keyword/semantic/hybrid 匹配（项目检索文本[名称+标签+摘要] + 当前可见文件摘要）、相关度排序、分页、
 // matched_files/snippet/matched_by、access_summary 与 search.execute 审计。
 //
-// 语义依据 .scratch/mvp-v1/notes/implementation.md 3.2/3.3；可见性、访问状态与
+// 语义依据 docs/design/semantic-recall.md；可见性、访问状态与
 // access_summary 全部复用 src/core/policy；嵌入通过 app.Embedder（批量 ≤64）；
 // 失败不静默降级（embedding 不可用 → 503 service.unavailable）。
 package search
@@ -50,7 +50,7 @@ const (
 	MatchedByBoth     = "both"
 )
 
-// Options 是检索服务的系统默认参数（T22；查询参数可逐次覆盖）。
+// Options 是检索服务的系统默认参数（；查询参数可逐次覆盖）。
 type Options struct {
 	SemanticMinScore float64 // 摘要向量通道准入下限
 	MetadataMinScore float64 // 元数据向量通道准入下限
@@ -61,7 +61,7 @@ type Options struct {
 	SemanticWeight   float64 // 摘要向量组默认缩放
 }
 
-// Params 是已由 HTTP 层完成语法校验的检索参数。T22 新增可选检索参数：
+// Params 是已由 HTTP 层完成语法校验的检索参数。新增可选检索参数：
 // 缺省（nil）时使用 Service 的系统默认值；仅影响本次请求。
 type Params struct {
 	Query          string
@@ -77,7 +77,7 @@ type Params struct {
 	Page           int
 	PageSize       int
 
-	// T22 查询时参数（nil = 系统默认）。
+	// 查询时参数（nil = 系统默认）。
 	TopK             *int
 	CandidateK       *int
 	RRFK             *int
@@ -137,7 +137,7 @@ type Service struct {
 	logger       *slog.Logger
 }
 
-// NewService 构造检索服务；opts 为 T22 检索系统默认参数（Config 中读取）。
+// NewService 构造检索服务；opts 为 检索系统默认参数（Config 中读取）。
 func NewService(pool *pgxpool.Pool, clock app.Clock, auditWriter *audit.Writer, embedder app.Embedder, opts Options, offlineAfter time.Duration, logger *slog.Logger) *Service {
 	if clock == nil {
 		clock = app.NewClock(0)
@@ -206,7 +206,7 @@ func (s *Service) auditSearch(ctx context.Context, actor *model.User, decision, 
 }
 
 // Search 执行检索并返回分页结果。q 未提供或 trim 后为空时忽略 search_mode 与检索参数，
-// 按 updated_at 倒序、project_id 升序；有 q 时按 T22 多路加权 RRF 相关度降序、精确层次、
+// 按 updated_at 倒序、project_id 升序；有 q 时按 多路加权 RRF 相关度降序、精确层次、
 // updated_at 倒序、project_id 升序。分页与候选上限见 Params / Options。
 func (s *Service) Search(ctx context.Context, actor *model.User, params Params) (*Page, error) {
 	if actor == nil {
@@ -246,7 +246,7 @@ func (s *Service) Search(ctx context.Context, actor *model.User, params Params) 
 	q := strings.TrimSpace(params.Query)
 	hasQuery := q != ""
 
-	// T22：解析/校验本次检索参数（缺省取系统默认）。
+	// ：解析/校验本次检索参数（缺省取系统默认）。
 	settings, fieldErrs := s.resolveRetrieval(mode, q, hasQuery, params)
 	if len(fieldErrs) > 0 {
 		return nil, apperr.Validation(fieldErrs...)

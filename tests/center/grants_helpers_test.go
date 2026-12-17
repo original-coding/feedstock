@@ -20,8 +20,8 @@ import (
 	"github.com/original-coding/feedstock/src/core/policy"
 )
 
-// 本文件是 T06 测试的局部辅助（不修改 harness_test.go），统一以 t06 前缀命名，
-// 避免与 T05 新增测试文件中的 helper 冲突。
+// 本文件是 测试的局部辅助（不修改 harness_test.go），统一以 t06 前缀命名，
+// 避免与 新增测试文件中的 helper 冲突。
 
 const t06FetchURL = "https://connector.example:9443/fetch"
 

@@ -12,7 +12,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T06 ticket 签发：实时可见性/原文权限、L1/L2、owner/授权/admin、
+// 本文件覆盖 ticket 签发：实时可见性/原文权限、L1/L2、owner/授权/admin、
 // 连接器离线、ticket 字段与存储、审计（allow/deny）与无下载回执端点。
 
 func t06AuditByTicketIssueAllow(t *testing.T, h *Harness, actorID, fileID string) model.AuditEvent {
@@ -120,7 +120,7 @@ func TestFetchTicketIssue(t *testing.T) {
 	}
 	res = h.t06RequestTicket(alice, fHiddenL1.FileID)
 	res.ExpectStatus(t, http.StatusOK)
-	// admin 非 owner：hidden 阻断取数（含 L1 描述符可见的情况；T07 A1）。
+	// admin 非 owner：hidden 阻断取数（含 L1 描述符可见的情况）。
 	res = h.t06RequestTicket(dave, fHiddenL1.FileID)
 	res.ExpectProblem(t, http.StatusForbidden, "access.denied")
 	t06AuditByTicketIssueDeny(t, h, w.dave.UserID.String(), fHiddenL1.FileID.String(), "hidden")

@@ -13,7 +13,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/policy"
 )
 
-// 本文件覆盖 T06 授权状态机：approve/reject/revoke 权限矩阵、7/90 天与自定义有效期、
+// 本文件覆盖 授权状态机：approve/reject/revoke 权限矩阵、7/90 天与自定义有效期、
 // 惰性过期与 grant.expire 审计、受益人放弃、管理者不能撤销 manage_grants、组动态。
 
 // t06CreatePending 以 owner/管理者身份创建一笔 pending 授权并返回响应。

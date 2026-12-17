@@ -18,7 +18,7 @@
 #   PG_PORT=55433 tests/center/run.sh ./tests/center/
 #   TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable' tests/center/run.sh
 #
-# 并行 ticket（如 T05/T06）请使用不同 PG_PORT（55433/55434）或不同的 TEST_DATABASE_URL
+# 并行 ticket（如 /）请使用不同 PG_PORT（55433/55434）或不同的 TEST_DATABASE_URL
 # （不同数据库名/端口），避免互相清空数据。
 set -euo pipefail
 
@@ -26,14 +26,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
 
-# 复用仓库主工作区的工具链环境（Go 1.23.6 / GOPROXY / GOMODCACHE 等）。
-GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
-if [ -n "$GIT_COMMON_DIR" ]; then
-    MAIN_REPO="$(cd "$(dirname "$GIT_COMMON_DIR")" && pwd)"
-    if [ -f "$MAIN_REPO/tmp/toolchain/env.sh" ]; then
+# 复用当前仓库的工具链环境（Go 1.23.6 / GOPROXY / GOMODCACHE 等）。
+if [ -f "$ROOT/tmp/toolchain/env.sh" ]; then
         # shellcheck disable=SC1091
-        source "$MAIN_REPO/tmp/toolchain/env.sh"
-    fi
+  source "$ROOT/tmp/toolchain/env.sh"
 fi
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"
 

@@ -2,7 +2,7 @@
 
 > 状态：MVP v1 实现文档 · 2026-12-15
 > 代码：`src/connector/`（TypeScript/Node，零运行时 npm 依赖）· 测试：`src/connector/test/`
-> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`、`.scratch/mvp-v1/notes/implementation.md` 第 4 节。
+> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`。
 
 ## 1. 职责与边界
 
@@ -91,7 +91,7 @@
    4. 删除 `pending`；
    5. 返回中心结果（`schema_version`/`status`/`project_id`/`snapshot_hash`）。
 
-恢复规则（服务启动时 `storage.init()`，以及每次接入该项目的锁内开头）：
+恢复规则（服务启动时 `storage.init`，以及每次接入该项目的锁内开头）：
 
 - 清理 `tmp/` 下所有残留项。
 - `pending` 为 `prepared`：视为中心未确认，直接删除 `pending`；不切换 `current`。
@@ -252,7 +252,7 @@ node dist/server.js --config /path/to/connector.json
 feedstock-connector serve --config /path/to/connector.json
 ```
 
-- 启动顺序：读取并校验配置 → 读取 TLS/CA → `storage.init()`（清理 `tmp/`、恢复 `pending`）→ 打开 HTTPS 监听 → 立即心跳并启动周期心跳 → 输出 `connector listening` JSON 日志。
+- 启动顺序：读取并校验配置 → 读取 TLS/CA → `storage.init`（清理 `tmp/`、恢复 `pending`）→ 打开 HTTPS 监听 → 立即心跳并启动周期心跳 → 输出 `connector listening` JSON 日志。
 - `SIGINT`/`SIGTERM`：停止心跳、关闭监听（含存活连接），输出 `connector stopped`，退出码 0。
 - 日志：stdout 上的 JSON lines（`time`、`level`、`msg`，请求完成日志另含 `request_id`、`method`、`path`（仅 pathname，不含查询串）、`status`、`duration_ms`，错误响应另含 `code`）。不记录 Authorization、cookie、请求体、响应体、文件内容、凭据、ticket 或本地绝对路径。启动/恢复/心跳失败只记元数据。
 - 参数：`--config <path>`；`--help`/`-h`；`--version`/`-V`；错误参数退出码 2；启动失败退出码 1（JSON 错误日志，不含凭据）。
@@ -326,7 +326,7 @@ export FEEDSTOCK_PAT=fspat_...
 6. **历史密级与项目最高密级**：本地从已确认清单集合推导（中心以数据库历史为准）；若本地存储被手工清空/破坏，本地可能放行、由中心最终拒绝（中心始终独立校验）；反之本地可能比中心更严格（例如历史清单被删）。正常流程两者一致。
 7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`（notes 第 4 节），中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
 8. **ticket 已核销后本地核对失败**：返回 `503 service.unavailable`，但 ticket 已被中心消费；调用方需重新签发 ticket（连接器不回传失败，符合 ADR-0005）。
-9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心和连接的响应均回显连接器请求 ID。T01 补充的 `X-Request-Id` 约定与此兼容。
+9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心与连接器的响应均回显连接器请求 ID，用于串联日志、审计与错误响应。
 10. **单进程假设**：项目锁为进程内锁，`pending` 恢复与 `tmp/` 清理假设单进程独占 `storage_dir`；多进程共享同一目录不受支持。
 11. **接入成功但 `current` 切换失败**：返回 `500 internal.error`；`pending(submitted)` + 清单保留，由重启或该项目下次接入恢复；中心已确认的版本仍幂等。正常不会出现，属于故障注入覆盖路径。
 12. **空文件（0 字节）**：允许（其 SHA-256 为 `e3b0c442...`）；`summary` 仍必须非空。
@@ -355,5 +355,5 @@ npm run verify-package
 - 本地项目锁仅进程内有效；多实例共享 `storage_dir` 不受支持。
 - `storage_dir` 所在磁盘写满、目录权限错误等 I/O 故障只做错误映射与恢复语义处理，未做容量预警。
 - 心跳使用 `statfs` 估算文件系统容量/占用；在特殊文件系统上可能失败并回退 `0/0`（日志可见心跳被中心接受）。
-- 连接器与真实中心（T04/T05/T06）的联调由 T09 E2E 与集成阶段验证；本组件的测试使用 fake center。
+- 连接器与真实中心的联调由 E2E 与集成阶段验证；本组件的测试使用 fake center。
 - 连接器不实现审计、用户/授权管理或连接器生命周期管理；这些都在中心。

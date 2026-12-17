@@ -17,7 +17,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/auth"
 )
 
-// 本文件覆盖 T04 账户与认证：admin bootstrap/首次改密/密码策略/重置、登录失败与停用、
+// 本文件覆盖 账户与认证：admin bootstrap/首次改密/密码策略/重置、登录失败与停用、
 // PKCE/OAuth/JWT/refresh 轮换/登出/改密撤销、PAT 生命周期、Origin 校验、错误模型与
 // request id、健康检查。
 
@@ -185,7 +185,7 @@ func TestAdminBootstrapFileAndFirstLogin(t *testing.T) {
 	})
 	wrongCur.ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthInvalidCredentials)
 
-	// 正确改密：204；全部登录会话结束并清除两个 cookie（spec/auth.md 2.2、T07 A4）。
+	// 正确改密：204；全部登录会话结束并清除两个 cookie（spec/auth.md 2.2）。
 	ok := c.PostJSON("/api/v1/auth/password", map[string]string{
 		"current_password": HarnessAdminInitialPassword,
 		"new_password":     HarnessAdminPassword,
@@ -422,7 +422,7 @@ func TestDisabledUserCredentialsInvalidated(t *testing.T) {
 	refRes.ExpectProblem(t, http.StatusForbidden, apperr.CodeAuthAccountDisabled)
 	assertCookieCleared(t, refRes.Cookie("feedstock_refresh"), "feedstock_refresh")
 
-	// 数据库层面：会话、refresh、PAT 均已撤销；授权（这里无）保留由 T06 验证。
+	// 数据库层面：会话、refresh、PAT 均已撤销；授权（这里无）保留由 验证。
 	var activeSessions, activeRefresh, activePATs int
 	if err := h.Pool.QueryRow(context.Background(), `SELECT count(*) FROM login_sessions WHERE user_id=$1 AND revoked_at IS NULL`, bob.UserID).Scan(&activeSessions); err != nil {
 		t.Fatal(err)

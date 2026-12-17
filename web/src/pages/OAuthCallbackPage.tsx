@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { describeError } from '../lib/problem';
 import { useRouter } from '../router/router';
-import { InlineAlert, Loading } from '../components/ui';
+import { BrandMark, InlineAlert, Loading } from '../components/ui';
 
 export function OAuthCallbackPage() {
   const { handleOAuthCallback } = useAuth();
@@ -34,9 +34,7 @@ export function OAuthCallbackPage() {
     <div className="auth-layout">
       <div className="auth-card" data-testid="oauth-callback">
         <div className="auth-brand">
-          <span className="brand-mark" aria-hidden="true">
-            ▤
-          </span>
+          <BrandMark />
           <div>
             <div className="auth-brand-name">feedstock</div>
             <div className="auth-brand-sub">数据目录 · 正在登录</div>

@@ -15,7 +15,7 @@ export interface paths {
         put?: never;
         /**
          * 网页登录
-         * @description 使用账号密码登录并建立 feedstock_session cookie。响应可能要求首次或重置后改密； 登录成功和失败均记录日志/审计，不记录密码。
+         * @description 使用账号密码登录并建立 feedstock_session cookie。响应可能要求首次或重置后改密；登录成功和失败均记录日志/审计，不记录密码。
          */
         post: operations["login"];
         delete?: never;
@@ -107,7 +107,7 @@ export interface paths {
         };
         /**
          * OAuth2 Authorization Code + PKCE 授权
-         * @description 要求已通过 /auth/login 建立会话且已完成强制改密。 成功时 302 重定向到 redirect_uri，并携带 code 和 state。
+         * @description 要求已通过 /auth/login 建立会话且已完成强制改密。成功时 302 重定向到 redirect_uri，并携带 code 和 state。
          */
         get: operations["oauthAuthorize"];
         put?: never;
@@ -593,7 +593,7 @@ export interface paths {
         put?: never;
         /**
          * 项目检索
-         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 T22 多路加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按  多路加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
          */
         post: operations["searchProjects"];
         delete?: never;
@@ -767,7 +767,7 @@ export interface paths {
         put?: never;
         /**
          * 连接器提交项目快照
-         * @description 需要用户 PAT 和连接器凭据。中心重算规范化快照 hash；相同快照幂等， 处理中返回冲突。中心只接收元数据，不接收原文。
+         * @description 需要用户 PAT 和连接器凭据。中心重算规范化快照 hash；相同快照幂等，处理中返回冲突。中心只接收元数据，不接收原文。
          */
         post: operations["connectorIngest"];
         delete?: never;
@@ -787,7 +787,7 @@ export interface paths {
         put?: never;
         /**
          * 连接器核销 ticket
-         * @description 连接器必须在返回数据前调用。中心再次检查用户、授权、可见性和文件 hash； 通过后 ticket 消费，连接器按响应中的项目/路径/hash 返回本地文件。
+         * @description 连接器必须在返回数据前调用。中心再次检查用户、授权、可见性和文件 hash；通过后 ticket 消费，连接器按响应中的项目/路径/hash 返回本地文件。
          */
         post: operations["redeemTicket"];
         delete?: never;

@@ -220,7 +220,7 @@ func (s *Service) auditAllowTx(ctx context.Context, tx pgx.Tx, actor *model.User
 // Ingest 处理一次快照提交。actor 为提交用户（由用户 PAT/JWT 认证），conn 为连接器凭据
 // 确定的连接器。
 //
-// 校验顺序（notes 3.4）：校验/重算 hash → 权限 → 项目锁 → 幂等 → 密级规则 → 嵌入 →
+// 校验顺序（docs/catalog-search.md）：校验/重算 hash → 权限 → 项目锁 → 幂等 → 密级规则 → 嵌入 →
 // 同一事务写入项目/文件/版本/嵌入与 allow 审计。任一步失败都保留上一版快照不变并写
 // deny 审计。
 func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Connector, input *ManifestInput) (*Result, error) {
@@ -385,7 +385,7 @@ func (s *Service) Ingest(ctx context.Context, actor *model.User, conn *model.Con
 		}
 	}
 
-	// ---- 11：嵌入（T22 摘要向量 + 元数据向量；≤64/批；失败 503 且不切快照）----
+	// ---- 11：嵌入（摘要向量 + 元数据向量；≤64/批；失败 503 且不切快照）----
 	// 文本顺序固定为：[项目摘要, 项目元数据（名称+排序标签）, 各文件摘要（按 Canonical.Files 顺序）...,
 	// 各文件路径（同顺序）...]；摘要向量与元数据向量分别落 project_embeddings / project_meta_embeddings
 	// 与 file_embeddings / file_meta_embeddings。
@@ -505,7 +505,7 @@ WHERE project_id = $1 AND present = true AND path <> ALL($2::text[])`, projectID
 		return rollbackAndFail(&projectID, apperr.CodeInternalError, err, apperr.FromCode(apperr.CodeInternalError))
 	}
 
-	// 嵌入索引（T22）：摘要向量与元数据向量分表存储；项目与本次快照每个文件在每类表各一条
+	// 嵌入索引：摘要向量与元数据向量分表存储；项目与本次快照每个文件在每类表各一条
 	// 当前模型向量（先删该项目/文件的旧模型行再插入）；不在快照中的移除文件保留旧向量（含元数据向量）。
 	if _, err := tx.Exec(ctx, `DELETE FROM project_embeddings WHERE project_id = $1`, projectID); err != nil {
 		s.logger.Error("ingest clear project embedding failed", "request_id", audit.RequestID(ctx), "error", err.Error())

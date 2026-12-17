@@ -14,14 +14,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# 工具链环境脚本：显式 FEEDSTOCK_ENV_SH 优先；否则优先当前 worktree 的
-# tmp/toolchain/env.sh，再回退主工作区/默认路径（T07 B6）。
+# 工具链环境脚本：显式 FEEDSTOCK_ENV_SH 优先；否则使用当前仓库 tmp/toolchain/env.sh。
 if [[ -n "${FEEDSTOCK_ENV_SH:-}" ]]; then
   ENV_SH="$FEEDSTOCK_ENV_SH"
-elif [[ -f "$ROOT/tmp/toolchain/env.sh" ]]; then
-  ENV_SH="$ROOT/tmp/toolchain/env.sh"
 else
-  ENV_SH="/home/lightning/work/feedstock/tmp/toolchain/env.sh"
+ ENV_SH="$ROOT/tmp/toolchain/env.sh"
 fi
 if [[ -f "$ENV_SH" ]]; then
   # shellcheck disable=SC1090
@@ -98,12 +95,12 @@ if [[ "$CONTRACT_SKIP_IMPL" == "1" || "$CONTRACT_SKIP_IMPL" == "true" || "$CONTR
 fi
 
 log "3/3 运行跨语言快照向量"
-[[ -d "$ROOT/src/core/canonical" ]] || fail "未找到 T05 的 src/core/canonical/；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
-[[ -f "$ROOT/go.mod" ]] || fail "未找到根 go.mod（T04）；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -d "$ROOT/src/core/canonical" ]] || fail "未找到 的 src/core/canonical/；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -f "$ROOT/go.mod" ]] || fail "未找到根 go.mod；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
 (cd "$ROOT" && go test ./src/core/canonical/ -count=1)
 
 CONNECTOR_DIR="$ROOT/src/connector"
-[[ -f "$CONNECTOR_DIR/package.json" ]] || fail "未找到 T03 的 src/connector/package.json；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -f "$CONNECTOR_DIR/package.json" ]] || fail "未找到 的 src/connector/package.json；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
 if [[ -f "$CONNECTOR_DIR/package-lock.json" && ! -d "$CONNECTOR_DIR/node_modules" ]]; then
   log "安装连接器依赖（npm ci --prefix src/connector）"
   npm ci --no-audit --no-fund --prefix "$CONNECTOR_DIR"

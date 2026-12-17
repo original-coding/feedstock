@@ -21,12 +21,12 @@ import (
 
 // UpdateProject 修改项目摘要、标签与 discoverability。
 //
-// 权限边界（notes 3.8）：
+// 权限边界（docs/current.md）：
 //   - owner/admin 可改全部三项；
 //   - 有效项目级 manage_grants 可改 project_summary/tags，不可改 discoverability（403）；
 //   - 不可见 → 404；可见但无权 → 403；均写 project.update deny 审计。
 //
-// 按字段重嵌入（T22）：摘要变化只重算并替换项目摘要向量（project_embeddings，文本=新摘要）；
+// 按字段重嵌入：摘要变化只重算并替换项目摘要向量（project_embeddings，文本=新摘要）；
 // 标签变化只重算并替换项目元数据向量（project_meta_embeddings，文本=名称+排序标签）；两者同时
 // 变化时用一次批量嵌入（摘要在前、元数据在后）分别替换。嵌入失败 503 且不写入任何变更。
 // 成功写 project.update allow 审计（与业务写入同事务）。返回更新后的 ProjectDetail。
@@ -91,7 +91,7 @@ func (s *Service) UpdateProject(ctx context.Context, actor *model.User, projectI
 	changed := summaryChanged || tagsChanged || discChanged
 	now := app.NowUTC(s.clock)
 
-	// 按压字段重嵌入（T22）：摘要向量只由摘要生成，元数据向量只由名称+排序标签生成。
+	// 按压字段重嵌入：摘要向量只由摘要生成，元数据向量只由名称+排序标签生成。
 	// 两者同时变化时用一次 EmbedBatched（摘要在前、元数据在后），按索引映射；失败 503 且不落库。
 	var summaryRes, metaRes *app.EmbedResult
 	if summaryChanged || tagsChanged {
@@ -192,12 +192,12 @@ WHERE project_id = $1`, projectID, newSummary, newTags, newDisc, now); err != ni
 
 // UpdateFile 修改文件摘要或 discoverability。
 //
-// 权限边界（notes 3.8）：
+// 权限边界（docs/current.md）：
 //   - owner/admin 可改 summary 与 discoverability；
 //   - 有效项目级/文件级 manage_grants 可改 summary，不可改 discoverability（403）；
 //   - 文件不存在/已移出快照/不可见 → 404；可见但无权 → 403；均写 file.update deny 审计。
 //
-// 按字段重嵌入（T22）：摘要实际变化时只重算并替换文件摘要向量（file_embeddings，文本=新摘要）才落库；
+// 按字段重嵌入：摘要实际变化时只重算并替换文件摘要向量（file_embeddings，文本=新摘要）才落库；
 // 文件路径不变，文件元数据向量（file_meta_embeddings）不动。嵌入失败 503 且不写入任何变更。
 // 成功写 file.update allow 审计（与业务写入同事务）。返回更新后的 FileDetail。
 func (s *Service) UpdateFile(ctx context.Context, actor *model.User, fileID uuid.UUID, patch FilePatch) (*FileDetail, error) {

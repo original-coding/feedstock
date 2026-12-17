@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """feedstock MVP 后端闭环 E2E（真实 Compose 栈 + 真实 PostgreSQL + 真实 embedding + 真实连接器）。
 
-覆盖 `.scratch/mvp-v1/notes/implementation.md` 第 7 节 1–12 项，并写出：
+覆盖 docs/design/acceptance.md 与 docs/current.md 第 2–12 章的核心场景，并写出：
   - tmp/e2e/e2e-state.json     供 Web E2E 复用（含当前有效密码/凭据；0600）
   - tmp/e2e/connector.json      连接器配置（含凭据；0600）
   - tmp/e2e/scan-secrets.json   日志扫描用的秘密清单（0600；不打印）
@@ -625,7 +625,7 @@ def run(ctx: Ctx) -> int:
         expect_status(r_other, 200, label="second admin session before change")
         r = change_password(ctx, admin_session, ctx.admin_initial_pw, ctx.pw["admin"])
         expect_status(r, 204, label="admin change password")
-        # 改密结束全部登录会话并清除两个 cookie（T07 A4）。
+    # 改密结束全部登录会话并清除两个 cookie。
         expect(admin_session.cookie("feedstock_session") is None, "改密后 feedstock_session cookie 应清除")
         expect(admin_session.cookie("feedstock_refresh") is None, "改密后 feedstock_refresh cookie 应清除")
         # 当前会话与另一会话均被撤销，不能继续调用 /auth/me。
@@ -2009,7 +2009,7 @@ def run(ctx: Ctx) -> int:
         rd_admin = ctx.project_detail("research", ctx.c["admin"])
         expect_status(rd_admin, 200, label="admin detail hidden")
         expect("研发知识库" in card_names(ctx.search(ctx.c["admin"])), "admin 检索应可见 hidden 项目（owner/admin 例外）")
-        # T07 A1：hidden 阻断非 owner 取数（含 admin 可见的 L1 描述符）；owner 仍可取；admin 的状态为 requestable。
+    # A1：hidden 阻断非 owner 取数（含 admin 可见的 L1 描述符）；owner 仍可取；admin 的状态为 requestable。
         coding_id = ctx.files["research"]["coding"]["file_id"]
         expect_eq(
             file_map(rd_admin.data)["规范/编码规范.md"].get("access_status"),
@@ -2310,7 +2310,7 @@ def run(ctx: Ctx) -> int:
         rup = ctx.c["alice"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"discoverability": "hidden"})
         expect_status(rup, 200, label="hide report file")
         expect_eq((rup.data or {}).get("discoverability"), "hidden", "file discoverability hidden")
-        # T07 A1：hidden 时 owner 仍可取原文；admin 非 owner 不可取（即使描述符可见）。
+    # A1：hidden 时 owner 仍可取原文；admin 非 owner 不可取（即使描述符可见）。
         r_owner_hidden = ctx.fetch_ticket(ctx.c["alice"], report_id)
         expect_status(r_owner_hidden, 200, label="owner fetch-ticket hidden L2")
         register_secret("tickets", r_owner_hidden.data["ticket"])
@@ -2463,7 +2463,7 @@ def run(ctx: Ctx) -> int:
             json_body={"resources": [{"type": "file", "id": report_id}, {"type": "file", "id": plan_id}], "subject": {"type": "user", "id": bob_id}, "action": "view", "purpose": "混合密级 view 批量", "expires_in_days": 10},
         )
         expect_problem(r, 422, "validation.failed", "batch view mixed classification")
-        # T07 A3：混合密级项目（运营周会含 L2 周报 + L1 计划/名单）不能用项目级 view/fetch_raw 一笔覆盖。
+    # A3：混合密级项目（运营周会含 L2 周报 + L1 计划/名单）不能用项目级 view/fetch_raw 一笔覆盖。
         weekly_id = ctx.projects["weekly"]["project_id"]
         for action in ("view", "fetch_raw"):
             r = ctx.c["alice"].call(
@@ -2592,7 +2592,7 @@ def run(ctx: Ctx) -> int:
         )
         expect_problem(r, (403, 404), ("access.denied", "resource.not_found"), "bob create grant after manage revoke")
 
-        # T07 A2：文件级 manage_grants 只能管理该文件授权，不可更新文件摘要/discoverability。
+    # A2：文件级 manage_grants 只能管理该文件授权，不可更新文件摘要/discoverability。
         fg = ctx.c["alice"].call(
             "POST",
             "/grants/create",
@@ -2679,7 +2679,7 @@ def run(ctx: Ctx) -> int:
         expect_eq((rj.data or {}).get("state"), "rejected", "reject 后 state")
         expect_eq(((rj.data or {}).get("decided_by") or {}).get("user_id"), alice_id, "reject decided_by")
         rej_ev = expect_audit(ctx, ctx.c["alice"], "grant.reject", action="grant.reject", decision="deny", resource_id=agid)
-        # T07 A5：审批自由文本只落授权记录 decision_reason，审计 reason 固定机器码，不得出现用户文本。
+    # A5：审批自由文本只落授权记录 decision_reason，审计 reason 固定机器码，不得出现用户文本。
         expect_eq(rej_ev.get("reason"), "rejected", "grant.reject 审计 reason 应为机器码 rejected")
         expect("验收拒绝" not in (rej_ev.get("reason") or ""), "grant.reject 审计 reason 不得包含自由文本")
         # 拒绝后 admin 仍不能取 L2。

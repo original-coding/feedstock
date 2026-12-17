@@ -12,7 +12,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/search"
 )
 
-// 本文件覆盖 T22 语义召回重构：元数据词法、元数据向量、加权 RRF、查询参数与文件命中。
+// 本文件覆盖 语义召回重构：元数据词法、元数据向量、加权 RRF、查询参数与文件命中。
 
 func t22Vec(x float64) []float32 {
 	return []float32{float32(x), float32(math.Sqrt(1 - x*x))}

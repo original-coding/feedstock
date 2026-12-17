@@ -14,7 +14,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T06 ticket 核销：绑定/一次性/过期/二次检查/并发仅一次成功/不消费 deny/审计。
+// 本文件覆盖 ticket 核销：绑定/一次性/过期/二次检查/并发仅一次成功/不消费 deny/审计。
 
 func t06DecodeRedemption(t *testing.T, r *Result) t06RedemptionResp {
 	t.Helper()

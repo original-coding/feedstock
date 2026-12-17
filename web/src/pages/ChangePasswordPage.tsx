@@ -6,7 +6,7 @@ import {
   validatePassword,
   validatePasswordChange,
 } from '../lib/validation';
-import { InlineAlert } from '../components/ui';
+import { BrandMark, InlineAlert } from '../components/ui';
 import { Link } from '../router/router';
 
 export function ChangePasswordPage() {
@@ -62,9 +62,7 @@ export function ChangePasswordPage() {
     <div className="auth-layout">
       <div className="auth-card auth-card-wide">
         <div className="auth-brand">
-          <span className="brand-mark" aria-hidden="true">
-            ▤
-          </span>
+          <BrandMark />
           <div>
             <div className="auth-brand-name">feedstock</div>
             <div className="auth-brand-sub">数据目录 · 账号安全</div>
@@ -77,7 +75,7 @@ export function ChangePasswordPage() {
             你正在使用初始密码或管理员重置后的密码。为保护账号与数据安全，必须先修改密码才能继续使用系统。
           </InlineAlert>
         ) : (
-          <p className="auth-desc">修改密码后当前登录会话与全部 refresh token 会被撤销；系统将用新密码自动重新登录，并重新走 PKCE 授权回到应用。</p>
+          <p className="auth-desc">修改密码后，当前登录会话会失效；系统将用新密码重新登录并返回应用。</p>
         )}
         {redirecting ? (
           <InlineAlert kind="info" testId="change-password-redirecting">

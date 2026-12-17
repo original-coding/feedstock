@@ -1,6 +1,6 @@
 // Package policy 是中心唯一的可见性、原文访问与授权管理权限裁决来源。
 //
-// T05（目录/检索/接入）与 T06（授权/ticket）必须复用本包，不得各自另写一套
+// （目录/检索/接入）与 （授权/ticket）必须复用本包，不得各自另写一套
 // 可见性规则。完整 API 与语义见 src/core/policy/README.md。
 package policy
 
@@ -254,14 +254,14 @@ func HasPendingGrant(grants []Grant, projectID uuid.UUID, fileID *uuid.UUID, act
 
 // CanSeeProject 判断项目对调用者是否可见（项目描述符/管理页入口）。
 //
-// 规则（notes 3.1）：
+// 规则（docs/current.md 第 3 节）：
 //  1. owner/admin → true（含 hidden）；
 //  2. 项目 hidden → false；
 //  3. 项目 public → true；
 //  4. 项目 restricted → 存在命中该项目的有效授权（任意动作；项目级，或项目内任一
 //     当前 present 文件的文件级授权）。
 //
-// 注意：普通用户最终在管理/检索页看到项目还要求至少一个 fileVisible（由 T05 组合
+// 注意：普通用户最终在管理/检索页看到项目还要求至少一个 fileVisible（由 组合
 // CanSeeProject 与 CanSeeFile 判定）；owner/admin 不受此限制。
 func CanSeeProject(user *model.User, project *model.Project, grants *UserGrants) bool {
 	if user == nil || project == nil {
@@ -291,7 +291,7 @@ func CanSeeProject(user *model.User, project *model.Project, grants *UserGrants)
 
 // CanSeeFile 判断文件（描述符）对调用者是否可见。
 //
-// 规则（notes 3.1 fileVisible）：
+// 规则（docs/current.md 第 3 节 fileVisible）：
 //  1. 文件 present=false → false（owner/admin 也不再列出/可见）；
 //  2. owner/admin → true（含 hidden）；
 //  3. 项目或文件 discoverability=hidden → false；
@@ -333,7 +333,7 @@ func hiddenForNonOwner(user *model.User, project *model.Project, file *model.Fil
 
 // CanFetchRaw 判断调用者是否可以获取文件原文。
 //
-// 规则（docs/current.md 3.4、notes 3.2、ticket T07 A1）：
+// 规则（docs/current.md 3.4）：
 //   - 先通过可见性检查（不可见一律 false）；
 //   - owner 可取任意自己的文件（含 L2、hidden）；
 //   - 非 owner：项目或文件 hidden → 一律 false（含 admin 与持有效 fetch_raw 授权者）；
@@ -359,7 +359,7 @@ func CanFetchRaw(user *model.User, project *model.Project, file *model.File, gra
 	return HasActiveGrant(activeGrants(grants), project.ProjectID, &file.FileID, model.ActionFetchRaw)
 }
 
-// FileAccessStatus 计算调用者对单个文件的访问状态（docs/current.md 3.4、notes 3.2、T07 A1）：
+// FileAccessStatus 计算调用者对单个文件的访问状态（docs/current.md 3.4）：
 //
 //	owner > direct(L1 且可见且非 hidden 的非 owner) > granted(有效 fetch_raw 且非 hidden)
 //	      > pending(待审批 fetch_raw 且非 hidden) > requestable
@@ -388,7 +388,7 @@ func FileAccessStatus(user *model.User, project *model.Project, file *model.File
 	return AccessRequestable
 }
 
-// AccessSummary 计算项目卡片的访问状态汇总（notes 3.2）。
+// AccessSummary 计算项目卡片的访问状态汇总（docs/current.md 第 3/7 节）。
 //
 // files 是“考虑中的文件集合”：有 q 时为匹配到的可见文件，无 q 时为调用者可见的
 // present 文件；由调用方过滤可见性后传入。集合为空 → requestable；全部状态属于
@@ -415,7 +415,7 @@ func AccessSummary(user *model.User, project *model.Project, files []model.File,
 
 // CanManageProjectGrants 判断调用者是否可以管理项目级授权（主动发起/审批/撤销普通
 // 授权）。owner/admin 总是可以；有效项目级 manage_grants 持有者可以，但 hidden 项目
-// 仍只允许 owner/admin（notes 3.1）。
+// 仍只允许 owner/admin（docs/current.md 第 3 节）。
 func CanManageProjectGrants(user *model.User, project *model.Project, grants *UserGrants) bool {
 	if user == nil || project == nil {
 		return false
@@ -466,7 +466,7 @@ func CanUpdateProject(user *model.User, project *model.Project, grants *UserGran
 
 // CanUpdateFile 判断调用者是否可以更新文件摘要（files/update 的 summary）。
 //
-// 规则（docs/current.md 4/8.4、T07 A2）：仅 owner/admin 或有效**项目级** manage_grants 可以；
+// 规则（docs/current.md 4/8.4）：仅 owner/admin 或有效**项目级** manage_grants 可以；
 // 文件级 manage_grants 只能管理该文件授权，不能修改文件摘要（hidden 项目/文件除外，且
 // 已移出快照的文件对所有人不可更新）。修改 discoverability 仅限 owner/admin。
 func CanUpdateFile(user *model.User, project *model.Project, file *model.File, grants *UserGrants) bool {
@@ -486,7 +486,7 @@ func CanUpdateFile(user *model.User, project *model.Project, file *model.File, g
 }
 
 // CanChangeProjectDiscoverability 判断调用者是否可以修改项目 discoverability：
-// 仅项目 owner 或系统管理员（notes 3.8 / 3.3：管理权不能改 discoverability）。
+// 仅项目 owner 或系统管理员（docs/current.md / 3.3：管理权不能改 discoverability）。
 func CanChangeProjectDiscoverability(user *model.User, project *model.Project) bool {
 	return IsOwner(user, project) || IsAdmin(user)
 }

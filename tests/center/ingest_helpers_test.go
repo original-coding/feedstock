@@ -17,7 +17,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/ingest"
 )
 
-// 本文件提供 T05 集成测试共用的快照构造与 HTTP 辅助（不修改 T04 harness）。
+// 本文件提供 集成测试共用的快照构造与 HTTP 辅助（不修改 harness）。
 
 const t05ConnectorHeader = "X-Feedstock-Connector-Token"
 
@@ -306,7 +306,7 @@ ON CONFLICT (file_id, model_id, model_version) DO UPDATE SET dimension = EXCLUDE
 	}
 }
 
-// t05SeedProjectMetaEmbedding 直接写入项目元数据向量（T22；测试用，不经过接入端点）。
+// t05SeedProjectMetaEmbedding 直接写入项目元数据向量（；测试用，不经过接入端点）。
 func (h *Harness) t05SeedProjectMetaEmbedding(projectID uuid.UUID, modelID, modelVersion string, vec []float32) {
 	h.T.Helper()
 	if _, err := h.Pool.Exec(context.Background(), `
@@ -318,7 +318,7 @@ ON CONFLICT (project_id, model_id, model_version) DO UPDATE SET dimension = EXCL
 	}
 }
 
-// t05SeedFileMetaEmbedding 直接写入文件元数据向量（T22；测试用）。
+// t05SeedFileMetaEmbedding 直接写入文件元数据向量（；测试用）。
 func (h *Harness) t05SeedFileMetaEmbedding(fileID uuid.UUID, modelID, modelVersion string, vec []float32) {
 	h.T.Helper()
 	if _, err := h.Pool.Exec(context.Background(), `
@@ -330,7 +330,7 @@ ON CONFLICT (file_id, model_id, model_version) DO UPDATE SET dimension = EXCLUDE
 	}
 }
 
-// t05EmbeddingRow 是某 project/file 在单张嵌入表中的当前行快照（T22 测试用）。
+// t05EmbeddingRow 是某 project/file 在单张嵌入表中的当前行快照（测试用）。
 type t05EmbeddingRow struct {
 	Text         string
 	UpdatedAt    time.Time

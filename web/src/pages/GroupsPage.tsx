@@ -184,7 +184,7 @@ export function GroupsPage() {
       return;
     }
     if (!createOwnerId) {
-      setCreateError('请选择组 owner');
+      setCreateError('请选择组负责人');
       return;
     }
     setCreateBusy(true);
@@ -243,7 +243,7 @@ export function GroupsPage() {
     <div className="page" data-testid="groups-page">
       <PageHeader
         title="用户组"
-        description="每个用户组有一个 owner 负责管理成员；管理员可创建用户组、修改名称与 owner。组授权对当前和未来成员动态生效，离组立即失效；组 owner 身份不自动带来资源访问权。"
+        description="每个用户组有一名负责人管理成员；管理员可创建用户组、修改名称与负责人。组授权对当前和未来成员动态生效，离组立即失效；负责人身份不自动带来资源访问权。"
         actions={
           <>
             {isAdmin ? (
@@ -260,7 +260,7 @@ export function GroupsPage() {
 
       {!isAdmin ? (
         <InlineAlert kind="info" testId="groups-nonadmin-note">
-          用户组列表对所有登录用户可见，便于申请/授权时选择组；只有管理员可以创建/修改用户组，成员查看与增删仅管理员或该组 owner 可操作。
+          用户组列表对所有登录用户可见，便于申请/授权时选择组；只有管理员可以创建/修改用户组，成员查看与增删仅管理员或该组负责人可操作。
         </InlineAlert>
       ) : null}
 
@@ -273,7 +273,7 @@ export function GroupsPage() {
         <EmptyState
           testId="groups-empty"
           title="暂无用户组"
-          description={isAdmin ? '点击“创建用户组”创建第一个用户组并指定组 owner。' : '管理员尚未创建用户组。组授权需要先创建用户组。'}
+          description={isAdmin ? '点击“创建用户组”创建第一个用户组并指定组负责人。' : '管理员尚未创建用户组。组授权需要先创建用户组。'}
           action={
             isAdmin ? (
               <button type="button" className="btn btn-primary" onClick={openCreate} data-testid="groups-empty-create">
@@ -304,10 +304,10 @@ export function GroupsPage() {
                     </h2>
                     <div className="group-badges">
                       <Badge tone="blue" testId="group-owner-badge">
-                        owner：{group.owner.display_name}
+                        负责人：{group.owner.display_name}
                         {isOwner ? '（我）' : ''}
                       </Badge>
-                      {isOwner ? <Badge tone="green">我是 owner</Badge> : null}
+                      {isOwner ? <Badge tone="green">我是负责人</Badge> : null}
                       <span className="muted small">创建于 {formatDateTime(group.created_at)}</span>
                       <span className="muted small mono" title={group.group_id}>
                         ID {group.group_id}
@@ -346,7 +346,7 @@ export function GroupsPage() {
                     ) : null}
                     {!manageable ? (
                       <div className="muted small" data-testid="group-members-restricted">
-                        成员列表仅管理员或组 owner 可查看；你可以查看组名与 owner，并在授权时选择该组。
+                        成员列表仅管理员或组负责人可查看；你可以查看组名与负责人，并在授权时选择该组。
                       </div>
                     ) : loadingMembers && !groupMembers ? (
                       <Loading label="正在加载成员…" />
@@ -363,7 +363,7 @@ export function GroupsPage() {
                                 <span className="member-name">
                                   {member.display_name} <span className="muted small">@{member.username}</span>
                                 </span>
-                                {group.owner.user_id === member.user_id ? <Badge tone="blue">owner</Badge> : null}
+                                {group.owner.user_id === member.user_id ? <Badge tone="blue">负责人</Badge> : null}
                                 {!member.enabled ? <Badge tone="red">已停用</Badge> : null}
                                 <span className="muted small mono">{member.user_id}</span>
                                 <button
@@ -435,13 +435,13 @@ export function GroupsPage() {
       ) : null}
 
       <div className="muted small">
-        说明：组 owner 不自动成为成员，也不自动获得资源访问权；给组授权后，当前与未来成员动态获得权限，离组立即失效。成员管理操作写入审计。
+        说明：组负责人不自动成为成员，也不自动获得资源访问权；给组授权后，当前与未来成员动态获得权限，离组立即失效。成员管理操作写入审计。
       </div>
 
       {createOpen ? (
         <Modal
           title="创建用户组"
-          subtitle="仅管理员可创建；创建时指定组 owner（负责管理成员）。"
+          subtitle="仅管理员可创建；创建时指定组负责人（负责管理成员）。"
           onClose={() => {
             if (!createBusy) setCreateOpen(false);
           }}
@@ -477,7 +477,7 @@ export function GroupsPage() {
                 data-testid="new-group-name"
               />
             </Field>
-            <Field label="组 owner" htmlFor="new-group-owner" required hint="owner 可管理成员（加/删）；管理员也可管理成员与修改组信息。">
+            <Field label="组负责人" htmlFor="new-group-owner" required hint="负责人可管理成员（加/删）；管理员也可管理成员与修改组信息。">
               <select
                 id="new-group-owner"
                 className="input"
@@ -486,7 +486,7 @@ export function GroupsPage() {
                 disabled={createBusy}
                 data-testid="new-group-owner"
               >
-                <option value="">请选择 owner…</option>
+                <option value="">请选择负责人…</option>
                 {users.map((u) => (
                   <option key={u.user_id} value={u.user_id} disabled={!u.enabled}>
                     {u.display_name}（{u.username}）{u.enabled ? '' : '（已停用）'}
@@ -536,7 +536,7 @@ export function GroupsPage() {
                 data-testid="edit-group-name"
               />
             </Field>
-            <Field label="组 owner" htmlFor="edit-group-owner" hint="变更 owner 后，原 owner 失去成员管理权限，新 owner 获得。">
+            <Field label="组负责人" htmlFor="edit-group-owner" hint="变更负责人后，原负责人失去成员管理权限，新负责人获得。">
               <select
                 id="edit-group-owner"
                 className="input"

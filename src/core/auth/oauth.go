@@ -20,7 +20,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// OAuth2 客户端与回调约定（spec/auth.md、notes 3.8）。
+// OAuth2 客户端与回调约定（spec/auth.md、docs/current.md）。
 const (
 	// OAuthClientID 是唯一的内嵌 Web 公共客户端。
 	OAuthClientID = "feedstock-web"
@@ -331,7 +331,7 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh string) (*TokenResult,
 		return nil, apperr.FromCode(apperr.CodeAuthTokenInvalid)
 	}
 	// 停用/需改密优先于 revoked/expired：停用联锁与改密/重置会撤销 refresh，
-	// 按 notes 3.8 对停用返回 403 auth.account_disabled、对需改密返回 403
+	// 按 docs/current.md 对停用返回 403 auth.account_disabled、对需改密返回 403
 	// auth.password_change_required，并确保其 refresh 已全部撤销。
 	if !user.Enabled {
 		_ = s.RevokeAllRefreshForUser(ctx, user.UserID)

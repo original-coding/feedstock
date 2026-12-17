@@ -16,7 +16,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/search"
 )
 
-// 本文件覆盖 T05 检索端点 POST /search：无 q 排序/分页/过滤、keyword/semantic/hybrid、
+// 本文件覆盖 检索端点 POST /search：无 q 排序/分页/过滤、keyword/semantic/hybrid、
 // matched_by/snippet、access_summary、hidden 不泄露、owner/admin 例外、参数校验与审计。
 
 // t05Search 发送检索请求。

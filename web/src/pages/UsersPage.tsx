@@ -162,7 +162,7 @@ export function UsersPage() {
           title: '密码已重置',
           subject: `${target.display_name}（${target.username}）`,
           value: res.new_password,
-          hint: '新初始密码只显示这一次；旧密码立即失效，该用户现有登录会话与 refresh token 已被撤销，下次登录必须修改密码。请通过安全渠道交付。',
+          hint: '新初始密码只显示这一次；旧密码立即失效，该用户现有登录会话已被撤销，下次登录必须修改密码。请通过安全渠道交付。',
         });
         notify(`已重置 ${target.username} 的密码；新密码只显示一次`, 'success');
         await load();
@@ -187,7 +187,7 @@ export function UsersPage() {
     <div className="page" data-testid="users-page">
       <PageHeader
         title="用户管理"
-        description="管理员创建和停用账号，不开放自注册。初始密码与重置密码只显示一次；停用立即撤销网页会话、refresh token 与全部 PAT。系统预置 admin 不可停用。"
+        description="管理员创建和停用账号，不开放自注册。初始密码与重置密码只显示一次；停用立即撤销网页会话与全部个人令牌。系统预置 admin 不可停用。"
         actions={
           <>
             <button type="button" className="btn btn-primary btn-sm" onClick={openCreate} data-testid="user-create-btn">
@@ -299,7 +299,7 @@ export function UsersPage() {
       ) : null}
 
       <div className="muted small">
-        说明：停用用户会立即撤销其网页会话、refresh token 与全部 PAT；已有资源授权保留但停止生效，重新启用后（未过期）恢复。管理员不能给自己授权；管理员查看 L2 原文需另行获得授权。
+        说明：停用用户会立即撤销其网页会话与全部个人令牌；已有资源授权保留但停止生效，重新启用后（未过期）恢复。管理员不能给自己授权；管理员查看 L2 原文需另行获得授权。
       </div>
 
       {createOpen ? (
@@ -450,14 +450,14 @@ export function UsersPage() {
             pending.kind === 'reset' ? (
               <>
                 <p>
-                  重置 <strong>{pending.user.display_name}（{pending.user.username}）</strong> 的密码后：旧密码立即失效，现有网页会话与 refresh token 被撤销，新初始密码只显示一次；用户下次登录必须修改密码。
+                  重置 <strong>{pending.user.display_name}（{pending.user.username}）</strong> 的密码后：旧密码立即失效，现有网页会话被撤销，新初始密码只显示一次；用户下次登录必须修改密码。
                 </p>
                 <p className="muted small">该操作会写入审计；请通过安全渠道交付新密码。</p>
               </>
             ) : pending.kind === 'disable' ? (
               <>
                 <p>
-                  停用 <strong>{pending.user.display_name}（{pending.user.username}）</strong> 后立即生效：其网页会话、refresh token 与全部 PAT 立即失效，已登录页面后续请求会被拒绝；已有资源授权保留但停止生效。
+                  停用 <strong>{pending.user.display_name}（{pending.user.username}）</strong> 后立即生效：其网页会话与全部个人令牌立即失效，已登录页面后续请求会被拒绝；已有资源授权保留但停止生效。
                 </p>
                 <p className="muted small">重新启用后，未过期的授权恢复生效；停用/启用写入审计。</p>
               </>

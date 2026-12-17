@@ -43,7 +43,7 @@ type Config struct {
 	AdminInitialPassword string
 	AdminPasswordFile    string
 
-	// Embedding 与检索（T22：摘要/元数据向量 + 多路加权 RRF）
+	// Embedding 与检索（：摘要/元数据向量 + 多路加权 RRF）
 	EmbeddingURL     string
 	EmbeddingTimeout time.Duration
 	SemanticMinScore float64 // 摘要向量通道准入下限
@@ -197,14 +197,10 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	// E2E 通过 FEEDSTOCK_CLOCK_OFFSET 注入时钟偏移；同时接受 CLOCK_OFFSET。
-	offsetRaw := os.Getenv("FEEDSTOCK_CLOCK_OFFSET")
-	if offsetRaw == "" {
-		offsetRaw = os.Getenv("CLOCK_OFFSET")
-	}
-	if offsetRaw != "" {
+	// E2E 通过 CLOCK_OFFSET 注入时钟偏移。
+	if offsetRaw := os.Getenv("CLOCK_OFFSET"); offsetRaw != "" {
 		if cfg.ClockOffset, err = parseDuration(offsetRaw); err != nil {
-			return nil, fmt.Errorf("invalid FEEDSTOCK_CLOCK_OFFSET: %w", err)
+			return nil, fmt.Errorf("invalid CLOCK_OFFSET: %w", err)
 		}
 	}
 	cfg.LogLevel = strings.ToLower(envString("LOG_LEVEL", cfg.LogLevel))

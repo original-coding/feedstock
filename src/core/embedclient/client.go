@@ -1,5 +1,5 @@
-// Package embedclient 实现 feedstock embedding 服务的 HTTP 客户端，供 T05 的
-// 索引与检索调用。契约见 spec/openapi/embedding-v1.yaml 与 notes/implementation.md 第 2、5 节。
+// Package embedclient 实现 feedstock embedding 服务的 HTTP 客户端，供 的
+// 索引与检索调用。契约见 spec/openapi/embedding-v1.yaml 与 docs/embedding.md。
 //
 // 约定：
 //   - POST {base}/v1/embed，请求 {"schema_version":"1","texts":[...]}；

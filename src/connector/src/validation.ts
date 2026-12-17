@@ -106,7 +106,7 @@ const FILE_KEYS = new Set(['path', 'local_disk_path', 'summary', 'content_hash',
  * Validate a local ingest request (schema ingest-request.json + connector-local
  * constraints) and return a typed copy.
  *
- * Order (matching notes/implementation.md 3.4/4):
+ * Order (matching docs/connector.md and spec/):
  *   structure -> schema version -> empty files -> unsupported classification ->
  *   field constraints (validation.failed, including duplicate paths).
  */

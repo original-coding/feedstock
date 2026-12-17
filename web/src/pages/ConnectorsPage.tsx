@@ -90,7 +90,7 @@ export function ConnectorsPage() {
       } else {
         await api.revokeConnectorCredential(pending.connector.connector_id);
         setRevokedIds((prev) => new Set(prev).add(pending.connector.connector_id));
-        notify('连接器凭据已撤销；该连接器不能再上报、提交或核销 ticket', 'success');
+        notify('连接器凭据已撤销；该连接器不能再上报、提交或核销取数凭证', 'success');
         setPending(null);
         await load();
       }
@@ -136,7 +136,7 @@ export function ConnectorsPage() {
         </InlineAlert>
       ) : null}
       <InlineAlert kind="info" testId="connector-note">
-        连接器每 15 秒向中心上报心跳（取数地址、版本、磁盘容量/占用与 last_seen）；超过 60 秒未上报标记为离线。连接器离线时仍可查看描述符与申请授权，但取数与接入更新会失败。
+        连接器每 15 秒向中心上报状态（取数地址、版本、磁盘容量与最近心跳时间）；超过 60 秒未上报即标记为离线。连接器离线时仍可查看描述符与申请授权，但取数与接入更新会失败。
       </InlineAlert>
 
       {loading && connectors.length === 0 ? <Loading label="正在加载连接器…" /> : null}
@@ -253,7 +253,7 @@ export function ConnectorsPage() {
                     </span>
                   </div>
                   <div>
-                    <span className="meta-label">最近心跳（last_seen）</span>
+                    <span className="meta-label">最近心跳</span>
                     <span className="meta-value" data-testid="connector-last-seen">
                       {c.last_seen_at ? formatDateTime(c.last_seen_at) : '从未上报'}
                     </span>
@@ -272,8 +272,8 @@ export function ConnectorsPage() {
                 {!c.online ? (
                   <div className="offline-note" data-testid="connector-offline-note">
                     {revoked
-                      ? '凭据已撤销：连接器无法再上报、提交接入或核销 ticket；可点击“重置凭据”生成新凭据并更新连接器配置。'
-                      : '连接器离线：可查看描述符与申请授权，但取数（ticket）与接入更新会失败；恢复心跳后自动恢复在线。'}
+                      ? '凭据已撤销：连接器无法再上报、提交接入或核销取数凭证；可点击“重置凭据”生成新凭据并更新连接器配置。'
+                      : '连接器离线：可查看描述符与申请授权，但取数与接入更新会失败；恢复心跳后自动恢复在线。'}
                   </div>
                 ) : null}
               </article>
@@ -332,14 +332,14 @@ export function ConnectorsPage() {
             pending.kind === 'reset' ? (
               <>
                 <p>
-                  重置连接器 <code>{pending.connector.connector_id}</code> 的凭据后，旧凭据立即失效；连接器需使用新凭据重启或更新配置后才能继续心跳、接入与核销 ticket。新凭据明文只显示一次。
+                  重置连接器 <code>{pending.connector.connector_id}</code> 的凭据后，旧凭据立即失效；连接器需使用新凭据重启或更新配置后才能继续心跳、接入与核销取数凭证。新凭据明文只显示一次。
                 </p>
                 <p className="muted small">重置操作会写入审计，管理员也不能查看凭据明文。</p>
               </>
             ) : (
               <>
                 <p>
-                  撤销连接器 <code>{pending.connector.connector_id}</code> 的凭据后，连接器不能再上报心跳、提交接入或核销 ticket；该连接器将显示为离线，取数失败。
+                  撤销连接器 <code>{pending.connector.connector_id}</code> 的凭据后，连接器不能再上报心跳、提交接入或核销取数凭证；该连接器将显示为离线，取数失败。
                 </p>
                 <p className="muted small">撤销后不可恢复；如需继续使用，可重置凭据生成新凭据。撤销操作会写入审计。</p>
               </>

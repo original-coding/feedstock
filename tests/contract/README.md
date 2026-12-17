@@ -8,7 +8,7 @@
 # 完整门禁（Python 契约测试 + 生成物无漂移/编译 + 跨语言向量）
 bash scripts/contract-check.sh
 
-# 依赖实现（T03 连接器 / T05 canonical 向量）尚未合入时
+# 依赖实现（连接器 / canonical 向量）尚未合入时
 CONTRACT_SKIP_IMPL=1 bash scripts/contract-check.sh
 ```
 

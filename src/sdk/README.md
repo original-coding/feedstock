@@ -30,7 +30,7 @@
 
 ### Go 生成前的打包（工具兼容回退）
 
-`oapi-codegen` v2.4.1 不支持 OpenAPI 3.1，也无法解析 `spec/` 中“OpenAPI 组件 → 外部 JSON Schema 文件 → `$defs`”的引用（会报 `unexpected reference depth`），因此不能直接读取 `spec/openapi/*.yaml`。按 T01 ticket 允许的回退方案，`scripts/bundle-openapi.mjs` 先做确定性的兼容打包，再交给 `oapi-codegen`：
+`oapi-codegen` v2.4.1 不支持 OpenAPI 3.1，也无法解析 `spec/` 中“OpenAPI 组件 → 外部 JSON Schema 文件 → `$defs`”的引用（会报 `unexpected reference depth`），因此不能直接读取 `spec/openapi/*.yaml`。按 ticket 允许的回退方案，`scripts/bundle-openapi.mjs` 先做确定性的兼容打包，再交给 `oapi-codegen`：
 
 - OpenAPI 版本标记从 3.1.0 改为 3.0.3（仅用于生成；`spec/` 保持 3.1）。
 - 外部 `$ref: ../schemas/<name>.json` 内联为 `components.schemas` 组件；`$defs` 展平为 `<Component><Def>` 命名组件并重写引用（如 `SearchPageMatchedFile`、`SnapshotManifestProject`）。

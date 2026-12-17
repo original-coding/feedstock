@@ -11,16 +11,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # 自动加载工具链环境（Go/Node/uv/镜像源）；可用 FEEDSTOCK_SKIP_TOOLCHAIN=1 跳过。
-# 支持仓库根 tmp/toolchain/env.sh（主工作区）与 ../../tmp/toolchain/env.sh（worktree）。
-if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ]; then
-  for _tc_env in "$ROOT/tmp/toolchain/env.sh" "$ROOT/../../tmp/toolchain/env.sh"; do
-    if [ -f "$_tc_env" ]; then
+if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/toolchain/env.sh" ]; then
       # shellcheck disable=SC1090
-      source "$_tc_env"
-      break
-    fi
-  done
-  unset _tc_env
+  source "$ROOT/tmp/toolchain/env.sh"
 fi
 
 COMPOSE_FILE="$ROOT/docker/compose.yaml"
@@ -151,7 +144,7 @@ connector_built() {
   [ -f "$ROOT/src/connector/dist/server.js" ] && [ -f "$ROOT/src/connector/dist/cli.js" ]
 }
 
-# 判断 pid 是否确为本 worktree E2E 连接器进程：argv 含 server.js 且 --config 指向
+# 判断 pid 是否确为本仓库 E2E 连接器进程：argv 含 server.js 且 --config 指向
 # $E2E_DIR/connector.json（相对路径按该进程 cwd 解析）。避免误杀编辑器、tail 等仅命令行
 # 文本包含 connector.json 的进程，也避免 pid 复用误杀。
 is_e2e_connector_pid() {
@@ -198,12 +191,12 @@ stop_e2e_connector() {
         done
         kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
       else
-        warn "connector.pid ($pid) 不是本 worktree 连接器进程，跳过（避免误杀）"
+        warn "connector.pid ($pid) 不是本仓库连接器进程，跳过（避免误杀）"
       fi
     fi
     rm -f "$E2E_DIR/connector.pid"
   fi
-  # 兜底：只匹配 argv 含 server.js 且 --config 指向本 worktree connector.json 的进程。
+  # 兜底：只匹配 argv 含 server.js 且 --config 指向本仓库 connector.json 的进程。
   local p
   for p in /proc/[0-9]*; do
     p="${p#/proc/}"

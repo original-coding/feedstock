@@ -1,4 +1,4 @@
-// Package connectors 实现连接器管理、凭据生命周期与心跳/在线状态（notes 3.8）。
+// Package connectors 实现连接器管理、凭据生命周期与心跳/在线状态（docs/current.md）。
 //
 // 凭据格式 fsc_ + 32B base64url，只存 SHA-256 哈希；明文仅在创建/重置响应中返回一次。
 // online = 凭据未撤销（credential_hash 非空）且 last_seen_at 在 ConnectorOfflineAfter 内。
@@ -64,7 +64,7 @@ func online(c *model.Connector, now time.Time, offlineAfter time.Duration) bool 
 	return !c.LastSeenAt.Add(offlineAfter).Before(now)
 }
 
-// Online 判断连接器在给定时刻是否在线（供 T05/T06 复用；now 用 s.deps.Clock.Now()）。
+// Online 判断连接器在给定时刻是否在线（供目录、检索、接入、授权与取数复用；now 用 s.deps.Clock.Now()）。
 func Online(c *model.Connector, now time.Time, offlineAfter time.Duration) bool {
 	return online(c, now, offlineAfter)
 }
@@ -209,7 +209,7 @@ VALUES ($1, $2, $3, $4, $4, $4)`, id, actor.UserID, hash, now); err != nil {
 }
 
 // ResetCredential 重置连接器凭据（owner 或 admin）；旧凭据立即失效；返回新凭据一次。
-// last_seen_at 保留，因此最近有心跳的连接器仍显示 online 直到超时（notes 3.8）。
+// last_seen_at 保留，因此最近有心跳的连接器仍显示 online 直到超时（docs/current.md）。
 // 写 connector.credential_reset 审计。
 func (s *Service) ResetCredential(ctx context.Context, actor *model.User, id uuid.UUID) (string, *apperr.Error) {
 	c, aerr := s.Get(ctx, actor, id)
@@ -325,7 +325,7 @@ type HeartbeatInput struct {
 	DiskUsedBytes     *int64
 }
 
-// ValidateHeartbeat 校验心跳字段（notes 3.8 / spec heartbeat.json）：
+// ValidateHeartbeat 校验心跳字段（docs/current.md / spec heartbeat.json）：
 // fetch_url 必须 https 且 ≤2048；software_version 1..128；磁盘值非负且必填。
 func ValidateHeartbeat(in HeartbeatInput) *apperr.Error {
 	var fields []apperr.FieldError

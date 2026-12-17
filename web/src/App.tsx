@@ -4,7 +4,7 @@ import { ToastProvider } from './components/Toast';
 import { AuthProvider, useAuth } from './auth/AuthProvider';
 import { DownloadProvider } from './components/DownloadProvider';
 import { Layout } from './components/Layout';
-import { ForbiddenState } from './components/ui';
+import { BrandMark, ForbiddenState } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
 import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { OAuthCallbackPage } from './pages/OAuthCallbackPage';
@@ -29,9 +29,7 @@ function Splash({ label = '正在恢复会话…' }: { label?: string }) {
   return (
     <div className="splash" data-testid="splash" role="status">
       <div className="splash-brand">
-        <span className="brand-mark" aria-hidden="true">
-          ▤
-        </span>
+        <BrandMark />
         <span className="splash-name">feedstock</span>
       </div>
       <div className="splash-loading">
@@ -46,9 +44,7 @@ function OfflineScreen({ message, onRetry }: { message: string; onRetry: () => v
   return (
     <div className="splash" data-testid="offline-screen" role="alert">
       <div className="splash-brand">
-        <span className="brand-mark" aria-hidden="true">
-          ▤
-        </span>
+        <BrandMark />
         <span className="splash-name">feedstock</span>
       </div>
       <div className="offline-card">

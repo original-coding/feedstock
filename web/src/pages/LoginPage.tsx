@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { describeError, fieldMessage } from '../lib/problem';
-import { InlineAlert } from '../components/ui';
+import { BrandMark, InlineAlert } from '../components/ui';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -53,9 +53,7 @@ export function LoginPage() {
     <div className="auth-layout">
       <div className="auth-card">
         <div className="auth-brand">
-          <span className="brand-mark" aria-hidden="true">
-            ▤
-          </span>
+          <BrandMark />
           <div>
             <div className="auth-brand-name">feedstock</div>
             <div className="auth-brand-sub">数据目录 · 管理与发现</div>
@@ -63,7 +61,7 @@ export function LoginPage() {
         </div>
         <h1>登录</h1>
         <p className="auth-desc">
-          使用管理员创建的账号登录。登录通过 OAuth2 Authorization Code + PKCE（S256）完成；访问令牌仅保存在内存中，刷新凭证使用 HttpOnly Cookie。
+          使用管理员创建的账号登录。登录成功后，系统会自动完成安全授权并进入数据目录。
         </p>
         {redirecting ? (
           <InlineAlert kind="info" testId="login-redirecting">

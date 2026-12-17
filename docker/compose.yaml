@@ -112,9 +112,8 @@ services:
       LEXICAL_WEIGHT: ${LEXICAL_WEIGHT:-1.0}
       METADATA_WEIGHT: ${METADATA_WEIGHT:-1.0}
       SEMANTIC_WEIGHT: ${SEMANTIC_WEIGHT:-1.0}
-      # 时钟偏移：验收中用 CLOCK_OFFSET 注入（如 6m）验证过期/离线；同时兼容 FEEDSTOCK_CLOCK_OFFSET。
+      # 时钟偏移：验收中用 CLOCK_OFFSET 注入（如 6m）验证过期/离线。
       CLOCK_OFFSET: ${CLOCK_OFFSET:-0s}
-      FEEDSTOCK_CLOCK_OFFSET: ${CLOCK_OFFSET:-0s}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
       - ../tmp/certs/ca.crt:/certs/ca.crt:ro

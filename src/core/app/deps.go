@@ -27,10 +27,10 @@ type Embedder interface {
 }
 
 // ErrEmbeddingUnavailable 表示 embedding 服务不可用、超时、返回非 2xx 或响应不合法。
-// HTTP 层应映射为 503 service.unavailable（T05 通过 writeError 自动映射）。
+// HTTP 层应映射为 503 service.unavailable（通过 writeError 自动映射）。
 var ErrEmbeddingUnavailable = errors.New("embedding service unavailable")
 
-// Deps 是中心各层共享的依赖集合。T05/T06 的 handler 通过 Server 访问这些依赖
+// Deps 是中心各层共享的依赖集合。/ 的 handler 通过 Server 访问这些依赖
 // （s.deps）以及 s.loadGrants / s.writeError 等辅助方法。
 type Deps struct {
 	Config   *Config

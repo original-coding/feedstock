@@ -377,7 +377,7 @@ func TestManagementAndUpdate(t *testing.T) {
 		CanUpdateProject(f.normal, f.proj, viewOnly) || CanUpdateFile(f.normal, f.proj, file, viewOnly) {
 		t.Error("view grant must not grant management/update")
 	}
-	// 组 manage_grants：成员在策略层获得管理权（T06 另行限制不能转授）。
+	// 组 manage_grants：成员在策略层获得管理权（另行限制不能转授）。
 	if !CanManageProjectGrants(f.member, f.proj, groupMG) || !CanManageFileGrants(f.member, f.proj, file, groupMG) {
 		t.Error("group member with manage_grants should manage grants")
 	}

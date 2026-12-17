@@ -160,7 +160,7 @@ docker run --rm -p 127.0.0.1:8080:8080 feedstock-embedding:dev
 - 构建期预下载模型到 `/models/fastembed`（`HF_ENDPOINT` 可覆盖，默认 `https://hf-mirror.com`）；`PIP_INDEX_URL` / `UV_INDEX_URL` 构建参数与 Compose 对齐（锁文件仍指向 PyPI 制品 URL，镜像源需能到达锁中 URL 或重新生成锁文件）。
 - 运行阶段：`HF_HUB_OFFLINE=1`，无网络依赖；非 root（uid/gid 10001）；`EXPOSE 8080`；`HEALTHCHECK` 每 10s 用标准库 `urllib` 探测 `/healthz`（`start-period=60s`）；入口 `python -m feedstock_embedding`，关闭 uvicorn access log（访问日志由服务的 JSON 行日志统一输出）。
 - 换模型通过构建参数 `EMBEDDING_MODEL` 并重建镜像；运行时覆盖 `EMBEDDING_MODEL` 不会自动下载模型（离线模式）。
-- 受限环境构建提示：若 `$HOME/.docker` 不可写，给 `docker` 指定可写的 `DOCKER_CONFIG` 目录（本机验收时使用 worktree 下的临时目录）。
+- 受限环境构建提示：若 `$HOME/.docker` 不可写，给 `docker` 指定可写的 `DOCKER_CONFIG` 目录（本机验收时使用仓库 tmp/ 下的临时目录）。
 
 ## 6. 日志与最小披露
 

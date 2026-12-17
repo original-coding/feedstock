@@ -195,7 +195,7 @@ func runServe(args []string) int {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	// 后台任务（T06 过期扫描等）；ctx 取消时退出。
+	// 后台任务（过期扫描等）；ctx 取消时退出。
 	bgDone := make(chan struct{})
 	go func() {
 		defer close(bgDone)

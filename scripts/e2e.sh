@@ -238,7 +238,7 @@ if [ "$OVERALL" -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. 连接器打包 + 冒烟（默认执行；若 T03 尚未提供 package 脚本则回退打包）
+# 4. 连接器打包 + 冒烟（默认执行；若 尚未提供 package 脚本则回退打包）
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PACKAGE" -eq 1 ]; then
   record_step "connector-package" "SKIP" "0" "--skip-package"
@@ -255,12 +255,12 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Web E2E（若 T08 就绪）
+# 5. Web E2E（若 就绪）
 # ---------------------------------------------------------------------------
 if [ "$SKIP_WEB" -eq 1 ]; then
   record_step "web" "SKIP" "0" "--skip-web"
 elif [ ! -f "$ROOT/tests/web/run.sh" ]; then
-  record_step "web" "SKIP" "0" "tests/web/run.sh 未就绪（T08 未合入）"
+ record_step "web" "SKIP" "0" "tests/web/run.sh 未就绪（未合入）"
   warn "未找到 tests/web/run.sh；跳过 Web E2E"
 else
   # Web 测试可能自行启动连接器；先确保 9443 空闲（后端/打包已停止连接器）。

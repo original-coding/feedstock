@@ -22,7 +22,7 @@ func sortedAuditActions() []string {
 }
 
 // handleAuditQuery 实现 POST /audit/query：任意登录用户；服务端按调用方权限范围过滤
-// （admin 全部；其他人见 audit.Query/notes 3.7）。审计查询本身不写审计；不提供更新/删除。
+// （admin 全部；其他人见 audit.Query/docs/current.md 第 11 节）。审计查询本身不写审计；不提供更新/删除。
 func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 	user := s.requireUser(r)
 	if user == nil {

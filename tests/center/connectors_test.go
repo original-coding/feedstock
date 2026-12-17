@@ -13,7 +13,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/audit"
 )
 
-// 本文件覆盖 T04 连接器端点：创建（凭据只显示一次）、列表/详情的 owner/admin 范围、
+// 本文件覆盖 连接器端点：创建（凭据只显示一次）、列表/详情的 owner/admin 范围、
 // 凭据重置/撤销、心跳与在线/离线计算（注入时钟）、审计与校验。
 
 type connectorJSON struct {

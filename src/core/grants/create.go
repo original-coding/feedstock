@@ -322,7 +322,7 @@ func (s *Service) Create(ctx context.Context, actor *model.User, req CreateReque
 	}
 
 	// 4) 批量密级与 fetch_raw 仅 L2（manage_grants 不受批量同密级限制）。
-	// 项目级 view/fetch_raw 资源还要求项目自身不是混合密级（docs/current.md 8.4、T07 A3）：
+	// 项目级 view/fetch_raw 资源还要求项目自身不是混合密级（docs/current.md 8.4）：
 	// 项目当前文件存在多种密级时需按密级拆成多笔授权，不能用一个项目资源一笔覆盖。
 	if req.Action != model.ActionManageGrants {
 		for _, r := range resolved {

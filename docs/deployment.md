@@ -1,6 +1,6 @@
 # feedstock MVP 部署与验收手册
 
-> 适用版本：MVP（`integration/mvp-v1`）· 2026-12-15（2026-12-16 增补 T22 语义召回配置与数据重置）
+> 适用版本：当前版本 · 2026-12-17
 > 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、连接器原生包安装、TLS 证书、验收脚本与运维注意事项。
 > 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)。
 
@@ -78,7 +78,7 @@ curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 `scripts/gen-certs.sh` 默认行为：
 
 - 只读 `docker/certs/test-ca.{crt,key}`，同步到 `tmp/certs/ca.crt`（并复制 `ca.key` 供验收脚本兼容），再用该 CA 签发/复用 `tmp/certs/` 下的叶子证书；
-- **不会修改或轮换仓库测试 CA**；`tmp/certs` 被删除、脚本重置、切 worktree 后，都会重建出同一 CA；
+- **不会修改或轮换仓库测试 CA**；`tmp/certs` 被删除或脚本重置后，都会重建出同一 CA；
 - 叶子证书有效期 365 天，到期前自动用同一 CA 重签；**CA 不变，所以浏览器/系统无需重新安装信任**；
 - `--force` 只重签 center/connector 叶子（CA 不变）；`--rotate-ca` 仅供维护者显式轮换 CA（会改变 `docker/certs/`，所有客户端需重新安装信任）；
 - `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` 可改用外部组织 CA（部署到真实环境时使用正式 CA）。
@@ -157,7 +157,7 @@ bash scripts/dev-down.sh --volumes --purge
 - 所有服务非 root 运行（center 运行用户 uid `10001`；主组为 `HOST_GID`，用于读取 `tmp/certs` 下宿主机属主的 `0640` 私钥；`/data` 与 `/app` 属主为 `10001`，无需 root）。
 - `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。`center` 仅提供 `migrate` / `serve` / `health` 子命令，不提供回填或重建子命令；新部署直接使用当前 schema，换模型或向量方案变化时的重置步骤见第 6.4 节。
 - 网络：自定义桥接网络 `feedstock`；仅 center 发布端口；db/embedding 仅容器网络内可达。
-- 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`.worktrees/`、`node_modules`、构建产物、证书/秘密等）。
+- 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`node_modules`、构建产物、证书/秘密等）。
 
 > 若 `$HOME/.docker` 不可写（只读 HOME 等），脚本会自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，避免 buildx 写活动时间失败。手动执行 `docker compose ...` 前可先 `export DOCKER_CONFIG=$PWD/tmp/docker-config`。
 
@@ -178,7 +178,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 ```
 
 - 首次登录：`POST /api/v1/auth/login`（或 Web `/login`）返回 `password_change_required: true`；此时除 `/auth/me`、`/auth/password`、`/auth/logout` 外，`/oauth/authorize` 等均返回 `403 auth.password_change_required`。必须先 `POST /api/v1/auth/password` 改密。
-- 改密结束全部登录会话：`POST /api/v1/auth/password` 成功后撤销该用户全部登录会话（含当前）与全部 refresh token，并清除 `feedstock_session`/`feedstock_refresh` cookie；旧会话不能再访问 `/auth/me`、`/oauth/authorize` 或取数，必须用新密码重新 `POST /api/v1/auth/login`。Web 端会自动用新密码重新登录再走 PKCE。PAT 不因改密撤销（T07 A4）。
+- 改密结束全部登录会话：`POST /api/v1/auth/password` 成功后撤销该用户全部登录会话（含当前）与全部 refresh token，并清除 `feedstock_session`/`feedstock_refresh` cookie；旧会话不能再访问 `/auth/me`、`/oauth/authorize` 或取数，必须用新密码重新 `POST /api/v1/auth/login`。Web 端会自动用新密码重新登录再走 PKCE。PAT 不因改密撤销。
 - 密码策略：ASCII 可打印（`0x20–0x7E`）、≥8 位、同时包含字母与数字；弱密码返回 `422 validation.failed`。
 - 初始密码只在首次初始化 admin 时生效：已有数据卷时以改密后的密码为准；`admin` 不可被停用。
 - 生产/真实环境：初始密码应通过独立安全渠道（密码管理器/一次一密）交付一次，并由接收人立即改密；本地验收用 `tmp/compose.env` 仅用于自动化复现，不构成生产交付方案。
@@ -204,7 +204,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `JWT_ACCESS_TTL` / `REFRESH_TTL` / `SESSION_TTL` / `OAUTH_CODE_TTL` | `30m` / `8h` / `8h` / `2m` | token/session 有效期（Go duration 或秒数） |
 | `GRANT_PENDING_TTL` / `GRANT_DEFAULT_DAYS` | `168h`（7 天）/ `90` | 待审批有效期 / 授权默认天数（1–3650） |
 | `TICKET_TTL` / `CONNECTOR_OFFLINE_AFTER` | `5m` / `60s` | ticket 有效期 / 连接器离线阈值 |
-| `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`192h` 验证待审批过期）。同时写入 `FEEDSTOCK_CLOCK_OFFSET`（中心优先读取后者）。正常部署保持 `0s` |
+| `CLOCK_OFFSET` | `0s` | **仅验收用**：注入中心时钟偏移（如 `6m` 验证 ticket 过期、`8m` 验证连接器离线、`192h` 验证待审批过期）。正常部署保持 `0s` |
 | `SEMANTIC_MIN_SCORE` | `0.50` | **摘要向量**通道准入下限（只作用于摘要向量候选的 cosine，不作用于 RRF 分；`0..1`；见 [semantic-recall.md](semantic-recall.md)、[design/semantic-recall.md](design/semantic-recall.md)） |
 | `METADATA_MIN_SCORE` | `0.58` | **元数据向量**通道准入下限（项目名称+标签、文件路径向量；只作用于对应向量候选，不作用于 RRF 分；`0..1`） |
 | `RRF_K` | `5` | 加权 RRF 平滑常数 `k`（`1..1000`；`score = Σ w/(k+rank)`；按公开集/演示集校准，非 60） |
@@ -241,7 +241,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 > 验收脚本用 `CLOCK_OFFSET` 修改 `tmp/compose.env` 并重建 center；**不要在共享环境/生产设置非零偏移**。
 
-### 6.4 T22 语义召回参数与数据重置
+### 6.4 语义召回参数与数据重置
 
 - 6.1 的 7 个检索参数（`SEMANTIC_MIN_SCORE`、`METADATA_MIN_SCORE`、`RRF_K`、`CANDIDATE_K`、`LEXICAL_WEIGHT`、`METADATA_WEIGHT`、`SEMANTIC_WEIGHT`）是**系统默认值**，由 `docker/compose.yaml` 与 `scripts/dev-up.sh` 写入默认；`POST /api/v1/search` 可用同名查询参数按请求覆盖（`top_k` 仅查询时可用，无 env）。参数含义、校验与响应语义见 [design/semantic-recall.md](design/semantic-recall.md) 与 [catalog-search.md](catalog-search.md)。
 - **重嵌入触发**：
@@ -252,7 +252,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
   1. 更新 embedding 服务的 `EMBEDDING_MODEL`/`EMBEDDING_MODEL_ID`/`EMBEDDING_MODEL_VERSION`，重建并重启 embedding 服务（center 从 embedding 响应读取模型身份，无需改 center 配置）。
   2. 停止并重置数据卷（如 `bash scripts/dev-down.sh --volumes`，或 `docker compose --env-file tmp/compose.env -f docker/compose.yaml down -v`），再重新启动并按接入流程重新接入项目；新部署直接使用当前 schema，`feedstock-center migrate` 会创建四张向量表。
   3. 检索只加载当前 `(model_id, model_version)` 的向量，不混用其他模型/版本的向量；重新接入按当前模型生成四类向量。
-- **独立演示部署**：`scripts/demo.sh deploy` / `./demo.sh up` 会重置演示数据并重新灌入，接入时自然生成 T22 四类向量；开发内置演示 `scripts/demo-up.sh` 同样重置并重新接入。
+- **独立演示部署**：`scripts/demo.sh deploy`/`./demo.sh up` 会重置演示数据并重新灌入，接入时自然生成四类向量；开发内置演示 `scripts/demo-up.sh` 同样重置并重新接入。
 
 ---
 
@@ -370,7 +370,7 @@ bash scripts/e2e.sh
 
 - 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
 - 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
-- `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁（T07/验收记录会单独运行）；一键验收可用 `bash scripts/e2e.sh --with-gates`。
+- `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
 - 产物：`tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
 
@@ -389,7 +389,7 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
   3. 连接器启动、心跳、online、CORS 预检；
   4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级；失败后快照/文件/updated_at 与既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
   5. 第二项目 `研发知识库`（L1）、`管理员临时库`（admin 所有）、跨 owner/权限对比；
-  6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；T22 8 通道加权 RRF、元数据词法/向量、`matched_files` 可空与查询参数（`top_k`/`candidate_k`/`rrf_k`/floors/组权重）由 `tests/center/search_t22_test.go` 覆盖，E2E 保留上述检索回归与查询参数验证；
+ 6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；8 通道加权 RRF、元数据词法/向量、`matched_files` 可空与查询参数（`top_k`/`candidate_k`/`rrf_k`/floors/组权重）由中心检索测试覆盖，E2E 保留上述检索回归与查询参数验证；
   7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=192h`）；
   8. 越权拒绝（未授权 L2、hidden、管理端点、越权改摘要）与审计范围（bob/alice/admin）、字段完整、无敏感、只读、无下载回执；
   9. 连接器离线/恢复、重启数据保留、时钟恢复；
@@ -405,12 +405,12 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
 bash tests/web/run.sh
 ```
 
-读取 `tmp/e2e/e2e-state.json`（查找顺序：`E2E_STATE` → 当前 worktree `tmp/e2e` → 主工作区 `tmp/e2e` → 主工作区 `.worktrees/*/tmp/e2e`；主工作区根由 `git rev-parse --git-common-dir` 推导，不硬编码绝对路径，T07 B7）；必要时用 `node src/connector/dist/server.js --config "$connector_config"` 启动连接器。Playwright 使用系统 Chrome + `ignoreHTTPSErrors`（仅测试），输出在 `.browser-tmp/out`（已 gitignore；含状态/测试连接器日志）。global-setup 会创建唯一前缀的测试项目/用户并在**随机空闲端口**临时启动第二个真实连接器（仅测试期存在，结束即停；不是常驻服务）。`e2e.sh` 默认会先重建 center 镜像（含当前 `web/` 源码）再跑 Web；若用 `--no-build` 且本地存在 `web/dist`，`run.sh` 会校验中心静态资源与 `web/dist` 一致，不一致时以退出码 5 提示重建。`run.sh` 退出码：0 通过；2 缺 state/环境；3/4 连接器问题；5 dist 不一致。详见 `docs/web.md`。
+读取 `tmp/e2e/e2e-state.json`（查找顺序：`E2E_STATE` → 当前仓库 `tmp/e2e`）；必要时用 `node src/connector/dist/server.js --config "$connector_config"` 启动连接器。Playwright 使用系统 Chrome + `ignoreHTTPSErrors`（仅测试），输出在 `.browser-tmp/out`（已 gitignore；含状态/测试连接器日志）。global-setup 会创建唯一前缀的测试项目/用户并在**随机空闲端口**临时启动第二个真实连接器（仅测试期存在，结束即停；不是常驻服务）。`e2e.sh` 默认会先重建 center 镜像（含当前 `web/` 源码）再跑 Web；若用 `--no-build` 且本地存在 `web/dist`，`run.sh` 会校验中心静态资源与 `web/dist` 一致，不一致时以退出码 5 提示重建。`run.sh` 退出码：0 通过；2 缺 state/环境；3/4 连接器问题；5 dist 不一致。详见 `docs/web.md`。
 
 ### 8.4 分项命令
 
 ```bash
-# Go 中心/集成测试（T04 的 tests/center/run.sh 可自管临时库；或使用通用入口）
+# Go 中心/集成测试（tests/center/run.sh 可自管临时库；或使用通用入口）
 bash tests/center/run.sh                # 自管临时 pgvector（默认 55432，PG_PORT 可覆盖）→ go test ./...
 bash tests/center/run.sh -count=1 ./... # 常用：全量一次
 bash scripts/test-db.sh                 # 通用入口：起临时 pgvector（默认 55432）→ TEST_DATABASE_URL → go test ./...
@@ -433,7 +433,7 @@ cd src/embedding && uv run pytest
 cd web && npm run check                 # typecheck + 单测 + build
 ```
 
-> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore；T07 B6 由 `tmp/sdk-gen` 迁移而来，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source 当前 worktree 的 `tmp/toolchain/env.sh`，再回退主工作区/默认路径；`scripts/e2e.sh --with-gates` 已固定先 docs check、Go 后 contract-check 的顺序并在 contract-check 后清理 `tmp/.sdk-gen`（同时清理遗留 `tmp/sdk-gen`）。
+> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source `FEEDSTOCK_ENV_SH`，否则使用当前仓库 `tmp/toolchain/env.sh`；`scripts/e2e.sh --with-gates` 固定先 docs check、Go 后 contract-check 的顺序，并在 contract-check 后清理 `tmp/.sdk-gen`。
 
 > `scripts/test-db.sh` 默认端口 `55432` 与 `tests/center/run.sh` 一致；并行运行多个测试时请显式指定不同 `--port`/`--name`（如 `--port 55433`）。
 
@@ -445,7 +445,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 - 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q` 与查询参数（也不记录响应内容）。
 - 日志扫描（`tests/e2e/logscan.py`）：
   - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
-  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `tmp/e2e/web-e2e-setup.json` 或 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
+ - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
   - 兜底模式：`fspat_`/`fsc_`/`fst_` 前缀、通用 JWT 三段模式（`eyJ...`，不依赖已知字面量）、Web 阶段合成密码前缀（`NewPass-`/`ResetPass-`/`BlkPass-`）；
   - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数、来源与扫描类别/模式。
 - 审计事件另在 E2E 中做全量敏感扫描（不得含任何秘密/原文/查询词）；审计查询本身不写审计，审计无更新/删除接口。
@@ -487,9 +487,9 @@ cd web && npm run check                 # typecheck + 单测 + build
 | --- | --- | --- |
 | `dev-up.sh` 报 Docker 连接失败 | Docker 未启动/无权限；`$HOME/.docker` 只读导致 buildx 失败 | 启动 Docker；脚本已自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，手动命令时也设置该变量 |
 | 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
-| center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对（旧脚本生成的 0700/0600），或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
+| center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对，或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
-| health 正常但浏览器提示证书不受信任 | 未信任测试 CA / 浏览器缓存了旧会话 / 曾安装旧版临时 CA | 运行 `scripts/windows-demo-setup.ps1`（Windows）或导入 `docker/certs/test-ca.crt` 后完全重启浏览器；若曾安装旧 `feedstock local CA` 脚本会自动清理；`--force` 只重签叶子，无需重装 CA |
+| health 正常但浏览器提示证书不受信任 | 未信任测试 CA/浏览器缓存了旧会话 | 运行 `scripts/windows-demo-setup.ps1`（Windows）或导入 `docker/certs/test-ca.crt` 后完全重启浏览器；`--force` 只重签叶子，无需重装 CA |
 | Windows 页面可打开但下载报 `[network.error]` / `[connector.unreachable]` | 浏览器未信任测试 CA、旧标签页未重开、或 Windows→WSL 端口/证书链问题 | 运行 `scripts/windows-demo-setup.ps1` 看三项 `[ok]`（CA、端口、HTTPS），完全重启 Chrome/Edge 后重新打开页面；详见 `docs/demo.md` 2.1/FAQ |
 | 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |
 | 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
@@ -499,8 +499,8 @@ cd web && npm run check                 # typecheck + 单测 + build
 | 检索结果为空/语义或元数据不命中 | 准入下限过高（摘要 `SEMANTIC_MIN_SCORE=0.50`、元数据 `METADATA_MIN_SCORE=0.58`）、组权重被设为 0、q 为空被当无 q、hidden/restricted 不可见；换模型后未重置并重新接入导致模型/版本不一致 | 检查 q、`search_mode`、过滤条件 AND、项目 discoverability/授权；确认 `EMBEDDING_MODEL_ID`/`EMBEDDING_MODEL_VERSION` 与库内向量一致（换模型或向量方案变化时按 6.4 节重置数据卷并重新接入，不提供回填工具）；按 [semantic-recall.md](semantic-recall.md) 跑 `./demo.sh eval` 看召回与参数扫描 |
 | 检索返回 422 `validation.failed`（`top_k` 字段） | `top_k` 与 `page_size` 同用，或与 `page > 1` 同用 | `top_k` 是单页返回条数，只能单独使用（`page=1` 可同用）；需要翻页时改用 `page`/`page_size` |
 | E2E 报“已有 e2e-state.json/非干净状态” | 之前跑过 E2E，数据卷未重置 | `bash scripts/e2e.sh`（默认重置）或 `bash scripts/e2e-backend.sh --fresh`；不要手工删 `tmp/e2e` 而不清数据库卷（admin 密码已改） |
-| 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（仅停止 pid 文件或 cmdline 确为 `server.js --config <本 worktree connector.json>` 的连接器进程，不误杀编辑器/tail）或结束占用进程；再重试 |
-| `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如 T04 并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |
+| 9443 被占用 | 残留连接器进程（手动启动/Web 测试） | `bash scripts/dev-down.sh`（仅停止 pid 文件或 cmdline 确为 `server.js --config <本仓库 connector.json>` 的连接器进程，不误杀编辑器/tail）或结束占用进程；再重试 |
+| `scripts/test-db.sh` 报端口 54432 占用 | 其他测试容器占用（如并行测试库） | `--port 55433 --name ...`；或 `docker ps` 查看后停止旧容器 |
 | 时钟偏移测试后状态异常 | `CLOCK_OFFSET` 未恢复 `0s` | 设回 `0s` 并 `up -d --no-build --no-deps --force-recreate center`（`e2e.sh`/`backend.py` 收尾会自动恢复） |
 | 重置后 admin 初始密码无效 | 数据卷仍存在（旧 admin 已改密）或 `tmp/compose.env` 中密码被改 | `--volumes` 重置数据卷，使 `ADMIN_INITIAL_PASSWORD` 在首次初始化时生效；或使用上次改密后的密码 |
 
@@ -513,10 +513,10 @@ cd web && npm run check                 # typecheck + 单测 + build
 - **证书**：本地自建固定测试 CA（`docker/certs/test-ca.crt`，仅本机/演示）；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，MVP 开发阶段不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
 - **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
-- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测，T22 公开集（EcomRetrieval、NFCorpus）与演示集评测见 [design/semantic-recall.md](design/semantic-recall.md) 与 [semantic-recall.md](semantic-recall.md)。
-- **语义召回（T22）**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；不做 rerank/LLM 重排、查询改写、正文 chunk、中文分词；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
+- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示集评测见 [design/semantic-recall.md](design/semantic-recall.md) 与 [semantic-recall.md](semantic-recall.md)。
+- **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；不做 rerank/LLM 重排、查询改写、正文 chunk、中文分词；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
 - **范围外**：MCP、检索 CLI/SKILL、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、系统配置管理 API/界面。
-- **本轮验证记录**：构建/运行耗时、用例统计与日志扫描结果见 `.scratch/mvp-v1/tickets/09-platform-e2e.md` 的 Comments 与 `docs/acceptance-record.md`（由 lead/T10 汇总）。
+- **验收记录**：构建/运行耗时、用例统计与日志扫描结果见 [acceptance-record.md](acceptance-record.md)。
 
 ---
 

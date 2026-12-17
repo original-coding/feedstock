@@ -1,5 +1,5 @@
 // 前端权限提示（仅用于展示/禁用按钮；所有裁决仍由中心服务端完成）。
-// 依据：docs/current.md 第 3、8 节；notes/implementation.md 第 3.1、3.5、3.8 节。
+// 依据：docs/current.md 第 3、8 节。
 
 import type { Classification, GrantAction, GrantState, ResourceRef, ResourceType, SubjectRef } from '../types';
 
@@ -108,7 +108,7 @@ export function canEditProject(
 
 /**
  * 文件编辑权限：owner/admin 可改摘要/discoverability；仅**项目级**有效 manage_grants 可改摘要。
- * 文件级 manage_grants 只能管理该文件授权，不能修改文件摘要（docs/current.md 8.4、T07 A2）。
+ * 文件级 manage_grants 只能管理该文件授权，不能修改文件摘要（docs/current.md 8.4）。
  */
 export function canEditFile(
   grants: GrantView[],

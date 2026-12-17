@@ -12,7 +12,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T06 授权创建：权限矩阵、批量同密级、fetch_raw 仅 L2、跨 owner、
+// 本文件覆盖 授权创建：权限矩阵、批量同密级、fetch_raw 仅 L2、跨 owner、
 // 隐藏/不可见资源、禁止自授权与转授、manage_grants L1 自动生效、字段校验与审计。
 
 type t06World struct {
@@ -44,7 +44,7 @@ type t06World struct {
 func t06NewWorld(t *testing.T) *t06World {
 	t.Helper()
 	// 授权/ ticket 过期测试会推进 FakeClock 数天甚至 90 天；令牌 TTL 放宽到 10 年，
-	// 避免访问令牌先于授权过期（token 过期由 T04 测试覆盖，此处只验证授权/ticket 语义）。
+	// 避免访问令牌先于授权过期（token 过期由 测试覆盖，此处只验证授权/ticket 语义）。
 	h := NewHarnessWithConfig(t, func(cfg *app.Config) {
 		long := 3650 * 24 * time.Hour
 		cfg.JWTAccessTTL = long
@@ -465,7 +465,7 @@ func TestGrantCreateBatchRules(t *testing.T) {
 	}
 
 	// 混合密级项目本身（alpha 含 L1/L2 文件）作为项目级 view/fetch_raw 资源 → 422 mixed_classification。
-	// 修复 T07 A3：项目级普通授权不得一笔覆盖混合密级项目，需按密级拆成多笔（manage_grants 不受限）。
+	// 项目级普通授权不得一笔覆盖混合密级项目，需按密级拆成多笔（manage_grants 不受限）。
 	beforeDeny = t06CountAudits(h, audit.ActionGrantCreate, model.DecisionDeny, "mixed_classification", w.alice.UserID.String(), "")
 	res = h.t06CreateGrant(alice, []map[string]string{t06Res("project", w.alpha.ProjectID)},
 		t06UserSubject(w.bob.UserID), "view", "mixed project only", nil)

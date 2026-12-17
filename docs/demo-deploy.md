@@ -121,7 +121,7 @@ cd /home/lightning/work/feedstock-demo
 ./demo.sh windows         # 检查/安装 Windows 测试 CA 与端口（WSL 内调用 PowerShell）
 ```
 
-- 语义召回率评测：`./demo.sh eval`（纯 live API；56 正例 + 4 反例；T22 8 通道加权 RRF 与查询参数扫描；T22 实测基线见 [semantic-recall.md](semantic-recall.md) §5（semantic/hybrid Recall@5 100%、Recall@1 98.2%、候选 Recall@100 100%、反例 1/4；部署 `main@76c15f50`（实现 `9ba374a` + 兼容清理 `76c15f5`））；真实语料替换查询集后重跑）。
+- 语义召回率评测：`./demo.sh eval`（纯 live API；56 正例 + 4 反例；8 通道加权 RRF 与查询参数扫描；实测基线见 [semantic-recall.md](semantic-recall.md) §5；真实语料替换查询集后重跑）。
 - 演示栈/连接器容器均设置 `restart: unless-stopped`；WSL/Docker 重启后会自动拉起（前提是目标目录仍在、镜像/卷仍在）。
 - 重新演示一遍：`./demo.sh up`（重置数据；固定测试 CA 不变，Windows 无需重装信任）。
 - 只重启不重置：`docker restart feedstock-demo-center-1` 等；但不要手工拼装数据；需要干净数据时直接用 `./demo.sh up`。

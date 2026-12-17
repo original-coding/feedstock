@@ -8,7 +8,7 @@ import (
 )
 
 func TestHTTPStatusMapping(t *testing.T) {
-	// 独立对照 notes/implementation.md 3.9 的映射表。
+	// 独立对照 spec/errors.md 的映射表。
 	want := map[string]int{
 		CodeAuthLoginRequired:          http.StatusUnauthorized,
 		CodeAuthInvalidCredentials:     http.StatusUnauthorized,

@@ -354,7 +354,7 @@ func visiblePresentFiles(actor *model.User, rec *projectRecord, files []model.Fi
 }
 
 // ProjectDetail 返回项目详情：项目不存在或对调用者不可见 → 404（非 owner/admin
-// 还要求至少一个可见的当前快照文件，见 notes 3.1“检索/管理页可见”）；返回可见文件
+// 还要求至少一个可见的当前快照文件，见 docs/current.md 第 3 节“检索/管理页可见”）；返回可见文件
 // （owner/admin 含 hidden；其他用户仅 fileVisible；移除文件永不返回）。
 // 审计：成功写 project.view allow + 每个可见文件 file.view allow；不可见但存在写
 // project.view deny；不存在不写审计。

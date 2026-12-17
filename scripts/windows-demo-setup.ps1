@@ -9,8 +9,7 @@
 
   What it does:
     1. Installs docker\certs\test-ca.crt (under the repo or the deployed app root) into the CURRENT USER's Trusted Root store
-       using certutil (silent; no UI prompt). Removes obsolete `feedstock local CA`
-       / old `feedstock Test CA` entries if present.
+       using certutil (silent; no UI prompt).
     2. Verifies the Windows -> WSL2 ports (default 8443 center, 9443/9444 connectors). WSL2
        localhost forwarding normally works out of the box; if a port is unreachable
        and the shell is elevated, it adds a netsh portproxy rule (Windows 127.0.0.1 -> WSL IP).
@@ -63,7 +62,7 @@ function Test-IsAdmin {
 }
 
 function Get-FeedstockCerts {
-  return @(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like '*feedstock*' })
+  return @(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction SilentlyContinue | Where-Object { $_.Subject -like '*feedstock Test CA*' })
 }
 
 function Remove-CertByThumbprint {
@@ -71,16 +70,6 @@ function Remove-CertByThumbprint {
   # certutil -user -delstore is silent and does not require elevation for CurrentUser stores.
   & certutil.exe -user -delstore Root $Thumbprint 2>$null | Out-Null
   return ($LASTEXITCODE -eq 0)
-}
-
-function Remove-ObsoleteCerts {
-  $removed = 0
-  foreach ($c in (Get-FeedstockCerts)) {
-    if ($c.Subject -like '*feedstock local CA*' -or $c.Subject -like '*feedstock Test CA*') {
-      if (Remove-CertByThumbprint -Thumbprint $c.Thumbprint) { $removed++ }
-    }
-  }
-  return $removed
 }
 
 function Test-TcpPort {
@@ -170,13 +159,11 @@ Write-Host "  ports: center=$centerPort connectors=$($connectorPorts -join ',')"
 if ($Remove) {
   $removed = 0
   foreach ($c in (Get-FeedstockCerts)) {
-    if ($c.Subject -like '*feedstock local CA*' -or $c.Subject -like '*feedstock Test CA*') {
       if (Remove-CertByThumbprint -Thumbprint $c.Thumbprint) {
         $removed++
         Write-Host "  Removed: $($c.Subject) [$($c.Thumbprint)]"
       }
     }
-  }
   if ($removed -eq 0) { Write-Host "  No feedstock test CA found in CurrentUser\Root." }
   Remove-PortProxy
   Write-Host "Done (-Remove)."

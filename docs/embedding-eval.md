@@ -11,7 +11,7 @@
 
 对比维度：中文语义召回、同义/简称查询、英文标识符/中英混合查询、加载与查询延迟、内存、模型体积、许可证与部署复杂度。
 
-**范围声明**：本评测使用固定的小型合成中文回归集（16 个文档、18 条查询），**不是真实业务语料**，也不用于公开基准选型（本对比未运行 C-MTEB）。T22 另行用公开集 C-MTEB EcomRetrieval 验证了默认模型 `bge-small-zh-v1.5` 的检索基线与 RRF 参数（100,902 标题 / 1,000 查询；dense+BGE 指令 nDCG@10 55.72，与榜单 55.71 对齐；见 [design/semantic-recall.md](design/semantic-recall.md) §5.2），该评测服务于召回方案校准，不改变本节的模型对比结论。结论只代表本回归集与资源指标，**真实业务语料验收未完成**；领域验收需在使用方提供真实语料后补做（`docs/design/acceptance.md` §3.2、§6.3）。
+**范围声明**：本评测使用固定的小型合成中文回归集（16 个文档、18 条查询），**不是真实业务语料**，也不用于公开基准选型（本对比未运行 C-MTEB）。另用公开集 C-MTEB EcomRetrieval 验证了默认模型 `bge-small-zh-v1.5` 的检索基线与 RRF 参数（100,902 标题/1,000 查询；dense+BGE 指令 nDCG@10 55.72，与榜单 55.71 对齐；见 [design/semantic-recall.md](design/semantic-recall.md) §5.2），该评测服务于召回方案校准，不改变本节的模型对比结论。结论只代表本回归集与资源指标，**真实业务语料验收未完成**；领域验收需在使用方提供真实语料后补做（`docs/design/acceptance.md` §3.2、§6.3）。
 
 ## 2. 环境与可复现性
 
@@ -43,7 +43,7 @@
 
 许可证与分发说明：
 
-- 两个候选均为宽松许可证（MIT / Apache-2.0），通过 fastembed 的 ONNX 转换仓库分发（`Qdrant/*`）。许可证信息取自 fastembed `list_supported_models()` 元数据；正式分发前应按实际下载快照核对上游模型卡与权重条款。
+- 两个候选均为宽松许可证（MIT/Apache-2.0），通过 fastembed 的 ONNX 转换仓库分发（`Qdrant/*`）。许可证信息取自 fastembed `list_supported_models` 元数据；正式分发前应按实际下载快照核对上游模型卡与权重条款。
 - 运行时分发：fastembed（Apache-2.0）、onnxruntime（MIT）、FastAPI/uvicorn 等均为宽松许可证；模型权重在镜像构建期从 `HF_ENDPOINT`（本机 `https://hf-mirror.com`）下载并烘焙进镜像，运行期不再联网。
 - 部署复杂度：两者都用同一 fastembed 运行时与同一镜像构建流程，CPU 即可运行；差异主要是模型体积、内存与维度（bge 512 维，索引每条向量多 128 个 float；MiniLM 384 维略省索引空间）。
 
@@ -112,16 +112,16 @@
 3. **两类共同盲区。** q04“下周有哪些重要交付节点”两模型都把 `ops-weekly` 排在 `project-plan` 前面（`ops-weekly` 文本同时含“人员安排/待办”，与查询字面与语义都更近）；相关文档仍在第 2，Hit@3 命中。这说明摘要措辞与文档间区分度会影响排序，真实语料上需要继续用业务查询回归。
 4. **资源：bge 更轻。** 模型体积 90.8 MB vs 240.5 MB（约 1/2.6）；加载后 RSS 207.6 MB vs 641.5 MB（约 1/3.1）、峰值 221.3 vs 655.7 MB；单条查询 P50 1.5 ms vs 3.3 ms（约 2.2 倍）；16 文档批量 23.7 ms vs 32.5 ms；加载 0.12 s vs 0.71 s。内存差异远大于权重体积差异，推测与 ONNX Runtime 会话/arena 及模型结构有关，但趋势与多次运行一致。对 15 GiB 内存的单机 Compose 部署，bge 留出的余量明显更大。
 5. **归一化发现（实现相关）。** fastembed 的 MiniLM 输出不是单位范数：未归一化时点积出现 18.05 等值（范数 > 1），bge 输出接近单位范数。评测在计算余弦前显式归一化；服务也对所有后端统一做 L2 归一化。若服务假设“模型输出已归一化”，MiniLM 这类模型会让余弦相似度失真——这验证了服务端显式归一化的必要性。
-6. **与中心检索（T22）的关系。** 中心检索已改为 8 通道加权 RRF：名称/标签/路径词法、摘要关键词，以及项目/文件摘要向量与元数据向量；摘要/元数据向量只接受 cosine 不低于各自准入下限（`SEMANTIC_MIN_SCORE=0.50`、`METADATA_MIN_SCORE=0.58`）的候选，下限不套在 RRF 分上（见 [design/semantic-recall.md](design/semantic-recall.md)）。`OKR`、`SLA`、`API gateway`、`on-call`、`K8s` 这类精确 token/标识符由词法通道（名称/标签/路径/摘要关键词）兜底，语义只负责同义与自然语言查询；因此 bge 的英文缩写弱点在 hybrid 下被部分缓解。`Q3 roadmap` 这类“英文词 + 中文摘要不含该英文词”的查询最吃亏（词法不命中；语义排第 3，相似度 0.457）。`0.457` 低于摘要向量准入下限 0.50，在 `semantic` 模式下不命中；真实语料验收时需重跑准入下限与权重标定。**T22 产品范围仅中文语义、不承诺英文语义召回**：英文查询主要依赖词法/精确匹配；NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作背景与权重敏感性证据（见 [design/semantic-recall.md](design/semantic-recall.md) §5.3）。建议真实语料验收时专门覆盖“英文缩写/英文短语查中文摘要”，并考虑在摘要/别名中保留常用英文标识符。
+6. **与中心检索的关系。** 中心检索已改为 8 通道加权 RRF：名称/标签/路径词法、摘要关键词，以及项目/文件摘要向量与元数据向量；摘要/元数据向量只接受 cosine 不低于各自准入下限（`SEMANTIC_MIN_SCORE=0.50`、`METADATA_MIN_SCORE=0.58`）的候选，下限不套在 RRF 分上（见 [design/semantic-recall.md](design/semantic-recall.md)）。`OKR`、`SLA`、`API gateway`、`on-call`、`K8s` 这类精确 token/标识符由词法通道（名称/标签/路径/摘要关键词）兜底，语义只负责同义与自然语言查询；因此 bge 的英文缩写弱点在 hybrid 下被部分缓解。`Q3 roadmap` 这类“英文词 + 中文摘要不含该英文词”的查询最吃亏（词法不命中；语义排第 3，相似度 0.457）。`0.457` 低于摘要向量准入下限 0.50，在 `semantic` 模式下不命中；真实语料验收时需重跑准入下限与权重标定。** 产品范围仅中文语义、不承诺英文语义召回**：英文查询主要依赖词法/精确匹配；NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作背景与权重敏感性证据（见 [design/semantic-recall.md](design/semantic-recall.md) §5.3）。建议真实语料验收时专门覆盖“英文缩写/英文短语查中文摘要”，并考虑在摘要/别名中保留常用英文标识符。
 
 ## 7. 结论
 
 - **MVP 默认模型选 `BAAI/bge-small-zh-v1.5`**（服务默认 `model_id=BAAI/bge-small-zh-v1.5`、`model_version=bge-small-zh-v1.5-1`、512 维、L2 归一化）。理由：
   1. 中文短查询、同义/简称查询的 Hit@1 与 MRR 明显更好（5/5、MRR 1.000），直接对应 MVP 的中文运营/项目检索场景；
   2. 模型体积、内存与延迟约为候选的 1/3～1/2，更适合单机 CPU Compose 与后续扩容；
-  3. 英文标识符/缩写弱点可由中心词法通道（名称/标签/路径/摘要关键词）命中缓解；`OKR`/`SLA` 等精确 token 不会只依赖语义。T22 当前范围仅中文语义，英文语义不在承诺内。
-- **候选 MiniLM 的价值**：整体 Hit@1/MRR 略高（主要来自英文标识符 6/6），且 384 维略省索引空间；但中文短查询不稳定、资源占用明显更高。若后续真实语料显示英文查询占比高，可重新评估 MiniLM，或采用“bge + 英文别名/关键词增强”的组合；T22 当前不考虑英文语义，如改变范围需另立方案、重标定默认参数并重置数据卷重新接入。
-- **真实业务语料验收未完成**：本结论只覆盖 16 文档/18 查询的合成回归集与单机资源指标；本对比未跑公开基准（T22 另行用 EcomRetrieval 完成公开召回验证，见 [design/semantic-recall.md](design/semantic-recall.md)），未覆盖真实项目/文件摘要的措辞、长度与分布，也未做并发 HTTP 压测。领域验收需在使用方提供真实语料后按 `docs/design/acceptance.md` 的 L5 流程补做，并记录模型版本与快照 revision。
+ 3. 英文标识符/缩写弱点可由中心词法通道（名称/标签/路径/摘要关键词）命中缓解；`OKR`/`SLA` 等精确 token 不会只依赖语义。当前范围仅中文语义，英文语义不在承诺内。
+- **候选 MiniLM 的价值**：整体 Hit@1/MRR 略高（主要来自英文标识符 6/6），且 384 维略省索引空间；但中文短查询不稳定、资源占用明显更高。若后续真实语料显示英文查询占比高，可重新评估 MiniLM，或采用“bge + 英文别名/关键词增强”的组合；当前不考虑英文语义，如改变范围需另立方案、重标定默认参数并重置数据卷重新接入。
+- **真实业务语料验收未完成**：本结论只覆盖 16 文档/18 查询的合成回归集与单机资源指标；本对比未跑公开基准（另用 EcomRetrieval 完成公开召回验证，见 [design/semantic-recall.md](design/semantic-recall.md)），未覆盖真实项目/文件摘要的措辞、长度与分布，也未做并发 HTTP 压测。领域验收需在使用方提供真实语料后按 `docs/design/acceptance.md` 的 L5 流程补做，并记录模型版本与快照 revision。
 - **模型版本与数据生命周期**：本次评测对应的权重快照 revision 已记录在上表；部署/换模型时按 `docs/embedding.md` §4 处理：提升 `EMBEDDING_MODEL_VERSION`（或换 `model_id`），重建并重启 embedding 服务后重置数据卷并重新接入（当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具），检索只加载当前模型版本的向量；详见 [deployment.md](deployment.md) 第 6.4 节与 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
 
 ## 8. 复现
@@ -149,8 +149,8 @@ uv run python eval/run_eval.py --offline --model BAAI/bge-small-zh-v1.5 --runs 2
 ## 9. 限制
 
 - 合成小样本（16 文档、18 查询、3 类别），统计置信度有限；单条查询的排名变化就会影响 Hit@1 数个百分点。
-- 本模型对比未运行公开基准；T22 另用 EcomRetrieval 完成公开召回验证（见 [design/semantic-recall.md](design/semantic-recall.md)），但未使用真实业务语料；不能宣称领域验收通过。
-- 英文语义不在 T22 范围：NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作权重敏感性与背景证据；英文查询只保留词法/精确匹配的附带能力，不承诺语义召回。
+- 本模型对比未运行公开基准；另用 EcomRetrieval 完成公开召回验证（见 [design/semantic-recall.md](design/semantic-recall.md)），但未使用真实业务语料；不能宣称领域验收通过。
+- 英文语义不在 范围：NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作权重敏感性与背景证据；英文查询只保留词法/精确匹配的附带能力，不承诺语义召回。
 - 延迟/内存是单进程、无并发、CPU 的进程内测量；未测并发吞吐、长文本（接近 4096 字符）与超过 512 token 截断的真实行为。
 - 模型许可证取自 fastembed 元数据，未逐文件复核上游模型卡；分发前需核对实际快照。
 - 未评估不同的 query/passage 前缀（两个模型在 fastembed 描述中均标注不需要前缀）；若后续引入前缀策略，需连同重新接入一起重新评测。

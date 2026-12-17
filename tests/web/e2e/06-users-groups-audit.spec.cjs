@@ -97,8 +97,8 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   const groupCard = adminPage.locator('[data-testid="group-card"]').filter({ hasText: groupName });
   await groupCard.waitFor({ timeout: 15000 });
   await expect(groupCard.getByTestId('group-owner-badge')).toContainText(charlie.display_name);
-  // 管理员不是该组 owner：不显示“我是 owner”
-  await expect(groupCard).not.toContainText('我是 owner');
+  // 管理员不是该组负责人：不显示“我是负责人”
+  await expect(groupCard).not.toContainText('我是负责人');
 
   // 展开成员（创建后默认已展开）
   if ((await groupCard.getByTestId('group-members').count()) === 0) {
@@ -135,7 +135,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   const bobGroupCard = bobPage.locator('[data-testid="group-card"]').filter({ hasText: groupName });
   await bobGroupCard.waitFor({ timeout: 15000 });
   await bobGroupCard.getByTestId('group-members-btn').click();
-  await expect(bobGroupCard.getByTestId('group-members-restricted')).toContainText('仅管理员或组 owner');
+  await expect(bobGroupCard.getByTestId('group-members-restricted')).toContainText('仅管理员或组负责人');
   await expect(bobGroupCard.getByTestId('group-add-input')).toHaveCount(0);
   await expect(bobGroupCard.getByTestId('group-edit-btn')).toHaveCount(0);
   const bobToken = await api.loginAs(state, 'bob');
@@ -151,7 +151,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await charliePage.getByTestId('groups-page').waitFor();
   const charlieGroupCard = charliePage.locator('[data-testid="group-card"]').filter({ hasText: groupName });
   await charlieGroupCard.waitFor({ timeout: 15000 });
-  await expect(charlieGroupCard).toContainText('我是 owner');
+  await expect(charlieGroupCard).toContainText('我是负责人');
   await expect(charlieGroupCard.getByTestId('group-edit-btn')).toHaveCount(0);
   await charlieGroupCard.getByTestId('group-members-btn').click();
   const charlieBobRow = charlieGroupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username });

@@ -1,7 +1,7 @@
 // Package http 是中心 HTTP 协议适配层：路由、认证/错误/请求体等中间件、JSON 与
-// 错误响应辅助，以及 T04 端点（认证、PAT、用户、组、连接器、审计、健康检查、SPA）。
+// 错误响应辅助，以及 端点（认证、PAT、用户、组、连接器、审计、健康检查、SPA）。
 //
-// T05/T06 在本包的 catalog_routes.go / ingest_routes.go / grants_routes.go /
+// / 在本包的 catalog_routes.go / ingest_routes.go / grants_routes.go /
 // tickets_routes.go 中注册各自路由并复用本文件的辅助方法（详见 tests/center/README.md
 // 与 src/core/policy/README.md）。
 package http
@@ -54,7 +54,7 @@ const (
 
 var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
-// Server 持有依赖与路由。T05/T06 的 handler 是 *Server 的方法，可直接使用
+// Server 持有依赖与路由。/ 的 handler 是 *Server 的方法，可直接使用
 // s.deps、s.auth、s.users、s.groups、s.connectors 以及 helpers.go/本文件中的辅助方法。
 type Server struct {
 	deps       *app.Deps
@@ -67,7 +67,7 @@ type Server struct {
 	connectors *connectors.Service
 }
 
-// New 构造 HTTP 服务：创建核心服务、注册 T04 路由与 T05/T06 的 stub 注册函数。
+// New 构造 HTTP 服务：创建核心服务、注册 路由与 / 的 stub 注册函数。
 func New(deps *app.Deps) *Server {
 	cfg := deps.Config
 	if cfg == nil {
@@ -101,7 +101,6 @@ func (s *Server) registerRoutes() {
 	registerGroupRoutes(s.mux, s)
 	registerConnectorRoutes(s.mux, s)
 	registerAuditRoutes(s.mux, s)
-	// T05/T06 的 route 文件（T04 保持空实现，由后续 ticket 填充）。
 	registerCatalogRoutes(s.mux, s)
 	registerIngestRoutes(s.mux, s)
 	registerGrantRoutes(s.mux, s)
@@ -473,7 +472,7 @@ func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, aerr *appe
 //   - app.ErrEmbeddingUnavailable → 503 service.unavailable；
 //   - 其他 → 记录日志并返回 500 internal.error（不泄露内部细节）。
 //
-// T05/T06 的 handler 统一用 s.writeError(w, r, err) 输出错误。
+// / 的 handler 统一用 s.writeError(w, r, err) 输出错误。
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
 		return
@@ -493,7 +492,7 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 // ---------------- 请求解析辅助 ----------------
 
 // decodeJSON 严格解码 JSON 请求体：未知字段、类型错误、畸形 JSON、尾随数据、空 body
-// 均映射为 422 validation.failed（errors 带字段定位）。T05 的 /connector/ingest 可复用
+// 均映射为 422 validation.failed（errors 带字段定位）。`/connector/ingest` 可复用
 // 底层错误并改写为 ingest.invalid_snapshot。
 func (s *Server) decodeJSON(r *http.Request, dst any) *apperr.Error {
 	if r.Body == nil {
@@ -792,7 +791,7 @@ func (s *Server) requireAdmin(r *http.Request) *model.User {
 //   - 凭据无效/停用 → 写 problem 并返回 nil（调用方可通过 responseWriter 状态判断）；
 //   - 有效 → 返回用户（不检查 password_change_required）。
 //
-// 当前 T04 端点未使用；T05/T06 如需可选认证应优先显式区分“无凭据”和“凭据无效”。
+// 当前 端点未使用；/ 如需可选认证应优先显式区分“无凭据”和“凭据无效”。
 func (s *Server) optionalUser(r *http.Request) *model.User {
 	hasBearer := r.Header.Get("Authorization") != ""
 	_, cookieErr := r.Cookie(sessionCookieName)
@@ -824,7 +823,7 @@ func (s *Server) requireConnector(r *http.Request) *model.Connector {
 }
 
 // loadGrants 加载用户当前有效/待审批授权（policy.LoadUserGrants 的便捷封装），
-// 供 T05/T06 handler 调用。now 使用 s.deps.Clock.Now()。
+// 供 / handler 调用。now 使用 s.deps.Clock.Now()。
 func (s *Server) loadGrants(ctx context.Context, user *model.User) (*policy.UserGrants, *apperr.Error) {
 	if user == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -838,7 +837,7 @@ func (s *Server) loadGrants(ctx context.Context, user *model.User) (*policy.User
 }
 
 // checkOrigin 校验 cookie 认证的写接口（login/logout/password/oauth token）：
-// 若带 Origin 头必须等于 WEB_ORIGIN，否则 403 auth.forbidden（notes 3.8）。
+// 若带 Origin 头必须等于 WEB_ORIGIN，否则 403 auth.forbidden（docs/current.md）。
 func (s *Server) checkOrigin(r *http.Request) *apperr.Error {
 	origin := r.Header.Get("Origin")
 	if origin == "" {

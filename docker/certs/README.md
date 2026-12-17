@@ -29,7 +29,7 @@ openssl x509 -in docker/certs/test-ca.crt -noout -subject -dates -fingerprint -s
 
 - `scripts/gen-certs.sh` 默认**只读**本目录的 CA：把它同步到 `tmp/certs/ca.crt`，再用它签发/复用 `center` 与 `connector` 叶子证书。
 - 叶子证书有效期 365 天，到期前会自动用同一 CA 重签；由于根 CA 未变，浏览器**无需重新安装**。
-- `tmp/certs` 被删除、`dev-up.sh` / `demo-up.sh` / `e2e.sh` 重置、拉新 worktree 等，都会从本目录重建出同一 CA。
+- `tmp/certs` 被删除、`dev-up.sh` / `demo-up.sh` / `e2e.sh` 重置等，都会从本目录重建出同一 CA。
 - `scripts/gen-certs.sh --force` 只重签叶子证书，**不会**改变本目录的 CA。
 - 只有维护者显式执行 `bash scripts/gen-certs.sh --rotate-ca` 才会重建本目录 CA；届时所有已安装旧 CA 的机器都需要重新导入（默认流程不会触发）。
 
@@ -39,7 +39,7 @@ openssl x509 -in docker/certs/test-ca.crt -noout -subject -dates -fingerprint -s
 
 ```powershell
 # 在 Windows PowerShell 中；路径按 WSL 发行版/仓库位置调整
-$ca = "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\.worktrees\demo\docker\certs\test-ca.crt"
+$ca = "\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\docker\certs\test-ca.crt"
 Import-Certificate -FilePath $ca -CertStoreLocation Cert:\CurrentUser\Root
 ```
 

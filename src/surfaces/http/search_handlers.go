@@ -124,7 +124,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		params.PageSize = pageSize
 	}
 
-	// T22 查询时检索参数（全部可选；未传使用系统默认；仅影响本次请求）。
+	// 查询时检索参数（全部可选；未传使用系统默认；仅影响本次请求）。
 	if v, present, aerr := queryInt(r, "top_k", false, 1, search.MaxPageSize); aerr != nil {
 		fields = append(fields, aerr.Fields...)
 	} else if present {

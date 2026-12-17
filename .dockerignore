@@ -2,7 +2,6 @@
 # 排除本地产物、工具链、证书、秘密与运行时数据，避免把大文件和秘密送进构建上下文。
 .git
 .gitignore
-.worktrees
 .scratch
 tmp
 .browser-tmp

@@ -16,7 +16,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T05 目录端点：/projects/detail、/projects/update、/files/update 的
+// 本文件覆盖 目录端点：/projects/detail、/projects/update、/files/update 的
 // 可见性、access_status、patch 权限边界、摘要重嵌入、失败回滚与审计。
 
 // t05Detail 调用 /projects/detail 并返回结果与解码后的 ProjectDetail。
@@ -680,7 +680,7 @@ func TestProjectUpdatePermissionsAndReembed(t *testing.T) {
 	}
 }
 
-// TestProjectUpdateReembedVectorsByField 用「文本→固定向量」的可控 embedder 验证 T22 项目/文件
+// TestProjectUpdateReembedVectorsByField 用「文本→固定向量」的可控 embedder 验证 项目/文件
 // patch 的按字段重嵌入映射：
 //   - tags-only → 只嵌入项目元数据文本，只替换 project_meta_embeddings（摘要向量不动）；
 //   - summary-only → 只嵌入新摘要，只替换 project_embeddings（元数据向量不动）；
@@ -1052,7 +1052,7 @@ func TestFileUpdatePermissionsAndReembed(t *testing.T) {
 		t.Errorf("rejected discoverability update changed file: %+v", f)
 	}
 
-	// ---- 文件级 manage_grants：只能管理该文件授权，不能修改文件摘要（T07 A2）----
+	// ---- 文件级 manage_grants：只能管理该文件授权，不能修改文件摘要----
 	h.Advance(time.Second)
 	res = t05PostUpdate(eveC, path(f1.FileID), map[string]any{"summary": "eve 修改"})
 	res.ExpectProblem(t, 403, "access.denied")

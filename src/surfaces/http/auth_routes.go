@@ -112,7 +112,7 @@ type passwordChangeRequest struct {
 }
 
 // handleChangePassword 实现 POST /auth/password：撤销全部登录会话（含当前）与全部 refresh
-// token，并清除 feedstock_session / feedstock_refresh cookie（spec/auth.md 2.2、T07 A4）；
+// token，并清除 feedstock_session / feedstock_refresh cookie（spec/auth.md 2.2）；
 // 用户需用新密码重新登录。成功/失败均写 auth.password_change 审计（reason 不含密码）。
 // 新密码策略违反 → 422；当前密码错误 → 401 auth.invalid_credentials。
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {

@@ -16,7 +16,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 )
 
-// 本文件覆盖 T05 接入端点 POST /connector/ingest：创建/更新/幂等/版本、密级规则、
+// 本文件覆盖 接入端点 POST /connector/ingest：创建/更新/幂等/版本、密级规则、
 // 权限矩阵、校验顺序与错误码、并发冲突、嵌入批量与失败回滚、审计 allow/deny。
 
 func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
@@ -79,7 +79,7 @@ func TestIngestCreateUpdateUnchangedVersions(t *testing.T) {
 		t.Errorf("plan versions=%d want 1", n)
 	}
 
-	// 嵌入（T22）：一次 batch 覆盖项目摘要、项目元数据（名称+排序标签）、各文件摘要、各文件路径；
+	// 嵌入：一次 batch 覆盖项目摘要、项目元数据（名称+排序标签）、各文件摘要、各文件路径；
 	// 分别落 project_embeddings / project_meta_embeddings / file_embeddings / file_meta_embeddings。
 	// 默认 fake 模型 fake-model/v1/8 维。
 	if n := h.t05Count(`SELECT count(*) FROM project_embeddings WHERE project_id = $1 AND model_id = 'fake-model' AND model_version = 'v1' AND dimension = 8`, proj.ProjectID); n != 1 {
@@ -769,7 +769,7 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	_ = r
 
 	// ---- 失败回滚：上一版项目/文件/版本/授权/嵌入不变 ----
-	// 先给项目与文件各加一条授权（SQL seed，不依赖 T06），验证失败不破坏授权。
+	// 先给项目与文件各加一条授权（SQL seed，不依赖），验证失败不破坏授权。
 	file0 := h.t05FileByPath(proj.ProjectID, "dir/f000.md")
 	h.SeedGrant(SeedGrantSpec{SubjectType: "user", SubjectID: alice.UserID, Action: "view", State: "active",
 		Resources: []SeedGrantResourceSpec{{Type: "project", ProjectID: proj.ProjectID}}})
@@ -915,7 +915,7 @@ func TestIngestEmbeddingBatchingAndFailureRollback(t *testing.T) {
 	}
 }
 
-// TestIngestEmbeddingSplitTextsAndTables 验证 T22 接入写入：
+// TestIngestEmbeddingSplitTextsAndTables 验证 接入写入：
 // 文本顺序固定为 [项目摘要, 项目元数据, 各文件摘要..., 各文件路径...]；4 类嵌入表分别落
 // 摘要/元数据向量且按文本位置正确映射；移除文件保留旧向量；重接入（模型升级）后每表仅
 // 当前模型一行（旧模型行先删）。

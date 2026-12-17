@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// 错误码常量。与 spec/errors.md 和 notes/implementation.md 3.9 保持一致。
+// 错误码常量。与 spec/errors.md 保持一致。
 const (
 	CodeAuthLoginRequired          = "auth.login_required"
 	CodeAuthInvalidCredentials     = "auth.invalid_credentials"
@@ -144,7 +144,7 @@ var meta = map[string]errorMeta{
 }
 
 // HTTPStatus 返回错误码对应的 HTTP 状态码；未知错误码返回 500。
-// 映射见 notes/implementation.md 3.9 与 spec/errors.md。
+// 映射见 spec/errors.md。
 func HTTPStatus(code string) int {
 	if m, ok := meta[code]; ok {
 		return m.status

@@ -9,8 +9,7 @@
   - 已知秘密字面量（tmp/e2e/scan-secrets.json：密码、PAT、连接器凭据、ticket、
     access/refresh token、原文标记、JWT_SECRET）；
   - 可选额外秘密清单（--extra-secrets，JSON 格式同 scan-secrets.json）；
-  - Web 阶段夹具（自动读取 `tmp/e2e/web-e2e-setup.json` 或
-    `.browser-tmp/out/web-e2e-setup.json`，也可用 `--web-setup` 指定）：
+  - Web 阶段夹具（自动读取 `.browser-tmp/out/web-e2e-setup.json`，也可用 `--web-setup` 指定）：
     测试用户初始密码、Web 夹具文件内容（raw markers）、Web 测试连接器配置中的
     `credential`；Web 规格动态生成的合成密码（`NewPass-`/`ResetPass-`/`BlkPass-`）
     另由兜底模式覆盖。
@@ -35,7 +34,6 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 # Web 阶段 setup 文件默认候选（按顺序找到即合并；不存在则跳过）。
 WEB_SETUP_CANDIDATES = [
-    os.path.join(ROOT, "tmp", "e2e", "web-e2e-setup.json"),
     os.path.join(ROOT, ".browser-tmp", "out", "web-e2e-setup.json"),
 ]
 
@@ -227,7 +225,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument(
         "--web-setup",
         default=None,
-        help="Web E2E setup JSON（默认自动读取 tmp/e2e/web-e2e-setup.json 与 .browser-tmp/out/web-e2e-setup.json）",
+        help="Web E2E setup JSON（默认自动读取 .browser-tmp/out/web-e2e-setup.json）",
     )
     ap.add_argument("--connector-log", default=os.path.join(ROOT, "tmp", "e2e", "connector.log"))
     ap.add_argument("--extra-log", action="append", default=[])

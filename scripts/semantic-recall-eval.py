@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""feedstock 语义召回评测（纯 live API；T22：8 通道加权 RRF）。
+"""feedstock 语义召回评测（纯 live API；：8 通道加权 RRF）。
 
-评测对象是当前版本的演示部署（`/search` 查询参数与当前 T22 实现一致），**不直连 Docker DB / embedding**：
+评测对象是当前版本的演示部署（`/search` 查询参数与当前 实现一致），**不直连 Docker DB / embedding**：
 
   1. 复用 `tests/e2e/e2e_common.py` 的登录 + OAuth2 PKCE 流程（默认 zhangwei / DemoUser123）。
   2. 对查询集每条正例/反例调用 `POST /api/v1/search`，带 `search_mode`（默认 semantic）、
-     `candidate_k=100&page_size=100`（取满融合候选池）以及可选的 T22 查询参数。
+   `candidate_k=100&page_size=100`（取满融合候选池）以及可选的 查询参数。
   3. 项目级指标（主）：Recall@1/3/5/10、strict@5、MRR、nDCG@10（expected∪acceptable 二值，
      BEIR 口径）、候选 Recall@100、零结果率、平均返回、反例命中、分类别 Recall@5；
      查询带可选 `expected_files` 时附带文件级参考指标（`matched_files` 可空，**不作门禁**）。
@@ -25,7 +25,7 @@
   python3 scripts/semantic-recall-eval.py --dir <target> --search-mode hybrid --bootstrap 1000
   python3 scripts/semantic-recall-eval.py --dir <target> --param lexical_weight=2 --param semantic_weight=0.5
 
-只依赖 Python 3 标准库；实测走 HTTPS + 部署 CA。查询参数名称/范围与 T22 `/search` 一致。
+只依赖 Python 3 标准库；实测走 HTTPS + 部署 CA。查询参数名称/范围与 `/search` 一致。
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ EXIT_OK = 0
 EXIT_GATE = 1
 EXIT_ENV = 2
 
-# T22 查询参数（与 /search 校验范围一致；candidate_k 同时作为评测取候选深度）。
+# 查询参数（与 /search 校验范围一致；candidate_k 同时作为评测取候选深度）。
 # 注意：`top_k` 与评测使用的 `page_size` 互斥，因此不作为评测参数暴露；`--param`/`--sweep` 也不接受 top_k。
 QUERY_PARAM_RANGES: dict[str, tuple[type, float, float]] = {
     "candidate_k": (int, 1, 500),
@@ -64,7 +64,7 @@ QUERY_PARAM_RANGES: dict[str, tuple[type, float, float]] = {
     "semantic_weight": (float, 0.0, 5.0),
 }
 
-# 设计/系统默认（T22）；实际系统默认以部署为准，评测基线始终“不传参数”。
+# 设计/系统默认；实际系统默认以部署为准，评测基线始终“不传参数”。
 DESIGN_DEFAULTS: dict[str, int | float] = {
     "candidate_k": 100,
     "rrf_k": 5,
@@ -845,7 +845,7 @@ def build_report(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        description="feedstock 语义召回评测（纯 live API；T22 8 通道加权 RRF）",
+    description="feedstock 语义召回评测（纯 live API；8 通道加权 RRF）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--dir", default="", help="演示部署目录（含 deploy.env 与 app/）；默认自动探测")
@@ -914,7 +914,7 @@ def main(argv: list[str]) -> int:
             variants = parse_sweep_spec(sweep_spec, request_params)
         args.sweep_spec = sweep_spec
 
-        log("feedstock 语义召回评测（T22：8 通道加权 RRF；纯 live API）")
+        log("feedstock 语义召回评测（8 通道加权 RRF；纯 live API）")
         log(f"部署目录: {target}  版本: {env.get('DEPLOY_REF', '?')}@{env.get('DEPLOY_COMMIT', '?')}")
         log(f"查询集: {query_path}（正例 {len(queries)} / 反例 {len(negatives)}；文件级可选标注 {sum(1 for q in queries if q.get('expected_files'))} 条）")
         log(f"检索模式: {args.search_mode}；取候选: candidate_k={request_params['candidate_k']}, page_size={request_params['page_size']}；并发: {args.concurrency}")

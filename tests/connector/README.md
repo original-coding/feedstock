@@ -1,6 +1,6 @@
 # 连接器测试说明
 
-连接器（T03）的源码、构建与测试都在 `src/connector/` 内：
+连接器的源码、构建与测试都在 `src/connector/` 内：
 
 - 测试位置：`src/connector/test/`（`*.test.ts`，Node 内置 test runner + `tsx`）。
 - 测试辅助：`src/connector/test/helpers/`

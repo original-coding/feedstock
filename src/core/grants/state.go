@@ -24,7 +24,7 @@ func (s *Service) isBeneficiary(ctx context.Context, q store.DBTX, actorID uuid.
 	return isGroupMember(ctx, q, g.SubjectID, actorID)
 }
 
-// canRevoke 判断 actor 是否可按 notes 3.5 撤销该授权：
+// canRevoke 判断 actor 是否可按 docs/current.md 第 8 节 撤销该授权：
 //   - admin：任意；
 //   - 资源 owner：全部资源；
 //   - 普通授权（view/fetch_raw）的当前有效 manage_grants 持有者（policy 判定，含 hidden 约束）；
@@ -182,7 +182,7 @@ func (s *Service) expireOne(ctx context.Context, grantID uuid.UUID, now time.Tim
 // Approve 实现 POST /grants/approve：仅资源 owner 可批准，且审批人不得是受益人；
 // pending 已过期 → 持久化 expired + 409 grant.expired；非 pending → 409 grant.invalid_state。
 // 批准后 active，expires_at = now + requested_days，写 decided_at/by 与 grant.approve 审计。
-// 请求 reason 只写入 grants.decision_reason；审计 reason 固定机器码 "ok"（T07 A5）。
+// 请求 reason 只写入 grants.decision_reason；审计 reason 固定机器码 "ok"。
 func (s *Service) Approve(ctx context.Context, actor *model.User, grantID uuid.UUID, reason string) (*Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -198,7 +198,7 @@ func (s *Service) Approve(ctx context.Context, actor *model.User, grantID uuid.U
 // Reject 实现 POST /grants/reject：仅资源 owner 可拒绝，且审批人不得是受益人；
 // pending 已过期 → 持久化 expired + 409 grant.expired；非 pending → 409 grant.invalid_state。
 // 拒绝后 rejected，写 decided_at/by 与 grant.reject（decision=deny）审计；请求 reason 只写入
-// grants.decision_reason，审计 reason 固定机器码 "rejected"（T07 A5）。
+// grants.decision_reason，审计 reason 固定机器码 "rejected"。
 func (s *Service) Reject(ctx context.Context, actor *model.User, grantID uuid.UUID, reason string) (*Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)

@@ -1,4 +1,4 @@
-// PAT 管理：列表（不显示明文）、创建（明文只显示一次）、撤销、期限。
+// 个人令牌管理：列表（不显示明文）、创建（明文只显示一次）、撤销、期限。
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -77,7 +77,7 @@ export function PatsPage() {
       setSecret({ token: created.token, pat: created.pat });
       setName('');
       setDays('30');
-      notify(`PAT「${created.pat.name}」已创建；明文只显示一次`, 'success');
+      notify(`个人令牌「${created.pat.name}」已创建；明文只显示一次`, 'success');
       await load();
     } catch (err) {
       setCreateError(describeError(err));
@@ -99,7 +99,7 @@ export function PatsPage() {
     setRevokeError(null);
     try {
       await api.revokePat(revokeTarget.pat_id);
-      notify(`PAT「${revokeTarget.name}」已撤销`, 'success');
+      notify(`个人令牌「${revokeTarget.name}」已撤销`, 'success');
       setRevokeTarget(null);
       await load();
     } catch (err) {
@@ -114,8 +114,8 @@ export function PatsPage() {
   return (
     <div className="page" data-testid="pats-page">
       <PageHeader
-        title="Personal Access Tokens"
-        description="PAT 用于 CLI 与数据接入，权限与网页会话等同。明文只在创建时显示一次，服务端只保存哈希；请为不同用途创建多个命名 PAT，并分别设置期限。"
+        title="个人令牌"
+        description="个人令牌用于命令行和数据接入，权限与网页会话等同。明文只在创建时显示一次，服务端只保存校验值；请为不同用途创建多个命名个人令牌，并分别设置期限。"
         actions={
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()} data-testid="pats-refresh">
             刷新
@@ -125,7 +125,7 @@ export function PatsPage() {
 
       <div className="two-col">
         <section className="card">
-          <h2 className="card-title">创建 PAT</h2>
+          <h2 className="card-title">创建个人令牌</h2>
           {createError ? (
             <InlineAlert kind="error" testId="pat-create-error">
               {createError}
@@ -159,31 +159,31 @@ export function PatsPage() {
               />
             </Field>
             <button type="submit" className="btn btn-primary" disabled={creating} data-testid="pat-create-submit">
-              {creating ? '创建中…' : '创建 PAT'}
+              {creating ? '创建中…' : '创建个人令牌'}
             </button>
           </form>
           <div className="form-note">
-            安全提示：PAT 明文只显示一次，请立即保存到安全位置；不要写入代码仓库、日志或聊天记录。撤销后立即失效。
+            安全提示：个人令牌明文只显示一次，请立即保存到安全位置；不要写入代码仓库、日志或聊天记录。撤销后立即失效。
           </div>
         </section>
 
         <section className="card">
           <div className="card-head-row">
-            <h2 className="card-title">我的 PAT</h2>
+            <h2 className="card-title">我的个人令牌</h2>
             <span className="muted small" data-testid="pats-count">
               共 {pats.length} 个
             </span>
           </div>
-          <div className="form-note">列表只展示名称、时间与使用情况，不显示明文；已撤销的 PAT 不再出现在列表中。</div>
-          {loading ? <Loading label="正在加载 PAT…" /> : null}
+          <div className="form-note">列表只展示名称、时间与使用情况，不显示明文；已撤销的个人令牌不再出现在列表中。</div>
+          {loading ? <Loading label="正在加载个人令牌…" /> : null}
           {error && !loading ? (
-            <ErrorState title="加载 PAT 失败" message={error} onRetry={() => void load()} testId="pats-error" />
+            <ErrorState title="加载个人令牌失败" message={error} onRetry={() => void load()} testId="pats-error" />
           ) : null}
           {!loading && !error && pats.length === 0 ? (
             <EmptyState
               testId="pats-empty"
-              title="还没有 PAT"
-              description="使用上方表单创建第一个 PAT。创建后请立即保存明文；之后只能看到名称与期限。"
+              title="还没有个人令牌"
+              description="使用上方表单创建第一个个人令牌。创建后请立即保存明文；之后只能看到名称与期限。"
             />
           ) : null}
           {!loading && !error && pats.length > 0 ? (
@@ -238,7 +238,7 @@ export function PatsPage() {
 
       {secret ? (
         <Modal
-          title="PAT 已创建"
+          title="个人令牌已创建"
           onClose={dismissSecret}
           size="md"
           testId="pat-secret-modal"
@@ -249,9 +249,9 @@ export function PatsPage() {
           }
         >
           <OneTimeSecret
-            title="请立即保存 PAT 明文"
+            title="请立即保存个人令牌明文"
             value={secret.token}
-            hint={`PAT「${secret.pat.name}」的明文只显示这一次；关闭后无法再次查看。到期时间：${formatDateTime(secret.pat.expires_at)}（${secret.pat.expires_at}）。`}
+            hint={`个人令牌「${secret.pat.name}」的明文只显示这一次；关闭后无法再次查看。到期时间：${formatDateTime(secret.pat.expires_at)}（${secret.pat.expires_at}）。`}
             onDismiss={dismissSecret}
             testId="pat-secret"
             hideActions
@@ -261,11 +261,11 @@ export function PatsPage() {
 
       {revokeTarget ? (
         <ConfirmDialog
-          title="确认撤销 PAT"
+          title="确认撤销个人令牌"
           message={
             <>
               <p>
-                撤销 PAT「{revokeTarget.name}」后立即失效，使用该 PAT 的 CLI/接入请求会被拒绝；已创建的授权不受影响。
+                撤销个人令牌「{revokeTarget.name}」后立即失效，使用该个人令牌的命令行或接入请求会被拒绝；已创建的授权不受影响。
               </p>
               <p className="muted small">撤销后无法恢复，只能重新创建；撤销操作会写入审计。</p>
             </>

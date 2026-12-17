@@ -1,11 +1,8 @@
-# `src/core/policy` — 可见性、原文访问与授权管理权限（T05/T06 复用）
+# `src/core/policy` — 可见性、原文访问与授权管理权限（复用）
 
-本包是中心**唯一**的可见性/原文访问/管理权限裁决来源。T05（目录、检索、接入）与
-T06（授权、审批、ticket）必须调用本包，不得另写一套规则；如现有 API 不够用，在各
-自文件内组合调用本包函数，必要时通知 T04/lead 补充。
+本包是中心**唯一**的可见性/原文访问/管理权限裁决来源。目录、检索、接入、授权、审批与取数实现必须调用本包，不得另写一套规则；如现有 API 不够用，在各文件内组合调用本包函数，必要时补充本包 API。
 
-语义依据：`docs/current.md` 第 3 节、`.scratch/mvp-v1/notes/implementation.md`
-3.1/3.2/3.8，以及 `spec/` 契约。
+语义依据：`docs/current.md` 第 3 节与 `spec/` 契约。
 
 ## 1. 数据来源与 `LoadUserGrants`
 
@@ -18,14 +15,14 @@ func LoadUserGrants(ctx context.Context, q store.DBTX, userID uuid.UUID, now tim
   组授权按**当前**成员关系动态生效；离组立即失效；多组/个人授权取并集。
 - 有效（`Active`）：`state='active'` 且 `expires_at IS NOT NULL AND expires_at > now`。
 - 待审批（`Pending`）：`state='pending'` 且 `COALESCE(pending_expires_at, expires_at) > now`。
-  **T06 写入 pending 授权时必须设置 `pending_expires_at = created_at + GrantPendingTTL`**
+ ** 写入 pending 授权时必须设置 `pending_expires_at = created_at + GrantPendingTTL`**
   （若同时把 `expires_at` 写成待审批到期时间也可，本包兼容两者）。
 - 资源展开：`grant_resources` 全量展开；`grants.Resources` 按 `ordinal` 排序。
   - 项目级资源：`resource_type='project'`、`resource_id=project_id`、`project_id` 必填、`file_id IS NULL`；
   - 文件级资源：`resource_type='file'`、`resource_id=file_id`、`project_id` 必填、`file_id` 填文件 ID。
   - **只返回当前可定位的资源**：文件级资源要求 `files.present=true`（被移出快照的文件不参与
     可见性/访问状态；重新出现在新快照后自动恢复同一 `file_id` 及原授权）；项目级资源要求项目存在。
-- 过期记录不返回；策略评估本身不写库（惰性持久化过期由 T06 在授权列表/审批/撤销前完成）。
+- 过期记录不返回；策略评估本身不写库（惰性持久化过期由 在授权列表/审批/撤销前完成）。
 - `now` 由调用方用 `s.deps.Clock.Now()`（或 `app.NowUTC`）提供。
 - `q` 可为 `*pgxpool.Pool` 或 `pgx.Tx`，因此可在事务内复用同一份授权视图。
 
@@ -69,7 +66,7 @@ func HasPendingGrant(grants []Grant, projectID uuid.UUID, fileID *uuid.UUID, act
 - `actions` 为空表示任意动作。
 - 语义：`fetch_raw` 授权在策略判断中按动作精确匹配（`fetch_raw` 不自动包含 `view` 的授权
   记录；但可见性检查显式接受 `view`/`fetch_raw`/`manage_grants` 三种动作，见下）。
-  授权创建/审批时的动作约束（如 `fetch_raw` 仅 L2、`manage_grants` 的 L1 自动生效）由 T06 负责。
+ 授权创建/审批时的动作约束（如 `fetch_raw` 仅 L2、`manage_grants` 的 L1 自动生效）由 负责。
 
 > 手工构造 `Grant`（仅单元测试）时，视为资源均 present，且调用方负责只传入属于该用户的
 > 授权（主体/组成员匹配由 `LoadUserGrants` 完成）；生产路径请始终使用 `LoadUserGrants`
@@ -90,12 +87,12 @@ func CanSeeFile(user *model.User, project *model.Project, file *model.File, gran
   restricted → 存在命中该项目的有效授权（任意动作；项目级，或项目内任一 present 文件的
   文件级授权）。
   **检索/管理页可见**：owner/admin 可见其可见项目；其他用户仅当 `CanSeeProject && 至少一个
-  fileVisible` 时项目才出现（T05 自行组合 `CanSeeFile`）。
+ fileVisible` 时项目才出现（自行组合 `CanSeeFile`）。
 - `CanSeeFile`：`present=false` → false（owner/admin 也不再列出/可见）；owner/admin → true
   （含 hidden）；项目或文件 hidden → false；项目与文件都 public → true；否则存在命中该
   文件的有效授权（动作 `view`/`fetch_raw`/`manage_grants`，文件级或项目级）→ true。
 - 不可见资源一律映射 `404 resource.not_found`（不泄露存在性）；可见但动作不允许映射
-  `403 access.denied`（HTTP 层/T05/T06 负责）。
+ `403 access.denied`（HTTP 层// 负责）。
 
 ### 3.2 原文访问与访问状态
 
@@ -106,7 +103,7 @@ func AccessSummary(user *model.User, project *model.Project, files []model.File,
 ```
 
 - `CanFetchRaw`：先过 `CanSeeFile`（不可见 → false）；owner → true；**非 owner 且项目或文件
-  hidden → false（含 admin 与持有效 `fetch_raw` 授权者；`docs/current.md` 3.4、T07 A1）**；
+ hidden → false（含 admin 与持有效 `fetch_raw` 授权者；`docs/current.md` 3.4、 A1）**；
   非 hidden 时 L1 → true（可见即可取；admin 非 owner 可取可见的非 hidden L1）；L2 → 仅 owner
   或有效 `fetch_raw` 授权（文件级或项目级）；**admin 不因管理员身份获得 L2 原文**。
   hidden 对非 owner 阻断原文（即使描述符对 admin 可见、或旧授权仍保留）；恢复可见后旧授权
@@ -134,27 +131,26 @@ func CanChangeFileDiscoverability(user *model.User, project *model.Project) bool
 ```
 
 - `CanManageProjectGrants`：owner/admin；或有效**项目级** `manage_grants`（hidden 项目除外）。
-  用于管理项目整体的普通授权（T06 的主动发起/审批/撤销范围判定）；注意 T06 规则中
-  “管理者不能转授/强制撤销 `manage_grants`”“审批/受益人等更细约束”仍由 T06 在本函数之上组合。
+ 用于管理项目整体的普通授权（的主动发起/审批/撤销范围判定）；注意 规则中
+ “管理者不能转授/强制撤销 `manage_grants`”“审批/受益人等更细约束”仍由 在本函数之上组合。
 - `CanManageFileGrants`：owner/admin；或有效项目级 `manage_grants`；或命中该文件的有效
   文件级 `manage_grants`（hidden 项目/文件除外）。
 - `CanUpdateProject`：owner/admin，或有效项目级 `manage_grants`（hidden 除外）→ 可改
   `project_summary` / `tags`。**discoverability 只能由 `CanChangeProjectDiscoverability`
-  （owner/admin）修改**；T05 在 handler 中同时检查两项，并给出 403 审计。
+ （owner/admin）修改**；在 handler 中同时检查两项，并给出 403 审计。
 - `CanUpdateFile`：owner/admin，或有效**项目级** `manage_grants`（hidden 除外）→ 可改
-  `summary`；**文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（T07 A2、
+ `summary`；**文件级 `manage_grants` 只能管理该文件授权，不能修改文件摘要（A2、
   `docs/current.md` 8.4）**；`present=false` 的文件对所有人返回 false（不可见）。
   discoverability 仅 `CanChangeFileDiscoverability`（owner/admin）可改。
-- 管理权持有者不能修改密级、所有者、资源身份或 discoverability（T05/T06 保证请求 schema
-  不提供这些字段；discoverability 用上面的 CanChange* 判定）。
-- 组授权 `manage_grants`：成员可管理普通授权（`CanManage*` 返回 true），但 T06 必须禁止
+- 管理权持有者不能修改密级、所有者、资源身份或 discoverability（请求 schema 不提供这些字段；discoverability 用上面的 CanChange* 判定）。
+- 组授权 `manage_grants`：成员可管理普通授权（`CanManage*` 返回 true），但必须禁止
   成员创建/转授 `manage_grants`（“组授权 manage_grants 的成员可管理普通授权，但不能创建
   manage_grants”）。
 - `CanUpdateProject` / `CanUpdateFile` 不检查 `grant_resources` 中资源的 present 状态：
-  `CanManageFileGrants` 对已移除文件仍按授权返回 true（授权记录保留，T06 若从资源解析入口
+ `CanManageFileGrants` 对已移除文件仍按授权返回 true（授权记录保留，若从资源解析入口
   已做 404 则无影响）；文件更新请用 `CanUpdateFile`（要求 present）。
 
-## 4. T05/T06 推荐用法
+## 4. 推荐用法
 
 ```go
 ug, err := s.loadGrants(ctx, user) // 内部：policy.LoadUserGrants(ctx, s.deps.Pool, user.UserID, s.deps.Clock.Now())
@@ -173,10 +169,10 @@ HTTP 层 `Server` 提供 `s.loadGrants(ctx, user)`（见 `src/surfaces/http/help
 
 - `CanSeeProject` 的规则 4 中“任一 present 文件”由 `LoadUserGrants` 过滤 absent 文件资源
   保证；因此 `CanSeeProject` 不需要额外文件列表参数（与 ticket 签名一致）。
-- admin 对 hidden L1 的原文访问：T07 A1 起以 `docs/current.md` 3.4 为准——hidden 对任何密级都
+- admin 对 hidden L1 的原文访问：A1 起以 `docs/current.md` 3.4 为准——hidden 对任何密级都
   阻断非所有者取数；admin 仍可查看 hidden 描述符（检索/详情），但不能取原文（含 L1、含持有
   有效授权）；owner 仍可取自己的 hidden 文件。`FileAccessStatus` 对 hidden 非 owner 统一返回
   `requestable`。
 - `HasActiveGrant/HasPendingGrant` 对 `fileID != nil` 会匹配项目级授权；若调用方只想要文件级
-  授权（例如 T06 判断“文件级 manage_grants”），请遍历 `grant.Resources` 自行限定
+ 授权（例如 判断“文件级 manage_grants”），请遍历 `grant.Resources` 自行限定
   `ResourceType=="file"`——`CanManageFileGrants` 已按“项目级或文件级”正确实现，无需额外判断。

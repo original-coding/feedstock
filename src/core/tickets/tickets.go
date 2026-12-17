@@ -1,4 +1,4 @@
-// Package tickets 实现取数 ticket 的签发与核销（notes 3.6、docs/current.md 第 9 节、
+// Package tickets 实现取数 ticket 的签发与核销（docs/current.md 第 9 节、docs/current.md 第 9 节、
 // ADR-0005）。
 //
 // 安全属性：

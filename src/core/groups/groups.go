@@ -1,4 +1,4 @@
-// Package groups 实现用户组业务规则（notes 3.8）：admin 创建/修改组与 owner；
+// Package groups 实现用户组业务规则（docs/current.md）：admin 创建/修改组与 owner；
 // admin 或组 owner 管理成员；组 owner 不自动成为成员、不自动获得资源访问权；
 // 组授权按当前成员关系动态生效（由 policy 包评估）。
 package groups

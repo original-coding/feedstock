@@ -57,7 +57,7 @@ const (
 	ActionGrantExpire         = "grant.expire"
 )
 
-// KnownActions 是 v1 允许的审计动作集合（含 T05 的 project.update/file.update）。
+// KnownActions 是 v1 允许的审计动作集合（含 的 project.update/file.update）。
 var KnownActions = map[string]bool{
 	ActionAuthLogin: true, ActionAuthLogout: true, ActionAuthPasswordChange: true,
 	ActionUserCreate: true, ActionUserUpdate: true, ActionUserDisable: true, ActionUserEnable: true, ActionUserPasswordReset: true,
@@ -451,7 +451,7 @@ func scopeSQL() string {
 )`
 }
 
-// Query 按调用方权限范围查询审计事件。admin 可见全部；其他用户按 notes 3.7 的范围：
+// Query 按调用方权限范围查询审计事件。admin 可见全部；其他用户按 docs/current.md 第 11 节 的范围：
 //   - 自己的操作（actor_type='user' AND actor_id=self）；
 //   - 自己拥有的项目（project_id IN 自己拥有的项目）；
 //   - 自己拥有的连接器（resource 为 connector，或操作者为 connector）；

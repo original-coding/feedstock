@@ -143,7 +143,7 @@ export class IngestService {
       }
     }
 
-    // --- classification resolution (notes 3.4 step 10 / section 4 step 2)
+    // --- classification resolution (docs/catalog-search.md step 10 / section 4 step 2)
     const changeIssues: ValidationIssue[] = [];
     for (let i = 0; i < request.files.length; i += 1) {
       const file = request.files[i];

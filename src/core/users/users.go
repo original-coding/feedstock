@@ -1,4 +1,4 @@
-// Package users 实现用户管理业务规则（notes 3.8）：创建/列表/详情/修改显示名与启用
+// Package users 实现用户管理业务规则（docs/current.md）：创建/列表/详情/修改显示名与启用
 // 状态/密码重置，预置 admin 保护，停用联锁撤销会话、refresh 与 PAT，以及对应审计。
 package users
 

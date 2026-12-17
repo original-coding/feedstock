@@ -1,8 +1,8 @@
-# Web 管理与发现界面（T08）
+# Web 管理与发现界面
 
-> 状态：已实现并通过真实栈 Web E2E 验收（2026-12-15：**15 passed / 0 failed / 0 skipped**；T01–T06 中心 + T03 连接器 + 真实 embedding；详见第 6.6 节）
-> 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS，无重型 UI 库）；测试：`tests/web/`（Playwright + 系统 Chrome）
-> 相关规则：`docs/current.md` 第 2、7、8、9、10、11 节；`docs/design/systems/web.md`；`docs/design/acceptance.md` 4.1；`spec/openapi/center-v1.yaml`、`spec/auth.md`、`spec/errors.md`、`spec/audit-actions.md`；`notes/implementation.md` 第 6 节
+> 状态：已实现并通过真实栈 Web E2E 验收（2026-12-17：**15 passed/0 failed/0 skipped**；真实中心 + 真实连接器 + 真实 embedding；详见第 6.6 节）
+> 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS + 轻量图标库，无重型 UI 组件库）；测试：`tests/web/`（Playwright + 系统 Chrome）
+> 相关规则：`docs/current.md` 第 2、7、8、9、10、11 节；`docs/design/systems/web.md`；`docs/design/acceptance.md` 4.1；`spec/openapi/center-v1.yaml`、`spec/auth.md`、`spec/errors.md`、`spec/audit-actions.md`
 
 ## 1. 职责与边界
 
@@ -39,7 +39,8 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 - 每个数据页均区分 **加载中 / 空状态 / 错误态（可重试）/ 无权限**；连接器离线时在卡片与详情给出离线提示，下载/更新失败展示 problem 信息。
 - 危险/状态变更操作（停用/启用、重置密码、重置/撤销凭据、撤销授权、批准/拒绝、撤回、移除成员）使用确认弹窗；拒绝申请可填原因。
 - 全局 Toast 展示操作结果；下载成功/失败、凭据一次性明文、错误提示均可用 `data-testid` 定位（供 Playwright 断言）。
-- 顶部导航按 `is_admin` 隐藏「用户」入口；`/users` 直接访问对普通用户显示无权限页（不调用管理 API）；其余页面也可通过直接 API 验证 403/404。
+- 视觉采用 OpenConnector 风格：左侧分组导航、顶部页面栏、浅色中性色、卡片/状态徽章/输入框/表格统一；样式统一在 `web/src/styles.css`，图标使用 `lucide-react`。
+- 左侧分组导航按 `is_admin` 隐藏「用户」入口；`/users` 直接访问对普通用户显示无权限页（不调用管理 API）；其余页面也可通过直接 API 验证 403/404。
 
 ## 3. 认证与会话
 
@@ -65,7 +66,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 ### 3.3 强制改密
 
 - 首次登录或管理员重置后：`POST /auth/password`（`current_password`、`new_password`）；前端预校验密码策略（ASCII 可打印、≥8 位、同时含字母与数字）并展示服务端 `422` 字段错误；当前密码错误给出「当前密码不正确」。
-- 改密成功后服务端撤销**全部**登录会话（含当前）与全部 refresh token，并清除 `feedstock_session`/`feedstock_refresh` cookie（T07 A4；`spec/auth.md` 2.2：登录会话在改密时结束）。
+- 改密成功后服务端撤销**全部**登录会话（含当前）与全部 refresh token，并清除 `feedstock_session`/`feedstock_refresh` cookie（`spec/auth.md` 2.2：登录会话在改密时结束）。
 - SPA 随后用 `username + new_password` 自动 `POST /auth/login` 建立新 session，再继续 PKCE 获取新的 access/refresh（用户无需再次输入密码）；若自动重新登录失败则清空本地态、提示并跳 `/login`。
 - 已登录用户可在顶部「修改密码」主动改密，流程相同（改密 → 重新登录 → PKCE 回到应用）。旧会话在改密后不能访问 `/auth/me`、`/oauth/authorize`、取数等任何需要认证的端点。
 
@@ -85,7 +86,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 ### 4.1 流程
 
-1. 用户点击文件「下载」（仅 `access_status` 为 `owner` / `direct` / `granted` 时展示；`pending` 显示「审批中」，`requestable` 显示「申请访问」）。hidden 文件对非 owner（含 admin）由服务端返回 `requestable`，因此只显示「申请访问」而不会显示下载（owner 仍为 `owner` 可下载；T07 A1）。
+1. 用户点击文件「下载」（仅 `access_status` 为 `owner`/`direct`/`granted` 时展示；`pending` 显示「审批中」，`requestable` 显示「申请访问」）。hidden 文件对非 owner（含 admin）由服务端返回 `requestable`，因此只显示「申请访问」而不会显示下载（owner 仍为 `owner` 可下载）。
 2. `POST /api/v1/files/fetch-ticket?file_id=<uuid>`（Bearer access token）→ `{ticket, connector_url, expires_at, file_id, file_hash}`。
 3. 浏览器直连连接器：`POST <connector_url>?file_id=<uuid>`，请求头 `Authorization: Bearer <ticket>`；`credentials: 'omit'`，不带中心 Cookie；ticket 不放入 URL。连接器先向中心核销 ticket，再流式返回单文件。
 4. 读取 `arrayBuffer`；用 WebCrypto `crypto.subtle.digest('SHA-256', buffer)` 计算十六进制摘要，与 `ticket.file_hash` 比较。
@@ -126,7 +127,7 @@ npm run check          # typecheck + test + build
 ```
 
 - 构建产物 `web/dist` 由中心同源静态服务（`base: '/'`）。`web/dist/` 与 `web/node_modules/` 不提交（`web/.gitignore`）。
-- 修改 `web/` 后需重新构建并让中心提供新的 `web/dist`：Compose 部署执行 `scripts/dev-up.sh --build`（或重新 `docker compose build center`）并重启 `center`；`tests/web/run.sh` 会校验中心返回的首页资源与当前 worktree 的 `web/dist` 是否一致，不一致时以退出码 5 提前失败（可用 `WEB_E2E_SKIP_DIST_CHECK=1` 跳过）。
+- 修改 `web/` 后需重新构建并让中心提供新的 `web/dist`：Compose 部署执行 `scripts/dev-up.sh --build`（或重新 `docker compose build center`）并重启 `center`；`tests/web/run.sh` 会校验中心返回的首页资源与当前仓库的 `web/dist` 是否一致，不一致时以退出码 5 提前失败（可用 `WEB_E2E_SKIP_DIST_CHECK=1` 跳过）。
 
 ### 5.3 本地开发（可选）
 
@@ -164,8 +165,8 @@ tests/web/
 
 ### 6.2 前置条件
 
-- 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器构建产物 `src/connector/dist/server.js`），并已完成 T09 后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
-- 中心同源提供当前 worktree 构建的 `web/dist`（见 5.2 的构建与校验）。
+- 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器构建产物 `src/connector/dist/server.js`），并已完成后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
+- 中心同源提供当前仓库构建的 `web/dist`（见 5.2 的构建与校验）。
 - 全局 Playwright：`/opt/dsh-e2e/node_modules`（`@playwright/test` 1.64）；系统 Chrome：`/opt/google/chrome/chrome`。
 - WSL 环境：`HOME` 不可写 → `run.sh` 将 `HOME` 指向 `.browser-tmp/home`；Chrome 以 `--no-sandbox --disable-dev-shm-usage` 启动；`NODE_EXTRA_CA_CERTS` 指向 state 的 `ca_cert` 供 Node API 辅助信任组织 CA；浏览器上下文 `ignoreHTTPSErrors: true`。所有临时产物在 `.browser-tmp/`（不提交）。
 - 若 `tmp/e2e/e2e-state.json` 不存在：`run.sh` 打印「等待平台栈就绪」并以退出码 **2** 结束，不运行浏览器测试、不伪造通过。
@@ -173,7 +174,7 @@ tests/web/
 ### 6.3 运行
 
 ```bash
-# 在仓库根（或 worktree 根）执行；建议先 source tmp/toolchain/env.sh
+# 在仓库根执行；建议先 source tmp/toolchain/env.sh
 bash tests/web/run.sh                    # 全量 Web 规格
 bash tests/web/run.sh -g "发现"           # 仅跑匹配用例（参数透传给 Playwright）
 bash tests/web/run.sh -g "申请-审批-下载"
@@ -183,14 +184,12 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 `run.sh` 行为：
 
-1. 读取 state（优先 `E2E_STATE`；其次当前 worktree 的 `tmp/e2e/e2e-state.json`；再回退主工作区 `tmp/e2e/e2e-state.json` 与主工作区下最新的 `.worktrees/*/tmp/e2e/e2e-state.json`）。主工作区根由 `git rev-parse --git-common-dir` 推导，不硬编码绝对路径（T07 B7）；缺 state → 退出码 2。
+1. 读取 state（优先 `E2E_STATE`；其次当前仓库 `tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
 2. 设置 `NODE_EXTRA_CA_CERTS`、`NODE_PATH`、可写 `HOME`、`E2E_*` 环境变量与产物目录 `.browser-tmp/out`。
 3. 校验中心可访问、且中心返回的 Web 入口与当前 `web/dist` 一致（防止测到旧界面）。
-4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径；worktree 无构建产物时依次回退主工作区 `src/connector/dist/server.js` 与主工作区下已构建的 `.worktrees/*/src/connector/dist/server.js`，均为相对仓库根的路径），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
+4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
 5. 运行 Playwright（`global-setup` 创建唯一 runId 测试数据；`global-teardown` 清理测试连接器与 setup PAT）。
 6. 输出结果摘要（通过/失败/跳过数、耗时）与报告/截图路径；退出码即 Playwright 结果。
-
-> 在尚未构建连接器的 worktree 运行前：先 `cd src/connector && npm ci && npm run build`，或设置 `FEEDSTOCK_CONNECTOR_SERVER` 指向已构建的 `server.js`。若 state 在其他 worktree，可显式 `E2E_STATE=<path>/tmp/e2e/e2e-state.json bash tests/web/run.sh`，或依赖上述基于主仓库根的 `.worktrees/*` 自动回退（无需硬编码绝对路径）。
 
 产物（`.browser-tmp/out/`，不提交）：
 
@@ -203,7 +202,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ### 6.4 测试数据（可重复、唯一前缀）
 
-`global-setup` 每个 run 使用唯一 `runId`（`we2e<时间><随机>`），不修改 T09 state 中的已有项目/连接器/用户（除测试自建数据）：
+`global-setup` 每个 run 使用唯一 `runId`（`we2e<时间><随机>`），不修改 e2e state 中的已有项目/连接器/用户（除测试自建数据）：
 
 - 通过 alice 创建**测试专用连接器**（`connector_id` 唯一），克隆 state 的 `connector_config` 生成第二份配置（独立端口/存储/`public_fetch_url`，`allowed_origins` 含 Web 来源），启动第二个真实连接器进程。
 - 用 alice 的 setup PAT（1 天期，teardown 撤销）通过连接器本机接入接口 `POST /v1/projects/ingest` 创建 6 个测试项目（全部包含 runId；L2/L1 混合）：
@@ -217,7 +216,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - 测试中的 API 级断言（越权 403/404、409 offline、审计 q 不落库等）使用 `helpers/api.cjs` 以真实 PKCE 登录取得的内存 access token 或 UI 创建的 PAT；不落盘 token。
 - `web-e2e-setup.json` 只保存测试 ID/夹具（含一次性初始密码，文件 600）；连接器凭据、access/refresh token、PAT 不写入。
 
-### 6.5 覆盖对照（`docs/design/acceptance.md` 4.1 与 ticket 清单）
+### 6.5 覆盖对照（`docs/design/acceptance.md` 4.1）
 
 | 验收项 | 规格 |
 | --- | --- |
@@ -233,18 +232,15 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤；8 字段完整；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
 | 错误/无权限/离线：普通用户 `/users` 无权限页、检索网络失败错误态与重试、启动刷新时网络失败离线态与恢复 | `06-users-groups-audit` |
 
-### 6.6 证据与判定（2026-12-15 实测）
+### 6.6 当前证据与判定（2026-12-17）
 
-- **运行命令**：`bash tests/web/run.sh`（不设 `E2E_STATE`，自动使用当前 worktree 或主工作区 `tmp/e2e/e2e-state.json` / `.worktrees/*/tmp/e2e/e2e-state.json`；T07 起回退路径均相对主仓库根解析，不硬编码绝对路径）。
-- **环境**：T09 全栈（center/db/embedding healthy；`https://localhost:8443`；`CLOCK_OFFSET=0s`）；state 由 T09 后端 E2E 产出（59/59 全绿）；9443 空闲，`run.sh` 按 state 的 `connector_config` 启动状态连接器并等在线；`global-setup` 新建测试专用连接器（随机空闲端口）与 6 个唯一前缀项目、2 个测试用户；测试结束停连接器并撤销 setup PAT。
-- **结果**：**15 passed / 0 failed / 0 skipped / 0 flaky**，耗时约 76.8s，退出码 0；`web-e2e-report.json` 的 `stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
-- **首轮失败与修复**：T09 首次运行得到 12 passed / 1 failed / 2 skipped。唯一失败为测试断言 `waitToast('已移出')` 与 UI 文案 `已将 <显示名> 移出「组名」` 不连续匹配（后端 `group.member_remove` 实际成功、审计正常）；将断言改为 `'移出'` 后，serial 模式下被跳过的「审计」「错误/无权限/中心不可用」2 条恢复运行并通过；同时把硬编码显示名 `'Bob 分析'` 改为读取 state 的 `bob.display_name`（实际为“普通用户 Bob”）。未改 `web/src`，无需重建 center 镜像。
-- **产物路径**（`.browser-tmp/` 不提交）：`.worktrees/08-web/.browser-tmp/out/web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`、`screenshots/*.png`（57 张）、`downloads/`（下载字节校验夹具）、`playwright-artifacts/`（最终全绿时为空，仅失败时生成 trace/失败截图）。
-- **后端缺陷**：Web E2E 未发现后端缺陷；契约缺口按已知限制处理（见 8.2，lead 确认不扩接口）。
-- **T09 最终全量验收证据**：`scripts/e2e.sh`（重置 DB → 后端 E2E → 连接器打包 → Web E2E → 日志扫描）会在 T09 的 worktree 再跑一次 Web 并产出最终截图/报告（`.worktrees/09-platform/.browser-tmp/out/` 与 `tmp/e2e-run/`）；Web 侧 15/15 已独立实测通过。
-- 通过标准：`run.sh` 退出码 0，JSON 报告 `stats.unexpected=0`；截图/报告路径记录在 `docs/acceptance-record.md`（由 lead/T10 汇总）与 T08 ticket Comments。
-- 若栈暂时不可用：`run.sh` 退出码 2 并明确提示，不产生通过结论；可独立验证的部分为 `npm run check`（typecheck + 单元测试 + 构建）、`tests/web` 静态/语法检查与本文档。
-- 本地 UI 冒烟（开发期替代，不替代验收）：真实栈就绪前，用临时假中心 + 真实 Chrome 跑通 73 项界面断言（产物在 `.browser-tmp/out/smoke-*.png`，不提交）；该冒烟不纳入验收证据。
+- **运行命令**：`bash tests/web/run.sh`（不设 `E2E_STATE` 时使用当前仓库 `tmp/e2e/e2e-state.json`）。
+- **环境**：真实中心/数据库/Embedding 与真实连接器；`https://localhost:8443`；`CLOCK_OFFSET=0s`。
+- **结果**：**15 passed/0 failed/0 skipped/0 flaky**；`web-e2e-report.json` 的 `stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
+- **产物路径**（`.browser-tmp/` 不提交）：`.browser-tmp/out/web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`、`screenshots/*.png`、`downloads/`、`playwright-artifacts/`。
+- **通过标准**：`run.sh` 退出码 0，JSON 报告 `stats.unexpected=0`；完整验收结果见 [acceptance-record.md](acceptance-record.md)。
+- 若栈暂时不可用：`run.sh` 退出码 2 并明确提示，不产生通过结论；可独立验证的部分为 `npm run check`（typecheck + 单元测试 + 构建）。
+- 本地 UI 冒烟（开发期替代，不替代验收）：真实栈就绪前，用临时假中心 + 真实 Chrome 跑通界面断言，产物在 `.browser-tmp/out/smoke-*.png`（不提交）；该冒烟不纳入验收证据。
 
 ## 7. Chrome / Edge 说明
 
@@ -279,8 +275,8 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
    - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
 2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
 3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）。组 owner **添加成员**时改由 `POST /groups/members/candidates` 获取本组可添加候选（启用、非系统管理员且未在组内），可在输入框按姓名/用户名/用户 ID 搜索；该接口仅管理员或该组 owner 可调用（其他用户 403），不能用于枚举全部用户。主动授权给个人仍受此限制。
-4. **`access_status` / `is_admin`**：为 T01 补充字段；Web 已按 notes 实现并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
-5. **审计事件 `project.update`/`file.update`**：由 T01 补充；Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
+4. **`access_status`/`is_admin`**：Web 按当前契约字段展示，并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
+5. **审计事件 `project.update`/`file.update`**：Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 
 以上均不阻塞主流程，并已在真实栈 Web E2E 的 15 个场景中验证可通过（前端已做降级/说明）；如后续发现后端行为与契约不一致，按 ticket Comments 记录并通知 lead 修复。
 
@@ -289,10 +285,9 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询候选用户或添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
-- 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（T07 A5 起只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
+- 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
 
 ## 10. 遗留
 
-- **T09 最终全量 `scripts/e2e.sh` 与验收记录**：Web 侧已独立实测 15/15 通过（见 6.6）；T09 将在其 worktree 重置 DB 后跑最终全量并产出 `tmp/e2e-run/` 与 `.browser-tmp/out/` 证据，由 lead/T10 汇总进 `docs/acceptance-record.md`。
 - Edge 人工验收与真实 CA 信任环境验收由人工按第 7 节执行（记录进验收记录）。
 - 上述契约缺口是否在后续版本扩展接口，由 lead/产品决定（当前按已知限制处理）。

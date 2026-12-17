@@ -2,7 +2,7 @@ package http
 
 import "net/http"
 
-// registerCatalogRoutes 注册 T05 的目录与检索路由：
+// registerCatalogRoutes 注册 的目录与检索路由：
 // /projects/detail、/projects/update、/files/update、/search。
 // handler 实现见 catalog_handlers.go / search_handlers.go。
 func registerCatalogRoutes(mux *http.ServeMux, s *Server) {

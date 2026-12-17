@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""feedstock 语义召回评测（纯 live API；：8 通道加权 RRF）。
+"""feedstock 语义召回评测（纯 live API；8 通道加权 RRF）。
 
-评测对象是当前版本的演示部署（`/search` 查询参数与当前 实现一致），**不直连 Docker DB / embedding**：
+评测对象是当前版本的演示部署（`/search` 查询参数与当前实现一致），**不直连 Docker DB / embedding**：
 
   1. 复用 `tests/e2e/e2e_common.py` 的登录 + OAuth2 PKCE 流程（默认 zhangwei / DemoUser123）。
   2. 对查询集每条正例/反例调用 `POST /api/v1/search`，带 `search_mode`（默认 semantic）、
-   `candidate_k=100&page_size=100`（取满融合候选池）以及可选的 查询参数。
+   `candidate_k=100&page_size=100`（取满融合候选池）以及可选的查询参数。
   3. 项目级指标（主）：Recall@1/3/5/10、strict@5、MRR、nDCG@10（expected∪acceptable 二值，
      BEIR 口径）、候选 Recall@100、零结果率、平均返回、反例命中、分类别 Recall@5；
      查询带可选 `expected_files` 时附带文件级参考指标（`matched_files` 可空，**不作门禁**）。
@@ -18,8 +18,8 @@
 其它项目；Recall@k 以命中 `expected ∪ acceptable` 为准）。
 
 用法：
-  cd /home/lightning/work/feedstock-demo && ./demo.sh eval
-  python3 scripts/semantic-recall-eval.py --dir /home/lightning/work/feedstock-demo
+  cd tmp/feedstock-demo && ./demo.sh eval
+  python3 scripts/semantic-recall-eval.py --dir tmp/feedstock-demo
   python3 scripts/semantic-recall-eval.py --dir <target> --queries <queries.json> --min-recall 0.95 --json-out <report.json>
   python3 scripts/semantic-recall-eval.py --dir <target> --sweep 'rrf_k=2,5,20,60;lexical_weight=0.5,1,2' --no-sweep  # 二选一
   python3 scripts/semantic-recall-eval.py --dir <target> --search-mode hybrid --bootstrap 1000
@@ -160,7 +160,7 @@ def resolve_target(args_dir: str) -> Path:
         candidates.append(Path.cwd())
     if (ROOT.parent / "deploy.env").is_file():
         candidates.append(ROOT.parent)
-    candidates.append(Path("/home/lightning/work/feedstock-demo"))
+    candidates.append(ROOT / "tmp" / "feedstock-demo")
     for c in candidates:
         c = c.resolve()
         if (c / "deploy.env").is_file() and (c / "app").is_dir():

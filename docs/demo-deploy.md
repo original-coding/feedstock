@@ -1,4 +1,4 @@
-# 独立演示部署（单脚本 CLI，长期可用，与开发解耦）
+# 人工验收环境部署（独立演示部署）
 
 [返回文档索引](README.md) · [演示环境与演示脚本](demo.md) · [部署与验收手册](deployment.md)
 
@@ -15,11 +15,11 @@
 # 在开发仓库：查看帮助（含默认访问地址/账号/命令）
 bash scripts/demo.sh --help
 
-# 一键部署到仓库外目录（默认 main 提交快照）
-bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
+# 一键部署到项目 tmp/feedstock-demo（默认 main 提交快照）
+bash scripts/demo.sh deploy --dir tmp/feedstock-demo
 
 # 部署后：在部署目录内查看帮助与日常管理（自动读取本目录 deploy.env）
-cd /home/lightning/work/feedstock-demo
+cd tmp/feedstock-demo
 ./demo.sh --help          # 当前访问地址 https://localhost:8543/、账号、版本、全部命令
 ./demo.sh info            # 单独输出访问地址与演示账号（便于演示时查看/复制）
 ./demo.sh status
@@ -30,7 +30,7 @@ cd /home/lightning/work/feedstock-demo
 ```
 
 - 默认访问地址：**`https://localhost:8543/`**；演示账号：`admin / DemoAdmin123`；`zhangwei / lina / wangqiang / chenjing` 均为 `DemoUser123`。
-- 默认部署路径示例 `/home/lightning/work/feedstock-demo` 只是示例；`--dir` 可指定任意**开发仓库之外**的目录。
+- 默认部署目录为 `tmp/feedstock-demo`；`--dir` 可指定项目 `tmp/` 下的其他目录或仓库外目录。人工验收环境只在明确要求时创建或更新，开发提交不会自动更新它。
 - 目标目录不存在会自动创建；已有本工具的演示部署可原地更新（重置数据）；其他非空目录需 `--force`。
 - 默认从 **`main` 的已提交快照**部署（`git archive`），不包含开发工作区未提交改动；可用 `--ref <branch|tag|commit>`。
 
@@ -48,7 +48,7 @@ cd /home/lightning/work/feedstock-demo
 | `windows` | 在 WSL 内调用 PowerShell：检查/安装固定测试 CA、验证 WSL 端口与 HTTPS | `--remove`、`--no-portproxy`、`--print` |
 | `help` / `--help` | 帮助（含当前访问地址、账号、端口、CA、命令与选项） | `--dir <目录>` |
 
-> 在部署目录外管理已有部署时，可 `bash /home/lightning/work/feedstock-demo/demo.sh status`（脚本会自动定位同目录 `deploy.env`），或 `bash scripts/demo.sh status --dir <目录>`。
+> 在部署目录外管理已有部署时，可 `bash tmp/feedstock-demo/demo.sh status`（脚本会自动定位同目录 `deploy.env`），或 `bash scripts/demo.sh status --dir <目录>`。
 
 ### 1.2 部署选项
 
@@ -65,16 +65,16 @@ cd /home/lightning/work/feedstock-demo
 蓝绿/零中断切换示例：
 
 ```bash
-bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo-b --center-port 8643 --connector-ports 9643,9644
+bash scripts/demo.sh deploy --dir tmp/feedstock-demo-b --center-port 8643 --connector-ports 9643,9644
 # 验证无误后，停掉旧目录
-/home/lightning/work/feedstock-demo/demo.sh down --volumes --purge
+tmp/feedstock-demo/demo.sh down --volumes --purge
 ```
 
 ## 2. 隔离保证（为什么开发迭代不会影响演示）
 
 部署完成后，`<target>/app` 是一份提交快照，运行期只使用该目录内的代码、证书、连接器配置与数据，不挂载、不引用开发工作区。
 
-| 维度 | 开发栈（`dev-up.sh` / `e2e.sh` / 开发工作区） | 开发内置演示（`scripts/demo-up.sh`） | 独立演示部署（`scripts/demo.sh deploy`） |
+| 维度 | 开发栈（`dev-up.sh` / `e2e.sh` / 开发工作区） | 开发内置演示（`scripts/demo-up.sh`） | 人工验收环境（`scripts/demo.sh deploy`） |
 | --- | --- | --- | --- |
 | 代码来源 | 开发工作区（可随时改动） | 开发工作区 | `<target>/app` 提交快照（默认 `main`） |
 | Compose 项目 / 网络 | `feedstock` / `feedstock` | `feedstock` / `feedstock` | `feedstock-demo` / `feedstock-demo`（可用 `--project-name` 改） |
@@ -109,7 +109,7 @@ bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo-b --center
 ## 4. 日常管理（都在 `./demo.sh`）
 
 ```bash
-cd /home/lightning/work/feedstock-demo
+cd tmp/feedstock-demo
 ./demo.sh --help          # 先看帮助：当前访问地址、账号、版本、命令
 ./demo.sh info            # 只输出访问地址与演示账号
 ./demo.sh eval            # 语义召回率评测（Recall@1/3/5/10、nDCG@10、反例 + 参数扫描；见 docs/semantic-recall.md）
@@ -132,7 +132,7 @@ cd /home/lightning/work/feedstock-demo
 开发继续迭代后，把新提交合入 `main`（或指定其他 ref），然后重新部署：
 
 ```bash
-bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo
+bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-demo
 ```
 
 - 新部署会先停止旧演示栈（连接器 + Compose + 卷）并**重置演示数据**，再替换 `app/` 快照、重建镜像（新标签 `<project>-center:<sha>`）、重新灌数据；期间演示有短暂中断。
@@ -145,7 +145,7 @@ bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir /home/lightning
 - 固定测试 CA 已由 Windows 引导脚本安装到当前 Windows 用户；**CA 指纹不变，无需重装**。WSL2 会把演示端口转发到 Windows `localhost`。
 - 在 WSL 中推荐直接运行 `./demo.sh windows`（会自动带上当前部署端口，如 8543/9543,9544；内部调用 `app/scripts/windows-demo-setup.ps1`，等价于 PowerShell 命令）：
   ```bash
-  cd /home/lightning/work/feedstock-demo
+  cd tmp/feedstock-demo
   ./demo.sh windows
   ./demo.sh windows --print   # 只打印等价 PowerShell 命令
   ./demo.sh windows --remove  # 卸载测试 CA / portproxy
@@ -171,7 +171,7 @@ bash scripts/dev-up.sh           # 开发栈
 bash scripts/dev-down.sh --volumes
 
 # 独立演示：8543/9543,9544，Compose 项目 feedstock-demo，始终独立运行
-/home/lightning/work/feedstock-demo/demo.sh status
+tmp/feedstock-demo/demo.sh status
 ```
 
 - 开发内置演示与开发栈**不能同时**使用同一组端口/Compose 项目（原有设计）；独立演示不受此限制。

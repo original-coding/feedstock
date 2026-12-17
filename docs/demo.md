@@ -2,7 +2,7 @@
 
 [返回文档索引](README.md) · [独立演示部署](demo-deploy.md) · [部署与验收手册](deployment.md) · [当前业务规则](current.md)
 
-> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy --dir /home/lightning/work/feedstock-demo`（`--help` 给出访问地址/账号/命令；`./demo.sh info` 单独输出访问地址与账号），部署到仓库外目录，默认 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
+> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy --dir tmp/feedstock-demo`（`--help` 给出访问地址/账号/命令；`./demo.sh info` 单独输出访问地址与账号），默认部署到项目 `tmp/feedstock-demo`，访问 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
 > 本文档描述的是**开发工作区内的演示**（`bash scripts/demo-up.sh`，默认 `https://localhost:8443/`、连接器 9443/9444），适合本地迭代/验收；它与开发栈共用默认端口和 Compose 项目 `feedstock`。
 
 > 适用范围：本机演示（Linux/WSL2 + Docker Compose + 系统 Chrome）。全部数据为合成示例，**不是真实业务数据**；固定演示密码仅用于本机演示，勿用于生产。
@@ -32,7 +32,7 @@ bash scripts/demo-up.sh
 - 访问地址：**`https://localhost:8443/`**
 - 演示账号与固定密码见下表；**无需首次改密**（脚本已改密）。
 - 停止/重置：`bash scripts/demo-down.sh --volumes --purge`；重新准备：`bash scripts/demo-up.sh`。连接器容器日志：`docker logs feedstock-dev-demo-connector-zhangwei` / `docker logs feedstock-dev-demo-connector-wangqiang`（独立部署用其 `./demo.sh logs --service connector-zhangwei --lines 100`）。
-- 语义召回率评测：`/home/lightning/work/feedstock-demo/demo.sh eval`（或 `python3 scripts/semantic-recall-eval.py --dir ...`；纯 live API：56 正例 + 4 反例、项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例与权重/k/floors 参数扫描；实测基线以 [semantic-recall.md](semantic-recall.md) 为准），见 [semantic-recall.md](semantic-recall.md)。
+- 语义召回率评测：`tmp/feedstock-demo/demo.sh eval`（或 `python3 scripts/semantic-recall-eval.py --dir ...`；纯 live API：56 正例 + 4 反例、项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例与权重/k/floors 参数扫描；实测基线以 [semantic-recall.md](semantic-recall.md) 为准），见 [semantic-recall.md](semantic-recall.md)。
 - 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；32 项检查、26 张页面截图写到 `tmp/demo/screenshots/`；校验各账号登录、检索/待办/下载 hash，以及 语义 `招聘数据`/`FAQ` 与查询参数断言）。
 - 注意：`scripts/e2e.sh`、`scripts/dev-down.sh --volumes` 会重置数据，不要在演示环境上跑 E2E。
 

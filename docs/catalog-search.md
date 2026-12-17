@@ -23,7 +23,7 @@
 
 ## 3. 接入（`src/core/ingest`）
 
-校验顺序与错误码严格按 notes 3.4：
+校验顺序与错误码严格按以下规则：
 
 1. 严格 JSON 解码（未知字段/类型错误/畸形/空 body/超限）与顶层必填缺失（含缺 `schema_version`）→ `422 ingest.invalid_snapshot`（`errors` 字段定位）。
 2. `schema_version != "1"` 或 `snapshot_hash_algorithm != "sha256-jcs-v1"` → `422 version.unsupported`。

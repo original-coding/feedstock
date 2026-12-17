@@ -48,7 +48,11 @@ HISTORY_PATTERNS = [
     (re.compile(r"历史验收"), "历史验收过程"),
     (re.compile(r"旧参数别名"), "旧参数别名"),
     (re.compile(r"兼容层"), "兼容层说明"),
+    (re.compile(r"notes 3\.\d|notes/implementation\.md"), "已删除的实现笔记引用"),
 ]
+
+HISTORY_SKIP_FILES = {"scripts/check-docs.py"}
+HISTORY_EXTS = {".md", ".json", ".yaml", ".yml", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".go", ".py", ".sh", ".ps1", ".sql"}
 
 
 def markdown_files() -> list[Path]:
@@ -130,14 +134,41 @@ def check_links(files: list[Path]) -> tuple[int, list[str]]:
     return total, errors
 
 
+def history_text_files() -> list[Path]:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"docs-check: 无法枚举文件: {exc}", file=sys.stderr)
+        sys.exit(2)
+    files: list[Path] = []
+    for rel in sorted(set(out.splitlines())):
+        if not rel:
+            continue
+        parts = rel.split("/")
+        if any(part in SKIP_PATH_PARTS for part in parts):
+            continue
+        if rel.startswith(SKIP_PREFIXES) or rel in HISTORY_SKIP_FILES:
+            continue
+        p = ROOT / rel
+        if p.is_file() and p.suffix in HISTORY_EXTS:
+            files.append(p)
+    return files
+
+
 def check_current_state(files: list[Path]) -> list[str]:
     errors: list[str] = []
-    for md in files:
-        rel = md.relative_to(ROOT).as_posix()
+    for path in files:
+        rel = path.relative_to(ROOT).as_posix()
         if rel in HISTORY_ALLOWLIST:
             continue
-        lines = md.read_text(encoding="utf-8").splitlines()
-        for lineno, text in strip_code(lines):
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        iterable = strip_code(lines) if path.suffix == ".md" else list(enumerate(lines, start=1))
+        for lineno, text in iterable:
             for pattern, label in HISTORY_PATTERNS:
                 if pattern.search(text):
                     errors.append(f"{rel}:{lineno}: 出现{label}；当前文档只保留最新状态与最终决策")
@@ -178,7 +209,7 @@ def check_entry_budgets() -> list[str]:
 def main() -> int:
     files = markdown_files()
     total_links, link_errors = check_links(files)
-    errors = check_entry_budgets() + link_errors + check_current_state(files)
+    errors = check_entry_budgets() + link_errors + check_current_state(history_text_files())
     readme_lines = len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "README.md").is_file() else 0
     agents_lines = len((ROOT / "AGENTS.md").read_text(encoding="utf-8").splitlines()) if (ROOT / "AGENTS.md").is_file() else 0
     if errors:

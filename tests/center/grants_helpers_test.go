@@ -20,42 +20,42 @@ import (
 	"github.com/original-coding/feedstock/src/core/policy"
 )
 
-// 本文件是 测试的局部辅助（不修改 harness_test.go），统一以 t06 前缀命名，
+// 本文件是 测试的局部辅助（不修改 harness_test.go），统一以 grant 前缀命名，
 // 避免与 新增测试文件中的 helper 冲突。
 
-const t06FetchURL = "https://connector.example:9443/fetch"
+const grantFetchURL = "https://connector.example:9443/fetch"
 
 // ---------------- 请求/响应 JSON 结构 ----------------
 
-type t06ResourceRef struct {
+type grantResourceRef struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 }
 
-type t06SubjectRef struct {
+type grantSubjectRef struct {
 	Type string `json:"type"`
 	ID   string `json:"id"`
 }
 
-type t06UserRef struct {
+type grantUserRef struct {
 	UserID      string `json:"user_id"`
 	DisplayName string `json:"display_name"`
 }
 
-type t06GrantResp struct {
-	GrantID   string           `json:"grant_id"`
-	Resources []t06ResourceRef `json:"resources"`
-	Subject   t06SubjectRef    `json:"subject"`
-	Action    string           `json:"action"`
-	State     string           `json:"state"`
-	Purpose   string           `json:"purpose"`
-	CreatedAt string           `json:"created_at"`
-	ExpiresAt *string          `json:"expires_at"`
-	DecidedAt *string          `json:"decided_at"`
-	DecidedBy *t06UserRef      `json:"decided_by"`
+type grantResp struct {
+	GrantID   string             `json:"grant_id"`
+	Resources []grantResourceRef `json:"resources"`
+	Subject   grantSubjectRef    `json:"subject"`
+	Action    string             `json:"action"`
+	State     string             `json:"state"`
+	Purpose   string             `json:"purpose"`
+	CreatedAt string             `json:"created_at"`
+	ExpiresAt *string            `json:"expires_at"`
+	DecidedAt *string            `json:"decided_at"`
+	DecidedBy *grantUserRef      `json:"decided_by"`
 }
 
-type t06TicketResp struct {
+type grantTicketResp struct {
 	SchemaVersion string `json:"schema_version"`
 	Ticket        string `json:"ticket"`
 	ConnectorURL  string `json:"connector_url"`
@@ -64,7 +64,7 @@ type t06TicketResp struct {
 	FileHash      string `json:"file_hash"`
 }
 
-type t06RedemptionResp struct {
+type grantRedemptionResp struct {
 	SchemaVersion string `json:"schema_version"`
 	UserID        string `json:"user_id"`
 	Action        string `json:"action"`
@@ -79,20 +79,20 @@ type t06RedemptionResp struct {
 
 // ---------------- 通用辅助 ----------------
 
-func t06Res(typ string, id uuid.UUID) map[string]string {
+func grantRes(typ string, id uuid.UUID) map[string]string {
 	return map[string]string{"type": typ, "id": id.String()}
 }
 
-func t06UserSubject(id uuid.UUID) map[string]string {
+func grantUserSubject(id uuid.UUID) map[string]string {
 	return map[string]string{"type": "user", "id": id.String()}
 }
 
-func t06GroupSubject(id uuid.UUID) map[string]string {
+func grantGroupSubject(id uuid.UUID) map[string]string {
 	return map[string]string{"type": "group", "id": id.String()}
 }
 
-// t06CreateBody 构造 /grants/create 请求体；days 为 nil 时不下发 expires_in_days。
-func t06CreateBody(resources []map[string]string, subject map[string]string, action, purpose string, days *int) map[string]any {
+// grantCreateBody 构造 /grants/create 请求体；days 为 nil 时不下发 expires_in_days。
+func grantCreateBody(resources []map[string]string, subject map[string]string, action, purpose string, days *int) map[string]any {
 	body := map[string]any{
 		"resources": resources,
 		"subject":   subject,
@@ -105,46 +105,46 @@ func t06CreateBody(resources []map[string]string, subject map[string]string, act
 	return body
 }
 
-func (h *Harness) t06CreateGrant(c *Client, resources []map[string]string, subject map[string]string, action, purpose string, days *int) *Result {
+func (h *Harness) grantCreateGrant(c *Client, resources []map[string]string, subject map[string]string, action, purpose string, days *int) *Result {
 	h.T.Helper()
-	return c.PostJSON("/api/v1/grants/create", t06CreateBody(resources, subject, action, purpose, days))
+	return c.PostJSON("/api/v1/grants/create", grantCreateBody(resources, subject, action, purpose, days))
 }
 
-func (h *Harness) t06Approve(c *Client, grantID uuid.UUID, body any) *Result {
+func (h *Harness) grantApprove(c *Client, grantID uuid.UUID, body any) *Result {
 	h.T.Helper()
 	return c.PostJSON("/api/v1/grants/approve?grant_id="+grantID.String(), body)
 }
 
-func (h *Harness) t06Reject(c *Client, grantID uuid.UUID, body any) *Result {
+func (h *Harness) grantReject(c *Client, grantID uuid.UUID, body any) *Result {
 	h.T.Helper()
 	return c.PostJSON("/api/v1/grants/reject?grant_id="+grantID.String(), body)
 }
 
-func (h *Harness) t06Revoke(c *Client, grantID uuid.UUID) *Result {
+func (h *Harness) grantRevoke(c *Client, grantID uuid.UUID) *Result {
 	h.T.Helper()
 	return c.Post("/api/v1/grants/revoke?grant_id=" + grantID.String())
 }
 
-func (h *Harness) t06ListGrants(c *Client, query string) *Result {
+func (h *Harness) grantListGrants(c *Client, query string) *Result {
 	h.T.Helper()
 	return c.Post("/api/v1/grants/list" + query)
 }
 
-func t06DecodeGrant(t *testing.T, res *Result) t06GrantResp {
+func grantDecodeGrant(t *testing.T, res *Result) grantResp {
 	t.Helper()
-	var g t06GrantResp
+	var g grantResp
 	res.Decode(t, &g)
 	return g
 }
 
-func t06DecodeGrants(t *testing.T, res *Result) []t06GrantResp {
+func grantDecodeGrants(t *testing.T, res *Result) []grantResp {
 	t.Helper()
-	var out []t06GrantResp
+	var out []grantResp
 	res.Decode(t, &out)
 	return out
 }
 
-func t06ParseTime(t *testing.T, s string) time.Time {
+func grantParseTime(t *testing.T, s string) time.Time {
 	t.Helper()
 	tm, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
@@ -153,16 +153,16 @@ func t06ParseTime(t *testing.T, s string) time.Time {
 	return tm.UTC()
 }
 
-func t06PtrTime(t *testing.T, p *string) time.Time {
+func grantPtrTime(t *testing.T, p *string) time.Time {
 	t.Helper()
 	if p == nil {
 		t.Fatalf("expected non-nil time")
 	}
-	return t06ParseTime(t, *p)
+	return grantParseTime(t, *p)
 }
 
-// t06AssertKeys 断言 JSON 对象仅包含 allowed 中的键（契约 additionalProperties: false）。
-func t06AssertKeys(t *testing.T, raw []byte, allowed ...string) {
+// grantAssertKeys 断言 JSON 对象仅包含 allowed 中的键（契约 additionalProperties: false）。
+func grantAssertKeys(t *testing.T, raw []byte, allowed ...string) {
 	t.Helper()
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -179,10 +179,10 @@ func t06AssertKeys(t *testing.T, raw []byte, allowed ...string) {
 	}
 }
 
-// t06AssertGrantJSON 校验 Grant 响应原始 JSON 的字段集合（additionalProperties: false）。
-func t06AssertGrantJSON(t *testing.T, res *Result) {
+// grantAssertGrantJSON 校验 Grant 响应原始 JSON 的字段集合（additionalProperties: false）。
+func grantAssertGrantJSON(t *testing.T, res *Result) {
 	t.Helper()
-	t06AssertKeys(t, res.Body, "grant_id", "resources", "subject", "action", "state", "purpose",
+	grantAssertKeys(t, res.Body, "grant_id", "resources", "subject", "action", "state", "purpose",
 		"created_at", "expires_at", "decided_at", "decided_by")
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(res.Body, &m); err != nil {
@@ -210,15 +210,15 @@ func t06AssertGrantJSON(t *testing.T, res *Result) {
 		}
 	}
 	if subj, ok := m["subject"]; ok {
-		t06AssertKeys(t, subj, "type", "id")
+		grantAssertKeys(t, subj, "type", "id")
 	}
 	if db, ok := m["decided_by"]; ok {
-		t06AssertKeys(t, db, "user_id", "display_name")
+		grantAssertKeys(t, db, "user_id", "display_name")
 	}
 }
 
-// t06AssertGrantShape 校验 Grant 响应顶层与 resources 项字段符合 OpenAPI additionalProperties: false。
-func t06AssertGrantShape(t *testing.T, g t06GrantResp) {
+// grantAssertGrantShape 校验 Grant 响应顶层与 resources 项字段符合 OpenAPI additionalProperties: false。
+func grantAssertGrantShape(t *testing.T, g grantResp) {
 	t.Helper()
 	if g.GrantID == "" || g.Action == "" || g.State == "" || g.Purpose == "" || g.CreatedAt == "" {
 		t.Errorf("grant response missing required fields: %+v", g)
@@ -238,34 +238,34 @@ func t06AssertGrantShape(t *testing.T, g t06GrantResp) {
 
 // ---------------- 连接器/资源 seed 辅助 ----------------
 
-// t06OnlineConnector 创建连接器并置为在线（last_seen=now、fetch_url=https）。
-func (h *Harness) t06OnlineConnector(ownerID uuid.UUID) (model.Connector, string) {
+// grantOnlineConnector 创建连接器并置为在线（last_seen=now、fetch_url=https）。
+func (h *Harness) grantOnlineConnector(ownerID uuid.UUID) (model.Connector, string) {
 	h.T.Helper()
 	conn, cred := h.SeedConnector(ownerID)
-	h.t06TouchOnline(conn.ConnectorID)
+	h.grantTouchOnline(conn.ConnectorID)
 	return conn, cred
 }
 
-// t06TouchOnline 更新连接器心跳字段，使其在线且具备 https 取数地址。
-func (h *Harness) t06TouchOnline(connID uuid.UUID) {
+// grantTouchOnline 更新连接器心跳字段，使其在线且具备 https 取数地址。
+func (h *Harness) grantTouchOnline(connID uuid.UUID) {
 	h.T.Helper()
 	if _, err := h.Pool.Exec(context.Background(),
 		`UPDATE connectors SET last_seen_at = $2, fetch_url = $3 WHERE connector_id = $1`,
-		connID, h.Now().UTC().Truncate(time.Second), t06FetchURL); err != nil {
+		connID, h.Now().UTC().Truncate(time.Second), grantFetchURL); err != nil {
 		h.T.Fatalf("touch connector online: %v", err)
 	}
 }
 
-// t06Exec 直接执行 SQL（测试中修改状态用）。
-func (h *Harness) t06Exec(sql string, args ...any) {
+// grantExec 直接执行 SQL（测试中修改状态用）。
+func (h *Harness) grantExec(sql string, args ...any) {
 	h.T.Helper()
 	if _, err := h.Pool.Exec(context.Background(), sql, args...); err != nil {
 		h.T.Fatalf("exec %q: %v", sql, err)
 	}
 }
 
-// t06GrantRow 读取 grants 表原始行（状态机/时间戳断言用）。
-type t06GrantRow struct {
+// grantRow 读取 grants 表原始行（状态机/时间戳断言用）。
+type grantRow struct {
 	State            string
 	CreatedBy        uuid.UUID
 	RequestedDays    int
@@ -278,9 +278,9 @@ type t06GrantRow struct {
 	UpdatedAt        time.Time
 }
 
-func (h *Harness) t06GrantRow(grantID uuid.UUID) t06GrantRow {
+func (h *Harness) grantRow(grantID uuid.UUID) grantRow {
 	h.T.Helper()
-	var r t06GrantRow
+	var r grantRow
 	err := h.Pool.QueryRow(context.Background(), `
 SELECT state, created_by, requested_days, pending_expires_at, expires_at, decided_at, decided_by, decision_reason, created_at, updated_at
 FROM grants WHERE grant_id = $1`, grantID).
@@ -293,8 +293,8 @@ FROM grants WHERE grant_id = $1`, grantID).
 
 // ---------------- 策略/授权状态断言辅助 ----------------
 
-// t06LoadGrants 以 harness 时钟调用 policy.LoadUserGrants（直接 SQL + policy 公开接口）。
-func (h *Harness) t06LoadGrants(userID uuid.UUID) *policy.UserGrants {
+// grantLoadGrants 以 harness 时钟调用 policy.LoadUserGrants（直接 SQL + policy 公开接口）。
+func (h *Harness) grantLoadGrants(userID uuid.UUID) *policy.UserGrants {
 	h.T.Helper()
 	ug, err := policy.LoadUserGrants(context.Background(), h.Pool, userID, h.Now())
 	if err != nil {
@@ -303,22 +303,22 @@ func (h *Harness) t06LoadGrants(userID uuid.UUID) *policy.UserGrants {
 	return ug
 }
 
-// t06HasActiveGrant 判断用户当前是否存在命中资源与动作的有效授权。
-func (h *Harness) t06HasActiveGrant(userID, projectID uuid.UUID, fileID *uuid.UUID, actions ...string) bool {
+// grantHasActiveGrant 判断用户当前是否存在命中资源与动作的有效授权。
+func (h *Harness) grantHasActiveGrant(userID, projectID uuid.UUID, fileID *uuid.UUID, actions ...string) bool {
 	h.T.Helper()
-	return policy.HasActiveGrant(h.t06LoadGrants(userID).Active, projectID, fileID, actions...)
+	return policy.HasActiveGrant(h.grantLoadGrants(userID).Active, projectID, fileID, actions...)
 }
 
-// t06HasPendingGrant 判断用户当前是否存在命中资源与动作的待审批授权。
-func (h *Harness) t06HasPendingGrant(userID, projectID uuid.UUID, fileID *uuid.UUID, actions ...string) bool {
+// grantHasPendingGrant 判断用户当前是否存在命中资源与动作的待审批授权。
+func (h *Harness) grantHasPendingGrant(userID, projectID uuid.UUID, fileID *uuid.UUID, actions ...string) bool {
 	h.T.Helper()
-	return policy.HasPendingGrant(h.t06LoadGrants(userID).Pending, projectID, fileID, actions...)
+	return policy.HasPendingGrant(h.grantLoadGrants(userID).Pending, projectID, fileID, actions...)
 }
 
 // ---------------- 审计断言辅助 ----------------
 
-// t06AuditMatch 判断审计事件是否匹配给定条件；空字符串表示该维度不限制。
-func t06AuditMatch(ev model.AuditEvent, action, decision, reason, actorID, resourceID string) bool {
+// grantAuditMatch 判断审计事件是否匹配给定条件；空字符串表示该维度不限制。
+func grantAuditMatch(ev model.AuditEvent, action, decision, reason, actorID, resourceID string) bool {
 	if action != "" && ev.Action != action {
 		return false
 	}
@@ -337,24 +337,24 @@ func t06AuditMatch(ev model.AuditEvent, action, decision, reason, actorID, resou
 	return true
 }
 
-// t06CountAudits 统计满足条件的审计事件数（空字符串为通配）。
+// grantCountAudits 统计满足条件的审计事件数（空字符串为通配）。
 // 注意：audit_events.occurred_at 为秒精度，同一秒内多条事件顺序不稳定，因此测试按
 // 动作/决策/原因/操作者/资源 ID 匹配，而不依赖“最后一条”。
-func t06CountAudits(h *Harness, action, decision, reason, actorID, resourceID string) int {
+func grantCountAudits(h *Harness, action, decision, reason, actorID, resourceID string) int {
 	n := 0
 	for _, ev := range h.AuditEvents("") {
-		if t06AuditMatch(ev, action, decision, reason, actorID, resourceID) {
+		if grantAuditMatch(ev, action, decision, reason, actorID, resourceID) {
 			n++
 		}
 	}
 	return n
 }
 
-// t06RequireAudit 断言存在满足条件的审计事件并返回第一条。
-func t06RequireAudit(t *testing.T, h *Harness, action, decision, reason, actorID, resourceID string) model.AuditEvent {
+// grantRequireAudit 断言存在满足条件的审计事件并返回第一条。
+func grantRequireAudit(t *testing.T, h *Harness, action, decision, reason, actorID, resourceID string) model.AuditEvent {
 	t.Helper()
 	for _, ev := range h.AuditEvents("") {
-		if t06AuditMatch(ev, action, decision, reason, actorID, resourceID) {
+		if grantAuditMatch(ev, action, decision, reason, actorID, resourceID) {
 			return ev
 		}
 	}
@@ -365,12 +365,12 @@ func t06RequireAudit(t *testing.T, h *Harness, action, decision, reason, actorID
 
 // ---------------- ticket 辅助 ----------------
 
-func (h *Harness) t06RequestTicket(c *Client, fileID uuid.UUID) *Result {
+func (h *Harness) grantRequestTicket(c *Client, fileID uuid.UUID) *Result {
 	h.T.Helper()
 	return c.Post("/api/v1/files/fetch-ticket?file_id=" + fileID.String())
 }
 
-func (h *Harness) t06Redeem(credential, ticket string, fileID uuid.UUID) *Result {
+func (h *Harness) grantRedeem(credential, ticket string, fileID uuid.UUID) *Result {
 	h.T.Helper()
 	c := h.NewClient()
 	return c.PostJSONHeaders("/api/v1/connector/tickets/redeem", map[string]any{
@@ -380,37 +380,37 @@ func (h *Harness) t06Redeem(credential, ticket string, fileID uuid.UUID) *Result
 	}, map[string]string{"X-Feedstock-Connector-Token": credential})
 }
 
-func (h *Harness) t06RedeemBody(credential string, body any) *Result {
+func (h *Harness) grantRedeemBody(credential string, body any) *Result {
 	h.T.Helper()
 	c := h.NewClient()
 	return c.PostJSONHeaders("/api/v1/connector/tickets/redeem", body, map[string]string{"X-Feedstock-Connector-Token": credential})
 }
 
-// t06IssueTicket 走 HTTP 签发 ticket 并返回 ticket 响应与明文 ticket。
-func (h *Harness) t06IssueTicket(t *testing.T, c *Client, fileID uuid.UUID) t06TicketResp {
+// grantIssueTicket 走 HTTP 签发 ticket 并返回 ticket 响应与明文 ticket。
+func (h *Harness) grantIssueTicket(t *testing.T, c *Client, fileID uuid.UUID) grantTicketResp {
 	t.Helper()
-	res := h.t06RequestTicket(c, fileID)
+	res := h.grantRequestTicket(c, fileID)
 	res.ExpectStatus(t, http.StatusOK)
-	var tr t06TicketResp
+	var tr grantTicketResp
 	res.Decode(t, &tr)
 	return tr
 }
 
-// t06DecodeTicket 解码 ticket 响应。
-func t06DecodeTicket(t *testing.T, res *Result) t06TicketResp {
+// grantDecodeTicket 解码 ticket 响应。
+func grantDecodeTicket(t *testing.T, res *Result) grantTicketResp {
 	t.Helper()
-	var tr t06TicketResp
+	var tr grantTicketResp
 	res.Decode(t, &tr)
 	return tr
 }
 
-// t06TicketUsedAt 读取 tickets 表 used_at / used_by_connector_id。
-func (h *Harness) t06TicketUsedAt(ticket string) (*time.Time, *uuid.UUID) {
+// grantTicketUsedAt 读取 tickets 表 used_at / used_by_connector_id。
+func (h *Harness) grantTicketUsedAt(ticket string) (*time.Time, *uuid.UUID) {
 	h.T.Helper()
 	var usedAt *time.Time
 	var usedBy *uuid.UUID
 	err := h.Pool.QueryRow(context.Background(),
-		`SELECT used_at, used_by_connector_id FROM tickets WHERE ticket_hash = $1`, t06HashTicket(ticket)).
+		`SELECT used_at, used_by_connector_id FROM tickets WHERE ticket_hash = $1`, grantHashTicket(ticket)).
 		Scan(&usedAt, &usedBy)
 	if err != nil {
 		h.T.Fatalf("load ticket used_at: %v", err)
@@ -418,14 +418,14 @@ func (h *Harness) t06TicketUsedAt(ticket string) (*time.Time, *uuid.UUID) {
 	return usedAt, usedBy
 }
 
-// t06HashTicket 独立实现 SHA-256 十六进制哈希（不复用被测代码的 auth.HashToken，避免同源）。
-func t06HashTicket(ticket string) string {
+// grantHashTicket 独立实现 SHA-256 十六进制哈希（不复用被测代码的 auth.HashToken，避免同源）。
+func grantHashTicket(ticket string) string {
 	sum := sha256.Sum256([]byte(ticket))
 	return hex.EncodeToString(sum[:])
 }
 
-// t06TicketCount 返回 tickets 行数。
-func (h *Harness) t06TicketCount() int {
+// grantTicketCount 返回 tickets 行数。
+func (h *Harness) grantTicketCount() int {
 	h.T.Helper()
 	var n int
 	if err := h.Pool.QueryRow(context.Background(), `SELECT count(*) FROM tickets`).Scan(&n); err != nil {
@@ -434,8 +434,8 @@ func (h *Harness) t06TicketCount() int {
 	return n
 }
 
-// t06RawPost 用底层 HTTP client 发请求（可在 goroutine 中安全使用，不调用 t.Fatalf）。
-func t06RawPost(h *Harness, path string, body any, headers map[string]string) (int, []byte, error) {
+// grantRawPost 用底层 HTTP client 发请求（可在 goroutine 中安全使用，不调用 t.Fatalf）。
+func grantRawPost(h *Harness, path string, body any, headers map[string]string) (int, []byte, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -467,8 +467,8 @@ func t06RawPost(h *Harness, path string, body any, headers map[string]string) (i
 	return resp.StatusCode, b, nil
 }
 
-// t06CheckTicketToken 校验 ticket 明文格式：fst_ 前缀 + base64url(>=32B)。
-func t06CheckTicketToken(t *testing.T, ticket string) {
+// grantCheckTicketToken 校验 ticket 明文格式：fst_ 前缀 + base64url(>=32B)。
+func grantCheckTicketToken(t *testing.T, ticket string) {
 	t.Helper()
 	if !strings.HasPrefix(ticket, "fst_") {
 		t.Errorf("ticket %q must start with fst_", ticket)
@@ -485,26 +485,26 @@ func t06CheckTicketToken(t *testing.T, ticket string) {
 	}
 }
 
-// t06RandomTicket 生成格式合法但未签发的 ticket（fst_ + 32B base64url）。
-func t06RandomTicket() string {
+// grantRandomTicket 生成格式合法但未签发的 ticket（fst_ + 32B base64url）。
+func grantRandomTicket() string {
 	buf := make([]byte, 32)
 	_, _ = rand.Read(buf)
 	return "fst_" + base64.RawURLEncoding.EncodeToString(buf)
 }
 
-// t06AssertRedemptionJSON 校验核销响应字段集合（spec ticket-redemption.json）。
-func t06AssertRedemptionJSON(t *testing.T, res *Result) {
+// grantAssertRedemptionJSON 校验核销响应字段集合（spec ticket-redemption.json）。
+func grantAssertRedemptionJSON(t *testing.T, res *Result) {
 	t.Helper()
-	t06AssertKeys(t, res.Body, "schema_version", "user_id", "action", "file")
+	grantAssertKeys(t, res.Body, "schema_version", "user_id", "action", "file")
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(res.Body, &m); err != nil {
 		t.Fatalf("decode redemption JSON: %v", err)
 	}
-	t06AssertKeys(t, m["file"], "file_id", "project_id", "project_name", "path", "content_hash")
+	grantAssertKeys(t, m["file"], "file_id", "project_id", "project_name", "path", "content_hash")
 }
 
-// t06AssertTicketJSON 校验 ticket 响应字段集合（spec ticket.json）。
-func t06AssertTicketJSON(t *testing.T, res *Result) {
+// grantAssertTicketJSON 校验 ticket 响应字段集合（spec ticket.json）。
+func grantAssertTicketJSON(t *testing.T, res *Result) {
 	t.Helper()
-	t06AssertKeys(t, res.Body, "schema_version", "ticket", "connector_url", "expires_at", "file_id", "file_hash")
+	grantAssertKeys(t, res.Body, "schema_version", "ticket", "connector_url", "expires_at", "file_id", "file_hash")
 }

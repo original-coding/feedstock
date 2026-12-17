@@ -16,7 +16,7 @@ import (
 // 本文件覆盖 授权列表：范围过滤（admin/owner/creator/beneficiary/manager/审批人）、
 // 查询过滤（AND）、排序、响应字段与惰性过期。
 
-func t06GrantIDs(gs []t06GrantResp) []string {
+func grantIDs(gs []grantResp) []string {
 	out := make([]string, 0, len(gs))
 	for _, g := range gs {
 		out = append(out, g.GrantID)
@@ -24,7 +24,7 @@ func t06GrantIDs(gs []t06GrantResp) []string {
 	return out
 }
 
-func t06AssertGrantListJSON(t *testing.T, res *Result) {
+func grantAssertGrantListJSON(t *testing.T, res *Result) {
 	t.Helper()
 	var items []json.RawMessage
 	if err := json.Unmarshal(res.Body, &items); err != nil {
@@ -38,12 +38,12 @@ func t06AssertGrantListJSON(t *testing.T, res *Result) {
 					t.Fatalf("grant item %d shape invalid: %v", i, rec)
 				}
 			}()
-			t06AssertGrantJSON(t, r)
+			grantAssertGrantJSON(t, r)
 		}()
 	}
 }
 
-func t06RequireIDs(t *testing.T, got []string, want ...string) {
+func grantRequireIDs(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if len(got) != len(want) {
 		t.Fatalf("grant ids=%v want %v", got, want)
@@ -55,7 +55,7 @@ func t06RequireIDs(t *testing.T, got []string, want ...string) {
 	}
 }
 
-func t06ContainsID(ids []string, want string) bool {
+func grantContainsID(ids []string, want string) bool {
 	for _, id := range ids {
 		if id == want {
 			return true
@@ -66,7 +66,7 @@ func t06ContainsID(ids []string, want string) bool {
 
 // TestGrantListScopeFilters 覆盖列表可见范围、过滤、排序与响应字段。
 func TestGrantListScopeFilters(t *testing.T) {
-	w := t06NewWorld(t)
+	w := grantNewWorld(t)
 	h := w.h
 	frank := h.SeedUser("frank", "Frank")
 
@@ -116,17 +116,17 @@ func TestGrantListScopeFilters(t *testing.T) {
 	alice, bob, carol, dave, eve := w.clients()
 	frankC := h.UserClient("frank")
 
-	all := h.t06ListGrants(dave, "")
+	all := h.grantListGrants(dave, "")
 	all.ExpectStatus(t, http.StatusOK)
-	allG := t06DecodeGrants(t, all)
-	t06AssertGrantListJSON(t, all)
+	allG := grantDecodeGrants(t, all)
+	grantAssertGrantListJSON(t, all)
 	wantAll := []string{mgVault.GrantID.String(), g7.GrantID.String(), g6.GrantID.String(), g5.GrantID.String(),
 		g4.GrantID.String(), g3.GrantID.String(), g2.GrantID.String(), g1.GrantID.String(), mgAlphaID}
-	t06RequireIDs(t, t06GrantIDs(allG), wantAll...)
+	grantRequireIDs(t, grantIDs(allG), wantAll...)
 
 	// 响应字段：pending 无 decided_at/by，expires_at=created+7d；rejected 有 decided 且 expires_at=最后到期；
 	// active 有 decided_at/by 且 expires_at=批准时间+90d。
-	byID := map[string]t06GrantResp{}
+	byID := map[string]grantResp{}
 	for _, g := range allG {
 		byID[g.GrantID] = g
 	}
@@ -134,21 +134,21 @@ func TestGrantListScopeFilters(t *testing.T) {
 	if g1R.State != "pending" || g1R.DecidedAt != nil || g1R.DecidedBy != nil {
 		t.Errorf("g1 pending fields=%+v", g1R)
 	}
-	if exp := t06PtrTime(t, g1R.ExpiresAt); !exp.Equal(g1.CreatedAt.Add(7 * 24 * time.Hour)) {
+	if exp := grantPtrTime(t, g1R.ExpiresAt); !exp.Equal(g1.CreatedAt.Add(7 * 24 * time.Hour)) {
 		t.Errorf("g1 expires_at=%v want %v", exp, g1.CreatedAt.Add(7*24*time.Hour))
 	}
 	g5R := byID[g5.GrantID.String()]
 	if g5R.State != "rejected" || g5R.DecidedAt == nil || g5R.DecidedBy == nil || g5R.DecidedBy.UserID != w.alice.UserID.String() {
 		t.Errorf("g5 rejected fields=%+v", g5R)
 	}
-	if exp := t06PtrTime(t, g5R.ExpiresAt); !exp.Equal(g5Exp) {
+	if exp := grantPtrTime(t, g5R.ExpiresAt); !exp.Equal(g5Exp) {
 		t.Errorf("g5 expires_at=%v want %v", exp, g5Exp)
 	}
 	g3R := byID[g3.GrantID.String()]
 	if g3R.State != "active" || g3R.DecidedBy == nil || g3R.DecidedBy.UserID != w.alice.UserID.String() {
 		t.Errorf("g3 active fields=%+v", g3R)
 	}
-	if exp := t06PtrTime(t, g3R.ExpiresAt); !exp.Equal(g3At.Add(90 * 24 * time.Hour)) {
+	if exp := grantPtrTime(t, g3R.ExpiresAt); !exp.Equal(g3At.Add(90 * 24 * time.Hour)) {
 		t.Errorf("g3 expires_at=%v want %v", exp, g3At.Add(90*24*time.Hour))
 	}
 	g2R := byID[g2.GrantID.String()].Resources
@@ -157,26 +157,26 @@ func TestGrantListScopeFilters(t *testing.T) {
 	}
 
 	// 范围：
-	aliceG := t06DecodeGrants(t, h.t06ListGrants(alice, "").ExpectStatus(t, http.StatusOK))
+	aliceG := grantDecodeGrants(t, h.grantListGrants(alice, "").ExpectStatus(t, http.StatusOK))
 	wantAlice := []string{mgVault.GrantID.String(), g7.GrantID.String(), g6.GrantID.String(), g5.GrantID.String(),
 		g3.GrantID.String(), g2.GrantID.String(), g1.GrantID.String(), mgAlphaID}
-	t06RequireIDs(t, t06GrantIDs(aliceG), wantAlice...)
+	grantRequireIDs(t, grantIDs(aliceG), wantAlice...)
 
-	bobG := t06DecodeGrants(t, h.t06ListGrants(bob, "").ExpectStatus(t, http.StatusOK))
+	bobG := grantDecodeGrants(t, h.grantListGrants(bob, "").ExpectStatus(t, http.StatusOK))
 	wantBob := []string{g7.GrantID.String(), g6.GrantID.String(), g5.GrantID.String(), g3.GrantID.String(),
 		g2.GrantID.String(), g1.GrantID.String()}
-	t06RequireIDs(t, t06GrantIDs(bobG), wantBob...)
+	grantRequireIDs(t, grantIDs(bobG), wantBob...)
 
-	carolG := t06DecodeGrants(t, h.t06ListGrants(carol, "").ExpectStatus(t, http.StatusOK))
+	carolG := grantDecodeGrants(t, h.grantListGrants(carol, "").ExpectStatus(t, http.StatusOK))
 	wantCarol := []string{mgVault.GrantID.String(), g7.GrantID.String(), g5.GrantID.String(), g4.GrantID.String(),
 		g3.GrantID.String(), g2.GrantID.String(), g1.GrantID.String(), mgAlphaID}
-	t06RequireIDs(t, t06GrantIDs(carolG), wantCarol...)
+	grantRequireIDs(t, grantIDs(carolG), wantCarol...)
 
-	eveG := t06DecodeGrants(t, h.t06ListGrants(eve, "").ExpectStatus(t, http.StatusOK))
-	t06RequireIDs(t, t06GrantIDs(eveG), g4.GrantID.String())
+	eveG := grantDecodeGrants(t, h.grantListGrants(eve, "").ExpectStatus(t, http.StatusOK))
+	grantRequireIDs(t, grantIDs(eveG), g4.GrantID.String())
 
 	// 无任何关联的用户：空数组而非 null。
-	frankRes := h.t06ListGrants(frankC, "").ExpectStatus(t, http.StatusOK)
+	frankRes := h.grantListGrants(frankC, "").ExpectStatus(t, http.StatusOK)
 	if text := frankRes.Text(); text != "[]\n" && text != "[]" {
 		t.Errorf("empty list body=%q want []", text)
 	}
@@ -208,9 +208,9 @@ func TestGrantListScopeFilters(t *testing.T) {
 		{"combined none", "?state=active&action=fetch_raw", []string{}},
 	}
 	for _, tc := range cases {
-		res := h.t06ListGrants(dave, tc.query)
+		res := h.grantListGrants(dave, tc.query)
 		res.ExpectStatus(t, http.StatusOK)
-		got := t06GrantIDs(t06DecodeGrants(t, res))
+		got := grantIDs(grantDecodeGrants(t, res))
 		if len(got) != len(tc.want) {
 			t.Errorf("%s: ids=%v want %v", tc.name, got, tc.want)
 			continue
@@ -223,10 +223,10 @@ func TestGrantListScopeFilters(t *testing.T) {
 	}
 
 	// 范围与过滤 AND：bob 过滤 vault 只见自己的 g6；carol 过滤 vault 只见自己的 mgVault。
-	bobVault := t06DecodeGrants(t, h.t06ListGrants(bob, "?resource_type=project&resource_id="+w.vault.ProjectID.String()).ExpectStatus(t, http.StatusOK))
-	t06RequireIDs(t, t06GrantIDs(bobVault), g6.GrantID.String())
-	carolVault := t06DecodeGrants(t, h.t06ListGrants(carol, "?resource_type=project&resource_id="+w.vault.ProjectID.String()).ExpectStatus(t, http.StatusOK))
-	t06RequireIDs(t, t06GrantIDs(carolVault), mgVault.GrantID.String())
+	bobVault := grantDecodeGrants(t, h.grantListGrants(bob, "?resource_type=project&resource_id="+w.vault.ProjectID.String()).ExpectStatus(t, http.StatusOK))
+	grantRequireIDs(t, grantIDs(bobVault), g6.GrantID.String())
+	carolVault := grantDecodeGrants(t, h.grantListGrants(carol, "?resource_type=project&resource_id="+w.vault.ProjectID.String()).ExpectStatus(t, http.StatusOK))
+	grantRequireIDs(t, grantIDs(carolVault), mgVault.GrantID.String())
 
 	// 参数校验：非法枚举/UUID → 422 validation.failed。
 	badQueries := []string{
@@ -238,7 +238,7 @@ func TestGrantListScopeFilters(t *testing.T) {
 		"?action=delete",
 	}
 	for _, q := range badQueries {
-		res := h.t06ListGrants(alice, q)
+		res := h.grantListGrants(alice, q)
 		res.ExpectProblem(t, http.StatusUnprocessableEntity, "validation.failed")
 	}
 	// 未认证 → 401。
@@ -251,68 +251,68 @@ func TestGrantListScopeFilters(t *testing.T) {
 // TestGrantListLazyExpiry 覆盖列表前惰性过期：pending 7 天、active 90 天到期后持久化
 // expired、写 grant.expire 审计，并可在 state=expired 过滤中检索到。
 func TestGrantListLazyExpiry(t *testing.T) {
-	w := t06NewWorld(t)
+	w := grantNewWorld(t)
 	h := w.h
 	alice, bob, _, _, _ := w.clients()
 	t0 := h.Now()
 
 	// pending：7 天到期。
-	pending := w.t06CreatePending(t, alice, t06Res("file", w.fL2.FileID), t06UserSubject(w.bob.UserID), "view", "lazy pending expiry", nil)
+	pending := w.grantCreatePending(t, alice, grantRes("file", w.fL2.FileID), grantUserSubject(w.bob.UserID), "view", "lazy pending expiry", nil)
 	pendingID := uuid.MustParse(pending.GrantID)
 
 	// active：默认 90 天到期。
-	active := w.t06CreatePending(t, alice, t06Res("file", w.fL2.FileID), t06UserSubject(w.bob.UserID), "fetch_raw", "lazy active expiry", nil)
+	active := w.grantCreatePending(t, alice, grantRes("file", w.fL2.FileID), grantUserSubject(w.bob.UserID), "fetch_raw", "lazy active expiry", nil)
 	activeID := uuid.MustParse(active.GrantID)
-	r := h.t06Approve(alice, activeID, nil)
+	r := h.grantApprove(alice, activeID, nil)
 	r.ExpectStatus(t, http.StatusOK)
 	approvedAt := h.Now()
 	activeExp := approvedAt.Add(90 * 24 * time.Hour)
 
 	// 推进 7 天：仅 pending 到期。
 	h.Advance(7 * 24 * time.Hour)
-	before := t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", "")
-	res := h.t06ListGrants(alice, "?state=expired")
+	before := grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", "")
+	res := h.grantListGrants(alice, "?state=expired")
 	res.ExpectStatus(t, http.StatusOK)
-	expiredG := t06DecodeGrants(t, res)
-	byID := map[string]t06GrantResp{}
+	expiredG := grantDecodeGrants(t, res)
+	byID := map[string]grantResp{}
 	for _, g := range expiredG {
 		byID[g.GrantID] = g
 	}
 	pg, ok := byID[pendingID.String()]
 	if !ok {
-		t.Fatalf("expired pending grant not listed: %v", t06GrantIDs(expiredG))
+		t.Fatalf("expired pending grant not listed: %v", grantIDs(expiredG))
 	}
 	if pg.State != "expired" {
 		t.Errorf("pending lazy state=%q", pg.State)
 	}
-	if exp := t06PtrTime(t, pg.ExpiresAt); !exp.Equal(t0.Add(7 * 24 * time.Hour)) {
+	if exp := grantPtrTime(t, pg.ExpiresAt); !exp.Equal(t0.Add(7 * 24 * time.Hour)) {
 		t.Errorf("expired pending expires_at=%v want %v", exp, t0.Add(7*24*time.Hour))
 	}
 	if _, ok := byID[activeID.String()]; ok {
 		t.Errorf("active grant must not be expired at 7d")
 	}
-	if row := h.t06GrantRow(pendingID); row.State != "expired" {
+	if row := h.grantRow(pendingID); row.State != "expired" {
 		t.Errorf("persisted pending state=%q", row.State)
 	}
-	ev := t06RequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID)
+	ev := grantRequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID)
 	if ev.Actor.Type != "system" || ev.Resource.ProjectID != w.alpha.ProjectID.String() {
 		t.Errorf("lazy expire audit=%+v", ev)
 	}
-	if got := t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", ""); got != before+1 {
+	if got := grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", ""); got != before+1 {
 		t.Errorf("grant.expire count=%d want %d", got, before+1)
 	}
 
 	// 未到期的 active 仍可被 bob 用于策略判断。
-	if !h.t06HasActiveGrant(w.bob.UserID, w.alpha.ProjectID, &w.fL2.FileID, model.ActionFetchRaw) {
+	if !h.grantHasActiveGrant(w.bob.UserID, w.alpha.ProjectID, &w.fL2.FileID, model.ActionFetchRaw) {
 		t.Errorf("active grant should still be effective before 90d")
 	}
 
 	// 推进到 90 天：active 到期；列表（非管理员 bob 触发）同样持久化并写审计。
 	h.Advance(83 * 24 * time.Hour)
-	before = t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", "")
-	res = h.t06ListGrants(bob, "?state=expired")
+	before = grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", "")
+	res = h.grantListGrants(bob, "?state=expired")
 	res.ExpectStatus(t, http.StatusOK)
-	expiredG = t06DecodeGrants(t, res)
+	expiredG = grantDecodeGrants(t, res)
 	found := false
 	for _, g := range expiredG {
 		if g.GrantID == activeID.String() {
@@ -320,20 +320,20 @@ func TestGrantListLazyExpiry(t *testing.T) {
 			if g.State != "expired" {
 				t.Errorf("active lazy state=%q", g.State)
 			}
-			if exp := t06PtrTime(t, g.ExpiresAt); !exp.Equal(activeExp) {
+			if exp := grantPtrTime(t, g.ExpiresAt); !exp.Equal(activeExp) {
 				t.Errorf("expired active expires_at=%v want %v", exp, activeExp)
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("expired active grant not listed for bob: %v", t06GrantIDs(expiredG))
+		t.Fatalf("expired active grant not listed for bob: %v", grantIDs(expiredG))
 	}
-	if row := h.t06GrantRow(activeID); row.State != "expired" {
+	if row := h.grantRow(activeID); row.State != "expired" {
 		t.Errorf("persisted active state=%q", row.State)
 	}
-	t06RequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", active.GrantID)
+	grantRequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", active.GrantID)
 	// 活跃授权（90 天）与 world 中 carol 的初始 manage_grants（同样 90 天）都在此时到期。
-	if got := t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", ""); got < before+1 {
+	if got := grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", ""); got < before+1 {
 		t.Errorf("grant.expire count=%d want at least %d", got, before+1)
 	}
 	_ = alice

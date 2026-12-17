@@ -1,10 +1,10 @@
 {
   "schema_version": "1",
   "name": "feedstock-demo-semantic-recall-v1",
-  "description": "演示语料（12 个项目 / 29 个文件）语义检索召回率评测集；正例 56 条（项目名/短词/自然语言/标签），反例 4 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准。T22 起以 8 通道加权 RRF 评测：项目级 Recall 为主；expected_files 为可选文件级参考标注，不作门禁（matched_files 可空）。",
+  "description": "演示语料（12 个项目 / 29 个文件）语义检索召回率评测集；正例 56 条（项目名/短词/自然语言/标签），反例 4 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准。以 8 通道加权 RRF 评测：项目级 Recall 为主；expected_files 为可选文件级参考标注，不作门禁（matched_files 可空）。",
   "corpus": "feedstock demo（12 projects，含 hidden 高管驾驶舱）",
   "notes": [
-    "T22 回归：natural-01 招聘数据 首位必须为 招聘面试题库；数据治理规范 若出现必须排在其后（标签“数据”/摘要“数据”的弱匹配）。",
+    "回归：natural-01 招聘数据 首位必须为 招聘面试题库；数据治理规范 若出现必须排在其后（标签“数据”/摘要“数据”的弱匹配）。",
     "回归：tag-01 FAQ 在 semantic/hybrid 下经项目标签 FAQ 与文件路径 客服/FAQ.md 命中 客服常见问题。",
     "expected_files 仅对文件型查询作可选参考（如 上线检查清单 → 模板/上线检查单.md）；文件级指标不作门禁，项目级命中即可。",
     "反例 4 条用于观察误召回；命中上限由评测脚本 --max-negative-hits 控制。",
@@ -347,7 +347,7 @@
         "招聘面试题库"
       ],
       "acceptable": [],
-      "note": "T22 回归：语义/混合检索首位必须为 招聘面试题库；数据治理规范 若出现必须排在其后。"
+      "note": "回归：语义/混合检索首位必须为 招聘面试题库；数据治理规范 若出现必须排在其后。"
     },
     {
       "id": "natural-02",

@@ -429,7 +429,7 @@ EOF
 - **部署版本**：\`${REF}@${COMMIT_SHORT}\`（${DEPLOYED_AT}）
 - **演示目录**：\`${TARGET}\`（\`app/\` 为代码快照；\`deploy.env\` 为配置；运行期在 \`app/tmp/\`）
 - **隔离标识**：Compose 项目/网络 \`${PROJECT_NAME}\`；镜像 \`${CENTER_IMAGE}\` / \`${EMBEDDING_IMAGE}\`；连接器 \`${CONNECTOR_PREFIX}-zhangwei/wangqiang\`（端口 ${CONNECTOR_PORTS}）；卷 \`${PROJECT_NAME}_pgdata\`、\`${PROJECT_NAME}_center-data\`
-- **测试 CA**：\`${TARGET}/app/docker/certs/test-ca.crt\`（固定测试 CA，与开发/此前演示相同，Windows 无需重装）
+- **测试 CA**：\`${TARGET}/app/docker/certs/test-ca.crt\`（固定测试 CA，与开发/演示环境相同，Windows 无需重装）
 
 ## 单脚本管理
 

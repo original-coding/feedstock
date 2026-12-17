@@ -15,7 +15,7 @@ import (
 // 本文件验证后台授权过期扫描（StartBackground）：启动即扫描、每 10s 周期、ctx 取消即退出，
 // 使用注入的 FakeClock 判定过期，逐条写 grant.expire 审计（actor system/scheduler）。
 
-func t06WaitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+func grantWaitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -28,7 +28,7 @@ func t06WaitFor(t *testing.T, timeout time.Duration, what string, cond func() bo
 }
 
 func TestGrantExpiryBackground(t *testing.T) {
-	w := t06NewWorld(t)
+	w := grantNewWorld(t)
 	h := w.h
 	alice, _, _, _, _ := w.clients()
 
@@ -47,11 +47,11 @@ func TestGrantExpiryBackground(t *testing.T) {
 	}
 
 	// pending（7 天）与 active（90 天）各一笔。
-	pending := w.t06CreatePending(t, alice, t06Res("file", w.fL2.FileID), t06UserSubject(w.bob.UserID), "view", "bg pending", nil)
+	pending := w.grantCreatePending(t, alice, grantRes("file", w.fL2.FileID), grantUserSubject(w.bob.UserID), "view", "bg pending", nil)
 	pendingID := uuid.MustParse(pending.GrantID)
-	active := w.t06CreatePending(t, alice, t06Res("file", w.fL2.FileID), t06UserSubject(w.bob.UserID), "fetch_raw", "bg active", nil)
+	active := w.grantCreatePending(t, alice, grantRes("file", w.fL2.FileID), grantUserSubject(w.bob.UserID), "fetch_raw", "bg active", nil)
 	activeID := uuid.MustParse(active.GrantID)
-	h.t06Approve(alice, activeID, nil).ExpectStatus(t, 200)
+	h.grantApprove(alice, activeID, nil).ExpectStatus(t, 200)
 
 	// 推进 8 天：pending 到期，active 未到期。
 	h.Advance(8 * 24 * time.Hour)
@@ -63,13 +63,13 @@ func TestGrantExpiryBackground(t *testing.T) {
 		centerhttp.StartBackground(ctx, h.Server)
 	}()
 	// 启动即扫描：pending 应很快被持久化为 expired。
-	t06WaitFor(t, 3*time.Second, "pending grant expired by background", func() bool {
-		return h.t06GrantRow(pendingID).State == "expired"
+	grantWaitFor(t, 3*time.Second, "pending grant expired by background", func() bool {
+		return h.grantRow(pendingID).State == "expired"
 	})
-	if got := h.t06GrantRow(activeID).State; got != "active" {
+	if got := h.grantRow(activeID).State; got != "active" {
 		t.Errorf("active grant state during first scan=%q want active", got)
 	}
-	ev := t06RequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID)
+	ev := grantRequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID)
 	if ev.Actor.Type != "system" || ev.Actor.ID != "scheduler" {
 		t.Errorf("background expiry actor=%+v", ev.Actor)
 	}
@@ -79,7 +79,7 @@ func TestGrantExpiryBackground(t *testing.T) {
 	if ev.RequestID != "scheduler" {
 		t.Errorf("background expiry request_id=%q want scheduler", ev.RequestID)
 	}
-	if got := t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID); got != 1 {
+	if got := grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID); got != 1 {
 		t.Errorf("pending expiry audit count=%d want 1", got)
 	}
 	// 取消后退出。
@@ -99,20 +99,20 @@ func TestGrantExpiryBackground(t *testing.T) {
 		defer close(done2)
 		centerhttp.StartBackground(ctx2, h.Server)
 	}()
-	t06WaitFor(t, 3*time.Second, "active grant expired by background", func() bool {
-		return h.t06GrantRow(activeID).State == "expired"
+	grantWaitFor(t, 3*time.Second, "active grant expired by background", func() bool {
+		return h.grantRow(activeID).State == "expired"
 	})
-	ev = t06RequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", active.GrantID)
+	ev = grantRequireAudit(t, h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", active.GrantID)
 	if ev.Resource.ProjectID != w.alpha.ProjectID.String() {
 		t.Errorf("active expiry resource=%+v", ev.Resource)
 	}
 	// pending 不应被重复过期。
-	if got := t06CountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID); got != 1 {
+	if got := grantCountAudits(h, audit.ActionGrantExpire, model.DecisionExpired, "expired", "scheduler", pending.GrantID); got != 1 {
 		t.Errorf("pending must expire once, count=%d", got)
 	}
 	// active 的 expires_at 保留为授权到期时间（最后到期时间）。
 	exp := h.Now()
-	if row := h.t06GrantRow(activeID); row.ExpiresAt == nil || !row.ExpiresAt.Equal(exp) {
+	if row := h.grantRow(activeID); row.ExpiresAt == nil || !row.ExpiresAt.Equal(exp) {
 		t.Errorf("expired active expires_at=%v want %v", row.ExpiresAt, exp)
 	}
 	cancel2()

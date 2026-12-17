@@ -58,22 +58,22 @@ func TestSearchParameterValidation(t *testing.T) {
 	for _, tc := range bad {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			res := t05Search(aliceC, tc.q)
+			res := catalogSearch(aliceC, tc.q)
 			res.ExpectProblem(t, 422, "validation.failed")
-			if fields := t05ProblemFields(t, res); !t05HasField(fields, tc.wantField) {
+			if fields := catalogProblemFields(t, res); !catalogHasField(fields, tc.wantField) {
 				t.Errorf("errors fields=%v missing %q", fields, tc.wantField)
 			}
 		})
 	}
 
 	// 多个非法参数应合并报告（同一响应列出字段）。
-	res := t05Search(aliceC, url.Values{
+	res := catalogSearch(aliceC, url.Values{
 		"connector_id": {"bad"}, "page": {"0"}, "classification": {"L9"}, "search_mode": {"bogus"},
 	})
 	res.ExpectProblem(t, 422, "validation.failed")
-	fields := t05ProblemFields(t, res)
+	fields := catalogProblemFields(t, res)
 	for _, want := range []string{"connector_id", "page", "classification", "search_mode"} {
-		if !t05HasField(fields, want) {
+		if !catalogHasField(fields, want) {
 			t.Errorf("combined validation errors=%v missing %q", fields, want)
 		}
 	}
@@ -91,7 +91,7 @@ func TestSearchParameterValidation(t *testing.T) {
 		{"classification": {"L1"}, "access_status": {"requestable"}},
 	}
 	for i, q := range valid {
-		res := t05Search(aliceC, q)
+		res := catalogSearch(aliceC, q)
 		if res.Status != http.StatusOK {
 			t.Errorf("valid case %d (%v): status=%d want 200 body=%s", i, q, res.Status, res.Text())
 			continue
@@ -107,7 +107,7 @@ func TestSearchParameterValidation(t *testing.T) {
 	}
 
 	// 超大 page（合法整数）应安全返回空页，不发生整数溢出/500。
-	res = t05Search(aliceC, url.Values{"page": {"9223372036854775807"}, "page_size": {"200"}})
+	res = catalogSearch(aliceC, url.Values{"page": {"9223372036854775807"}, "page_size": {"200"}})
 	res.ExpectStatus(t, 200)
 	var hugePage search.Page
 	res.Decode(t, &hugePage)
@@ -115,10 +115,10 @@ func TestSearchParameterValidation(t *testing.T) {
 		t.Errorf("huge page response unexpected: page=%d total=%d items=%v", hugePage.Page, hugePage.Total, hugePage.Items)
 	}
 	// 超出 int 范围的 page → 422。
-	t05Search(aliceC, url.Values{"page": {"18446744073709551615"}}).ExpectProblem(t, 422, "validation.failed")
+	catalogSearch(aliceC, url.Values{"page": {"18446744073709551615"}}).ExpectProblem(t, 422, "validation.failed")
 
 	// 纯空白 q 视为无 q：返回可见项目（当前库无项目 → 空页）。
-	res = t05Search(aliceC, url.Values{"q": {"   "}})
+	res = catalogSearch(aliceC, url.Values{"q": {"   "}})
 	res.ExpectStatus(t, 200)
 	var page search.Page
 	res.Decode(t, &page)
@@ -130,7 +130,7 @@ func TestSearchParameterValidation(t *testing.T) {
 	}
 
 	// 重复 q 取第一个值（与既有 query 辅助一致）；不崩溃。
-	res = t05Search(aliceC, url.Values{"q": {"a", "b"}})
+	res = catalogSearch(aliceC, url.Values{"q": {"a", "b"}})
 	res.ExpectStatus(t, 200)
 }
 
@@ -146,13 +146,13 @@ func TestSearchAudit(t *testing.T) {
 	// ---- keyword q：reason=mode；不记录 q；request_id 回显并写入审计；resource=catalog ----
 	h.Advance(time.Second)
 	secretQ := "机密查询词甲乙丙"
-	rid := "req-t05-search-keyword"
+	rid := "req-catalog-search-keyword"
 	res := bobC.Do("POST", "/api/v1/search?"+url.Values{"q": {secretQ}, "search_mode": {"keyword"}}.Encode(), nil, map[string]string{"X-Request-Id": rid})
 	res.ExpectStatus(t, 200)
 	if got := res.Header.Get("X-Request-Id"); got != rid {
 		t.Errorf("X-Request-Id=%q want %q", got, rid)
 	}
-	a := t05LastAudit(t, h, "search.execute")
+	a := catalogLastAudit(t, h, "search.execute")
 	if a.Decision != "allow" || a.Reason != "keyword" || a.ActorType != "user" || a.ActorID != bob.UserID.String() || a.ResourceType != "catalog" || a.RequestID != rid {
 		t.Errorf("keyword search audit unexpected: %+v", a)
 	}
@@ -175,10 +175,10 @@ WHERE action = 'search.execute' AND (
 
 	// ---- 无 q：reason=ok；无 matched_by ----
 	h.Advance(time.Second)
-	res = bobC.Do("POST", "/api/v1/search", nil, argsHeader("X-Request-Id", "req-t05-search-noq"))
+	res = bobC.Do("POST", "/api/v1/search", nil, argsHeader("X-Request-Id", "req-catalog-search-noq"))
 	res.ExpectStatus(t, 200)
-	a = t05LastAudit(t, h, "search.execute")
-	if a.Decision != "allow" || a.Reason != "ok" || a.RequestID != "req-t05-search-noq" {
+	a = catalogLastAudit(t, h, "search.execute")
+	if a.Decision != "allow" || a.Reason != "ok" || a.RequestID != "req-catalog-search-noq" {
 		t.Errorf("no-q search audit unexpected: %+v", a)
 	}
 
@@ -186,7 +186,7 @@ WHERE action = 'search.execute' AND (
 	h.Advance(time.Second)
 	res = bobC.Do("POST", "/api/v1/search?"+url.Values{"q": {"审计"}, "search_mode": {"keyword"}}.Encode(), nil, nil)
 	res.ExpectStatus(t, 200)
-	a = t05LastAudit(t, h, "search.execute")
+	a = catalogLastAudit(t, h, "search.execute")
 	if a.Reason != "keyword" {
 		t.Errorf("expected keyword reason; got %+v", a)
 	}
@@ -197,7 +197,7 @@ WHERE action = 'search.execute' AND (
 	h.Advance(time.Second)
 	res = bobC.Do("POST", "/api/v1/search?"+url.Values{"q": {"审计"}, "search_mode": {"semantic"}}.Encode(), nil, nil)
 	res.ExpectProblem(t, 503, "service.unavailable")
-	a = t05LastAudit(t, h, "search.execute")
+	a = catalogLastAudit(t, h, "search.execute")
 	if a.Decision != "deny" || a.Reason != "service.unavailable" || a.ResourceType != "catalog" {
 		t.Errorf("embedding-failure search audit unexpected: %+v", a)
 	}

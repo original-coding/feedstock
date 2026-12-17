@@ -251,7 +251,7 @@ test('hidden：所有者设为 hidden 后普通用户不可见（发现/详情/t
   const ticketApi = await api.apiPost(state.base_url, bobToken.accessToken, '/files/fetch-ticket', { query: { file_id: hiddenFile.file_id } });
   expect(ticketApi.status).toBe(404);
   expect(ticketApi.body?.code).toBe('resource.not_found');
-  // T07 A1：admin 可见 hidden 描述符但不可取（含 L1；access_status=requestable）；owner 仍可取。
+  // admin 可见 hidden 描述符但不可取（含 L1；access_status=requestable）；owner 仍可取。
   const adminToken = await api.loginAs(state, 'admin');
   const adminDetail = await api.apiPost(state.base_url, adminToken.accessToken, '/projects/detail', { query: { project_id: p5.project_id } });
   expect(adminDetail.status).toBe(200);

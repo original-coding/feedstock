@@ -19,13 +19,13 @@ import (
 // 本文件覆盖 检索端点 POST /search：无 q 排序/分页/过滤、keyword/semantic/hybrid、
 // matched_by/snippet、access_summary、hidden 不泄露、owner/admin 例外、参数校验与审计。
 
-// t05Search 发送检索请求。
-func t05Search(c *Client, q url.Values) *Result {
+// catalogSearch 发送检索请求。
+func catalogSearch(c *Client, q url.Values) *Result {
 	return c.Do("POST", "/api/v1/search?"+q.Encode(), nil, nil)
 }
 
-// t05DecodeSearch 断言 200 并解码 SearchPage。
-func t05DecodeSearch(t *testing.T, res *Result) search.Page {
+// catalogDecodeSearch 断言 200 并解码 SearchPage。
+func catalogDecodeSearch(t *testing.T, res *Result) search.Page {
 	t.Helper()
 	res.ExpectStatus(t, 200)
 	var page search.Page
@@ -36,7 +36,7 @@ func t05DecodeSearch(t *testing.T, res *Result) search.Page {
 	return page
 }
 
-func t05CardNames(page search.Page) []string {
+func catalogCardNames(page search.Page) []string {
 	out := make([]string, 0, len(page.Items))
 	for _, c := range page.Items {
 		out = append(out, c.ProjectName)
@@ -44,7 +44,7 @@ func t05CardNames(page search.Page) []string {
 	return out
 }
 
-func t05CardByProject(t *testing.T, page search.Page, projectID uuid.UUID) *search.ProjectCard {
+func catalogCardByProject(t *testing.T, page search.Page, projectID uuid.UUID) *search.ProjectCard {
 	t.Helper()
 	for i := range page.Items {
 		if page.Items[i].ProjectID == projectID {
@@ -54,7 +54,7 @@ func t05CardByProject(t *testing.T, page search.Page, projectID uuid.UUID) *sear
 	return nil
 }
 
-func t05CardPaths(card *search.ProjectCard) []string {
+func catalogCardPaths(card *search.ProjectCard) []string {
 	out := make([]string, 0, len(card.MatchedFiles))
 	for _, f := range card.MatchedFiles {
 		out = append(out, f.Path)
@@ -62,7 +62,7 @@ func t05CardPaths(card *search.ProjectCard) []string {
 	return out
 }
 
-func t05CardFileStatuses(card *search.ProjectCard) map[string]string {
+func catalogCardFileStatuses(card *search.ProjectCard) map[string]string {
 	out := map[string]string{}
 	for _, f := range card.MatchedFiles {
 		out[f.Path] = f.AccessStatus
@@ -70,7 +70,7 @@ func t05CardFileStatuses(card *search.ProjectCard) map[string]string {
 	return out
 }
 
-func t05CardMatchedBy(card *search.ProjectCard) map[string]string {
+func catalogCardMatchedBy(card *search.ProjectCard) map[string]string {
 	out := map[string]string{}
 	for _, f := range card.MatchedFiles {
 		out[f.Path] = f.MatchedBy
@@ -137,8 +137,8 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	carolC := h.UserClient("carol")
 
 	// ================= bob 无 q：只返回有可见文件的可见项目，updated_at 倒序、project_id 升序 =================
-	res := t05Search(bobC, url.Values{})
-	page := t05DecodeSearch(t, res)
+	res := catalogSearch(bobC, url.Values{})
+	page := catalogDecodeSearch(t, res)
 	if page.Page != 1 || page.PageSize != 20 || page.Total != 4 || len(page.Items) != 4 {
 		t.Fatalf("bob search page meta unexpected: page=%d page_size=%d total=%d items=%d", page.Page, page.PageSize, page.Total, len(page.Items))
 	}
@@ -147,17 +147,17 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	sort.Slice(tie, func(i, j int) bool { return tie[i].String() < tie[j].String() })
 	tieNames := map[uuid.UUID]string{pC.ProjectID: "pC", pD.ProjectID: "pD"}
 	wantOrder := []string{tieNames[tie[0]], tieNames[tie[1]], "pB", "pA"}
-	if fmt.Sprint(t05CardNames(page)) != fmt.Sprint(wantOrder) {
-		t.Errorf("bob no-q order=%v want %v", t05CardNames(page), wantOrder)
+	if fmt.Sprint(catalogCardNames(page)) != fmt.Sprint(wantOrder) {
+		t.Errorf("bob no-q order=%v want %v", catalogCardNames(page), wantOrder)
 	}
 
 	// 项目卡片字段与 access_summary。
-	cardA := t05CardByProject(t, page, pA.ProjectID)
+	cardA := catalogCardByProject(t, page, pA.ProjectID)
 	if cardA == nil {
 		t.Fatalf("pA not in bob results")
 	}
 	if cardA.AccessSummary != "direct" || len(cardA.MatchedFiles) != 0 {
-		t.Errorf("pA summary/matched unexpected: summary=%q matched=%v", cardA.AccessSummary, t05CardPaths(cardA))
+		t.Errorf("pA summary/matched unexpected: summary=%q matched=%v", cardA.AccessSummary, catalogCardPaths(cardA))
 	}
 	if cardA.ProjectSummary != "pA 摘要" || fmt.Sprint(cardA.Tags) != "[x y]" || cardA.ProjectMaxClassification != "L2" {
 		t.Errorf("pA card fields mismatch: %+v", cardA)
@@ -168,13 +168,13 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	if !cardA.UpdatedAt.Equal(base.Add(10 * time.Second)) {
 		t.Errorf("pA updated_at=%v want %v", cardA.UpdatedAt, base.Add(10*time.Second))
 	}
-	if cardB := t05CardByProject(t, page, pB.ProjectID); cardB == nil || cardB.AccessSummary != "requestable" {
+	if cardB := catalogCardByProject(t, page, pB.ProjectID); cardB == nil || cardB.AccessSummary != "requestable" {
 		t.Errorf("pB access_summary=%v want requestable (pending not accessible)", cardB)
 	}
-	if cardC := t05CardByProject(t, page, pC.ProjectID); cardC == nil || cardC.AccessSummary != "direct" {
+	if cardC := catalogCardByProject(t, page, pC.ProjectID); cardC == nil || cardC.AccessSummary != "direct" {
 		t.Errorf("pC access_summary=%v want direct", cardC)
 	}
-	if cardD := t05CardByProject(t, page, pD.ProjectID); cardD == nil || cardD.AccessSummary != "partial" {
+	if cardD := catalogCardByProject(t, page, pD.ProjectID); cardD == nil || cardD.AccessSummary != "partial" {
 		t.Errorf("pD access_summary=%v want partial", cardD)
 	}
 
@@ -185,8 +185,8 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	if err := json.Unmarshal(res.Body, &raw); err != nil {
 		t.Fatalf("decode raw search page: %v", err)
 	}
-	t05AssertKeys(t, res.Body, "schema_version", "items", "page", "page_size", "total")
-	t05AssertKeys(t, raw.Items[0],
+	catalogAssertKeys(t, res.Body, "schema_version", "items", "page", "page_size", "total")
+	catalogAssertKeys(t, raw.Items[0],
 		"project_id", "connector_id", "connector_online", "project_name", "project_summary", "tags",
 		"project_max_classification", "owner", "updated_at", "matched_files", "access_summary")
 	if strings.Contains(res.Text(), `"matched_by"`) {
@@ -205,25 +205,25 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	}
 
 	// ================= 分页 =================
-	p1 := t05DecodeSearch(t, t05Search(bobC, url.Values{"page": {"1"}, "page_size": {"2"}}))
+	p1 := catalogDecodeSearch(t, catalogSearch(bobC, url.Values{"page": {"1"}, "page_size": {"2"}}))
 	if p1.Total != 4 || len(p1.Items) != 2 || p1.Page != 1 || p1.PageSize != 2 {
 		t.Errorf("page1 meta unexpected: %+v", p1)
 	}
-	if fmt.Sprint(t05CardNames(p1)) != fmt.Sprint(wantOrder[:2]) {
-		t.Errorf("page1 names=%v want %v", t05CardNames(p1), wantOrder[:2])
+	if fmt.Sprint(catalogCardNames(p1)) != fmt.Sprint(wantOrder[:2]) {
+		t.Errorf("page1 names=%v want %v", catalogCardNames(p1), wantOrder[:2])
 	}
-	p2 := t05DecodeSearch(t, t05Search(bobC, url.Values{"page": {"2"}, "page_size": {"2"}}))
+	p2 := catalogDecodeSearch(t, catalogSearch(bobC, url.Values{"page": {"2"}, "page_size": {"2"}}))
 	if p2.Total != 4 || len(p2.Items) != 2 || p2.Page != 2 {
 		t.Errorf("page2 meta unexpected: %+v", p2)
 	}
-	if fmt.Sprint(t05CardNames(p2)) != fmt.Sprint(wantOrder[2:]) {
-		t.Errorf("page2 names=%v want %v", t05CardNames(p2), wantOrder[2:])
+	if fmt.Sprint(catalogCardNames(p2)) != fmt.Sprint(wantOrder[2:]) {
+		t.Errorf("page2 names=%v want %v", catalogCardNames(p2), wantOrder[2:])
 	}
-	p3 := t05DecodeSearch(t, t05Search(bobC, url.Values{"page": {"3"}, "page_size": {"2"}}))
+	p3 := catalogDecodeSearch(t, catalogSearch(bobC, url.Values{"page": {"3"}, "page_size": {"2"}}))
 	if p3.Total != 4 || p3.Items == nil || len(p3.Items) != 0 {
 		t.Errorf("page3 must be empty non-nil items: %+v", p3)
 	}
-	if !strings.Contains(t05Search(bobC, url.Values{"page": {"3"}, "page_size": {"2"}}).Text(), `"items":[]`) {
+	if !strings.Contains(catalogSearch(bobC, url.Values{"page": {"3"}, "page_size": {"2"}}).Text(), `"items":[]`) {
 		t.Errorf("empty page items must serialize as []")
 	}
 
@@ -238,13 +238,13 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	names := []string{}
 	checkSet := func(t *testing.T, c *Client, q url.Values, want ...string) search.Page {
 		t.Helper()
-		pg := t05DecodeSearch(t, t05Search(c, q))
-		got := t05CardNames(pg)
+		pg := catalogDecodeSearch(t, catalogSearch(c, q))
+		got := catalogCardNames(pg)
 		wantCopy := append([]string(nil), want...)
 		sort.Strings(got)
 		sort.Strings(wantCopy)
 		if fmt.Sprint(got) != fmt.Sprint(wantCopy) {
-			t.Errorf("search %v: got %v want %v", q, t05CardNames(pg), want)
+			t.Errorf("search %v: got %v want %v", q, catalogCardNames(pg), want)
 		}
 		return pg
 	}
@@ -317,63 +317,63 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	checkSet(t, bobC, url.Values{"connector_id": {conn2.ConnectorID.String()}, "tag": {"y"}})
 
 	// ================= 可见性：hidden / restricted / 无可见文件 / owner-admin 例外 =================
-	if c := t05CardByProject(t, page, pR.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pR.ProjectID); c != nil {
 		t.Errorf("bob must not see restricted project pR")
 	}
-	if c := t05CardByProject(t, page, pH.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pH.ProjectID); c != nil {
 		t.Errorf("bob must not see hidden project pH")
 	}
-	if c := t05CardByProject(t, page, pAH.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pAH.ProjectID); c != nil {
 		t.Errorf("bob must not see project with no visible files pAH")
 	}
-	if c := t05CardByProject(t, page, pE.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pE.ProjectID); c != nil {
 		t.Errorf("bob must not see project with all files removed pE")
 	}
 
 	// carol：restricted 项目通过项目级 view 授权可见，hidden 文件仍不出现；pH 仍不可见。
-	carolPage := t05DecodeSearch(t, t05Search(carolC, url.Values{}))
-	carolNames := t05CardNames(carolPage)
+	carolPage := catalogDecodeSearch(t, catalogSearch(carolC, url.Values{}))
+	carolNames := catalogCardNames(carolPage)
 	sort.Strings(carolNames)
 	if fmt.Sprint(carolNames) != fmt.Sprint([]string{"pA", "pB", "pC", "pD", "pR"}) {
 		t.Errorf("carol visible projects=%v want [pA pB pC pD pR]", carolNames)
 	}
-	if cR := t05CardByProject(t, carolPage, pR.ProjectID); cR == nil || cR.AccessSummary != "direct" || len(cR.MatchedFiles) != 0 {
+	if cR := catalogCardByProject(t, carolPage, pR.ProjectID); cR == nil || cR.AccessSummary != "direct" || len(cR.MatchedFiles) != 0 {
 		t.Errorf("carol pR card unexpected: %+v", cR)
 	}
-	if strings.Contains(t05Search(carolC, url.Values{}).Text(), "rh.md") {
+	if strings.Contains(catalogSearch(carolC, url.Values{}).Text(), "rh.md") {
 		t.Errorf("carol response leaked hidden file rh.md in restricted project")
 	}
 
 	// alice（owner）：可见全部含 hidden 项目与已清空项目；connector_online 反映心跳。
-	alicePage := t05DecodeSearch(t, t05Search(aliceC, url.Values{}))
+	alicePage := catalogDecodeSearch(t, catalogSearch(aliceC, url.Values{}))
 	if alicePage.Total != 8 {
 		t.Errorf("alice total=%d want 8 (all projects incl hidden/empty)", alicePage.Total)
 	}
-	aliceNames := t05CardNames(alicePage)
+	aliceNames := catalogCardNames(alicePage)
 	// pH(+40) > pR(+30) > pC/pD(+25 tie) > pB(+20) > pA(+10) > pAH(+5) > pE(+1)
 	if len(aliceNames) != 8 || aliceNames[0] != "pH" || aliceNames[1] != "pR" || aliceNames[len(aliceNames)-2] != "pAH" || aliceNames[len(aliceNames)-1] != "pE" {
 		t.Errorf("alice order unexpected: %v", aliceNames)
 	}
-	if cE := t05CardByProject(t, alicePage, pE.ProjectID); cE == nil || cE.AccessSummary != "requestable" || len(cE.MatchedFiles) != 0 {
+	if cE := catalogCardByProject(t, alicePage, pE.ProjectID); cE == nil || cE.AccessSummary != "requestable" || len(cE.MatchedFiles) != 0 {
 		t.Errorf("owner cleared project card unexpected: %+v", cE)
 	}
-	if cAH := t05CardByProject(t, alicePage, pAH.ProjectID); cAH == nil || cAH.AccessSummary != "direct" {
+	if cAH := catalogCardByProject(t, alicePage, pAH.ProjectID); cAH == nil || cAH.AccessSummary != "direct" {
 		t.Errorf("owner all-hidden project card unexpected: %+v", cAH)
 	}
-	if cH := t05CardByProject(t, alicePage, pH.ProjectID); cH == nil || cH.AccessSummary != "direct" {
+	if cH := catalogCardByProject(t, alicePage, pH.ProjectID); cH == nil || cH.AccessSummary != "direct" {
 		t.Errorf("owner hidden project card unexpected: %+v", cH)
 	}
 
 	// admin（非 owner）：可见 hidden 项目与 hidden 文件（与 owner 相同的项目集合）。
 	adminC := h.AdminClient()
-	adminPage := t05DecodeSearch(t, t05Search(adminC, url.Values{}))
+	adminPage := catalogDecodeSearch(t, catalogSearch(adminC, url.Values{}))
 	if adminPage.Total != 8 {
 		t.Errorf("admin total=%d want 8", adminPage.Total)
 	}
 
 	// 连接器离线：推进 61s 后 connector_online=false。
 	h.Advance(61 * time.Second)
-	offlinePage := t05DecodeSearch(t, t05Search(bobC, url.Values{}))
+	offlinePage := catalogDecodeSearch(t, catalogSearch(bobC, url.Values{}))
 	for _, c := range offlinePage.Items {
 		if c.ConnectorOnline {
 			t.Errorf("project %s connector_online=true after 61s offline boundary", c.ProjectName)

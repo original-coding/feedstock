@@ -6,7 +6,7 @@
 
 > 评测对象是**演示语料**（12 个项目 / 29 个文件，合成数据）。真实业务语料验收（L5）尚未完成；真实语料需按第 7 节替换/扩充查询集后重新评测与标定，不能直接引用演示集或公开集的数字作为领域验收结论。
 >
-> 设计依据：[语义召回设计](design/semantic-recall.md) 与 [ADR-0009 描述符多向量与加权 RRF 召回](adr/0009-descriptor-multivector-rrf-recall.md)；设计输入：`.scratch/mvp-v1/notes/semantic-recall-design.md`（设计稿）、`.scratch/mvp-v1/notes/kb-semantic-recall-research.md`（开源调研）、`.scratch/mvp-v1/notes/public-ecom-benchmark.md`、`.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md`（公开集）。
+> 设计依据：[语义召回设计](design/semantic-recall.md) 与 [ADR-0009 描述符多向量与加权 RRF 召回](adr/0009-descriptor-multivector-rrf-recall.md)。
 
 ## 1. 一键评测（纯 live API）
 
@@ -200,7 +200,7 @@ metadata_min_score=0.55,0.58,0.62
 
 ## 6. 公开数据集评测
 
-公开集用于在真实语料之外校准权重、`rrf_k`、floors 与候选深度，并与同类开源项目默认参数对照；脚本与原始结果在 `.scratch/mvp-v1/notes/`。**当前仅中文**：语义检索以中文 + `bge-small-zh-v1.5` 为准，不引入英文/多语言模型、不承诺英文语义召回；英文仅保留词法/精确匹配的附带能力。**NFCorpus 只作背景证据，不纳入验收门禁。**
+公开集用于在真实语料之外校准权重、`rrf_k`、floors 与候选深度，并与同类开源项目默认参数对照；脚本在 `scripts/`，结果见本文。**当前仅中文**：语义检索以中文 + `bge-small-zh-v1.5` 为准，不引入英文/多语言模型、不承诺英文语义召回；英文仅保留词法/精确匹配的附带能力。**NFCorpus 只作背景证据，不纳入验收门禁。**
 
 ### 6.1 C-MTEB / EcomRetrieval（中文主验证）
 
@@ -219,14 +219,14 @@ metadata_min_score=0.55,0.58,0.62
 
 - 结论：① 校准 RRF 在 R@5/R@10/R@100/nDCG 均优于 dense 与 BM25；② 通用 BM25 权重高于语义（2.0/1.0、0.7/0.3）会降低 top-k 指标，最佳区间 0.4–0.6×语义 → 摘要关键词默认 0.5，而描述符身份通道权重高于语义；③ k 需按数据调：1 个相关文档/查询时 k=2–5 优、k=60 明显降 R@5/R@10 → 默认 k=5；④ floor 0.50 在混合 RRF 下基本无损（dense-only R@100 -0.7pp），可降到 0.45；⑤ 同类项目默认参数表现分化，必须按数据标定并允许查询时覆盖。
 - 局限：Ecom 只有标题文本，无独立 name/tags/path，**元数据通道未在公开集验证**；BM25 为 bigram 近似；无 rerank。元数据通道验证依赖演示集与真实中文语料（L5）。
-- 文件：`.scratch/mvp-v1/notes/public-ecom-benchmark.md`、`.scratch/mvp-v1/notes/public-ecom-results.json`；脚本 `scripts/public-recall-eval.py`。
+- 脚本：`scripts/public-recall-eval.py`。
 
 ### 6.2 BEIR / NFCorpus（英文，仅背景/权重敏感性）
 
 - 3,633 docs / 323 test queries / 12,334 qrels，约 1–2 分钟跑完；有 title + 正文。
 - 结果：BM25 title+body nDCG@10 **0.3102**（BEIR 公开 BM25 约 0.325，协议基本对齐）；生产中文模型 `bge-small-zh` 在英文上 dense 仅 **0.0806**；此时元数据优先 RRF（nDCG 0.198）低于 BM25，RAGFlow 比例 0.7 BM25/0.3 dense 为 0.282。
 - 结论：语义通道弱/语言不匹配时，通用词法权重应更高、语义权重更低；默认权重须按模型/语料/语言标定，查询参数覆盖必要。NFCorpus 是英文 + 中文模型，**不能公平验证元数据优先设计**，不作为验收依据；公开集验收以 Ecom 为主。MIRACL-zh（~733MB 压缩、10 分片、15–30+ 分钟）与 T2Retrieval（118k 长文、无 title）暂不投入。
-- 文件：`.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md`、`.scratch/mvp-v1/notes/public-nfcorpus-results.json`；脚本 `scripts/public-title-recall-eval.py`。
+- 脚本：`scripts/public-title-recall-eval.py`。
 
 ## 7. 扩展到真实语料（L5 验收）
 

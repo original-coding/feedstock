@@ -3,10 +3,9 @@
 > 状态：已实现 · 2026-12-16
 > 决策记录：[ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)
 > 业务规则：[docs/current.md](../current.md) · 实现说明：[docs/catalog-search.md](../catalog-search.md) · 召回评测：[docs/semantic-recall.md](../semantic-recall.md)
-> 设计输入：[语义召回设计草案](../../.scratch/mvp-v1/notes/semantic-recall-design.md) · [EcomRetrieval 公开集评测](../../.scratch/mvp-v1/notes/public-ecom-benchmark.md) · [NFCorpus 补充验证](../../.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md) · [开源知识库检索调研](../../.scratch/mvp-v1/notes/kb-semantic-recall-research.md)
 > 接口事实源：[spec/openapi/center-v1.yaml](../../spec/openapi/center-v1.yaml)（`POST /api/v1/search`）
 
-本文说明 语义召回重构的设计：为什么把描述符拆成摘要向量与元数据向量、8 个召回通道如何加权融合、查询参数与阈值语义、重嵌入与数据生命周期，以及评测结论与限制。实现以 `src/core/search/{search,retrieval}.go`、`src/core/ingest`、`src/core/catalog` 与迁移 `src/core/migrations/0001_init.sql` 为准。
+本文说明语义召回的设计：为什么把描述符拆成摘要向量与元数据向量、8 个召回通道如何加权融合、查询参数与阈值语义、重嵌入与数据生命周期，以及评测结论与限制。实现以 `src/core/search/{search,retrieval}.go`、`src/core/ingest`、`src/core/catalog` 与迁移 `src/core/migrations/0001_init.sql` 为准。
 
 ## 1. 目标与范围
 
@@ -186,7 +185,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 ### 5.2 公开集：C-MTEB EcomRetrieval（中文主验证）
 
-详见 [public-ecom-benchmark.md](../../.scratch/mvp-v1/notes/public-ecom-benchmark.md) 与 `public-ecom-results.json`；脚本 `scripts/public-recall-eval.py`。
+评测脚本：`scripts/public-recall-eval.py`；结果见本文 §5.2 与 [docs/semantic-recall.md](../semantic-recall.md)。
 
 - **数据与协议**：EcomRetrieval 100,902 条商品标题 / 1,000 条查询 / 每条 1 个相关文档；生产同款 `bge-small-zh-v1.5`；BM25 字符 bigram 作为通用词法近似；RRF 各通道 top100、融合 top100；指标 R@1/5/10/100、MRR@10、nDCG@10（BEIR 口径）。
 - **协议对齐**：dense + BGE 查询指令 nDCG@10 **55.72**，与 C-MTEB 排行榜 `bge-small-zh-v1.5` EcomRetrieval **55.71** 一致，说明 embedding 链路与协议可信。
@@ -211,7 +210,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 ### 5.3 补充公开集：BEIR/NFCorpus（背景与权重敏感性）
 
-详见 [public-nfcorpus-benchmark.md](../../.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md)；脚本 `scripts/public-title-recall-eval.py`。
+评测脚本：`scripts/public-title-recall-eval.py`；结果见本文 §5.3 与 [docs/semantic-recall.md](../semantic-recall.md)。
 
 - 3,633 docs / 323 test queries / 12,334 qrels，有 title + 正文，约 1–2 分钟跑完。
 - BM25 title+body nDCG@10 **0.3102**（BEIR 公开 BM25 约 **0.325**，协议基本对齐）；生产中文模型 `bge-small-zh` 在英文上 dense nDCG@10 仅 **0.0806**；元数据优先 RRF 在该设置下 nDCG 0.198，低于 BM25；提高 BM25 权重的 RAGFlow 比例（0.7/0.3）为 0.282。
@@ -244,7 +243,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 ## 7. 参考来源
 
-**开源项目与官方文档**（调研日期 2026-12-15；详细链接与 commit 见 [kb-semantic-recall-research.md](../../.scratch/mvp-v1/notes/kb-semantic-recall-research.md)）：
+**开源项目与官方文档**（调研日期 2026-12-15）：
 
 - RAGFlow：[检索设置与 FAQ](https://github.com/infiniflow/ragflow/blob/main/docs/guides/dataset/notes_and_faqs.md)、[检索测试](https://github.com/infiniflow/ragflow/blob/main/docs/guides/dataset/retrieval_testing.md)；关键词 0.7/向量 0.3 线性加权、阈值 0.2 为综合分、rerank 候选 64。
 - Dify：[retrieval_service.py](https://github.com/langgenius/dify/blob/main/api/core/rag/datasource/retrieval_service.py)、[weight_rerank.py](https://github.com/langgenius/dify/blob/main/api/core/rag/rerank/weight_rerank.py)；hybrid 向量阈值置 0、融合后过滤，rerank 默认关。
@@ -261,17 +260,6 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 **本仓库文档与证据**：
 
-- 设计输入与公开集证据：[语义召回设计草案](../../.scratch/mvp-v1/notes/semantic-recall-design.md)、[EcomRetrieval 评测](../../.scratch/mvp-v1/notes/public-ecom-benchmark.md)（原始结果 `public-ecom-results.json`）、[NFCorpus 补充验证](../../.scratch/mvp-v1/notes/public-nfcorpus-benchmark.md)（原始结果 `public-nfcorpus-results.json`）、[开源调研](../../.scratch/mvp-v1/notes/kb-semantic-recall-research.md)。
+- 公开集评测脚本：`scripts/public-recall-eval.py`、`scripts/public-title-recall-eval.py`。
 - 评审与决策：[ADR-0002 PostgreSQL 与 pgvector](../adr/0002-postgres-and-vector-search.md)、[ADR-0008 自带 embedding 服务](../adr/0008-feedstock-own-embedding-service.md)、[ADR-0009 描述符多向量与加权 RRF](../adr/0009-descriptor-multivector-rrf-recall.md)。
 - 实现与评测：[catalog-search.md](../catalog-search.md)、[semantic-recall.md](../semantic-recall.md)、[embedding-eval.md](../embedding-eval.md)、[deployment.md](../deployment.md)。
-
-## 8. 与设计草案的差异（以代码为准）
-
-批准草案（`.scratch/mvp-v1/notes/semantic-recall-design.md`）在实现期由代码定稿了以下细节，正式口径以本文与代码为准：
-
-1. **审计不记录查询参数**：草案 §3.4 提议“审计 `search.execute` 记录生效参数”；实现为保持既有安全边界与测试语义，`reason` 仍只记模式/`ok`，不记录 `q` 与任何查询参数。
-2. **名称通道精确/子串同权重**：草案 §3.1 写“2.5（精确）；子串按 2.0 档”；实现为名称通道统一 2.5，精确（2）/子串（1）只用于通道内排序与最终并列层次，不改权重。标签/路径同理，tier 仅作排序与并列依据。
-3. **摘要关键词的文本范围与匹配方式**：草案表写“项目/文件摘要关键词（BM25/现有关键词逻辑）”“多 token 查询按全包含/覆盖率”；实现为空白 token 全包含子串匹配（无 BM25、无覆盖率阈值），且项目侧文本沿用 `ProjectSearchText(name, summary, tags)`（名称 + 标签 + 摘要），文件侧为文件摘要。该低权重通道因此也可能命中名称/标签，但不替代名称/标签通道的权重与档位。
-4. **`candidate_k` 同时约束融合池与 `total`**：草案表述为“各通道 topK=100；融合池 topK=100”；实现由同一个 `candidate_k` 控制每通道候选深度、融合池与截断后的 `total`（默认 100，范围 1..500）。
-5. **`top_k` 与 `page` 的组合**：实现允许 `top_k` 与 `page=1` 同用，拒绝与 `page_size` 同用及与 `page>1` 同用；`top_k` 生效时响应 `page=1`、`page_size=top_k`。
-6. **数据生命周期与重置范围**：按项目/文件清理其非当前模型版本行后写入当前模型四类向量；移除文件（`present=false`）保留其向量行、不参与检索；当前版本不保留旧版本/旧数据兼容，不提供回填/迁移/原地重建工具或跨模型并行保留，切换模型或向量方案时重置数据卷并重新接入。

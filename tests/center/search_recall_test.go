@@ -14,15 +14,15 @@ import (
 
 // 本文件覆盖 语义召回重构：元数据词法、元数据向量、加权 RRF、查询参数与文件命中。
 
-func t22Vec(x float64) []float32 {
+func recallVec(x float64) []float32 {
 	return []float32{float32(x), float32(math.Sqrt(1 - x*x))}
 }
 
-func t22Search(t *testing.T, c *Client, q url.Values) search.Page {
+func recallSearch(t *testing.T, c *Client, q url.Values) search.Page {
 	t.Helper()
-	res := t05Search(c, q)
+	res := catalogSearch(c, q)
 	res.ExpectStatus(t, 200)
-	return t05DecodeSearch(t, res)
+	return catalogDecodeSearch(t, res)
 }
 
 // TestT22MetadataLexicalRecall 验证名称/标签/路径元数据词法在 semantic 模式下的召回兜底：
@@ -55,33 +55,33 @@ func TestT22MetadataLexicalRecall(t *testing.T) {
 	_ = h.SeedFile(SeedFileSpec{ProjectID: pHidden.ProjectID, Path: "hidden/FAQ.md", Summary: "隐藏", Classification: "L1", Discoverability: "public"})
 
 	bobC := h.UserClient("bob")
-	t05SetQueryEmbed(h, []float32{1, 0})
+	catalogSetQueryEmbed(h, []float32{1, 0})
 
 	// FAQ：标签全等 + 路径全等 → semantic 召回；matched_by=keyword（元数据词法）。
-	page := t22Search(t, bobC, url.Values{"q": {"FAQ"}, "search_mode": {"semantic"}})
-	if fmt.Sprint(t05CardNames(page)) != "[客服常见问题]" {
-		t.Fatalf("semantic FAQ names=%v want [客服常见问题]", t05CardNames(page))
+	page := recallSearch(t, bobC, url.Values{"q": {"FAQ"}, "search_mode": {"semantic"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[客服常见问题]" {
+		t.Fatalf("semantic FAQ names=%v want [客服常见问题]", catalogCardNames(page))
 	}
-	card := t05CardByProject(t, page, pFAQ.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[客服/FAQ.md]" || card.MatchedFiles[0].MatchedBy != "keyword" {
+	card := catalogCardByProject(t, page, pFAQ.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[客服/FAQ.md]" || card.MatchedFiles[0].MatchedBy != "keyword" {
 		t.Errorf("FAQ card unexpected: %+v", card)
 	}
-	if strings.Contains(t05Search(bobC, url.Values{"q": {"FAQ"}, "search_mode": {"semantic"}}).Text(), "隐藏FAQ") {
+	if strings.Contains(catalogSearch(bobC, url.Values{"q": {"FAQ"}, "search_mode": {"semantic"}}).Text(), "隐藏FAQ") {
 		t.Errorf("hidden project leaked in metadata lexical recall")
 	}
 
 	// 文件路径命中：上线 → 研发知识库与 模板/上线检查单.md（keyword）。
-	page = t22Search(t, bobC, url.Values{"q": {"上线"}, "search_mode": {"semantic"}})
-	card = t05CardByProject(t, page, pRelease.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[模板/上线检查单.md]" || card.MatchedFiles[0].MatchedBy != "keyword" {
-		t.Errorf("上线 card unexpected: %v %+v", t05CardNames(page), card)
+	page = recallSearch(t, bobC, url.Values{"q": {"上线"}, "search_mode": {"semantic"}})
+	card = catalogCardByProject(t, page, pRelease.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[模板/上线检查单.md]" || card.MatchedFiles[0].MatchedBy != "keyword" {
+		t.Errorf("上线 card unexpected: %v %+v", catalogCardNames(page), card)
 	}
 	_ = fFAQ
 	_ = fRelease
 
 	// 项目名/标签命中：招聘 → 项目卡片；不要求匹配文件（matched_files 可为空）。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}})
-	card = t05CardByProject(t, page, pRecruit.ProjectID)
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}})
+	card = catalogCardByProject(t, page, pRecruit.ProjectID)
 	if card == nil || len(card.MatchedFiles) != 0 {
 		t.Errorf("project name/tag-only match must allow empty matched_files: %+v", card)
 	}
@@ -102,54 +102,54 @@ func TestT22MetadataVectorsAndWeights(t *testing.T) {
 	// pMeta：仅项目元数据向量命中（名称/标签、摘要均不含查询词）。
 	pMeta := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "内部项目甲", Summary: "无关摘要", Tags: []string{"其他"}, UpdatedAt: base.Add(20 * time.Second)})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: pMeta.ProjectID, Path: "p2/a.md", Summary: "无关文件", Classification: "L1", Discoverability: "public"})
-	h.t05SeedProjectMetaEmbedding(pMeta.ProjectID, "fake-model", "v1", t22Vec(0.9))
+	h.catalogSeedProjectMetaEmbedding(pMeta.ProjectID, "fake-model", "v1", recallVec(0.9))
 
 	// pSum：仅摘要向量命中。
 	pSum := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "内部项目乙", Summary: "招聘相关内容", Tags: []string{"其他"}, UpdatedAt: base.Add(10 * time.Second)})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: pSum.ProjectID, Path: "p3/a.md", Summary: "无关文件", Classification: "L1", Discoverability: "public"})
-	h.t05SeedProjectEmbedding(pSum.ProjectID, "fake-model", "v1", t22Vec(0.9))
+	h.catalogSeedProjectEmbedding(pSum.ProjectID, "fake-model", "v1", recallVec(0.9))
 
 	bobC := h.UserClient("bob")
-	t05SetQueryEmbed(h, []float32{1, 0})
+	catalogSetQueryEmbed(h, []float32{1, 0})
 
 	// semantic：名称（2.5）> 元数据向量（1.5）> 摘要向量（1.0）。
-	page := t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}})
-	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库 内部项目甲 内部项目乙]" {
-		t.Fatalf("semantic weights order=%v want [招聘面试题库 内部项目甲 内部项目乙]", t05CardNames(page))
+	page := recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[招聘面试题库 内部项目甲 内部项目乙]" {
+		t.Fatalf("semantic weights order=%v want [招聘面试题库 内部项目甲 内部项目乙]", catalogCardNames(page))
 	}
 	// 缺省参数显式传入应与默认一致。
-	pageDefault := t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"},
+	pageDefault := recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"},
 		"rrf_k": {"5"}, "candidate_k": {"100"}, "semantic_min_score": {"0.50"}, "metadata_min_score": {"0.58"},
 		"lexical_weight": {"1.0"}, "metadata_weight": {"1.0"}, "semantic_weight": {"1.0"}})
-	if fmt.Sprint(t05CardNames(pageDefault)) != fmt.Sprint(t05CardNames(page)) {
-		t.Errorf("explicit defaults order=%v want %v", t05CardNames(pageDefault), t05CardNames(page))
+	if fmt.Sprint(catalogCardNames(pageDefault)) != fmt.Sprint(catalogCardNames(page)) {
+		t.Errorf("explicit defaults order=%v want %v", catalogCardNames(pageDefault), catalogCardNames(page))
 	}
 
 	// 关闭词法组 → pName 不命中；元数据向量/摘要向量仍在。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "lexical_weight": {"0"}})
-	if fmt.Sprint(t05CardNames(page)) != "[内部项目甲 内部项目乙]" {
-		t.Errorf("lexical_weight=0 names=%v want [内部项目甲 内部项目乙]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "lexical_weight": {"0"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[内部项目甲 内部项目乙]" {
+		t.Errorf("lexical_weight=0 names=%v want [内部项目甲 内部项目乙]", catalogCardNames(page))
 	}
 	// 关闭元数据向量组 → pMeta 不命中。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "metadata_weight": {"0"}})
-	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库 内部项目乙]" {
-		t.Errorf("metadata_weight=0 names=%v want [招聘面试题库 内部项目乙]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "metadata_weight": {"0"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[招聘面试题库 内部项目乙]" {
+		t.Errorf("metadata_weight=0 names=%v want [招聘面试题库 内部项目乙]", catalogCardNames(page))
 	}
 	// 关闭摘要向量组 → pSum 不命中。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "semantic_weight": {"0"}})
-	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库 内部项目甲]" {
-		t.Errorf("semantic_weight=0 names=%v want [招聘面试题库 内部项目甲]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "semantic_weight": {"0"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[招聘面试题库 内部项目甲]" {
+		t.Errorf("semantic_weight=0 names=%v want [招聘面试题库 内部项目甲]", catalogCardNames(page))
 	}
 
 	// 元数据向量准入下限：0.9 >= 0.58；提高到 0.95 时 pMeta 不命中。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "metadata_min_score": {"0.95"}})
-	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库 内部项目乙]" {
-		t.Errorf("metadata_min_score=0.95 names=%v want [招聘面试题库 内部项目乙]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "metadata_min_score": {"0.95"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[招聘面试题库 内部项目乙]" {
+		t.Errorf("metadata_min_score=0.95 names=%v want [招聘面试题库 内部项目乙]", catalogCardNames(page))
 	}
 	// 摘要向量准入下限：0.9；提高到 0.95 时 pSum 不命中。
-	page = t22Search(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "semantic_min_score": {"0.95"}})
-	if fmt.Sprint(t05CardNames(page)) != "[招聘面试题库 内部项目甲]" {
-		t.Errorf("semantic_min_score=0.95 names=%v want [招聘面试题库 内部项目甲]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"招聘"}, "search_mode": {"semantic"}, "semantic_min_score": {"0.95"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[招聘面试题库 内部项目甲]" {
+		t.Errorf("semantic_min_score=0.95 names=%v want [招聘面试题库 内部项目甲]", catalogCardNames(page))
 	}
 }
 
@@ -165,49 +165,49 @@ func TestT22MetadataVectorFloorAndFileChannels(t *testing.T) {
 	// pFileMeta：仅文件元数据向量（路径）命中；项目名/标签/摘要/路径词法均不含查询词。
 	pFileMeta := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "项目甲", Summary: "无关摘要", Tags: []string{"其他"}, UpdatedAt: base.Add(20 * time.Second)})
 	fPathVec := h.SeedFile(SeedFileSpec{ProjectID: pFileMeta.ProjectID, Path: "docs/guide.md", Summary: "无关文件", Classification: "L1", Discoverability: "public", UpdatedAt: base.Add(20 * time.Second)})
-	h.t05SeedFileMetaEmbedding(fPathVec.FileID, "fake-model", "v1", t22Vec(0.9))
+	h.catalogSeedFileMetaEmbedding(fPathVec.FileID, "fake-model", "v1", recallVec(0.9))
 
 	// pBoth：文件摘要关键词 + 文件摘要向量（hybrid 下 both）。
 	pBoth := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "项目乙", Summary: "无关摘要", Tags: []string{"其他"}, UpdatedAt: base.Add(10 * time.Second)})
 	fBoth := h.SeedFile(SeedFileSpec{ProjectID: pBoth.ProjectID, Path: "docs/b.md", Summary: "交付与回款说明", Classification: "L1", Discoverability: "public", UpdatedAt: base.Add(10 * time.Second)})
-	h.t05SeedFileEmbedding(fBoth.FileID, "fake-model", "v1", t22Vec(0.9))
+	h.catalogSeedFileEmbedding(fBoth.FileID, "fake-model", "v1", recallVec(0.9))
 
 	// pLowMeta：文件元数据向量 0.5 < 默认 0.58，默认不命中；调低 metadata_min_score 后命中。
 	pLowMeta := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "项目丙", Summary: "无关摘要", Tags: []string{"其他"}, UpdatedAt: base.Add(5 * time.Second)})
 	fLowMeta := h.SeedFile(SeedFileSpec{ProjectID: pLowMeta.ProjectID, Path: "docs/low.md", Summary: "无关文件", Classification: "L1", Discoverability: "public", UpdatedAt: base.Add(5 * time.Second)})
-	h.t05SeedFileMetaEmbedding(fLowMeta.FileID, "fake-model", "v1", t22Vec(0.5))
+	h.catalogSeedFileMetaEmbedding(fLowMeta.FileID, "fake-model", "v1", recallVec(0.5))
 
 	bobC := h.UserClient("bob")
-	t05SetQueryEmbed(h, []float32{1, 0})
+	catalogSetQueryEmbed(h, []float32{1, 0})
 
 	// 查询“目标”：pFileMeta 文件元数据向量、pBoth 文件摘要向量；pLowMeta 低于元数据下限。
-	page := t22Search(t, bobC, url.Values{"q": {"目标"}, "search_mode": {"semantic"}})
-	card := t05CardByProject(t, page, pFileMeta.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[docs/guide.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
-		t.Errorf("file metadata vector hit unexpected: %v %+v", t05CardNames(page), card)
+	page := recallSearch(t, bobC, url.Values{"q": {"目标"}, "search_mode": {"semantic"}})
+	card := catalogCardByProject(t, page, pFileMeta.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[docs/guide.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
+		t.Errorf("file metadata vector hit unexpected: %v %+v", catalogCardNames(page), card)
 	}
-	card = t05CardByProject(t, page, pBoth.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[docs/b.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
-		t.Errorf("file summary vector hit unexpected: %v %+v", t05CardNames(page), card)
+	card = catalogCardByProject(t, page, pBoth.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[docs/b.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
+		t.Errorf("file summary vector hit unexpected: %v %+v", catalogCardNames(page), card)
 	}
-	if c := t05CardByProject(t, page, pLowMeta.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pLowMeta.ProjectID); c != nil {
 		t.Errorf("file meta vector below floor should not match: %+v", c)
 	}
 	// 调低元数据下限后 pLowMeta 命中。
-	page = t22Search(t, bobC, url.Values{"q": {"目标"}, "search_mode": {"semantic"}, "metadata_min_score": {"0.45"}})
-	card = t05CardByProject(t, page, pLowMeta.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[docs/low.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
-		t.Errorf("lowered metadata floor should match pLowMeta: %v %+v", t05CardNames(page), card)
+	page = recallSearch(t, bobC, url.Values{"q": {"目标"}, "search_mode": {"semantic"}, "metadata_min_score": {"0.45"}})
+	card = catalogCardByProject(t, page, pLowMeta.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[docs/low.md]" || card.MatchedFiles[0].MatchedBy != "semantic" {
+		t.Errorf("lowered metadata floor should match pLowMeta: %v %+v", catalogCardNames(page), card)
 	}
 
 	// hybrid 查询“回款”：文件摘要关键词 + 文件摘要向量 → pBoth 的 b.md matched_by=both；pFileMeta 不命中。
-	page = t22Search(t, bobC, url.Values{"q": {"回款"}, "search_mode": {"hybrid"}})
-	card = t05CardByProject(t, page, pBoth.ProjectID)
-	if card == nil || fmt.Sprint(t05CardPaths(card)) != "[docs/b.md]" || card.MatchedFiles[0].MatchedBy != "both" {
-		t.Errorf("hybrid both unexpected: %v %+v", t05CardNames(page), card)
+	page = recallSearch(t, bobC, url.Values{"q": {"回款"}, "search_mode": {"hybrid"}})
+	card = catalogCardByProject(t, page, pBoth.ProjectID)
+	if card == nil || fmt.Sprint(catalogCardPaths(card)) != "[docs/b.md]" || card.MatchedFiles[0].MatchedBy != "both" {
+		t.Errorf("hybrid both unexpected: %v %+v", catalogCardNames(page), card)
 	}
 	// pLowMeta 的向量 0.5 低于元数据准入下限，且无词法命中，回款不应命中。
-	if c := t05CardByProject(t, page, pLowMeta.ProjectID); c != nil {
+	if c := catalogCardByProject(t, page, pLowMeta.ProjectID); c != nil {
 		t.Errorf("below-floor unrelated project matched for 回款: %+v", c)
 	}
 }
@@ -225,32 +225,32 @@ func TestT22ModeSemantics(t *testing.T) {
 		Name: "研发知识库", Summary: "代码评审流程与规范要求", Tags: []string{"研发", "流程"}, UpdatedAt: base.Add(10 * time.Second)})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: p.ProjectID, Path: "docs/readme.md", Summary: "研发说明", Classification: "L1", Discoverability: "public"})
 	bobC := h.UserClient("bob")
-	t05SetQueryEmbed(h, []float32{1, 0})
+	catalogSetQueryEmbed(h, []float32{1, 0})
 
 	// semantic：无元数据词法/向量命中 → 空。
-	page := t22Search(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"semantic"}})
+	page := recallSearch(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"semantic"}})
 	if page.Total != 0 {
-		t.Errorf("semantic must not keyword-match summaries; got %v", t05CardNames(page))
+		t.Errorf("semantic must not keyword-match summaries; got %v", catalogCardNames(page))
 	}
 	// keyword：摘要关键词命中，且不调用 embedding。
 	callsBefore := h.Embedder.CallCount()
-	page = t22Search(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"keyword"}})
-	if fmt.Sprint(t05CardNames(page)) != "[研发知识库]" {
-		t.Errorf("keyword summary match names=%v want [研发知识库]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"keyword"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[研发知识库]" {
+		t.Errorf("keyword summary match names=%v want [研发知识库]", catalogCardNames(page))
 	}
 	if h.Embedder.CallCount() != callsBefore {
 		t.Errorf("keyword must not call embedding: calls=%d want %d", h.Embedder.CallCount(), callsBefore)
 	}
 	// hybrid：关键词命中。
-	page = t22Search(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"hybrid"}})
-	if fmt.Sprint(t05CardNames(page)) != "[研发知识库]" {
-		t.Errorf("hybrid summary keyword names=%v want [研发知识库]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"代码评审"}, "search_mode": {"hybrid"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[研发知识库]" {
+		t.Errorf("hybrid summary keyword names=%v want [研发知识库]", catalogCardNames(page))
 	}
 
 	// semantic 中元数据词法仍可用（与 mode 无关）；名称命中“研发” → 研发知识库。
-	page = t22Search(t, bobC, url.Values{"q": {"研发"}, "search_mode": {"semantic"}})
-	if fmt.Sprint(t05CardNames(page)) != "[研发知识库]" {
-		t.Errorf("semantic metadata lexical names=%v want [研发知识库]", t05CardNames(page))
+	page = recallSearch(t, bobC, url.Values{"q": {"研发"}, "search_mode": {"semantic"}})
+	if fmt.Sprint(catalogCardNames(page)) != "[研发知识库]" {
+		t.Errorf("semantic metadata lexical names=%v want [研发知识库]", catalogCardNames(page))
 	}
 }
 
@@ -270,22 +270,22 @@ func TestT22QueryParamsAndLimits(t *testing.T) {
 	}
 
 	// 默认：全部命中（5 个），RRF 名次按名称通道（无 exact，均子串；更新晚者先 → 目标项目4..0）。
-	page := t22Search(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}})
+	page := recallSearch(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}})
 	if page.Total != 5 || len(page.Items) != 5 {
 		t.Fatalf("default total=%d items=%d want 5/5", page.Total, len(page.Items))
 	}
 	// top_k=2：只返回 2 条，page_size=2、page=1，Total 仍为融合候选数（5）。
-	page = t22Search(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "top_k": {"2"}})
+	page = recallSearch(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "top_k": {"2"}})
 	if len(page.Items) != 2 || page.PageSize != 2 || page.Page != 1 || page.Total != 5 {
 		t.Errorf("top_k=2 page=%d page_size=%d items=%d total=%d want page=1 size=2 items=2 total=5", page.Page, page.PageSize, len(page.Items), page.Total)
 	}
 	// candidate_k=2：每通道及融合池最多 2 条 → Total=2。
-	page = t22Search(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "candidate_k": {"2"}})
+	page = recallSearch(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "candidate_k": {"2"}})
 	if page.Total != 2 || len(page.Items) != 2 {
 		t.Errorf("candidate_k=2 total=%d items=%d want 2/2", page.Total, len(page.Items))
 	}
 	// rrf_k 合法可传（结果仍完整）。
-	page = t22Search(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "rrf_k": {"60"}})
+	page = recallSearch(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "rrf_k": {"60"}})
 	if page.Total != 5 {
 		t.Errorf("rrf_k=60 total=%d want 5", page.Total)
 	}
@@ -316,18 +316,18 @@ func TestT22QueryParamsAndLimits(t *testing.T) {
 	for _, tc := range bad {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			res := t05Search(aliceC, tc.q)
+			res := catalogSearch(aliceC, tc.q)
 			res.ExpectProblem(t, 422, "validation.failed")
-			if fields := t05ProblemFields(t, res); !t05HasField(fields, tc.field) {
+			if fields := catalogProblemFields(t, res); !catalogHasField(fields, tc.field) {
 				t.Errorf("errors fields=%v missing %q", fields, tc.field)
 			}
 		})
 	}
 	// top_k 与 page=1 可同用；page=2 分页仍可用。
-	if res := t05Search(aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "top_k": {"2"}, "page": {"1"}}); res.Status != http.StatusOK {
+	if res := catalogSearch(aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "top_k": {"2"}, "page": {"1"}}); res.Status != http.StatusOK {
 		t.Errorf("top_k with page=1 status=%d want 200", res.Status)
 	}
-	page = t22Search(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "page": {"2"}, "page_size": {"2"}})
+	page = recallSearch(t, aliceC, url.Values{"q": {"目标"}, "search_mode": {"keyword"}, "page": {"2"}, "page_size": {"2"}})
 	if len(page.Items) != 2 || page.Total != 5 || page.Page != 2 {
 		t.Errorf("pagination page2 unexpected: %+v", page)
 	}
@@ -344,11 +344,11 @@ func TestT22RequestParamsUnaffectedByNoQ(t *testing.T) {
 	pNew := h.SeedProject(SeedProjectSpec{ConnectorID: conn.ConnectorID, OwnerID: alice.UserID, Name: "新项目", Summary: "s", UpdatedAt: base.Add(time.Second)})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: pOld.ProjectID, Path: "a.md", Summary: "s", Classification: "L1", Discoverability: "public"})
 	_ = h.SeedFile(SeedFileSpec{ProjectID: pNew.ProjectID, Path: "b.md", Summary: "s", Classification: "L1", Discoverability: "public"})
-	page := t22Search(t, aliceC, url.Values{"lexical_weight": {"0"}, "semantic_weight": {"0"}, "metadata_weight": {"0"}, "candidate_k": {"1"}, "rrf_k": {"2"}})
+	page := recallSearch(t, aliceC, url.Values{"lexical_weight": {"0"}, "semantic_weight": {"0"}, "metadata_weight": {"0"}, "candidate_k": {"1"}, "rrf_k": {"2"}})
 	if page.Total != 2 {
 		t.Fatalf("no-q total=%d want 2", page.Total)
 	}
-	if fmt.Sprint(t05CardNames(page)) != "[新项目 老项目]" {
-		t.Errorf("no-q order=%v want [新项目 老项目]", t05CardNames(page))
+	if fmt.Sprint(catalogCardNames(page)) != "[新项目 老项目]" {
+		t.Errorf("no-q order=%v want [新项目 老项目]", catalogCardNames(page))
 	}
 }

@@ -1,6 +1,6 @@
 'use strict';
 // 演示环境 UI 冒烟（可选）：真实 Chrome 登录各演示账号、核对示例数据与下载 hash，并截图到 tmp/demo/screenshots。
-// T22：语义回归（“招聘数据”首位招聘面试题库且数据治理规范排后；“FAQ”语义命中客服常见问题）+ 查询参数 API 断言
+// 语义回归（“招聘数据”首位招聘面试题库且数据治理规范排后；“FAQ”语义命中客服常见问题）+ 查询参数 API 断言
 // （top_k/candidate_k 生效、向量 floors 仅作用于向量通道、rrf_k/组权重被接受；422 校验由 Go/E2E 契约测试覆盖，
 // 不在浏览器内触发以避免预期 4xx 网络错误污染控制台断言）；共 32 项检查、26 张截图。
 // 运行：HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs
@@ -47,7 +47,7 @@ async function waitSearch(page) {
   await page.waitForTimeout(400);
 }
 
-// 同源 fetch 携带会话 cookie 调用 /api/v1/search，用于校验 T22 查询参数（不改变页面状态、不新增截图）。
+// 同源 fetch 携带会话 cookie 调用 /api/v1/search，用于校验 查询参数（不改变页面状态、不新增截图）。
 async function apiSearch(page, params) {
   const qs = new URLSearchParams(params).toString();
   return page.evaluate(async (url) => {
@@ -96,7 +96,7 @@ function apiNames(res) {
     ok(n2.includes('运营周会'), '语义检索“回款”命中运营周会');
     await shot(page, '03-lina-search-semantic');
 
-    // T22 回归：FAQ 在 semantic 模式下经项目标签（FAQ）与文件路径（客服/FAQ.md）命中客服常见问题。
+    // 回归：FAQ 在 semantic 模式下经项目标签（FAQ）与文件路径（客服/FAQ.md）命中客服常见问题。
     await page.getByTestId('search-q').fill('FAQ');
     await page.getByTestId('search-mode').selectOption('semantic');
     await page.getByTestId('search-submit').click();
@@ -105,7 +105,7 @@ function apiNames(res) {
     n2 = await page.locator('[data-testid="project-name"]').allTextContents();
     ok(n2.includes('客服常见问题'), '语义检索“FAQ”命中客服常见问题（标签/路径词法），实际=' + n2.join('|'));
 
-    // 回归：项目名称/标签参与检索；T22 加权 RRF 下“招聘数据”首位为招聘面试题库，
+    // 回归：项目名称/标签参与检索；加权 RRF 下“招聘数据”首位为招聘面试题库，
     // 相关弱匹配（如数据治理规范，因“数据”）可以出现但必须排在后面。
     await page.getByTestId('search-q').fill('招聘数据');
     await page.getByTestId('search-mode').selectOption('semantic');
@@ -133,7 +133,7 @@ function apiNames(res) {
     ok(n2.includes('客户成功案例库'), '混合检索“客户案例”命中客户成功案例库');
     await shot(page, '04-lina-search-hybrid');
 
-    // T22 查询参数 API 断言（同源 fetch + 会话 cookie；不改变页面展示、不新增截图）。
+    // 查询参数 API 断言（同源 fetch + 会话 cookie；不改变页面展示、不新增截图）。
     {
       const base = { q: '招聘数据', search_mode: 'semantic' };
       let r = await apiSearch(page, { ...base, candidate_k: 100, page_size: 100 });
@@ -154,7 +154,7 @@ function apiNames(res) {
 
       r = await apiSearch(page, { q: '招聘数据', search_mode: 'semantic', rrf_k: 60, candidate_k: 20, lexical_weight: 1, metadata_weight: 1, semantic_weight: 1, top_k: 2 });
       names = apiNames(r);
-      ok(r.status === 200 && names.length === 2 && names[0] === '招聘面试题库', 'T22 查询参数（rrf_k/candidate_k/三种权重/top_k）均被接受且 top_k=2 生效，首位招聘面试题库，实际=' + r.status + '/' + names.join('|'));
+      ok(r.status === 200 && names.length === 2 && names[0] === '招聘面试题库', '查询参数（rrf_k/candidate_k/三种权重/top_k）均被接受且 top_k=2 生效，首位招聘面试题库，实际=' + r.status + '/' + names.join('|'));
     }
 
     await page.getByTestId('search-reset').click().catch(() => {});

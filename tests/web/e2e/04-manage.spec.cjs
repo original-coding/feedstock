@@ -211,7 +211,7 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   await expect(bobPage.getByTestId(`download-${weeklyReport.file_id}`)).toHaveCount(0);
   await ui.shot(bobPage, 'manage-08-bob-p1-no-edit');
 
-  // ---- T07 A2：文件级 manage_grants 可管理该文件授权，但不出现在可编辑 UI；服务端也拒绝改摘要 ----
+  // ---- 文件级 manage_grants 可管理该文件授权，但不出现在可编辑 UI；服务端也拒绝改摘要 ----
   const aliceToken = await api.loginAs(state, 'alice');
   const fileManage = await api.apiPost(state.base_url, aliceToken.accessToken, '/grants/create', {
     body: {

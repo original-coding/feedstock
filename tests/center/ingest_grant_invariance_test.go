@@ -18,17 +18,17 @@ func TestIngestFailureKeepsExistingGrant(t *testing.T) {
 	bobC := h.UserClient("bob")
 
 	// 先建立一个 L2 项目（一个 L2 文件 + 一个 L1 文件）。
-	m := t05Manifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"t05"}, []map[string]any{
-		t05File("收入/周报.md", "收入周报", "L2"),
-		t05File("项目/计划.md", "项目计划", "L1"),
+	m := catalogManifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"catalog"}, []map[string]any{
+		catalogFile("收入/周报.md", "收入周报", "L2"),
+		catalogFile("项目/计划.md", "项目计划", "L1"),
 	})
-	t05MustIngest(t, aliceC, cred, m, "created")
-	proj := h.t05ProjectByKey(conn.ConnectorID, "授权不变项目")
+	catalogMustIngest(t, aliceC, cred, m, "created")
+	proj := h.catalogProjectByKey(conn.ConnectorID, "授权不变项目")
 	if proj == nil {
 		t.Fatalf("project not created")
 	}
-	report := h.t05FileByPath(proj.ProjectID, "收入/周报.md")
-	plan := h.t05FileByPath(proj.ProjectID, "项目/计划.md")
+	report := h.catalogFileByPath(proj.ProjectID, "收入/周报.md")
+	plan := h.catalogFileByPath(proj.ProjectID, "项目/计划.md")
 	if report == nil || plan == nil {
 		t.Fatalf("files not created: report=%v plan=%v", report, plan)
 	}
@@ -41,85 +41,85 @@ func TestIngestFailureKeepsExistingGrant(t *testing.T) {
 		ExpiresAt: &expires,
 		Resources: []SeedGrantResourceSpec{{Type: "file", ProjectID: proj.ProjectID, FileID: &report.FileID}},
 	})
-	rowBefore := h.t06GrantRow(grant.GrantID)
+	rowBefore := h.grantRow(grant.GrantID)
 	if rowBefore.State != "active" || rowBefore.ExpiresAt == nil || !rowBefore.ExpiresAt.Equal(expires) {
 		t.Fatalf("seed grant unexpected: %+v", rowBefore)
 	}
-	if !h.t06HasActiveGrant(bob.UserID, proj.ProjectID, &report.FileID, "fetch_raw") {
+	if !h.grantHasActiveGrant(bob.UserID, proj.ProjectID, &report.FileID, "fetch_raw") {
 		t.Fatalf("seed grant is not effective for bob")
 	}
-	resourcesBefore := h.t05Count(`SELECT count(*) FROM grant_resources WHERE grant_id = $1`, grant.GrantID)
+	resourcesBefore := h.catalogCount(`SELECT count(*) FROM grant_resources WHERE grant_id = $1`, grant.GrantID)
 	if resourcesBefore != 1 {
 		t.Fatalf("seed grant resources=%d want 1", resourcesBefore)
 	}
 
 	// 让连接器在线并具备 https 取数地址；失败前 bob 即可签发 ticket（基线）。
-	h.t06TouchOnline(conn.ConnectorID)
-	baseline := h.t06RequestTicket(bobC, report.FileID)
+	h.grantTouchOnline(conn.ConnectorID)
+	baseline := h.grantRequestTicket(bobC, report.FileID)
 	baseline.ExpectStatus(t, 200)
-	bt := t06DecodeTicket(t, baseline)
+	bt := grantDecodeTicket(t, baseline)
 	if bt.FileID != report.FileID.String() || bt.FileHash != report.ContentHash {
 		t.Fatalf("baseline ticket binding=%s/%s want %s/%s", bt.FileID, bt.FileHash, report.FileID, report.ContentHash)
 	}
 
 	// 记录项目/文件/版本/授权行在失败前的状态。
-	projBefore := h.t05ProjectByKey(conn.ConnectorID, "授权不变项目")
+	projBefore := h.catalogProjectByKey(conn.ConnectorID, "授权不变项目")
 	if projBefore == nil || projBefore.CurrentSnapshotHash == nil {
 		t.Fatalf("project snapshot missing before failures")
 	}
 	snapshotBefore := *projBefore.CurrentSnapshotHash
-	versionsBefore := h.t05Count(`SELECT count(*) FROM file_versions WHERE file_id IN ($1, $2)`, report.FileID, plan.FileID)
+	versionsBefore := h.catalogCount(`SELECT count(*) FROM file_versions WHERE file_id IN ($1, $2)`, report.FileID, plan.FileID)
 	if versionsBefore != 2 {
 		t.Fatalf("versions before=%d want 2", versionsBefore)
 	}
 
 	// 负向 1：空文件列表 → ingest.empty_files，整次失败。
-	mEmpty := t05Manifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"t05"}, []map[string]any{})
-	t05PostIngest(aliceC, cred, mEmpty).ExpectProblem(t, 422, "ingest.empty_files")
+	mEmpty := catalogManifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"catalog"}, []map[string]any{})
+	catalogPostIngest(aliceC, cred, mEmpty).ExpectProblem(t, 422, "ingest.empty_files")
 
 	// 负向 2：已有 L2 文件改 L1（并新增 L1 文件）→ ingest.classification_change，整次失败。
-	mChange := t05Manifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"t05"}, []map[string]any{
-		t05File("收入/周报.md", "收入周报", "L1"),
-		t05File("项目/计划.md", "项目计划", "L1"),
-		t05File("新增/文件.md", "不应创建", "L1"),
+	mChange := catalogManifest(t, "授权不变项目", "失败接入不改变既有授权", []string{"catalog"}, []map[string]any{
+		catalogFile("收入/周报.md", "收入周报", "L1"),
+		catalogFile("项目/计划.md", "项目计划", "L1"),
+		catalogFile("新增/文件.md", "不应创建", "L1"),
 	})
-	t05PostIngest(aliceC, cred, mChange).ExpectProblem(t, 422, "ingest.classification_change")
+	catalogPostIngest(aliceC, cred, mChange).ExpectProblem(t, 422, "ingest.classification_change")
 
 	// 项目快照/摘要/updated_at 不变；未新增文件或版本。
-	projAfter := h.t05ProjectByKey(conn.ConnectorID, "授权不变项目")
+	projAfter := h.catalogProjectByKey(conn.ConnectorID, "授权不变项目")
 	if projAfter == nil || projAfter.CurrentSnapshotHash == nil || *projAfter.CurrentSnapshotHash != snapshotBefore {
 		t.Errorf("failed ingest changed project snapshot: %+v", projAfter)
 	}
 	if projAfter.Summary != projBefore.Summary || !projAfter.UpdatedAt.Equal(projBefore.UpdatedAt) {
 		t.Errorf("failed ingest changed project summary/updated_at: %+v", projAfter)
 	}
-	reportAfter := h.t05FileByPath(proj.ProjectID, "收入/周报.md")
+	reportAfter := h.catalogFileByPath(proj.ProjectID, "收入/周报.md")
 	if reportAfter == nil || reportAfter.Classification != "L2" || reportAfter.ContentHash != report.ContentHash || !reportAfter.UpdatedAt.Equal(report.UpdatedAt) {
 		t.Errorf("failed ingest changed existing L2 file: %+v", reportAfter)
 	}
-	if f := h.t05FileByPath(proj.ProjectID, "新增/文件.md"); f != nil {
+	if f := h.catalogFileByPath(proj.ProjectID, "新增/文件.md"); f != nil {
 		t.Errorf("failed ingest must not create new file: %+v", f)
 	}
-	if n := h.t05Count(`SELECT count(*) FROM file_versions WHERE file_id IN ($1, $2)`, report.FileID, plan.FileID); n != versionsBefore {
+	if n := h.catalogCount(`SELECT count(*) FROM file_versions WHERE file_id IN ($1, $2)`, report.FileID, plan.FileID); n != versionsBefore {
 		t.Errorf("failed ingest changed versions: got %d want %d", n, versionsBefore)
 	}
 
 	// 既有 active 授权行与生效状态不变。
-	rowAfter := h.t06GrantRow(grant.GrantID)
+	rowAfter := h.grantRow(grant.GrantID)
 	if !reflect.DeepEqual(rowAfter, rowBefore) {
 		t.Errorf("failed ingest changed grant row:\nbefore=%+v\nafter =%+v", rowBefore, rowAfter)
 	}
-	if resourcesAfter := h.t05Count(`SELECT count(*) FROM grant_resources WHERE grant_id = $1`, grant.GrantID); resourcesAfter != resourcesBefore {
+	if resourcesAfter := h.catalogCount(`SELECT count(*) FROM grant_resources WHERE grant_id = $1`, grant.GrantID); resourcesAfter != resourcesBefore {
 		t.Errorf("failed ingest changed grant resources: got %d want %d", resourcesAfter, resourcesBefore)
 	}
-	if !h.t06HasActiveGrant(bob.UserID, proj.ProjectID, &report.FileID, "fetch_raw") {
+	if !h.grantHasActiveGrant(bob.UserID, proj.ProjectID, &report.FileID, "fetch_raw") {
 		t.Errorf("failed ingest deactivated existing fetch_raw grant")
 	}
 
 	// bob 仍可签发 ticket，绑定不变。
-	afterTicket := h.t06RequestTicket(bobC, report.FileID)
+	afterTicket := h.grantRequestTicket(bobC, report.FileID)
 	afterTicket.ExpectStatus(t, 200)
-	at := t06DecodeTicket(t, afterTicket)
+	at := grantDecodeTicket(t, afterTicket)
 	if at.FileID != report.FileID.String() || at.FileHash != report.ContentHash {
 		t.Errorf("ticket after failed ingest binding=%s/%s want %s/%s", at.FileID, at.FileHash, report.FileID, report.ContentHash)
 	}

@@ -15,6 +15,10 @@
 - [场景文档](scenarios/README.md)：公司运营、项目管理场景与能力规划（场景价值验收另行进行）。
 - [架构图与说明](architecture/README.md)
 
+## 对外交付
+
+- [OPAT 两个项目业务功能清单](deliverables/opat-两个项目-业务功能清单.xlsx)：feedstock 与 Any Connectors 的完整交付功能清单（业务功能、文档、SKILL/MCP、各模块生产部署和场景验证范围）。
+
 ## 技术设计与决策
 
 - [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。

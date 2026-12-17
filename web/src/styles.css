@@ -2114,7 +2114,11 @@ textarea {
   flex-wrap: wrap;
 }
 .audit-table {
-  min-width: 1080px;
+  min-width: 1200px;
+}
+.audit-network {
+  white-space: nowrap;
+  color: var(--ink-soft);
 }
 .audit-actor-name {
   margin-top: 2px;

@@ -25,6 +25,13 @@ export function formatDateTime(iso: string | undefined | null): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
+/** 审计来源网络展示：IPv4:port / [IPv6]:port；缺省显示 —。 */
+export function formatNetwork(network: { ip: string; port?: number } | undefined | null): string {
+  if (!network || !network.ip) return '—';
+  const ip = network.ip.includes(':') ? `[${network.ip}]` : network.ip;
+  return network.port ? `${ip}:${network.port}` : ip;
+}
+
 /** 与 formatDateTime 相同，但精确到秒（审计等需要秒级时间的场景）。 */
 export function formatDateTimeSeconds(iso: string | undefined | null): string {
   if (!iso) return '—';

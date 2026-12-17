@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -97,8 +98,12 @@ type Actor = model.AuditActor
 // Resource 是资源定位。
 type Resource = model.AuditResource
 
+// Network 是操作请求的 TCP 对端网络信息（IP 必填、端口可选）。
+type Network = model.AuditNetwork
+
 // Event 是一条待写入的审计事件。EventID/OccurredAt/Reason/RequestID 可留空，
 // 由 Writer 自动补齐。ConnectorID/ProjectID 若非空必须是合法 UUID。
+// Network 留空时由 Writer 从 context（HTTP 中间件注入）自动补全；后台事件保持 nil。
 type Event struct {
 	EventID    uuid.UUID
 	OccurredAt time.Time
@@ -108,6 +113,7 @@ type Event struct {
 	Decision   string
 	Reason     string
 	RequestID  string
+	Network    *Network
 }
 
 // 请求 ID 上下文：HTTP 中间件用 WithRequestID 注入；Write 自动读取。
@@ -130,6 +136,49 @@ func RequestID(ctx context.Context) string {
 		return v
 	}
 	return ""
+}
+
+// 来源网络上下文：HTTP 中间件用 WithNetwork 注入 TCP 对端信息；Write 自动读取。
+type networkKey struct{}
+
+// WithNetwork 将来源网络信息写入 context。校验在写入时进行（见 Writer.normalize），
+// 非法值不会被静默丢弃，而是在写入时报错。
+func WithNetwork(ctx context.Context, network model.AuditNetwork) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, networkKey{}, network)
+}
+
+// NetworkFromContext 从 context 读取来源网络信息；没有时返回零值与 false。
+func NetworkFromContext(ctx context.Context) (model.AuditNetwork, bool) {
+	if ctx == nil {
+		return model.AuditNetwork{}, false
+	}
+	if v, ok := ctx.Value(networkKey{}).(model.AuditNetwork); ok {
+		return v, true
+	}
+	return model.AuditNetwork{}, false
+}
+
+// validateNetwork 校验并规范化来源网络信息：IP 必须是合法 IP 且不超过 45 字符
+// （IPv4-mapped IPv6 归一为 IPv4）；port 为 0（未知/缺省）或 1..65535。
+func validateNetwork(n model.AuditNetwork) (model.AuditNetwork, error) {
+	if len(n.IP) > 45 {
+		return n, fmt.Errorf("audit: network ip exceeds 45 characters")
+	}
+	ip := net.ParseIP(n.IP)
+	if ip == nil {
+		return n, fmt.Errorf("audit: invalid network ip %q", n.IP)
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	n.IP = ip.String()
+	if n.Port < 0 || n.Port > 65535 {
+		return n, fmt.Errorf("audit: invalid network port %d", n.Port)
+	}
+	return n, nil
 }
 
 // Writer 写入与查询审计事件。并发安全（底层为连接池）。
@@ -174,6 +223,19 @@ func (w *Writer) normalize(ctx context.Context, ev Event) (Event, error) {
 	if ev.RequestID == "" {
 		ev.RequestID = "unknown"
 	}
+	// 来源网络：事件显式指定优先；否则从请求 context 自动补全（后台事件无则保持 nil）。
+	if ev.Network == nil {
+		if n, ok := NetworkFromContext(ctx); ok {
+			ev.Network = &n
+		}
+	}
+	if ev.Network != nil {
+		n, err := validateNetwork(*ev.Network)
+		if err != nil {
+			return ev, err
+		}
+		ev.Network = &n
+	}
 	if ev.Reason == "" {
 		ev.Reason = "ok"
 	}
@@ -211,8 +273,8 @@ func (w *Writer) normalize(ctx context.Context, ev Event) (Event, error) {
 const insertSQL = `
 INSERT INTO audit_events (
     event_id, occurred_at, actor_type, actor_id, action, resource_type, resource_id,
-    connector_id, project_id, path, decision, reason, request_id
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+    connector_id, project_id, path, decision, reason, request_id, network_ip, network_port
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`
 
 // Write 使用连接池单独写入一条审计事件（事务外）。返回写入错误。
 func (w *Writer) Write(ctx context.Context, ev Event) error {
@@ -243,9 +305,19 @@ func (w *Writer) WriteWith(ctx context.Context, db store.DBTX, ev Event) error {
 		v := ev.Resource.Path
 		path = &v
 	}
+	var networkIP *string
+	var networkPort *int
+	if ev.Network != nil {
+		v := ev.Network.IP
+		networkIP = &v
+		if ev.Network.Port != 0 {
+			p := ev.Network.Port
+			networkPort = &p
+		}
+	}
 	_, err = db.Exec(ctx, insertSQL,
 		ev.EventID, ev.OccurredAt, ev.Actor.Type, ev.Actor.ID, ev.Action, ev.Resource.Type, resourceID,
-		connectorID, projectID, path, ev.Decision, ev.Reason, ev.RequestID,
+		connectorID, projectID, path, ev.Decision, ev.Reason, ev.RequestID, networkIP, networkPort,
 	)
 	if err != nil {
 		w.logger.Error("audit write failed", "action", ev.Action, "decision", ev.Decision, "request_id", ev.RequestID, "error", err.Error())
@@ -458,7 +530,8 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 	sel := `SELECT e.event_id, e.occurred_at, e.actor_type, e.actor_id, e.action, e.resource_type,
 	               COALESCE(e.resource_id, ''), COALESCE(e.connector_id::text, ''), COALESCE(e.project_id::text, ''),
 	               COALESCE(e.path, ''), e.decision, e.reason, e.request_id,
-	               COALESCE(au.username, ''), COALESCE(rg.name, '')
+	               COALESCE(au.username, ''), COALESCE(rg.name, ''),
+	               e.network_ip, e.network_port
 	        FROM audit_events e
 	        LEFT JOIN users au ON e.actor_type = 'user' AND au.user_id::text = e.actor_id
 	        LEFT JOIN groups rg ON e.resource_type = 'group' AND rg.group_id::text = e.resource_id` + whereSQL +
@@ -472,8 +545,11 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 	for rows.Next() {
 		var ev model.AuditEvent
 		var actorType, actorID, action, resType, resID, connID, projID, path, decision, reason, reqID, actorUsername, groupName string
+		var networkIP *string
+		var networkPort *int
 		if err := rows.Scan(&ev.EventID, &ev.OccurredAt, &actorType, &actorID, &action, &resType,
-			&resID, &connID, &projID, &path, &decision, &reason, &reqID, &actorUsername, &groupName); err != nil {
+			&resID, &connID, &projID, &path, &decision, &reason, &reqID, &actorUsername, &groupName,
+			&networkIP, &networkPort); err != nil {
 			return page, fmt.Errorf("scan audit event: %w", err)
 		}
 		ev.SchemaVersion = "1"
@@ -484,6 +560,13 @@ func (w *Writer) Query(ctx context.Context, user *model.User, f QueryFilter) (mo
 		ev.Decision = decision
 		ev.Reason = reason
 		ev.RequestID = reqID
+		if networkIP != nil && *networkIP != "" {
+			netw := model.AuditNetwork{IP: *networkIP}
+			if networkPort != nil {
+				netw.Port = *networkPort
+			}
+			ev.Network = &netw
+		}
 		page.Items = append(page.Items, ev)
 	}
 	if err := rows.Err(); err != nil {

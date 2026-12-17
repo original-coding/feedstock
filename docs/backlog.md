@@ -34,6 +34,7 @@
 - **NAT / 内外网访问与证书 SAN 规划**：明确客户端实际访问使用的统一域名或内外网地址；需要时支持 `EXTRA_SAN_DNS` / 多域名与内外网 IP SAN；优先统一域名 + split-horizon DNS 或 NAT 回流，避免公网证书写入内网 IP；同一组织 CA 在内外网的信任分发与证书策略（内网地址/私有域名不写入公网受信任证书）。
 - **连接器取数地址的多网络可达性**：当前 `Connector.fetch_url` 由心跳上报单一 `public_fetch_url`，ticket 只返回该地址；生产 NAT/多网络场景若内外调用方无法共用同一可达地址，需要评估多 fetch 地址/按网络选择等扩展，并同步中心 `WEB_ORIGIN`、OAuth 回调、cookie/Origin 校验与连接器 `allowed_origins`。
 - **正式 TLS 与入口**：反向代理/TLS 终止职责、证书签发/续期/轮换与 CRL/OCSP、跨设备真实多机验收（含 NAT、防火墙、DNS 与证书 SAN 实测）。
+- **可信代理与真实客户端 IP**：当前审计来源网络记录 TCP 对端 IP/端口，不信任 `X-Forwarded-For`/`Forwarded`/`X-Real-IP`；生产前置反向代理后，如需记录真实客户端 IP，需定义可信代理白名单/转发头信任策略与审计字段口径，并同步测试与文档。
 - **部署形态**：Compose 之外的生产编排/高可用/备份恢复/监控告警/日志轮转等（不属于 MVP 范围）。
 
 ## 身份与会话

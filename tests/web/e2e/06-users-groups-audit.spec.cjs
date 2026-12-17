@@ -232,7 +232,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   await openAudit(adminPage);
   await expect(adminPage.getByTestId('audit-table')).toBeVisible({ timeout: 15000 });
   const headers = await adminPage.locator('[data-testid="audit-table"] thead th').allInnerTexts();
-  for (const h of ['发生时间', '动作', '操作者', '资源', '决策', '原因', '请求 ID', '事件 ID']) {
+  for (const h of ['发生时间', '动作', '操作者', '来源网络', '资源', '决策', '原因', '请求 ID', '事件 ID']) {
     expect(headers).toContain(h);
   }
   // 过滤 user.create：应包含 admin 创建测试用户（含本 spec 界面创建）
@@ -244,13 +244,14 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   expect(rows.every((r) => r.text.includes(adminUserId))).toBe(true);
   // 操作者列同时显示用户名（不只是 ID）。
   expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
-  // 全部约定字段：8 列且请求 ID / 事件 ID 非空；发生时间精确到秒。
+  // 全部约定字段：9 列且请求 ID / 事件 ID 非空；发生时间精确到秒；来源网络为 TCP 对端 IP:port。
   for (const r of rows) {
-    expect(r.cells.length).toBe(8);
+    expect(r.cells.length).toBe(9);
     expect(r.cells[0].trim()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
-    expect(r.cells[6].trim().length).toBeGreaterThan(0);
+    expect(r.cells[3].trim()).toMatch(/^(\[[0-9a-fA-F:]+\]|[0-9a-fA-F:.]+):\d+$/);
     expect(r.cells[7].trim().length).toBeGreaterThan(0);
-    expect(r.cells[5].trim().length).toBeGreaterThan(0);
+    expect(r.cells[8].trim().length).toBeGreaterThan(0);
+    expect(r.cells[6].trim().length).toBeGreaterThan(0);
   }
   await ui.shot(adminPage, 'audit-01-admin-user-create');
 
@@ -262,6 +263,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   for (const r of rows) {
     expect(r.text).not.toContain(setup.runId);
     for (const cell of r.cells) expect(cell).not.toContain(setup.runId);
+    expect(r.cells[3].trim()).not.toBe('—');
   }
   // 用户组操作：操作者显示用户名，资源列显示组名（不是只有组 ID）。
   const groupName = `WebE2E组-${setup.runId}`;
@@ -271,7 +273,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   expect(groupRows.length).toBeGreaterThan(0);
   for (const r of groupRows) {
     expect([admin.username, charlie.username]).toContain(r.actorUsername);
-    expect(r.cells[3]).toContain(`组名：${groupName}`);
+    expect(r.cells[4]).toContain(`组名：${groupName}`);
   }
 
   // 分页控件：至少展示页码；若有多页则翻页

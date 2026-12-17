@@ -12,7 +12,15 @@
 - 审计事件仍然不得包含原文、凭据、ticket 明文或未脱敏个人信息。
 - 审计查询响应按当前用户/组记录补充 `actor.username`（仅 `user` actor）与 `resource.group_name`（仅 `group` 资源）；二者是可选查询期字段，不写入事件存储、不保存名称快照；只对查询方可见的事件补充。
 
-## 2. 动作表
+## 2. 来源网络（`network`）
+
+- 审计事件可通过可选顶层字段 `network` 记录操作请求的来源网络：`network.ip`（必填）与 `network.port`（可选，1..65535）取自中心接收 HTTP 请求时 TCP 连接的对端地址；由服务端解析并规范化（IPv4-mapped IPv6 归一为 IPv4）。
+- `network` 只记录 TCP 对端 IP/端口，**不读取也不信任** `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等转发头；这些请求头可由客户端伪造，不能作为来源依据。
+- 不记录 User-Agent、Cookie、请求体或其他请求内容；`network` 不改变"审计不记录原始数据、凭据或未脱敏个人信息"的约束。
+- 后台/系统事件（没有 HTTP 请求上下文，例如后台调度扫描写入的 `grant.expire`）不含 `network`；事件级 `required` 也不包含 `network`。
+- 当前部署不内置反向代理；生产环境若在中心前放置反向代理，`network` 只能记录代理地址。记录真实客户端 IP 需要可信代理白名单/转发头信任策略（见 `docs/backlog.md`），不在 v1 范围。
+
+## 3. 动作表
 
 | 动作 | 触发 | 典型 resource.type | 典型 decision |
 | --- | --- | --- | --- |
@@ -48,7 +56,7 @@
 | `grant.revoke` | 申请人撤回，或所有者/管理者/管理员撤销 | `grant` | recorded |
 | `grant.expire` | 授权或待审批申请到期 | `grant` | expired |
 
-## 3. 暂不在 v1 的动作
+## 4. 暂不在 v1 的动作
 
 - 连接器心跳、在线/离线状态：高频运行状态，不作为逐条审计事件。
 - 系统配置更新：当前业务规则没有定义配置项和操作，待规则明确后再加入。

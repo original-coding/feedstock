@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import re
 
-from contract_helpers import CENTER_SPEC, FIXTURE_DIR, SCHEMA_DIR, SPEC_DIR, load_json, load_yaml
+from contract_helpers import (
+    CENTER_SPEC,
+    FIXTURE_DIR,
+    SCHEMA_DIR,
+    SPEC_DIR,
+    load_contract_schema,
+    load_json,
+    load_yaml,
+    validate_instance,
+)
 
 AUDIT_DOC = SPEC_DIR / "audit-actions.md"
 ALLOWED_DECISIONS = {"allow", "deny", "pending", "recorded", "expired"}
@@ -97,3 +106,51 @@ def test_audit_event_schema_has_optional_actor_username_and_group_name() -> None
     assert "group_name" in resource["properties"]
     assert resource["properties"]["group_name"]["type"] == "string"
     assert "group_name" not in resource["required"]
+
+
+def _minimal_audit_event() -> dict:
+    return {
+        "schema_version": "1",
+        "event_id": "11111111-1111-4111-8111-111111111111",
+        "occurred_at": "2026-12-17T00:00:00Z",
+        "actor": {"type": "user", "id": "22222222-2222-4222-8222-222222222222"},
+        "action": "user.create",
+        "resource": {"type": "user", "id": "33333333-3333-4333-8333-333333333333"},
+        "decision": "recorded",
+        "reason": "ok",
+        "request_id": "req-test",
+    }
+
+
+def test_audit_event_schema_has_optional_network() -> None:
+    """审计来源网络：network 为可选顶层对象，ip 必填、port 可选 1..65535，不在事件级 required。"""
+    schema = load_json(SCHEMA_DIR / "audit-event.json")
+    assert "network" not in schema["required"]
+    network = schema["properties"]["network"]
+    assert network["type"] == "object"
+    assert network["additionalProperties"] is False
+    assert network["required"] == ["ip"]
+    assert set(network["properties"]) == {"ip", "port"}
+    ip = network["properties"]["ip"]
+    assert ip["type"] == "string"
+    assert ip["minLength"] == 2
+    assert ip["maxLength"] == 45
+    port = network["properties"]["port"]
+    assert port["type"] == "integer"
+    assert port["minimum"] == 1
+    assert port["maximum"] == 65535
+    assert "port" not in network["required"]
+
+    event_schema = load_contract_schema("audit-event")
+    base = _minimal_audit_event()
+    # 后台/系统事件不带 network 仍合法；HTTP 事件可带 ip（port 可选）或 ip+port。
+    assert validate_instance(event_schema, base) == []
+    with_ip = {**base, "network": {"ip": "127.0.0.1"}}
+    assert validate_instance(event_schema, with_ip) == []
+    with_ip_port = {**base, "network": {"ip": "::1", "port": 54321}}
+    assert validate_instance(event_schema, with_ip_port) == []
+    # ip 缺失、端口越界、额外字段均非法。
+    assert validate_instance(event_schema, {**base, "network": {"port": 54321}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 0}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 65536}})
+    assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "extra": 1}})

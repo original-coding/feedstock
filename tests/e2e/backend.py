@@ -2879,8 +2879,30 @@ def run(ctx: Ctx) -> int:
         expect_status(r2, 200, label="audit time filter")
         expect(any(e["event_id"] == all_events[0]["event_id"] for e in r2.data["items"]), "audit from/to 过滤应包含目标事件")
 
-    with suite.case("8.3", "审计字段完整、无敏感信息、不可经 API 修改/删除；取数只记 ticket 签发/核销"):
+    with suite.case("8.3", "审计字段完整、无敏感信息、不可经 API 修改/删除；来源网络仅取 TCP 对端；取数只记 ticket 签发/核销"):
+        # 注入伪造转发头（登录失败写 auth.login deny 审计），验证来源网络只取 TCP 对端、不信任转发头。
+        spoof_ip = "203.0.113.9"
+        spoof_req_id = "e2e-audit-network-spoof"
+        r_spoof = ctx.client("audit-network-spoof").call(
+            "POST",
+            "/auth/login",
+            json_body={"username": "admin", "password": ctx.wrong_pw},
+            headers={
+                "X-Request-Id": spoof_req_id,
+                "X-Forwarded-For": spoof_ip,
+                "Forwarded": f"for={spoof_ip}",
+                "X-Real-IP": spoof_ip,
+            },
+        )
+        expect_status(r_spoof, 401, label="spoofed forwarding headers login deny")
         all_events = ctx.audit_all(ctx.c["admin"])
+        spoof_evs = [e for e in all_events if e.get("request_id") == spoof_req_id]
+        expect(len(spoof_evs) == 1, f"伪造转发头请求应写 1 条审计，实际 {len(spoof_evs)}")
+        spoof_ev = spoof_evs[0]
+        expect_eq(spoof_ev.get("action"), "auth.login", "伪造转发头请求审计 action")
+        expect_eq(spoof_ev.get("decision"), "deny", "伪造转发头请求审计 decision")
+        expect(isinstance(spoof_ev.get("network"), dict), "伪造转发头请求审计缺少 network")
+        expect(spoof_ev["network"].get("ip") != spoof_ip, "审计记录了伪造转发头 IP")
         req_fields = ("schema_version", "event_id", "occurred_at", "actor", "action", "resource", "decision", "reason", "request_id")
         for e in all_events:
             for f in req_fields:
@@ -2892,6 +2914,22 @@ def run(ctx: Ctx) -> int:
             expect(bool(e.get("request_id")), "audit request_id 缺失")
             expect(isinstance(e.get("reason"), str) and len(e["reason"]) > 0, "audit reason 缺失")
             expect(e.get("decision") in ("allow", "deny", "pending", "recorded", "expired"), f"audit decision 非法: {e.get('decision')}")
+        # 来源网络：HTTP 审计事件（除后台 scheduler 的 grant.expire 外）带合法 network；
+        # 后台 grant.expire 不带 network；伪造转发头 IP 不得出现在任何审计响应中。
+        expect(spoof_ip not in json.dumps(all_events, ensure_ascii=False), f"审计响应中出现伪造转发头 IP {spoof_ip}")
+        bg_expire = [e for e in all_events if e.get("action") == "grant.expire" and e.get("request_id") == "scheduler"]
+        expect(bg_expire, "缺少后台 grant.expire 审计（request_id=scheduler）")
+        for e in all_events:
+            if e.get("action") == "grant.expire" and e.get("request_id") == "scheduler":
+                expect("network" not in e, f"后台 grant.expire 不应带 network（event_id={e.get('event_id')}）")
+                continue
+            net = e.get("network")
+            expect(isinstance(net, dict), f"HTTP 审计事件缺少 network（action={e.get('action')} event_id={e.get('event_id')}）")
+            expect(isinstance(net.get("ip"), str) and len(net["ip"].strip()) > 0, f"audit network.ip 非法（event_id={e.get('event_id')}）: {net}")
+            port = net.get("port")
+            expect(isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535, f"audit network.port 非法（event_id={e.get('event_id')}）: {net}")
+            expect(set(net.keys()) <= {"ip", "port"}, f"audit network 含未约定字段（event_id={e.get('event_id')}）: {sorted(net.keys())}")
+            expect(net.get("ip") != spoof_ip, f"审计记录了伪造转发头 IP（event_id={e.get('event_id')}）")
         # 查询补充字段：user actor 带 username；group 资源带 group_name；非 user actor 不带 username。
         user_acts = [e for e in all_events if (e.get("actor") or {}).get("type") == "user"]
         expect(user_acts, "审计缺少 user actor 事件")

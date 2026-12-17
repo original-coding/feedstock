@@ -256,7 +256,14 @@ type AuditResource struct {
 	GroupName   string `json:"group_name,omitempty"` // 查询时按当前组记录补充；仅 group 资源
 }
 
+// AuditNetwork 是审计事件记录的操作请求 TCP 对端网络信息（IP 必填、端口可选）。
+type AuditNetwork struct {
+	IP   string `json:"ip"`
+	Port int    `json:"port,omitempty"`
+}
+
 // AuditEvent 是审计事件（只追加）。OccurredAt 在 API 中以 UTC RFC3339 输出。
+// Network 仅 HTTP 请求触发的审计事件携带，后台/系统事件缺省。
 type AuditEvent struct {
 	SchemaVersion string        `json:"schema_version,omitempty"`
 	EventID       uuid.UUID     `json:"event_id"`
@@ -267,6 +274,7 @@ type AuditEvent struct {
 	Decision      string        `json:"decision"`
 	Reason        string        `json:"reason"`
 	RequestID     string        `json:"request_id"`
+	Network       *AuditNetwork `json:"network,omitempty"`
 }
 
 // AuditPage 是审计查询结果页（spec AuditPage）。

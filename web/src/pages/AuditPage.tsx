@@ -17,6 +17,7 @@ import {
   auditActionLabel,
   decisionLabel,
   formatDateTimeSeconds,
+  formatNetwork,
   resourceTypeLabel,
 } from '../lib/format';
 import { describeError } from '../lib/problem';
@@ -342,6 +343,7 @@ export function AuditPage() {
                     <th>发生时间</th>
                     <th>动作</th>
                     <th>操作者</th>
+                    <th>来源网络</th>
                     <th>资源</th>
                     <th>决策</th>
                     <th>原因</th>
@@ -371,6 +373,21 @@ export function AuditPage() {
                         <code className="mono small audit-id" data-testid="audit-actor-id-cell">
                           {event.actor.id}
                         </code>
+                      </td>
+                      <td>
+                        {event.network?.ip ? (
+                          <code
+                            className="mono small audit-network"
+                            data-testid="audit-network-cell"
+                            title="操作请求的 TCP 对端 IP/端口（不信任转发头）"
+                          >
+                            {formatNetwork(event.network)}
+                          </code>
+                        ) : (
+                          <span className="muted" data-testid="audit-network-cell">
+                            —
+                          </span>
+                        )}
                       </td>
                       <td>{renderResource(event)}</td>
                       <td>
@@ -407,8 +424,9 @@ export function AuditPage() {
       ) : null}
 
       <div className="muted small">
-        审计事件字段：event_id、occurred_at、actor（type / id / username）、action、resource（type / id / group_name / connector_id / project_id / path）、decision、reason、request_id。
+        审计事件字段：event_id、occurred_at、actor（type / id / username）、action、network（ip / port）、resource（type / id / group_name / connector_id / project_id / path）、decision、reason、request_id。
         操作者用户名与组名由服务端在查询时按当前用户/组记录补充（只对可见事件补充，不存名称快照）；未找到对应记录时仅展示 ID。
+        来源网络为请求的 TCP 对端 IP/端口（不信任 X-Forwarded-For/Forwarded 等转发头）；后台/系统事件无来源网络时显示 —。
         取数审计以 ticket 签发（ticket.issue）与核销（ticket.redeem）为准，不记录下载完成结果；审计查询本身不产生审计。
       </div>
     </div>

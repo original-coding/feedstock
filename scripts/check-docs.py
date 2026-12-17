@@ -49,6 +49,8 @@ HISTORY_PATTERNS = [
     (re.compile(r"旧参数别名"), "旧参数别名"),
     (re.compile(r"兼容层"), "兼容层说明"),
     (re.compile(r"notes 3\.\d|notes/implementation\.md"), "已删除的实现笔记引用"),
+    (re.compile(r"\bTestT\d{2}"), "历史测试函数名"),
+    (re.compile(r"\bt\d{2}[A-Za-z_]"), "历史测试辅助函数名"),
 ]
 
 HISTORY_SKIP_FILES = {"scripts/check-docs.py"}

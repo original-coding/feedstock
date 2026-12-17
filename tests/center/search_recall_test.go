@@ -25,9 +25,9 @@ func recallSearch(t *testing.T, c *Client, q url.Values) search.Page {
 	return catalogDecodeSearch(t, res)
 }
 
-// TestT22MetadataLexicalRecall 验证名称/标签/路径元数据词法在 semantic 模式下的召回兜底：
+// TestRecallMetadataLexicalRecall 验证名称/标签/路径元数据词法在 semantic 模式下的召回兜底：
 // 即使没有任何向量，FAQ（标签+路径）、项目名/标签、文件路径也应命中；项目级命中不要求匹配文件。
-func TestT22MetadataLexicalRecall(t *testing.T) {
+func TestRecallMetadataLexicalRecall(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	h.SeedUser("bob", "Bob")
@@ -87,8 +87,8 @@ func TestT22MetadataLexicalRecall(t *testing.T) {
 	}
 }
 
-// TestT22MetadataVectorsAndWeights 验证元数据向量通道、加权 RRF 排序与权重查询参数。
-func TestT22MetadataVectorsAndWeights(t *testing.T) {
+// TestRecallMetadataVectorsAndWeights 验证元数据向量通道、加权 RRF 排序与权重查询参数。
+func TestRecallMetadataVectorsAndWeights(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	h.SeedUser("bob", "Bob")
@@ -153,9 +153,9 @@ func TestT22MetadataVectorsAndWeights(t *testing.T) {
 	}
 }
 
-// TestT22MetadataVectorFloorAndFileChannels 验证元数据向量下限、文件元数据向量/摘要关键词/路径词法
+// TestRecallMetadataVectorFloorAndFileChannels 验证元数据向量下限、文件元数据向量/摘要关键词/路径词法
 // 与 matched_by（keyword/semantic/both）、项目聚合。
-func TestT22MetadataVectorFloorAndFileChannels(t *testing.T) {
+func TestRecallMetadataVectorFloorAndFileChannels(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	h.SeedUser("bob", "Bob")
@@ -212,8 +212,8 @@ func TestT22MetadataVectorFloorAndFileChannels(t *testing.T) {
 	}
 }
 
-// TestT22ModeSemantics 验证 semantic 不含摘要关键词、keyword 不调 embedding、hybrid 含全部。
-func TestT22ModeSemantics(t *testing.T) {
+// TestRecallModeSemantics 验证 semantic 不含摘要关键词、keyword 不调 embedding、hybrid 含全部。
+func TestRecallModeSemantics(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	h.SeedUser("bob", "Bob")
@@ -254,8 +254,8 @@ func TestT22ModeSemantics(t *testing.T) {
 	}
 }
 
-// TestT22QueryParamsAndLimits 验证 top_k / candidate_k / rrf_k 行为与新增参数校验。
-func TestT22QueryParamsAndLimits(t *testing.T) {
+// TestRecallQueryParamsAndLimits 验证 top_k / candidate_k / rrf_k 行为与新增参数校验。
+func TestRecallQueryParamsAndLimits(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	conn, _ := h.SeedConnector(alice.UserID)
@@ -333,8 +333,8 @@ func TestT22QueryParamsAndLimits(t *testing.T) {
 	}
 }
 
-// TestT22RequestParamsUnaffectedByNoQ 验证无 q 时检索参数被忽略、仍按更新时间排序。
-func TestT22RequestParamsUnaffectedByNoQ(t *testing.T) {
+// TestRecallRequestParamsUnaffectedByNoQ 验证无 q 时检索参数被忽略、仍按更新时间排序。
+func TestRecallRequestParamsUnaffectedByNoQ(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")
 	conn, _ := h.SeedConnector(alice.UserID)

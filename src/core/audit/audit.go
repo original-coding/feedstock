@@ -24,37 +24,38 @@ import (
 
 // 审计动作常量（spec/audit-actions.md，含 project.update/file.update）。
 const (
-	ActionAuthLogin           = "auth.login"
-	ActionAuthLogout          = "auth.logout"
-	ActionAuthPasswordChange  = "auth.password_change"
-	ActionUserCreate          = "user.create"
-	ActionUserUpdate          = "user.update"
-	ActionUserDisable         = "user.disable"
-	ActionUserEnable          = "user.enable"
-	ActionUserPasswordReset   = "user.password_reset"
-	ActionGroupCreate         = "group.create"
-	ActionGroupUpdate         = "group.update"
-	ActionGroupMemberAdd      = "group.member_add"
-	ActionGroupMemberRemove   = "group.member_remove"
-	ActionPatCreate           = "pat.create"
-	ActionPatRevoke           = "pat.revoke"
-	ActionConnectorCreate     = "connector.create"
-	ActionConnectorCredReset  = "connector.credential_reset"
-	ActionConnectorCredRevoke = "connector.credential_revoke"
-	ActionIngestSubmit        = "ingest.submit"
-	ActionSearchExecute       = "search.execute"
-	ActionProjectView         = "project.view"
-	ActionFileView            = "file.view"
-	ActionProjectUpdate       = "project.update"
-	ActionFileUpdate          = "file.update"
-	ActionTicketIssue         = "ticket.issue"
-	ActionTicketRedeem        = "ticket.redeem"
-	ActionGrantRequest        = "grant.request"
-	ActionGrantCreate         = "grant.create"
-	ActionGrantApprove        = "grant.approve"
-	ActionGrantReject         = "grant.reject"
-	ActionGrantRevoke         = "grant.revoke"
-	ActionGrantExpire         = "grant.expire"
+	ActionAuthLogin                 = "auth.login"
+	ActionAuthLogout                = "auth.logout"
+	ActionAuthPasswordChange        = "auth.password_change"
+	ActionUserCreate                = "user.create"
+	ActionUserUpdate                = "user.update"
+	ActionUserDisable               = "user.disable"
+	ActionUserEnable                = "user.enable"
+	ActionUserPasswordReset         = "user.password_reset"
+	ActionGroupCreate               = "group.create"
+	ActionGroupUpdate               = "group.update"
+	ActionGroupMemberAdd            = "group.member_add"
+	ActionGroupMemberRemove         = "group.member_remove"
+	ActionPatCreate                 = "pat.create"
+	ActionPatRevoke                 = "pat.revoke"
+	ActionConnectorCreate           = "connector.create"
+	ActionConnectorCredReset        = "connector.credential_reset"
+	ActionConnectorCredRevoke       = "connector.credential_revoke"
+	ActionConnectorCertificateIssue = "connector.certificate_issue"
+	ActionIngestSubmit              = "ingest.submit"
+	ActionSearchExecute             = "search.execute"
+	ActionProjectView               = "project.view"
+	ActionFileView                  = "file.view"
+	ActionProjectUpdate             = "project.update"
+	ActionFileUpdate                = "file.update"
+	ActionTicketIssue               = "ticket.issue"
+	ActionTicketRedeem              = "ticket.redeem"
+	ActionGrantRequest              = "grant.request"
+	ActionGrantCreate               = "grant.create"
+	ActionGrantApprove              = "grant.approve"
+	ActionGrantReject               = "grant.reject"
+	ActionGrantRevoke               = "grant.revoke"
+	ActionGrantExpire               = "grant.expire"
 )
 
 // KnownActions 是 v1 允许的审计动作集合（含 的 project.update/file.update）。
@@ -63,7 +64,7 @@ var KnownActions = map[string]bool{
 	ActionUserCreate: true, ActionUserUpdate: true, ActionUserDisable: true, ActionUserEnable: true, ActionUserPasswordReset: true,
 	ActionGroupCreate: true, ActionGroupUpdate: true, ActionGroupMemberAdd: true, ActionGroupMemberRemove: true,
 	ActionPatCreate: true, ActionPatRevoke: true,
-	ActionConnectorCreate: true, ActionConnectorCredReset: true, ActionConnectorCredRevoke: true,
+	ActionConnectorCreate: true, ActionConnectorCredReset: true, ActionConnectorCredRevoke: true, ActionConnectorCertificateIssue: true,
 	ActionIngestSubmit: true, ActionSearchExecute: true, ActionProjectView: true, ActionFileView: true,
 	ActionProjectUpdate: true, ActionFileUpdate: true,
 	ActionTicketIssue: true, ActionTicketRedeem: true,

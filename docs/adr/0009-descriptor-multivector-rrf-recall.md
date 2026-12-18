@@ -2,6 +2,7 @@
 
 > 状态：已接受 · 2026-12-16
 > 设计说明：[docs/design/semantic-recall.md](../design/semantic-recall.md) · 业务规则：[docs/current.md](../current.md) · 实现说明：[docs/catalog-search.md](../catalog-search.md) · 召回评测：[docs/semantic-recall.md](../semantic-recall.md)
+> 相关决策：[ADR-0012 混合检索词法与融合质量](0012-hybrid-retrieval-quality.md)
 
 **决策**
 
@@ -12,7 +13,7 @@
 5. **查询时可覆盖参数**：`/search` 新增可选 `top_k`、`candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`；缺省使用系统默认/env，仅影响本次请求；响应字段保持不变是当前设计；参数只影响召回/排序，不影响权限、可见性与上限。`top_k` 为单页返回条数，与 `page_size` 互斥且不能与 `page>1` 同用。审计保持 `search.execute` 只记模式/`ok`，不记录 `q` 或查询参数。
 6. **按字段重嵌入与数据生命周期**：ingest 一次嵌入四类文本；patch 按字段增量重嵌入（摘要变化只换摘要向量、标签变化只换项目元数据向量、两者都变一次 batch 分别替换；文件摘要变化只换文件摘要向量）；移除文件保留其向量行、不参与检索。当前版本不保留旧版本/旧数据兼容，按全新数据/全新 schema 设计，不提供旧数据迁移、回填、兼容读取或原地重建工具；向量方案、模型/版本或索引字段变化时重置数据卷并重新接入；模型/版本隔离保留（检索只加载当前模型版本的向量）。
 7. **仅中文语义**：以 `bge-small-zh-v1.5` 为准，不考虑英文、不承诺英文语义召回；英文仅保留词法/精确匹配的附带能力。默认参数按公开集 EcomRetrieval 与演示集校准，NFCorpus 只作背景与权重敏感性验证。
-8. **MVP 不引入**：rerank/LLM 重排、查询改写/多查询扩展、正文 chunk、中文分词。
+8. **MVP 不引入**：rerank/LLM 重排、查询改写/多查询扩展、正文 chunk、词典/统计中文分词（字符级 n-gram 覆盖见 [ADR-0012](0012-hybrid-retrieval-quality.md)）。
 
 **后果**
 

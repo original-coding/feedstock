@@ -13,7 +13,7 @@
 独立演示部署后（或仓库内用 `--dir` 指向部署目录），运行：
 
 ```bash
-cd tmp/feedstock-demo
+cd tmp/acceptance/feedstock-demo
 ./demo.sh eval
 ```
 
@@ -29,7 +29,7 @@ cd tmp/feedstock-demo
 仓库内（未进入部署目录时）：
 
 ```bash
-python3 scripts/semantic-recall-eval.py --dir tmp/feedstock-demo
+python3 scripts/semantic-recall-eval.py --dir tmp/acceptance/feedstock-demo
 python3 scripts/semantic-recall-eval.py --dir <部署目录> --no-sweep                       # 只跑当前默认基线（快速）
 python3 scripts/semantic-recall-eval.py --dir <部署目录> --search-mode hybrid            # hybrid 回归
 python3 scripts/semantic-recall-eval.py --dir <部署目录> --sweep 'rrf_k=2,5,20,60;lexical_weight=0.5,1,2'

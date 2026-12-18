@@ -33,7 +33,7 @@
 
 ## 实现与运维
 
-- [人工验收环境部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）将人工验收环境部署到项目 `tmp/feedstock-demo`（独立项目/端口/镜像/卷/连接器，与开发栈隔离；仅在明确要求时创建或更新）。
+- [人工验收环境部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）将人工验收环境部署到项目 `tmp/acceptance/feedstock-demo`（独立项目/端口/镜像/卷/连接器，与开发栈隔离；仅在明确要求时创建或更新）。
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。

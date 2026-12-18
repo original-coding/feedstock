@@ -24,7 +24,7 @@ bash scripts/dev-up.sh           # 构建并启动开发栈 → https://localhos
 bash scripts/e2e.sh --with-gates # 全量验收（会重置开发数据卷）
 ```
 
-- 人工验收环境（独立部署、与开发栈隔离，默认 `tmp/feedstock-demo`，访问 <https://localhost:8543/>；仅在明确要求时创建或更新）：`bash scripts/demo.sh deploy`，账号与管理命令见 `./demo.sh --help` 或 [docs/demo-deploy.md](docs/demo-deploy.md)。
+- 人工验收环境（独立部署、与开发栈隔离，默认 `tmp/acceptance/feedstock-demo`，访问 <https://localhost:8543/>；仅在明确要求时创建或更新）：`bash scripts/demo.sh deploy`，账号与管理命令见 `./demo.sh --help` 或 [docs/demo-deploy.md](docs/demo-deploy.md)。
 - 完整部署、脚本、故障排查与 Windows 访问：[docs/deployment.md](docs/deployment.md)、[docs/demo.md](docs/demo.md)。
 - 开发约定、不变量、改动流程、测试分项与 issue tracker：[AGENTS.md](AGENTS.md)。
 

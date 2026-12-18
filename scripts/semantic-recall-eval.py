@@ -18,8 +18,8 @@
 其它项目；Recall@k 以命中 `expected ∪ acceptable` 为准）。
 
 用法：
-  cd tmp/feedstock-demo && ./demo.sh eval
-  python3 scripts/semantic-recall-eval.py --dir tmp/feedstock-demo
+  cd tmp/acceptance/feedstock-demo && ./demo.sh eval
+  python3 scripts/semantic-recall-eval.py --dir tmp/acceptance/feedstock-demo
   python3 scripts/semantic-recall-eval.py --dir <target> --queries <queries.json> --min-recall 0.95 --json-out <report.json>
   python3 scripts/semantic-recall-eval.py --dir <target> --sweep 'rrf_k=2,5,20,60;lexical_weight=0.5,1,2' --no-sweep  # 二选一
   python3 scripts/semantic-recall-eval.py --dir <target> --search-mode hybrid --bootstrap 1000
@@ -160,7 +160,7 @@ def resolve_target(args_dir: str) -> Path:
         candidates.append(Path.cwd())
     if (ROOT.parent / "deploy.env").is_file():
         candidates.append(ROOT.parent)
-    candidates.append(ROOT / "tmp" / "feedstock-demo")
+    candidates.append(ROOT / "tmp" / "acceptance" / "feedstock-demo")
     for c in candidates:
         c = c.resolve()
         if (c / "deploy.env").is_file() and (c / "app").is_dir():

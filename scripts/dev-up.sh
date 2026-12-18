@@ -181,10 +181,11 @@ else
 fi
 
 log "启动 Compose（${up_args[*]}）；首次构建可能需要数分钟..."
-if ! compose "${up_args[@]}" 2>&1 | tee "$ROOT/tmp/dev-up.log"; then
+mkdir -p "$ROOT/tmp/logs"
+if ! compose "${up_args[@]}" 2>&1 | tee "$ROOT/tmp/logs/dev-up.log"; then
   warn "compose up 失败，输出末尾见上；容器状态："
   compose ps 2>&1 || true
-  die "Compose 启动失败（完整日志: tmp/dev-up.log）"
+  die "Compose 启动失败（完整日志: tmp/logs/dev-up.log）"
 fi
 
 # ---------------------------------------------------------------------------
@@ -196,7 +197,7 @@ if ! wait_center_health "$TIMEOUT"; then
   compose ps 2>&1 || true
   warn "最近日志（center / embedding / db）："
   compose logs --no-color --tail=40 center embedding db 2>&1 || true
-  die "中心健康检查超时；完整启动日志: tmp/dev-up.log"
+  die "中心健康检查超时；完整启动日志: tmp/logs/dev-up.log"
 fi
 
 port="$(center_port)"

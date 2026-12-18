@@ -18,7 +18,7 @@
 #                （并清理 tmp/.sdk-gen）→ embedding pytest → web check。
 #
 # 退出码：0 全绿；1 任一步失败；2 前置/结构性失败。
-# 产物：tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
+# 产物：tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +36,7 @@ FAIL_FAST=0
 WITH_GATES=0
 GATES_PG_PORT="${GATES_PG_PORT:-55439}"
 
-RUN_DIR="$ROOT/tmp/e2e-run"
+RUN_DIR="$ROOT/tmp/logs/e2e-run"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 
 usage() {
@@ -145,7 +145,7 @@ fi
 if run_step "dev-up（构建并启动 Compose + 等健康）" "$RUN_DIR/dev-up.log" -- bash "$SCRIPT_DIR/dev-up.sh" "${dev_args[@]}"; then
   record_step "dev-up" "OK" "$(cat "$RUN_DIR/.last_secs")" "https://localhost:$(center_port)"
 else
-  record_step "dev-up" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/dev-up.log"
+  record_step "dev-up" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/dev-up.log"
   OVERALL=1
 fi
 
@@ -191,7 +191,7 @@ PY
     echo "  tmp/e2e/e2e-state.json        （Web 复用；含当前有效密码/凭据，0600）"
     echo "  tmp/e2e/report.json           （后端用例明细）"
     echo "  tmp/e2e/logscan.json          （日志扫描计数）"
-    echo "  tmp/e2e-run/*.log             （各步骤日志）"
+    echo "  tmp/logs/e2e-run/*.log             （各步骤日志）"
     echo "  tmp/connector-package/         （连接器包与验证摘要）"
     echo "结论: $([ "$exit_code" -eq 0 ] && echo '全绿' || echo "失败（exit=${exit_code}）")"
     echo "==================================================="
@@ -223,7 +223,7 @@ backend_args=(--skip-dev-up)
 if run_step "后端 E2E（backend.py，1–12 项）" "$RUN_DIR/backend.log" -- bash "$SCRIPT_DIR/e2e-backend.sh" "${backend_args[@]}"; then
   record_step "backend" "OK" "$(cat "$RUN_DIR/.last_secs")" "$(backend_summary 2>/dev/null || true)"
 else
-  record_step "backend" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/backend.log 与 tmp/e2e/report.json"
+  record_step "backend" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/backend.log 与 tmp/e2e/report.json"
   OVERALL=1
 fi
 
@@ -251,7 +251,7 @@ else
   if run_step "连接器打包 + 解压验证 + 启动/接入冒烟" "$RUN_DIR/package.log" -- bash "$SCRIPT_DIR/package-connector.sh" --smoke; then
     record_step "connector-package" "OK" "$(cat "$RUN_DIR/.last_secs")" "$(grep -E '^(tar|smoke):' "$ROOT/tmp/connector-package/package-info.txt" 2>/dev/null | tr '\n' ' ')"
   else
-    record_step "connector-package" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/package.log"
+    record_step "connector-package" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/package.log"
     OVERALL=1
   fi
 fi
@@ -275,7 +275,7 @@ else
   if run_step "Web E2E（tests/web/run.sh）" "$RUN_DIR/web.log" -- bash "$ROOT/tests/web/run.sh"; then
     record_step "web" "OK" "$(cat "$RUN_DIR/.last_secs")" "Playwright 通过"
   else
-    record_step "web" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/web.log"
+    record_step "web" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/web.log"
     OVERALL=1
   fi
 fi
@@ -304,7 +304,7 @@ else
   if run_step "日志敏感扫描（compose logs + 连接器日志 + 步骤日志）" "$RUN_DIR/logscan.log" -- python3 "$ROOT/tests/e2e/logscan.py" "${extra_args[@]}"; then
     record_step "log-scan" "OK" "$((SECONDS - t0))" "0 命中"
   else
-    record_step "log-scan" "FAIL" "$((SECONDS - t0))" "见 tmp/e2e-run/logscan.log 与 tmp/e2e/logscan.json"
+    record_step "log-scan" "FAIL" "$((SECONDS - t0))" "见 tmp/logs/e2e-run/logscan.log 与 tmp/e2e/logscan.json"
     OVERALL=1
   fi
 fi
@@ -317,14 +317,14 @@ if [ "$WITH_GATES" -eq 1 ]; then
   if run_step "文档检查（README/AGENTS 入口预算 + 相对链接）" "$RUN_DIR/docs-check.log" -- bash "$ROOT/scripts/check-docs.sh"; then
     record_step "gates:docs" "OK" "$(cat "$RUN_DIR/.last_secs")" "文档链接与入口预算全绿"
   else
-    record_step "gates:docs" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/docs-check.log"
+    record_step "gates:docs" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/docs-check.log"
     OVERALL=1
   fi
 
   if run_step "Go 测试（tests/center/run.sh；临时 PG 端口 ${GATES_PG_PORT}）" "$RUN_DIR/go-test.log" -- env PG_PORT="$GATES_PG_PORT" bash "$ROOT/tests/center/run.sh" -count=1 ./...; then
     record_step "gates:go-test" "OK" "$(cat "$RUN_DIR/.last_secs")" "go test ./... 全绿"
   else
-    record_step "gates:go-test" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/go-test.log"
+    record_step "gates:go-test" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/go-test.log"
     OVERALL=1
   fi
 
@@ -332,7 +332,7 @@ if [ "$WITH_GATES" -eq 1 ]; then
   if run_step "contract-check（契约/生成物/跨语言向量）" "$RUN_DIR/contract-check.log" -- bash "$ROOT/scripts/contract-check.sh"; then
     record_step "gates:contract-check" "OK" "$(cat "$RUN_DIR/.last_secs")" "契约+生成物+向量全绿"
   else
-    record_step "gates:contract-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/contract-check.log"
+    record_step "gates:contract-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/contract-check.log"
     OVERALL=1
   fi
   rm -rf "$ROOT/tmp/.sdk-gen" "$ROOT/tmp/sdk-gen"
@@ -340,14 +340,14 @@ if [ "$WITH_GATES" -eq 1 ]; then
   if run_step "embedding pytest（含真实模型）" "$RUN_DIR/embedding-test.log" -- bash -c 'cd "$1" && uv run pytest -q' _ "$ROOT/src/embedding"; then
     record_step "gates:embedding" "OK" "$(cat "$RUN_DIR/.last_secs")" "pytest 全绿"
   else
-    record_step "gates:embedding" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/embedding-test.log"
+    record_step "gates:embedding" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/embedding-test.log"
     OVERALL=1
   fi
 
   if run_step "web check（typecheck + 单测 + build）" "$RUN_DIR/web-check.log" -- bash -c 'cd "$1" && if [ ! -d node_modules ]; then npm ci --no-audit --no-fund; fi && npm run check' _ "$ROOT/web"; then
     record_step "gates:web-check" "OK" "$(cat "$RUN_DIR/.last_secs")" "typecheck+test+build 全绿"
   else
-    record_step "gates:web-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/web-check.log"
+    record_step "gates:web-check" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/web-check.log"
     OVERALL=1
   fi
 fi

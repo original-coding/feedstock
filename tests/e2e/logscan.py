@@ -4,7 +4,7 @@
 扫描对象：
   - `docker compose logs --no-color`（center / embedding / db 的全部日志）；
   - 连接器日志文件（tmp/e2e/connector.log）；
-  - 可选额外日志文件（如 tmp/dev-up.log、步骤日志、.browser-tmp/out/*.log）。
+  - 可选额外日志文件（如 tmp/logs/dev-up.log、步骤日志、.browser-tmp/out/*.log）。
 秘密来源：
   - 已知秘密字面量（tmp/e2e/scan-secrets.json：密码、PAT、连接器凭据、ticket、
     access/refresh token、原文标记、JWT_SECRET）；

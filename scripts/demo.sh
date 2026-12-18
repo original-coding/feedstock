@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # feedstock 人工验收环境：单脚本 CLI（一键部署 + 日常管理 + 帮助）。
 #
-# 与开发环节解耦：人工验收环境默认部署在项目 tmp/feedstock-demo，运行的是提交快照（默认 main）；
+# 与开发环节解耦：人工验收环境默认部署在项目 tmp/acceptance/feedstock-demo，运行的是提交快照（默认 main）；
 # 独立 Compose 项目/网络/端口/镜像/卷/连接器容器，开发栈（feedstock、8443/9443,9444、e2e）可同时运行。
 # 部署后目标目录只有一个管理脚本 <target>/demo.sh；访问地址、账号与命令均通过 ./demo.sh --help 给出。
 #
 # 快速开始：
 #   bash scripts/demo.sh --help
-#   bash scripts/demo.sh deploy                 # 默认部署到 tmp/feedstock-demo
-#   cd tmp/feedstock-demo && ./demo.sh --help
+#   bash scripts/demo.sh deploy                 # 默认部署到 tmp/acceptance/feedstock-demo
+#   cd tmp/acceptance/feedstock-demo && ./demo.sh --help
 #
 # 完整文档：docs/demo-deploy.md
 set -euo pipefail
@@ -21,13 +21,13 @@ SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd -P)"
 SELF_TARGET=""
 IN_TARGET=0
 ROOT=""
-DEFAULT_TARGET=""
+DEFAULT_PARENT=""
 if [ -f "$SCRIPT_DIR/deploy.env" ] && [ -d "$SCRIPT_DIR/app" ]; then
   SELF_TARGET="$SCRIPT_DIR"
   IN_TARGET=1
 else
   ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-  DEFAULT_TARGET="$ROOT/tmp/feedstock-demo"
+  DEFAULT_PARENT="$ROOT/tmp/acceptance"
 fi
 
 TARGET_ARG="${DEMO_DIR:-}"
@@ -155,7 +155,7 @@ feedstock 人工验收环境 — 单脚本部署与管理
   ./demo.sh --help                    # 显示本帮助（含当前访问地址与账号）
 
 当前部署 / 默认演示:
-  部署目录:   ${target:-（未指定；默认部署到 tmp/feedstock-demo）}
+  部署目录:   ${target:-（未指定；默认部署到 tmp/acceptance/feedstock-demo）}
   部署版本:   ${version}
   访问地址:   ${url}/
   端口:       中心 ${center}；连接器 ${conns}（开发栈保留 8443/9443,9444；演示禁止使用这些端口）
@@ -169,7 +169,7 @@ $(print_accounts)
 
 命令:
   deploy      部署/更新人工验收环境到指定目录（须在开发仓库执行）
-                选项: --dir <目录>（或位置参数）  部署目录（默认 tmp/feedstock-demo；也可为仓库外目录）
+                选项: --dir <目录>（或位置参数）  部署父目录（默认 tmp/acceptance；实际环境目录为 <父目录>/<project-name>）
                       --ref <git-ref>             部署提交，默认 main（只含已提交内容）
                       --center-port <port>         中心端口，默认 8543
                       --connector-ports <a,b>      两个连接器端口，默认 9543,9544
@@ -198,11 +198,11 @@ $(print_accounts)
   help        显示本帮助
 
 示例:
-  # 1) 在开发仓库一键部署人工验收环境（默认 tmp/feedstock-demo；默认独立端口 8543 / 9543,9544）
-  bash scripts/demo.sh deploy --dir tmp/feedstock-demo
+  # 1) 在开发仓库一键部署人工验收环境（默认父目录 tmp/acceptance；默认独立端口 8543 / 9543,9544）
+  bash scripts/demo.sh deploy --dir tmp/acceptance
 
   # 2) 部署后的日常管理（目录内）
-  cd tmp/feedstock-demo
+  cd tmp/acceptance/feedstock-demo
   ./demo.sh --help
   ./demo.sh info
   ./demo.sh eval
@@ -213,18 +213,18 @@ $(print_accounts)
   ./demo.sh windows
 
   # 3) 开发迭代并提交后，更新演示（会重置演示数据；短暂中断）
-  bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-demo
+  bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/acceptance
 
   # 4) 也可以从任意目录用 --dir 管理
-  bash tmp/feedstock-demo/demo.sh status
-  bash tmp/feedstock-demo/demo.sh --help
+  bash tmp/acceptance/feedstock-demo/demo.sh status
+  bash tmp/acceptance/feedstock-demo/demo.sh --help
 
 隔离说明:
   - 目标目录自包含：app/ 为提交快照，运行期在 app/tmp/；不挂载开发工作区；不自动跟随开发改动（更新需重新 deploy）。
   - 默认独立标识: Compose 项目/网络 feedstock-demo；端口 ${center}/${conns}；镜像 feedstock-demo-*:<sha>；
     数据卷 feedstock-demo_*；连接器容器 feedstock-demo-connector-*。
   - 开发栈/E2E 默认: Compose 项目 feedstock；端口 8443/9443,9444；镜像 feedstock-*:local；可同时运行。
-  - 人工验收环境默认位于项目 tmp/feedstock-demo，也可放在仓库外目录；禁止使用开发默认端口 8443/9443,9444 与项目名 feedstock（脚本会拒绝）。
+  - 人工验收环境默认位于项目 tmp/acceptance/feedstock-demo，也可放在仓库外目录；禁止使用开发默认端口 8443/9443,9444 与项目名 feedstock（脚本会拒绝）。
   - 重部署会先停旧演示并重置数据；零中断可用新目录 + 其他空闲端口/项目名切换。
   - 完整文档: docs/demo-deploy.md；部署目录内: DEPLOY-INFO.md、app/docs/demo-deploy.md。
 EOF
@@ -266,12 +266,12 @@ cmd_deploy() {
       -h|--help) print_help; exit 0 ;;
       -*) die "deploy 未知参数: $1（见 ./demo.sh --help）" ;;
       *)
-        if [ -n "$TARGET_POS" ]; then die "deploy 只能指定一个目标目录"; fi
+        if [ -n "$TARGET_POS" ]; then die "deploy 只能指定一个部署父目录"; fi
         TARGET_POS="$1"; shift ;;
     esac
   done
   [ -n "$TARGET_ARG" ] || TARGET_ARG="$TARGET_POS"
-  [ -n "$TARGET_ARG" ] || TARGET_ARG="$DEFAULT_TARGET"
+  [ -n "$TARGET_ARG" ] || TARGET_ARG="$DEFAULT_PARENT"
   [ "$IN_TARGET" -eq 0 ] || die "deploy 请在开发仓库执行：bash scripts/demo.sh deploy --dir <目录>"
 
   require_cmd git docker openssl curl python3
@@ -312,16 +312,16 @@ cmd_deploy() {
   unset _p
 
   # ---- 目标目录校验 ----
+  # --dir 是父目录；实际环境目录为 <父目录>/<project-name>，避免把环境资源直接展开到父目录。
   ROOT_REAL="$(cd "$ROOT" && pwd -P)"
   mkdir -p "$TARGET_ARG"
-  TARGET="$(cd "$TARGET_ARG" && pwd -P)"
-  [ "$TARGET" != "/" ] || die "目标目录不能是 /"
-  case "$TARGET/" in
-    "$ROOT_REAL"/tmp/*) ;;
-    "$ROOT_REAL"/*) die "目标目录只能位于仓库 tmp/ 下（例如 tmp/feedstock-demo）或仓库外；不能使用开发仓库其他路径" ;;
+  PARENT="$(cd "$TARGET_ARG" && pwd -P)"
+  case "$PARENT/" in
+    "$ROOT_REAL"/tmp/*|"$ROOT_REAL"/tmp) ;;
+    "$ROOT_REAL"/*) die "部署父目录只能位于仓库 tmp/ 下（例如 tmp/acceptance）或仓库外；不能使用开发仓库其他路径" ;;
   esac
-  [ "$TARGET" != "$ROOT_REAL" ] || die "目标目录不能是开发仓库本身"
-  [ "$TARGET" != "$ROOT_REAL/tmp" ] || die "目标目录不能是仓库 tmp/ 本身；请使用 tmp/ 下的子目录"
+  TARGET="$PARENT/$PROJECT_NAME"
+  [ "$TARGET" != "/" ] || die "目标目录不能是 /"
   EXISTING_DEPLOY=0
   if [ -f "$TARGET/deploy.env" ]; then
     EXISTING_DEPLOY=1

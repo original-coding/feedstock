@@ -15,11 +15,11 @@
 # 在开发仓库：查看帮助（含默认访问地址/账号/命令）
 bash scripts/demo.sh --help
 
-# 一键部署到项目 tmp/feedstock-demo（默认 main 提交快照）
-bash scripts/demo.sh deploy --dir tmp/feedstock-demo
+# 一键部署到项目 tmp/acceptance（实际环境目录 tmp/acceptance/feedstock-demo）
+bash scripts/demo.sh deploy --dir tmp/acceptance
 
 # 部署后：在部署目录内查看帮助与日常管理（自动读取本目录 deploy.env）
-cd tmp/feedstock-demo
+cd tmp/acceptance/feedstock-demo
 ./demo.sh --help          # 当前访问地址 https://localhost:8543/、账号、版本、全部命令
 ./demo.sh info            # 单独输出访问地址与演示账号（便于演示时查看/复制）
 ./demo.sh status
@@ -30,7 +30,7 @@ cd tmp/feedstock-demo
 ```
 
 - 默认访问地址：**`https://localhost:8543/`**；演示账号：`admin / DemoAdmin123`；`zhangwei / lina / wangqiang / chenjing` 均为 `DemoUser123`。
-- 默认部署目录为 `tmp/feedstock-demo`；`--dir` 可指定项目 `tmp/` 下的其他目录或仓库外目录。人工验收环境只在明确要求时创建或更新，开发提交不会自动更新它。
+- 默认部署父目录为 `tmp/acceptance`，实际环境目录为 `tmp/acceptance/feedstock-demo`；`--dir` 可指定项目 `tmp/` 下的其他父目录或仓库外父目录，实际目录为 `<父目录>/<project-name>`。人工验收环境只在明确要求时创建或更新，开发提交不会自动更新它。
 - 目标目录不存在会自动创建；已有本工具的演示部署可原地更新（重置数据）；其他非空目录需 `--force`。
 - 默认从 **`main` 的已提交快照**部署（`git archive`），不包含开发工作区未提交改动；可用 `--ref <branch|tag|commit>`。
 
@@ -48,13 +48,15 @@ cd tmp/feedstock-demo
 | `windows` | 在 WSL 内调用 PowerShell：检查/安装固定测试 CA、验证 WSL 端口与 HTTPS | `--remove`、`--no-portproxy`、`--print` |
 | `help` / `--help` | 帮助（含当前访问地址、账号、端口、CA、命令与选项） | `--dir <目录>` |
 
-> 在部署目录外管理已有部署时，可 `bash tmp/feedstock-demo/demo.sh status`（脚本会自动定位同目录 `deploy.env`），或 `bash scripts/demo.sh status --dir <目录>`。
+> `deploy` 的 `--dir` 是父目录；`info/status/up/down/logs/windows/eval` 的 `--dir` 是实际部署目录（如 `tmp/acceptance/feedstock-demo`），也可在部署目录内直接运行 `./demo.sh`。
+>
+> 在部署目录外管理已有部署时，可 `bash tmp/acceptance/feedstock-demo/demo.sh status`（脚本会自动定位同目录 `deploy.env`），或 `bash scripts/demo.sh status --dir <目录>`。
 
 ### 1.2 部署选项
 
 | 选项 | 默认 | 说明 |
 | --- | --- | --- |
-| `--dir <目录>` | 必填 | 目标目录（必须在开发仓库之外）；也可作为 `deploy` 的位置参数 |
+| `--dir <目录>` | `tmp/acceptance` | 部署父目录（默认项目 `tmp/acceptance`）；实际环境目录为 `<父目录>/<project-name>`；也可作为 `deploy` 的位置参数 |
 | `--ref <git-ref>` | `main` | 部署的提交；只取已提交内容 |
 | `--center-port <port>` | `8543` | 演示中心 HTTPS 端口（**禁止开发默认 8443**，脚本拒绝） |
 | `--connector-ports <a,b>` | `9543,9544` | 两个连接器端口（**禁止开发默认 9443/9444**，脚本拒绝） |
@@ -65,9 +67,9 @@ cd tmp/feedstock-demo
 蓝绿/零中断切换示例：
 
 ```bash
-bash scripts/demo.sh deploy --dir tmp/feedstock-demo-b --center-port 8643 --connector-ports 9643,9644
-# 验证无误后，停掉旧目录
-tmp/feedstock-demo/demo.sh down --volumes --purge
+bash scripts/demo.sh deploy --dir tmp/acceptance --project-name feedstock-demo-b --center-port 8643 --connector-ports 9643,9644
+# 新环境目录为 tmp/acceptance/feedstock-demo-b；验证无误后，停掉旧目录
+tmp/acceptance/feedstock-demo/demo.sh down --volumes --purge
 ```
 
 ## 2. 隔离保证（为什么开发迭代不会影响演示）
@@ -109,7 +111,7 @@ tmp/feedstock-demo/demo.sh down --volumes --purge
 ## 4. 日常管理（都在 `./demo.sh`）
 
 ```bash
-cd tmp/feedstock-demo
+cd tmp/acceptance/feedstock-demo
 ./demo.sh --help          # 先看帮助：当前访问地址、账号、版本、命令
 ./demo.sh info            # 只输出访问地址与演示账号
 ./demo.sh eval            # 语义召回率评测（Recall@1/3/5/10、nDCG@10、反例 + 参数扫描；见 docs/semantic-recall.md）
@@ -132,7 +134,7 @@ cd tmp/feedstock-demo
 开发继续迭代后，把新提交合入 `main`（或指定其他 ref），然后重新部署：
 
 ```bash
-bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-demo
+bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/acceptance
 ```
 
 - 新部署会先停止旧演示栈（连接器 + Compose + 卷）并**重置演示数据**，再替换 `app/` 快照、重建镜像（新标签 `<project>-center:<sha>`）、重新灌数据；期间演示有短暂中断。
@@ -145,7 +147,7 @@ bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-d
 - 固定测试 CA 已由 Windows 引导脚本安装到当前 Windows 用户；**CA 指纹不变，无需重装**。WSL2 会把演示端口转发到 Windows `localhost`。
 - 在 WSL 中推荐直接运行 `./demo.sh windows`（会自动带上当前部署端口，如 8543/9543,9544；内部调用 `app/scripts/windows-demo-setup.ps1`，等价于 PowerShell 命令）：
   ```bash
-  cd tmp/feedstock-demo
+  cd tmp/acceptance/feedstock-demo
   ./demo.sh windows
   ./demo.sh windows --print   # 只打印等价 PowerShell 命令
   ./demo.sh windows --remove  # 卸载测试 CA / portproxy
@@ -153,7 +155,7 @@ bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-d
   预期输出：`[ok] test CA already trusted`、`HTTPS center trusted (https://localhost:8543/api/v1/health -> 200)`、`HTTPS connector :9543/:9544 trusted`。
 - 也可在 Windows PowerShell 手动运行（直接调用部署目录的脚本并带端口）：
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "& '\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\tmp\feedstock-demo\app\scripts\windows-demo-setup.ps1' -CenterPort 8543 -ConnectorPorts 9543,9544"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "& '\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\tmp\acceptance\feedstock-demo\app\scripts\windows-demo-setup.ps1' -CenterPort 8543 -ConnectorPorts 9543,9544"
   ```
 - 浏览器打开 **`https://localhost:8543/`**；如果 Chrome/Edge 之前打开过旧页面/旧端口，请完全退出并重启浏览器。
 - 换到别的 Windows 机器：先跑上面的 Windows 引导（安装同一测试 CA），再重启浏览器。
@@ -171,7 +173,7 @@ bash scripts/dev-up.sh           # 开发栈
 bash scripts/dev-down.sh --volumes
 
 # 独立演示：8543/9543,9544，Compose 项目 feedstock-demo，始终独立运行
-tmp/feedstock-demo/demo.sh status
+tmp/acceptance/feedstock-demo/demo.sh status
 ```
 
 - 开发内置演示与开发栈**不能同时**使用同一组端口/Compose 项目（原有设计）；独立演示不受此限制。

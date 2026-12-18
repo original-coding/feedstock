@@ -122,3 +122,4 @@ cd src/connector && npm run verify-package                # 默认校验最新 L
   - Linux `2089c4ee710fd025c38161307d4295b7af8703cc9137ebb356a2c1c3e4eb2ace`（43996331 字节）
   - Windows `0cd432c681ed9e76f253728439261dee8f6fc09795b88d2a153b26bf773189b2`（33295934 字节）
 - `BUILD-INFO.json` 的 `commit` 为打包实现提交 `646997dac6c5dfd0379729fa55ddef43a08989f0`；合并提交未改动包内任何文件（合入的 MCP 文件不进入连接器包），产物继续保持有效。
+- 随后集成分支再合入任务 14（`16529d5`：`docs/center-install.md`、`scripts/install-center.sh`、`scripts/package-center.sh`、任务 14 issue），与本任务写入范围无交集；再次合并提交 `311fa84`，无冲突。合并后复测：`npm test` → **171 passed / 0 failed**；`git diff --check` 通过；`bash scripts/check-docs.sh` → **OK（80 个 Markdown，580 条相对链接）**；`bash scripts/package-connector.sh --no-build` → 通过（Linux 冒烟 + Windows 结构/哈希/入口 + cross 一致性），产物与上述 Linux/Windows 哈希保持一致。

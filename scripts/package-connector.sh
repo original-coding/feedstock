@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# 构建/打包连接器并验证解压后的包可运行。
+# 构建连接器自包含安装包（Linux tar.gz + Windows zip）并验证。
 #
 # 用法：
 #   bash scripts/package-connector.sh [--smoke] [--no-build]
 #
-#   （默认）    调用连接器构建/打包（src/connector 的 `npm run package`；若缺失则用内置回退打包），
-#               产出 tmp/connector-package/feedstock-connector-<platform>.tar.gz，解压后验证 --help/--version。
-#   --smoke     额外用解压后的包启动连接器并对既有 `研发知识库` 执行一次真实接入（需已完成
+#   （默认）    调用 src/connector 的 `npm run package`：构建 dist、下载并校验官方 Node LTS 运行时、
+#               打包 Linux tar.gz 与 Windows zip、运行 verify-package；随后复制到 tmp/connector-package/
+#               并解压 Linux 包核对 setup/serve/ingest 入口与 --help/--version/setup --help。
+#   --smoke     额外用解压后的 Linux 包启动连接器并对既有 `研发知识库` 执行一次真实接入（需已完成
 #               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止）。
-#   --no-build  跳过 npm 构建/打包，复用已有 tar.gz（不存在则失败）。
+#   --no-build  跳过 npm 构建/打包，复用 src/connector/dist-package/ 已有产物（Linux 与 Windows 缺一即失败），
+#               并重新运行 verify-package。
 #
+# 运行时默认 Node v22.22.2（FEEDSTOCK_NODE_VERSION 可覆盖）；下载校验官方 SHASUMS256.txt 并缓存到
+# src/connector/tmp/node-runtime-cache/；FEEDSTOCK_NODE_MIRROR / NODE_DIST_MIRROR 可指定镜像源。
+# 网络不可用且缓存不完整时构建非零失败，不会省略 Windows 包。
 # 不打印 PAT/凭据/密码；产物在 tmp/connector-package/（gitignore）。
 set -euo pipefail
 
@@ -40,6 +45,7 @@ done
 require_cmd node npm tar sha256sum python3
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 FINAL_TAR="$OUT_DIR/feedstock-connector-${PLATFORM}.tar.gz"
+FINAL_ZIP="$OUT_DIR/feedstock-connector-windows-x64.zip"
 
 cleanup() {
   if [ -n "$SMOKE_PID" ] && kill -0 "$SMOKE_PID" 2>/dev/null; then
@@ -56,7 +62,7 @@ trap cleanup EXIT
 mkdir -p "$OUT_DIR"
 
 # ---------------------------------------------------------------------------
-# 1. 构建/打包（优先 `npm run package`）
+# 1. 构建/打包（src/connector 的 npm run package：build + 两个平台打包 + verify-package）
 # ---------------------------------------------------------------------------
 if [ "$BUILD" -eq 1 ]; then
   [ -d "$ROOT/src/connector" ] || die "缺少 src/connector"
@@ -65,7 +71,7 @@ if [ "$BUILD" -eq 1 ]; then
   reg="${reg:-https://registry.npmjs.org}"
   fb="${fb:-https://registry.npmmirror.com}"
 
-  log "构建连接器（src/connector）..."
+  log "构建并打包连接器（Linux tar.gz + Windows zip；内置官方 Node LTS 运行时）..."
   (
     cd "$ROOT/src/connector"
     if [ ! -d node_modules ]; then
@@ -75,86 +81,40 @@ if [ "$BUILD" -eq 1 ]; then
         npm install --no-audit --no-fund --registry="$reg" || npm install --no-audit --no-fund --registry="$fb"
       fi
     fi
-    npm run build
-  ) || die "连接器构建失败"
-
-  # package 脚本（若存在）。
-  if node -e 'const p=require(process.argv[1]); process.exit(p.scripts && p.scripts.package ? 0 : 1)' "$ROOT/src/connector/package.json" 2>/dev/null; then
-    log "调用 src/connector 的 npm run package..."
-    if (cd "$ROOT/src/connector" && npm run package); then
-      ok "打包完成"
-    else
-      warn "npm run package 失败；将使用内置回退打包（记录为偏差）"
-    fi
-  else
-    warn "src/connector 未提供 package 脚本；使用内置回退打包"
-  fi
+    node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.package ? 0 : 1)' \
+      || die "src/connector/package.json 缺少 package 脚本，无法构建 Linux/Windows 连接器包"
+    npm run package
+  ) || die "连接器打包/校验失败（含 Windows 包；网络不可用或镜像不可达时会明确报错，不会省略 Windows 包）"
 fi
 
-# 收集连接器产出的 tar.gz（dist-package 下最新一个）；没有则回退自行打包。
-CONNECTOR_TAR="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name '*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-if [ -n "$CONNECTOR_TAR" ] && [ -s "$CONNECTOR_TAR" ]; then
-  cp -f "$CONNECTOR_TAR" "$FINAL_TAR"
-  ok "使用打包产物: ${CONNECTOR_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
-else
-  [ "$BUILD" -eq 1 ] || die "未找到可复用的连接器包，且指定了 --no-build"
-  warn "未找到打包产物；执行内置回退打包（dist + node 运行时 + wrapper + 示例配置）"
-  [ -f "$ROOT/src/connector/dist/server.js" ] && [ -f "$ROOT/src/connector/dist/cli.js" ] || die "缺少 src/connector/dist 构建产物"
-  STAGE="$OUT_DIR/.stage/feedstock-connector-${PLATFORM}"
-  rm -rf "$OUT_DIR/.stage"
-  mkdir -p "$STAGE/runtime" "$STAGE/dist"
-  cp -R "$ROOT/src/connector/dist/." "$STAGE/dist/"
-  cp "$(command -v node)" "$STAGE/runtime/node"
-  chmod 0755 "$STAGE/runtime/node"
-  cat >"$STAGE/feedstock-connector" <<'EOF'
-#!/bin/sh
-# feedstock-connector 回退包装器：serve → 服务；其余（含 ingest/--help/--version）→ CLI。
-set -eu
-DIR="$(cd "$(dirname "$0")" && pwd)"
-case "${1:-}" in
-  serve)
-    shift
-    exec "$DIR/runtime/node" "$DIR/dist/server.js" "$@"
-    ;;
-  ingest)
-    shift
-    exec "$DIR/runtime/node" "$DIR/dist/cli.js" ingest "$@"
-    ;;
-  *)
-    exec "$DIR/runtime/node" "$DIR/dist/cli.js" "$@"
-    ;;
-esac
-EOF
-  chmod 0755 "$STAGE/feedstock-connector"
-  if [ -f "$ROOT/src/connector/README.md" ]; then cp "$ROOT/src/connector/README.md" "$STAGE/README.md"; fi
-  cat >"$STAGE/connector.example.json" <<'EOF'
-{
-  "connector_id": "00000000-0000-0000-0000-000000000000",
-  "credential": "fsc_replace_with_credential",
-  "center_url": "https://localhost:8443",
-  "ca_cert_file": "/abs/path/ca.crt",
-  "listen_host": "0.0.0.0",
-  "listen_port": 9443,
-  "tls_cert_file": "/abs/path/connector.crt",
-  "tls_key_file": "/abs/path/connector.key",
-  "public_fetch_url": "https://localhost:9443/v1/files/content",
-  "local_api_url": "https://127.0.0.1:9443",
-  "storage_dir": "/abs/path/storage",
-  "allowed_origins": ["https://localhost:8443"],
-  "software_version": "0.1.0",
-  "heartbeat_interval_ms": 15000
-}
-EOF
-  ( cd "$OUT_DIR/.stage" && tar -czf "$FINAL_TAR" "feedstock-connector-${PLATFORM}" )
+# 收集产物（dist-package 下最新匹配项）；缺失任一平台都视为失败。
+CONNECTOR_TAR="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-linux-x64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+CONNECTOR_ZIP="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+[ -n "$CONNECTOR_TAR" ] && [ -s "$CONNECTOR_TAR" ] || die "未找到 Linux 连接器包（dist-package/feedstock-connector-*-linux-x64.tar.gz）"
+[ -n "$CONNECTOR_ZIP" ] && [ -s "$CONNECTOR_ZIP" ] || die "未找到 Windows 连接器包（dist-package/feedstock-connector-*-windows-x64.zip）；不会省略 Windows 包"
+
+if [ "$BUILD" -eq 0 ]; then
+  log "校验已有产物（scripts/verify-package.ts）..."
+  (cd "$ROOT/src/connector" && node --import tsx scripts/verify-package.ts "$CONNECTOR_TAR" "$CONNECTOR_ZIP") \
+    || die "连接器包校验失败"
 fi
 
-[ -s "$FINAL_TAR" ] || die "连接器包生成失败"
+cp -f "$CONNECTOR_TAR" "$FINAL_TAR"
+cp -f "$CONNECTOR_ZIP" "$FINAL_ZIP"
+ok "使用 Linux 打包产物: ${CONNECTOR_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
+ok "使用 Windows 打包产物: ${CONNECTOR_ZIP#$ROOT/} → ${FINAL_ZIP#$ROOT/}"
+
+[ -s "$FINAL_TAR" ] || die "Linux 连接器包生成失败"
+[ -s "$FINAL_ZIP" ] || die "Windows 连接器包生成失败"
 SIZE="$(stat -c %s "$FINAL_TAR" 2>/dev/null || wc -c <"$FINAL_TAR")"
 SHA="$(sha256sum "$FINAL_TAR" | awk '{print $1}')"
-ok "连接器包: ${FINAL_TAR#$ROOT/}（${SIZE} 字节，sha256=${SHA}）"
+WIN_SIZE="$(stat -c %s "$FINAL_ZIP" 2>/dev/null || wc -c <"$FINAL_ZIP")"
+WIN_SHA="$(sha256sum "$FINAL_ZIP" | awk '{print $1}')"
+ok "Linux 包: ${FINAL_TAR#$ROOT/}（${SIZE} 字节，sha256=${SHA}）"
+ok "Windows 包: ${FINAL_ZIP#$ROOT/}（${WIN_SIZE} 字节，sha256=${WIN_SHA}）"
 
 # ---------------------------------------------------------------------------
-# 2. 解压并验证
+# 2. 解压 Linux 包并验证入口与包内容
 # ---------------------------------------------------------------------------
 UNPACK_DIR="$OUT_DIR/unpacked"
 rm -rf "$UNPACK_DIR"
@@ -182,10 +142,66 @@ run_cli() {
 
 [ -n "$WRAPPER" ] || [ -n "$CLI_JS" ] || die "解压后未找到连接器 CLI（feedstock-connector 或 dist/cli.js）"
 HELP_OUT="$(run_cli --help 2>&1)" || die "解压后的包 --help 失败: ${HELP_OUT:0:300}"
-echo "$HELP_OUT" | grep -qi 'ingest' || die "连接器 CLI --help 未列出 ingest 命令"
+for word in setup serve ingest; do
+  echo "$HELP_OUT" | grep -qiw "$word" || die "连接器包 --help 未列出 ${word} 命令"
+done
 VER_OUT="$(run_cli --version 2>&1)" || die "解压后的包 --version 失败: ${VER_OUT:0:200}"
 [ -n "$VER_OUT" ] || die "连接器 --version 输出为空"
-ok "解压后 --help/--version 通过（CLI: ${WRAPPER:+wrapper}${WRAPPER:-$CLI_JS}；version: $(echo "$VER_OUT" | head -n1)）"
+SETUP_HELP_OUT="$(run_cli setup --help 2>&1)" || die "解压后的包 setup --help 失败: ${SETUP_HELP_OUT:0:300}"
+echo "$SETUP_HELP_OUT" | grep -q -- '--non-interactive' || die "setup --help 未列出 --non-interactive"
+echo "$SETUP_HELP_OUT" | grep -q -- '--ca-fingerprint' || die "setup --help 未列出 --ca-fingerprint"
+echo "$SETUP_HELP_OUT" | grep -q -- 'serve --config' || die "setup --help 未给出启动命令"
+SERVE_HELP_OUT="$(run_cli serve --help 2>&1)" || die "解压后的包 serve --help 失败: ${SERVE_HELP_OUT:0:300}"
+echo "$SERVE_HELP_OUT" | grep -q -- 'serve --config' || die "serve --help 未显示 serve 用法"
+INGEST_HELP_OUT="$(run_cli ingest --help 2>&1)" || die "解压后的包 ingest --help 失败: ${INGEST_HELP_OUT:0:300}"
+echo "$INGEST_HELP_OUT" | grep -q -- '--pat-file' || die "ingest --help 未列出 --pat-file"
+ok "解压后入口通过（--help 列出 setup/serve/ingest；--version；setup/serve/ingest --help）"
+
+# 包内容快速核对（verify-package 已做完整检查；这里防止复制错产物）。
+TAR_LIST="$(tar -tzf "$FINAL_TAR")"
+if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src)(/|$)|\.test\.[a-z]+$' >/dev/null; then
+  die "Linux 包包含禁止内容（测试/依赖/秘密/源码）"
+fi
+WIN_STRUCTURE="$(python3 - "$FINAL_ZIP" <<'PY'
+import sys, zipfile
+path = sys.argv[1]
+required = [
+    'feedstock-connector.cmd',
+    'feedstock-connector.ps1',
+    'bin/feedstock-connector.cjs',
+    'runtime/node.exe',
+    'runtime/LICENSE',
+    'dist/server.js',
+    'dist/cli.js',
+    'config.example.json',
+    'README.md',
+    'docs/connector.md',
+    'docs/connector-setup.md',
+    'BUILD-INFO.json',
+]
+with zipfile.ZipFile(path) as zf:
+    bad = zf.testzip()
+    if bad:
+        raise SystemExit(f'corrupt zip member: {bad}')
+    names = set(zf.namelist())
+    tops = {name.split('/')[0] for name in names}
+    if len(tops) != 1:
+        raise SystemExit(f'unexpected zip top-level entries: {sorted(tops)}')
+    root = next(iter(tops))
+    missing = [f'{root}/{item}' for item in required if f'{root}/{item}' not in names]
+    if missing:
+        raise SystemExit(f'missing Windows package entries: {missing}')
+    forbidden = [
+        name for name in names
+        if any(seg in {'node_modules', 'test', 'tests', 'secrets', 'src'} for seg in name.split('/'))
+        or name.endswith('.test.js')
+    ]
+    if forbidden:
+        raise SystemExit(f'forbidden Windows package entries: {forbidden[:5]}')
+print(f'ok entries={len(names)} root={root}')
+PY
+)" || die "Windows 包结构检查失败: ${WIN_STRUCTURE:0:300}"
+ok "Windows 包结构检查通过（${WIN_STRUCTURE}）"
 
 # 记录验证摘要（不含秘密）。
 {
@@ -193,11 +209,18 @@ ok "解压后 --help/--version 通过（CLI: ${WRAPPER:+wrapper}${WRAPPER:-$CLI_
   echo "platform: ${PLATFORM}"
   echo "size_bytes: ${SIZE}"
   echo "sha256: ${SHA}"
+  echo "windows_zip: ${FINAL_ZIP#$ROOT/}"
+  echo "windows_platform: windows-x64"
+  echo "windows_size_bytes: ${WIN_SIZE}"
+  echo "windows_sha256: ${WIN_SHA}"
   echo "root: ${TOP#$ROOT/}"
   echo "wrapper: ${WRAPPER#$ROOT/}"
   echo "cli_js: ${CLI_JS#$ROOT/}"
   echo "server_js: ${SERVER_JS#$ROOT/}"
   echo "help_ok: true"
+  echo "setup_help_ok: true"
+  echo "serve_help_ok: true"
+  echo "windows_structure_ok: true"
   echo "version: $(echo "$VER_OUT" | head -n1)"
 } >"$OUT_DIR/package-info.txt"
 

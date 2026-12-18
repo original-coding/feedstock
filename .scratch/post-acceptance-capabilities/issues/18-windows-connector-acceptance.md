@@ -30,3 +30,10 @@ Write scope: `docs/windows-connector-acceptance.md`（可选，或只在 issue �
 ## 验证
 
 - 人工按清单执行，保留包哈希与脱敏结果；本任务通常需要真实 Windows 环境，当前 Linux 环境无法代办。
+
+## Comments
+
+- 2026-12-18：本任务为 `ready-for-human`，当前 Linux 自动化环境无法执行 Windows 实机流程，因此保持 `Status: ready-for-human`，不标记为完成。
+- 已就绪的输入：Windows 自包含连接器包（`tmp/connector-package/feedstock-connector-windows-x64.zip`；结构与哈希以 `package-info.txt`/`BUILD-INFO.json` 为准）以及人工验收清单 [docs/windows-connector-acceptance.md](../../../docs/windows-connector-acceptance.md)。Linux 自动化已验证包结构、运行时哈希、入口脚本与 launcher 转发逻辑；未在 Windows 上执行。
+- 待人工执行：在不预装 Node 的 Windows 机器上按清单完成安装、`setup`（CA 指纹核对/系统信任、数据源账户登录、PAT/连接器、证书签发）、`serve`、`ingest`、ticket 下载与 SHA-256 校验，并记录 Windows 版本、包哈希、命令、结果与失败项；发现缺陷时回到对应实现修复后复验。
+- 完成前，产品文档与验收记录不得写“Windows 已验证”；[docs/acceptance-record.md](../../../docs/acceptance-record.md) 已将 Windows 实机列为本轮未完成项。

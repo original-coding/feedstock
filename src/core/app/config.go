@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	connectorcert "github.com/original-coding/feedstock/src/core/connectors/cert"
 )
 
 // Config 是中心运行配置，全部来自环境变量（见 LoadConfig）。
@@ -37,6 +39,17 @@ type Config struct {
 	GrantDefaultDays      int
 	TicketTTL             time.Duration
 	ConnectorOfflineAfter time.Duration
+
+	// 部署 CA 与连接器证书签发（docs/adr/0011-deployment-ca-and-connector-enrollment.md）
+	//
+	// 仅当 ConnectorCACertFile 与 ConnectorCAKeyFile 同时配置且有效时启用签发；
+	// 仅配置证书时 GET /api/v1/ca 可用但签发 503；均未配置时二者均 503 且不阻止启动。
+	ConnectorCACertFile         string
+	ConnectorCAKeyFile          string
+	ConnectorCertTTL            time.Duration
+	ConnectorCertAllowedDomains []string
+	ConnectorCertAllowedCIDRs   []string
+	ConnectorCertMaxSANs        int
 
 	// 启动 bootstrap
 	AdminUsername        string
@@ -74,6 +87,8 @@ const (
 	DefaultGrantDefaultDays      = 90
 	DefaultTicketTTL             = 5 * time.Minute
 	DefaultConnectorOfflineAfter = 60 * time.Second
+	DefaultConnectorCertTTL      = 720 * time.Hour
+	DefaultConnectorCertMaxSANs  = 8
 	DefaultAdminUsername         = "admin"
 	DefaultAdminPasswordFile     = "tmp/admin-initial-password"
 	DefaultEmbeddingURL          = "http://127.0.0.1:8080"
@@ -107,6 +122,8 @@ func DefaultConfig() *Config {
 		GrantDefaultDays:      DefaultGrantDefaultDays,
 		TicketTTL:             DefaultTicketTTL,
 		ConnectorOfflineAfter: DefaultConnectorOfflineAfter,
+		ConnectorCertTTL:      DefaultConnectorCertTTL,
+		ConnectorCertMaxSANs:  DefaultConnectorCertMaxSANs,
 		AdminUsername:         DefaultAdminUsername,
 		AdminPasswordFile:     DefaultAdminPasswordFile,
 		EmbeddingURL:          DefaultEmbeddingURL,
@@ -164,6 +181,18 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	if cfg.ConnectorOfflineAfter, err = envDuration("CONNECTOR_OFFLINE_AFTER", cfg.ConnectorOfflineAfter); err != nil {
+		return nil, err
+	}
+
+	// 部署 CA 与连接器证书签发（默认全部关闭；显式配置非法在 ValidateForServe 中启动失败）。
+	cfg.ConnectorCACertFile = envString("CONNECTOR_CA_CERT_FILE", "")
+	cfg.ConnectorCAKeyFile = envString("CONNECTOR_CA_KEY_FILE", "")
+	if cfg.ConnectorCertTTL, err = envDuration("CONNECTOR_CERT_TTL", cfg.ConnectorCertTTL); err != nil {
+		return nil, err
+	}
+	cfg.ConnectorCertAllowedDomains = envList("CONNECTOR_CERT_ALLOWED_DOMAINS")
+	cfg.ConnectorCertAllowedCIDRs = envList("CONNECTOR_CERT_ALLOWED_CIDRS")
+	if cfg.ConnectorCertMaxSANs, err = envInt("CONNECTOR_CERT_MAX_SANS", cfg.ConnectorCertMaxSANs); err != nil {
 		return nil, err
 	}
 
@@ -252,6 +281,30 @@ func (c *Config) ValidateForServe() error {
 	if c.AdminUsername == "" {
 		return errors.New("ADMIN_USERNAME must not be empty")
 	}
+	if err := c.validateConnectorCertificate(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateConnectorCertificate 校验 CONNECTOR_CERT_* 策略配置，并在显式配置 CA 材料时
+// 读取/解析/匹配证书与私钥（仅依赖文件路径；错误不含秘密或文件内容）。显式配置但不可读、
+// 无效或不匹配属于启动失败；均未配置时视为功能关闭，不阻止启动。
+func (c *Config) validateConnectorCertificate() error {
+	if _, err := connectorcert.NewPolicy(connectorcert.Settings{
+		TTL:            c.ConnectorCertTTL,
+		AllowedDomains: c.ConnectorCertAllowedDomains,
+		AllowedCIDRs:   c.ConnectorCertAllowedCIDRs,
+		MaxSANs:        c.ConnectorCertMaxSANs,
+	}); err != nil {
+		return err
+	}
+	if c.ConnectorCACertFile == "" && c.ConnectorCAKeyFile == "" {
+		return nil
+	}
+	if _, err := connectorcert.LoadCA(c.ConnectorCACertFile, c.ConnectorCAKeyFile); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -321,6 +374,21 @@ func envDuration(name string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("invalid %s: %w", name, err)
 	}
 	return d, nil
+}
+
+// envList 读取逗号分隔列表（去首尾空白；未设置或空串返回 nil）。
+// 空项保留为空字符串，由后续策略校验拒绝，避免静默忽略宽松/错误配置。
+func envList(name string) []string {
+	raw, ok := os.LookupEnv(name)
+	if !ok || raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		out = append(out, strings.TrimSpace(p))
+	}
+	return out
 }
 
 func envInt(name string, def int) (int, error) {

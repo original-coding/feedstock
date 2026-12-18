@@ -7,27 +7,33 @@ import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { resolve } from 'node:path';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
+import { runSetup } from './setup';
 import { PACKAGE_NAME, VERSION } from './version';
 
 export const CLI_USAGE = `${PACKAGE_NAME} ${VERSION}
 
 Usage:
-  ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT>]
+  ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
+  ${PACKAGE_NAME} setup [options]
   ${PACKAGE_NAME} --help
   ${PACKAGE_NAME} --version
 
 Commands:
   ingest    Submit a project snapshot to the local connector ingest API (loopback HTTPS)
+  setup     Configure a connector in the terminal and write connector.json, PAT and TLS files
+            (run 'feedstock-connector setup --help' for setup options)
 
 Options for ingest:
   --config <path>    Connector JSON configuration (required; provides connector credential
                      and the local API address)
   --request <path>   Ingest request JSON file, or "-" to read the request from stdin (required)
   --pat <PAT>        User personal access token; prefer the FEEDSTOCK_PAT environment variable
+  --pat-file <path>  Read the user personal access token from a file (0600 recommended)
   --help, -h         Show this help
 
 Environment:
-  FEEDSTOCK_PAT      User personal access token used when --pat is not given
+  FEEDSTOCK_PAT       User personal access token used when --pat/--pat-file is not given
+  FEEDSTOCK_PAT_FILE  Path to a PAT file used when FEEDSTOCK_PAT is not set
 
 Exit codes:
   0  snapshot created, updated or unchanged (ingest result JSON on stdout)
@@ -40,18 +46,29 @@ Notes:
 `;
 
 export const INGEST_USAGE = `Usage:
-  ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT>]
+  ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
 
 Reads the ingest request JSON (from a file or stdin), sends it to the connector's
 local HTTPS ingest endpoint with the connector credential from the config and the
-user PAT from --pat or FEEDSTOCK_PAT, and prints the ingest result JSON on stdout.
+user PAT, and prints the ingest result JSON on stdout.
+
+PAT source precedence:
+  --pat <PAT> > --pat-file <path> > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE
+
+A PAT file is read as UTF-8 and trimmed; it must contain a single token without
+whitespace or control characters. Setup writes such a file (0600) at
+<secrets-dir>/pat.txt. Prefer --pat-file or an environment variable so the token
+does not appear in shell history or process arguments.
 `;
 
 export interface ParsedCliArgs {
-  command: 'ingest' | 'help' | 'version';
+  command: 'ingest' | 'setup' | 'help' | 'version';
   configPath?: string;
   requestPath?: string;
   pat?: string;
+  patFile?: string;
+  /** Raw arguments after `setup`; parsed by the setup command itself. */
+  setupArgv?: string[];
   help?: boolean;
   error?: string;
 }
@@ -76,6 +93,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
   const first = argv[0];
   if (first === '--help' || first === '-h') return { command: 'help' };
   if (first === '--version' || first === '-V') return { command: 'version' };
+  if (first === 'setup') return { command: 'setup', setupArgv: argv.slice(1) };
   if (first !== 'ingest') {
     return { command: 'help', error: `unknown command: ${first}` };
   }
@@ -107,6 +125,13 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       i = taken.next;
       continue;
     }
+    if (arg === '--pat-file' || arg.startsWith('--pat-file=')) {
+      const taken = takeValue(argv, i, '--pat-file');
+      if (taken.error) return { command: 'ingest', error: taken.error };
+      result.patFile = taken.value;
+      i = taken.next;
+      continue;
+    }
     return {
       command: 'ingest',
       error: arg.startsWith('-') ? `unknown option: ${arg}` : 'unexpected positional argument',
@@ -132,6 +157,18 @@ const defaultIo: CliIo = {
 function fail(io: CliIo, message: string, code: number): number {
   io.stderr(`error: ${message}\n`);
   return code;
+}
+
+function readPatFromFile(pathValue: string): { pat: string; error?: string } {
+  let text: string;
+  try {
+    text = readFileSync(resolve(process.cwd(), pathValue), 'utf8');
+  } catch {
+    return { pat: '', error: 'the PAT file is missing or unreadable' };
+  }
+  const pat = text.trim();
+  if (pat.length === 0) return { pat: '', error: 'the PAT file is empty' };
+  return { pat };
 }
 
 function readRequest(requestPath: string, io: CliIo): { body?: Buffer; error?: string } {
@@ -227,6 +264,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     io.stdout(`${PACKAGE_NAME} ${VERSION}\n`);
     return 0;
   }
+  if (parsed.command === 'setup') {
+    return await runSetup(parsed.setupArgv ?? []);
+  }
   if (parsed.help) {
     io.stdout(INGEST_USAGE);
     return 0;
@@ -239,9 +279,27 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     io.stderr(`error: --request <path|-> is required\n\n${INGEST_USAGE}`);
     return 2;
   }
-  const pat = (parsed.pat ?? io.env.FEEDSTOCK_PAT ?? '').trim();
+  const envPatFile = (io.env.FEEDSTOCK_PAT_FILE ?? '').trim();
+  let pat = '';
+  if (parsed.pat !== undefined) {
+    pat = parsed.pat.trim();
+  } else if (parsed.patFile !== undefined) {
+    const fromFile = readPatFromFile(parsed.patFile);
+    if (fromFile.error !== undefined) return fail(io, fromFile.error, 2);
+    pat = fromFile.pat;
+  } else if ((io.env.FEEDSTOCK_PAT ?? '').trim().length > 0) {
+    pat = (io.env.FEEDSTOCK_PAT ?? '').trim();
+  } else if (envPatFile.length > 0) {
+    const fromFile = readPatFromFile(envPatFile);
+    if (fromFile.error !== undefined) return fail(io, fromFile.error, 2);
+    pat = fromFile.pat;
+  }
   if (pat.length === 0) {
-    return fail(io, 'a personal access token is required (set FEEDSTOCK_PAT or pass --pat)', 2);
+    return fail(
+      io,
+      'a personal access token is required (set FEEDSTOCK_PAT/FEEDSTOCK_PAT_FILE or pass --pat/--pat-file)',
+      2,
+    );
   }
   if (/[\s\u0000-\u001f\u007f]/.test(pat)) {
     return fail(io, 'the personal access token contains invalid characters', 2);

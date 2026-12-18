@@ -156,3 +156,9 @@ feedstock-connector setup --non-interactive \
 - **已有证书路径允许额外 SAN**（组织 CA 证书可能携带额外名字），仅要求覆盖派生所需 SAN；自动签发路径要求 SAN 与请求完全一致。
 - **管理员新建自有连接器**：仅做提示不拒绝（所有权绑定仍强制）；若业务要求管理员账户完全不得作为数据源账户，需在后续明确规则后收紧。
 - 无 CRL/OCSP、无在线 CA 轮换；`--ca-source system` 依赖 `/api/v1/ca`；`--install-system-ca` 不覆盖 macOS。
+
+### 合并后复测（integration/post-acceptance-capabilities）
+
+- 已合并 `integration/post-acceptance-capabilities`（合并提交 `eced911`）；合并无冲突，未改 `src/connector` 既有文件与 `docs/connector-setup.md`。
+- 合并后 `cd src/connector && npm test` → **160 passed / 0 failed**；`npm run typecheck` 通过；`git diff --check` 通过。
+- `bash scripts/check-docs.sh`：合并前 68 个 Markdown/434 条链接通过；合并后新增集成内容中出现 1 个问题：`src/mcp/stdio_test.go:312: 出现此前状态描述`（来自集成提交 `e80cd93` 的注释文字，不在任务 15 写入范围）。任务 15 新增/修改的文档与链接本身通过检查；该问题需任务 02 或最终集成（任务 19）处理。

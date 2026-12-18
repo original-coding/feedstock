@@ -20,6 +20,8 @@ from contract_helpers import (
 
 EXPECTED_SCHEMAS = {
     "audit-event",
+    "connector-certificate-request",
+    "connector-certificate-response",
     "embedding-health",
     "embedding-request",
     "embedding-response",

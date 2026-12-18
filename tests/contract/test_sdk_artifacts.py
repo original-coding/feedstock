@@ -56,6 +56,11 @@ def test_typescript_artifacts_are_generated_and_reflect_contract() -> None:
     assert '"project.update"' in center
     assert '"file.update"' in center
     assert '"owner"' in center and '"requestable"' in center
+    assert '"/connectors/certificate/issue"' in center
+    assert '"/ca"' in center
+    assert "ConnectorCertificateRequest" in center
+    assert "ConnectorCertificateResponse" in center
+    assert '"connector.certificate_issue"' in center
     assert '"/projects/ingest"' in connector
     assert '"/files/content"' in connector
     assert "ingestProject" in connector
@@ -82,6 +87,9 @@ def test_go_artifacts_are_generated_and_reflect_contract() -> None:
         "type HealthResponse struct",
         "AuditEventActionProjectUpdate",
         "AuditEventActionFileUpdate",
+        "AuditEventActionConnectorCertificateIssue",
+        "type ConnectorCertificateRequest struct",
+        "type ConnectorCertificateResponse struct",
         "type SnapshotManifest struct",
         "type AuditEvent struct",
     ):

@@ -79,3 +79,11 @@ cookie 写入/刷新接口和带 cookie 的状态变更接口应做 Origin/CSRF 
 - ticket 只在连接器取数接口的 `Authorization: Bearer <ticket>` 中使用；中心不把 ticket 放入 URL。
 - 连接器在返回数据前调用中心核销；中心重新检查用户、授权、可见性和 hash。核销成功后 ticket 立即失效。
 - 中心只审计 ticket 的签发和核销，不记录下载是否完成；连接器不回传下载结果。
+
+## 6. 部署 CA 与连接器证书
+
+- **连接器证书签发** `POST /api/v1/connectors/certificate/issue?connector_id=<uuid>` 是受认证的用户操作：主体是当前用户（`Authorization: Bearer <access JWT>` 或 `<PAT>`），服务端按当前数据裁决；不接受客户端自报角色，连接器凭据（`X-Feedstock-Connector-Token`）不能调用。仅连接器所有者或系统管理员可调用；非所有者按不可见处理（404 `resource.not_found`），管理员可为任意连接器签发且不改变所有权。
+- 连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；中心不接收、不保存私钥，不保存签发结果，不提供查询或吊销（无 CRL/OCSP）。签发使用部署 CA 的 `serverAuth` 叶子证书，有效期由部署配置决定；未启用签发（未同时配置 CA 证书与私钥）时返回 503 `connector.certificate_unavailable`，不得静默降级。
+- **公开 CA 下载** `GET /api/v1/ca` 无认证，返回部署 CA/信任链 PEM（不含私钥），是公开证书材料而非秘密，不写审计；响应带 `Cache-Control: no-store` 与 `X-Feedstock-CA-SHA256`（部署 CA DER 的 SHA-256 小写 hex）。该端点不依赖 CA 私钥或签发开关，只要配置了 CA 证书即可下载。
+- 信任引导：连接器 setup / 安装器必须把下载到的 CA 指纹与中心安装器输出的指纹（或预先提供的 CA 文件/指纹）核对后再信任，不能仅凭未验证 TLS 连接下载成功就静默信任；非交互自动化必须显式提供指纹或 CA 文件。指纹定义、SAN 策略与配置项见 [ADR 0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md)。
+- 审计：已认证的签发请求成功写 `connector.certificate_issue`（`allow`，`reason=ok`），失败写 `deny`（`reason` 为 `not_found` 或对应错误码）；resource 为 `connector`（`id=<connector_id>`）；审计不记录公钥、证书、SAN 或私钥内容。`GET /api/v1/ca` 不写审计。

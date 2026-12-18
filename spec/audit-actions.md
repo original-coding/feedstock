@@ -41,6 +41,7 @@
 | `connector.create` | 用户创建连接器 | `connector` | recorded |
 | `connector.credential_reset` | 所有者或管理员重置连接器凭据 | `connector` | recorded |
 | `connector.credential_revoke` | 所有者或管理员撤销连接器凭据 | `connector` | recorded |
+| `connector.certificate_issue` | 连接器所有者或管理员为连接器申请部署 CA 签发的 TLS 服务器证书（成功 allow、失败 deny；不记录公钥、证书、SAN 或私钥内容） | `connector` | allow / deny |
 | `ingest.submit` | 连接器提交项目快照 | `project` | allow / deny |
 | `search.execute` | 用户执行检索 | `catalog` | allow / deny |
 | `project.view` | 用户查看项目详情 | `project` | allow / deny |
@@ -61,3 +62,4 @@
 - 连接器心跳、在线/离线状态：高频运行状态，不作为逐条审计事件。
 - 系统配置更新：当前业务规则没有定义配置项和操作，待规则明确后再加入。
 - 审计查询本身：当前规则未要求审计查询产生审计事件。
+- 公开 CA 下载（`GET /api/v1/ca`）：返回公开证书材料、无认证，不写审计；连接器证书签发本身记录 `connector.certificate_issue`。

@@ -2,7 +2,6 @@ package search
 
 import (
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,9 +62,7 @@ var channelSpecs = []channelSpec{
 
 type retrievalSettings struct {
 	mode          string
-	query         string
-	queryLower    string
-	tokens        []string
+	query         queryInfo
 	useKeyword    bool
 	useSemantic   bool
 	rrfK          int
@@ -148,7 +145,7 @@ func buildChannelStates(projects []searchProject, visibleFiles map[uuid.UUID][]m
 	if topK < 1 {
 		topK = 1
 	}
-	q := settings.queryLower
+	q := settings.query
 
 	rankProjects := func(ch channelID, cands []channelCandidate, lexical bool) {
 		st := states[ch]
@@ -157,10 +154,10 @@ func buildChannelStates(projects []searchProject, visibleFiles map[uuid.UUID][]m
 		}
 		sort.SliceStable(cands, func(i, j int) bool {
 			a, b := cands[i], cands[j]
-			if lexical && a.tier != b.tier {
+			if a.tier != b.tier {
 				return a.tier > b.tier
 			}
-			if !lexical && a.score != b.score {
+			if a.score != b.score {
 				return a.score > b.score
 			}
 			if !a.updatedAt.Equal(b.updatedAt) {
@@ -191,10 +188,10 @@ func buildChannelStates(projects []searchProject, visibleFiles map[uuid.UUID][]m
 		}
 		sort.SliceStable(cands, func(i, j int) bool {
 			a, b := cands[i], cands[j]
-			if lexical && a.tier != b.tier {
+			if a.tier != b.tier {
 				return a.tier > b.tier
 			}
-			if !lexical && a.score != b.score {
+			if a.score != b.score {
 				return a.score > b.score
 			}
 			if !a.updatedAt.Equal(b.updatedAt) {
@@ -259,23 +256,45 @@ func buildChannelStates(projects []searchProject, visibleFiles map[uuid.UUID][]m
 		}
 		rankFiles(chPathLexical, cands, true)
 	}
-	// ---- 词法：摘要关键词（keyword/hybrid）----
+	// ---- 词法：摘要关键词（keyword/hybrid）：CJK n-gram 覆盖 + BM25 ----
 	if st := states[chSummaryKeyword]; st != nil {
-		projCands := make([]channelCandidate, 0)
+		projDocs := make([]summaryDoc, len(projects))
 		for i := range projects {
 			p := &projects[i].Project
-			if keywordMatch(settings.tokens, model.ProjectSearchText(p.ProjectName, p.Summary, p.Tags)) {
-				projCands = append(projCands, channelCandidate{projectID: p.ProjectID, tier: 1, updatedAt: p.UpdatedAt, name: p.ProjectName})
+			fields := make([]string, 0, len(p.Tags)+2)
+			fields = append(fields, p.ProjectName)
+			fields = append(fields, p.Tags...)
+			fields = append(fields, p.Summary)
+			projDocs[i] = newSummaryDoc(fields...)
+		}
+		projScorer := newSummaryScorer(settings.query, projDocs)
+		projCands := make([]channelCandidate, 0, len(projects))
+		for i := range projects {
+			if tier, score, ok := projScorer.match(projDocs[i]); ok {
+				p := &projects[i].Project
+				projCands = append(projCands, channelCandidate{projectID: p.ProjectID, score: score, tier: tier, updatedAt: p.UpdatedAt, name: p.ProjectName})
 			}
 		}
 		rankProjects(chSummaryKeyword, projCands, true)
+
 		fileCands := make([]channelCandidate, 0)
-		for pid, files := range visibleFiles {
+		fileDocs := make([]summaryDoc, 0)
+		fileMeta := make([]channelCandidate, 0)
+		for _, pid := range sortedProjectIDs(visibleFiles) {
+			files := visibleFiles[pid]
 			for i := range files {
 				f := &files[i]
-				if keywordMatch(settings.tokens, f.Summary) {
-					fileCands = append(fileCands, channelCandidate{projectID: pid, fileID: f.FileID, tier: 1, updatedAt: f.UpdatedAt, path: f.Path})
-				}
+				fileDocs = append(fileDocs, newSummaryDoc(f.Summary))
+				fileMeta = append(fileMeta, channelCandidate{projectID: pid, fileID: f.FileID, updatedAt: f.UpdatedAt, path: f.Path})
+			}
+		}
+		fileScorer := newSummaryScorer(settings.query, fileDocs)
+		for i := range fileDocs {
+			if tier, score, ok := fileScorer.match(fileDocs[i]); ok {
+				c := fileMeta[i]
+				c.tier = tier
+				c.score = score
+				fileCands = append(fileCands, c)
 			}
 		}
 		rankFiles(chSummaryKeyword, fileCands, true)
@@ -319,86 +338,12 @@ func buildChannelStates(projects []searchProject, visibleFiles map[uuid.UUID][]m
 	return states
 }
 
-// ---------------- 词法匹配 ----------------
-
-func normalizeQuery(q string) string {
-	return strings.ToLower(strings.TrimSpace(q))
-}
-
-// nameMatchTier：精确名称（2）> 查询是名称子串（1）；空查询/仅名称是长查询子串不命中。
-// 注意：不做“名称包含于长查询”的双向匹配，避免自然语言长查询因包含短名称/标签而误召回
-// （自然语言查询由元数据向量、摘要关键词与摘要向量通道负责）。
-func nameMatchTier(qLower, name string) int {
-	n := strings.ToLower(strings.TrimSpace(name))
-	if qLower == "" || n == "" {
-		return 0
+// sortedProjectIDs 返回可见文件映射的确定性项目顺序（避免依赖 map 迭代顺序）。
+func sortedProjectIDs(files map[uuid.UUID][]model.File) []uuid.UUID {
+	ids := make([]uuid.UUID, 0, len(files))
+	for pid := range files {
+		ids = append(ids, pid)
 	}
-	if qLower == n {
-		return 2
-	}
-	if strings.Contains(n, qLower) {
-		return 1
-	}
-	return 0
-}
-
-// tagMatchTier：标签全等（2）> 查询是标签子串（1）；对短关键词查询（≤8 rune，无空白）
-// 额外允许“查询包含标签”（1），以覆盖“招聘数据”“收入周报”这类标签+限定词查询。
-// 长自然语言查询不做反向包含，避免长查询因包含短标签而误召回（交给向量/摘要关键词通道）。
-func tagMatchTier(qLower string, tags []string) int {
-	if qLower == "" {
-		return 0
-	}
-	shortKeyword := len([]rune(qLower)) <= 8 && !strings.ContainsAny(qLower, " \t\n\r")
-	best := 0
-	for _, raw := range tags {
-		t := strings.ToLower(strings.TrimSpace(raw))
-		if t == "" {
-			continue
-		}
-		if qLower == t {
-			return 2
-		}
-		if strings.Contains(t, qLower) {
-			best = 1
-			continue
-		}
-		if shortKeyword && len([]rune(t)) >= 2 && strings.Contains(qLower, t) {
-			best = 1
-		}
-	}
-	return best
-}
-
-// pathMatchTier：整路径/文件名/去扩展名文件名/目录分段全等（2）> 子串（1）。
-func pathMatchTier(qLower, path string) int {
-	if qLower == "" || path == "" {
-		return 0
-	}
-	p := strings.ToLower(path)
-	base := p
-	if idx := strings.LastIndex(p, "/"); idx >= 0 {
-		base = p[idx+1:]
-	}
-	stem := base
-	if dot := strings.LastIndex(base, "."); dot > 0 {
-		stem = base[:dot]
-	}
-	if qLower == p || qLower == base || qLower == stem {
-		return 2
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg != "" && qLower == seg {
-			return 2
-		}
-	}
-	if strings.Contains(p, qLower) || strings.Contains(base, qLower) || strings.Contains(stem, qLower) {
-		return 1
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg != "" && strings.Contains(seg, qLower) {
-			return 1
-		}
-	}
-	return 0
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	return ids
 }

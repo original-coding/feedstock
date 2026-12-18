@@ -50,17 +50,20 @@
 
 ## 4. 使用纪律
 
-| 查询集 | 可用于调参/选型 | 用途与门禁 |
+| 查询集 | 可用于调参/选型 | 用途与冻结门禁 |
 | --- | --- | --- |
-| `queries-demo.json` | 可（既有回归） | 回归基线：默认 `--min-recall 0.95 --max-negative-hits 2`；发布前回归目标 Recall@5 100%。 |
-| `queries-challenge.json` | **可**（开发反馈） | 用于任务 08/09 观察候选实现、单因子/小网格对比与消融；可按开发反馈迭代，但需同步更新本文件并在 issue 记录基线与改动。 |
-| `queries-holdout.json` | **不可** | 只在任务 09 做最终判定；不得用于参数扫描、候选取舍、阈值选择或查询集修改。09 冻结最终参数后再跑留出集，并报告正例/反例明细与 bootstrap 95% CI。 |
+| `queries-demo.json` | 可（既有回归） | 回归基线：冻结门禁 `--min-recall 1.0 --max-negative-hits 2`（当前反例 1/4）；发布前回归目标 Recall@5 100%。脚本默认 `0.95/2` 仅作宽松兜底。 |
+| `queries-challenge.json` | **可**（开发反馈） | 用于观察候选实现、单因子/小网格对比与消融；可按开发反馈迭代，但需同步更新本文件并在 issue 记录基线与改动。冻结门禁 `--min-recall 1.0 --max-negative-hits 8`（当前反例 8/10）；`R@1`/`MRR`/`nDCG@10` 作为复核指标，不低于当前集成基线（hybrid 74.1% / 0.8540 / 0.8843，semantic 72.4% / 0.8411 / 0.8769）；文件级仅参考。 |
+| `queries-holdout.json` | **不可** | 只在任务 09 做最终判定；不得用于参数扫描、候选取舍、阈值选择或查询集修改。冻结门禁 `--min-recall 1.0 --max-negative-hits 7` + `--bootstrap 1000`；当前两种模式均 `R@5` 100%、反例 7/10（19 条）、`R@1` 89.7%、`MRR` 0.9274、`nDCG@10` 0.9452，后续不得低于该基线。 |
 
 补充约定：
 
-- 任务 07 仅记录当前集成基线的挑战集与留出集指标（留出集不用于调参，见 [issue 07](../../.scratch/post-acceptance-capabilities/issues/07-retrieval-eval-datasets.md) 的 `Comments`）；后续最终对照、参数扫描与门禁冻结由任务 09 负责。
-- 挑战集与留出集的基线指标（尤其反例命中数）与演示集量级不同；默认门禁（Recall@5 ≥ 95%、反例 ≤ 2）是为演示集设置的，**不直接套用**到挑战集/留出集。诊断运行可显式传 `--min-recall 0 --max-negative-hits 100` 只采集指标；正式门禁值由任务 09 依据基线冻结。
-- 参数扫描或候选对比必须使用同一部署版本、同一查询集、同一 `candidate_k/page_size` 与 `search_mode`；改动系统默认值后重新部署再跑基线。
+- 任务 07 记录查询集与基线，任务 09 完成参数标定、冻结门禁与最终判定（见 [issue 07](../../.scratch/post-acceptance-capabilities/issues/07-retrieval-eval-datasets.md)、[issue 09](../../.scratch/post-acceptance-capabilities/issues/09-retrieval-evaluation-tuning.md) 的 `Comments`）；后续回归使用同一部署版本、同一查询集、同一 `candidate_k/page_size` 与 `search_mode`。
+- 挑战集与留出集的基线指标（尤其反例命中数）与演示集量级不同，不套用演示集门禁。脚本自动门禁只有 `Recall@5` 与反例命中条数；`R@1`/`MRR`/`nDCG@10`、分类别、零结果与平均返回需人工对比基线。诊断/消融运行可显式传 `--min-recall 0 --max-negative-hits 100` 只采集指标。
+- **任务 08 改动结论**：词法归一化/多 token 匹配与摘要关键词 n-gram+BM25 改进全部保留。纯词法 `keyword` 模式在演示/挑战/留出三集的 R@5 均提升（+3.6/+8.6/+5.1pp）且反例命中未增加；`semantic`/`hybrid` 在演示集与留出集与基线持平，挑战集 hybrid 的 `R@1`/`R@3`/`MRR`/`nDCG@10` 优于基线、反例与返回条数不变。详见 issue 09。
+- **默认参数结论（任务 09）**：系统默认保持 `rrf_k=5`、`candidate_k=100`、`semantic_min_score=0.50`、`metadata_min_score=0.58`、三组权重 `1.0`。演示集与挑战集单因子扫描未发现同时改善演示集、挑战集与公开集且不抬高反例的默认变更；`rrf_k=2`、`metadata_min_score=0.62` 等在挑战集有收益但在公开集/演示集或稳定性上有取舍，暂不改变默认，查询时可用 `--param` 覆盖。详见 issue 09。
+- 公开集 EcomRetrieval 由离线脚本 `scripts/public-recall-eval.py` 评测：它只验证标题文本上的 dense/BM25/加权 RRF 参数，**不经过中心新词法实现**，也无法覆盖元数据通道；其基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 在任务 09 复跑中未回退。
+- 改动系统默认值后重新部署再跑基线；参数扫描或候选对比必须使用同一部署版本、同一查询集、同一 `candidate_k/page_size` 与 `search_mode`。
 - 不得记录/提交真实凭据、原文或未脱敏个人信息；评测报告为运行产物，写入部署目录或 `tmp/`，不入库。
 
 ## 5. 运行方式
@@ -69,31 +72,33 @@
 
 ```bash
 # 1) 独立临时部署（端口/项目名/目录均与开发栈、人工验收环境隔离）
-bash scripts/demo.sh deploy --dir tmp/eval --project-name feedstock-eval-07 \
-  --center-port 8843 --connector-ports 9843,9844 --ref main
+bash scripts/demo.sh deploy --dir tmp/eval --project-name feedstock-eval-09 \
+  --center-port 8943 --connector-ports 9943,9944 --ref integration/post-acceptance-capabilities
 
-# 2) 演示集回归（默认门禁，semantic 与 hybrid）
-python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-07 --no-sweep \
-  --search-mode semantic --json-out tmp/eval/reports/demo-semantic.json
-python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-07 --no-sweep \
-  --search-mode hybrid --json-out tmp/eval/reports/demo-hybrid.json
+# 2) 演示集回归（冻结门禁：R@5 100%、反例 ≤2；semantic 与 hybrid）
+python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-09 --no-sweep \
+  --search-mode semantic --min-recall 1.0 --max-negative-hits 2 --json-out tmp/eval/reports/demo-semantic.json
+python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-09 --no-sweep \
+  --search-mode hybrid --min-recall 1.0 --max-negative-hits 2 --json-out tmp/eval/reports/demo-hybrid.json
 
-# 3) 挑战集 / 留出集基线（诊断运行；门禁由任务 09 冻结）
-for set in challenge holdout; do
-  for mode in semantic hybrid; do
-    python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-07 \
-      --queries tests/semantic-recall/queries-$set.json --no-sweep --search-mode $mode \
-      --min-recall 0 --max-negative-hits 100 --json-out tmp/eval/reports/$set-$mode.json
-  done
+# 3) 挑战集 / 留出集最终判定（冻结门禁；留出集加 bootstrap 1000）
+for mode in semantic hybrid; do
+  python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-09 \
+    --queries tests/semantic-recall/queries-challenge.json --no-sweep --search-mode $mode \
+    --min-recall 1.0 --max-negative-hits 8 --json-out tmp/eval/reports/challenge-$mode.json
+  python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-09 \
+    --queries tests/semantic-recall/queries-holdout.json --no-sweep --search-mode $mode \
+    --bootstrap 1000 --min-recall 1.0 --max-negative-hits 7 --json-out tmp/eval/reports/holdout-$mode.json
 done
 
-# 4) 留出集最终判定（任务 09）：bootstrap CI + 冻结后的门禁
-python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-07 \
-  --queries tests/semantic-recall/queries-holdout.json --no-sweep --search-mode hybrid \
-  --bootstrap 1000 --min-recall <冻结值> --max-negative-hits <冻结值> --json-out <报告.json>
+# 4) 参数扫描/诊断（仅演示集与挑战集；holdout 不参与调参）
+python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval-09 \
+  --queries tests/semantic-recall/queries-challenge.json --search-mode hybrid \
+  --min-recall 0 --max-negative-hits 100 --sweep 'rrf_k=2,5,20,60;metadata_min_score=0.55,0.58,0.62' \
+  --json-out tmp/eval/reports/sweep-challenge-hybrid.json
 
 # 5) 清理临时部署与目录
-tmp/eval/feedstock-eval-07/demo.sh down --volumes --purge
+tmp/eval/feedstock-eval-09/demo.sh down --volumes --purge
 rm -rf tmp/eval
 ```
 

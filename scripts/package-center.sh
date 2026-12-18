@@ -49,9 +49,10 @@ while [ $# -gt 0 ]; do
 done
 
 cleanup() {
-  [ -n "${STAGE:-}" ] && [ -d "$STAGE" ] && rm -rf "$STAGE"
-  [ -n "${UNPACK:-}" ] && [ -d "$UNPACK" ] && rm -rf "$UNPACK"
-  [ -n "${TAR_TMP:-}" ] && [ -f "$TAR_TMP" ] && rm -f "$TAR_TMP"
+  if [ -n "${STAGE:-}" ] && [ -d "$STAGE" ]; then rm -rf "$STAGE"; fi
+  if [ -n "${UNPACK:-}" ] && [ -d "$UNPACK" ]; then rm -rf "$UNPACK"; fi
+  if [ -n "${TAR_TMP:-}" ] && [ -f "$TAR_TMP" ]; then rm -f "$TAR_TMP"; fi
+  return 0
 }
 trap cleanup EXIT
 

@@ -1330,14 +1330,15 @@ APP_BACKUP=""
 CURL_HDR=""
 CURL_BODY=""
 cleanup() {
-  [ -n "${TMP_WORK:-}" ] && [ -d "$TMP_WORK" ] && rm -rf "$TMP_WORK"
+  if [ -n "${TMP_WORK:-}" ] && [ -d "$TMP_WORK" ]; then rm -rf "$TMP_WORK"; fi
   if [ -n "${NEW_APP:-}" ] && [ -d "$NEW_APP" ]; then rm -rf "$NEW_APP"; fi
   if [ -n "${APP_BACKUP:-}" ] && [ -d "$APP_BACKUP" ]; then
     if [ -n "${APP_DIR:-}" ] && [ ! -e "$APP_DIR" ]; then mv "$APP_BACKUP" "$APP_DIR" 2>/dev/null || true; fi
-    [ -d "$APP_BACKUP" ] && rm -rf "$APP_BACKUP"
+    if [ -d "$APP_BACKUP" ]; then rm -rf "$APP_BACKUP"; fi
   fi
-  [ -n "${CURL_HDR:-}" ] && rm -f "$CURL_HDR"
-  [ -n "${CURL_BODY:-}" ] && rm -f "$CURL_BODY"
+  if [ -n "${CURL_HDR:-}" ]; then rm -f "$CURL_HDR"; fi
+  if [ -n "${CURL_BODY:-}" ]; then rm -f "$CURL_BODY"; fi
+  return 0
 }
 trap cleanup EXIT
 mkdir -p "$TMP_WORK"

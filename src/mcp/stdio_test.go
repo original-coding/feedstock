@@ -309,7 +309,7 @@ func TestStdioInitializeNegotiationAndValidation(t *testing.T) {
 	if init3["protocolVersion"] != "2025-11-25" {
 		t.Fatalf("unsupported requested version must negotiate to default: %v", init3)
 	}
-	// 重复 initialize（此前已成功）→ -32600
+	// 已成功初始化后重复 initialize → -32600
 	assertRPCError(t, res.lines[3], float64(4), -32600)
 
 	// 旧修订回显单独一次运行

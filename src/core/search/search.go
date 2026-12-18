@@ -527,7 +527,7 @@ func channelSpecByID(id channelID) channelSpec {
 // resolveRetrieval 合并系统默认与查询时参数并校验范围。
 func (s *Service) resolveRetrieval(mode, q string, hasQuery bool, params Params) (retrievalSettings, []apperr.FieldError) {
 	r := retrievalSettings{
-		mode: mode, query: q, queryLower: normalizeQuery(q), tokens: keywordTokens(q),
+		mode: mode, query: newQueryInfo(q),
 		useKeyword:  hasQuery && (mode == ModeKeyword || mode == ModeHybrid),
 		useSemantic: hasQuery && (mode == ModeSemantic || mode == ModeHybrid),
 		rrfK:        s.opts.RRFK, candidateK: s.opts.CandidateK,
@@ -753,32 +753,6 @@ func similarity(a, b []float64) (float64, bool) {
 }
 
 // ---------------- 匹配与过滤辅助 ----------------
-
-// keywordTokens 按空白切分并转小写（全小写 token）。
-func keywordTokens(q string) []string {
-	fields := strings.Fields(strings.ToLower(q))
-	out := make([]string, 0, len(fields))
-	for _, f := range fields {
-		if f != "" {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// keywordMatch 判断每个 token 是否都是文本的小写子串；空 token 集不命中。
-func keywordMatch(tokens []string, text string) bool {
-	if len(tokens) == 0 {
-		return false
-	}
-	lower := strings.ToLower(text)
-	for _, tok := range tokens {
-		if !strings.Contains(lower, tok) {
-			return false
-		}
-	}
-	return true
-}
 
 func hasAllTags(projectTags []string, required map[string]int) bool {
 	if len(required) == 0 {

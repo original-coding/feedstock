@@ -50,7 +50,7 @@ const (
 	MatchedByBoth     = "both"
 )
 
-// Options 是检索服务的系统默认参数（；查询参数可逐次覆盖）。
+// Options 是检索服务的系统默认参数（查询参数可逐次覆盖）。
 type Options struct {
 	SemanticMinScore float64 // 摘要向量通道准入下限
 	MetadataMinScore float64 // 元数据向量通道准入下限
@@ -137,7 +137,7 @@ type Service struct {
 	logger       *slog.Logger
 }
 
-// NewService 构造检索服务；opts 为 检索系统默认参数（Config 中读取）。
+// NewService 构造检索服务；opts 为检索服务系统默认参数（Config 中读取）。
 func NewService(pool *pgxpool.Pool, clock app.Clock, auditWriter *audit.Writer, embedder app.Embedder, opts Options, offlineAfter time.Duration, logger *slog.Logger) *Service {
 	if clock == nil {
 		clock = app.NewClock(0)

@@ -146,7 +146,7 @@ uv run pytest
 ```
 
 - 覆盖：`/healthz` 就绪/未就绪/加载失败；`/v1/embed` 批量、维度、单位范数、顺序、确定性；`texts` 数量/长度/类型边界、空列表、缺失字段、未知字段、错误 `schema_version`、非法 JSON、超大批量、超长文本、请求体过大、可配置上限；problem 结构与不回显文本；错误日志不回显；`X-Request-Id` 回显/生成/非法替换；确定性后端与归一化单元；评测指标与数据集完整性；真实模型中文相似度、同义/简称、英文标识符/中英混合、批量顺序与模型身份。
-- 真实模型用例使用本地缓存并强制 `HF_HUB_OFFLINE=1`，不触发下载；无缓存时给出 skip 原因（先运行 `predownload`）。本机验收已实际运行，结果见 ticket Comments。
+- 真实模型用例使用本地缓存并强制 `HF_HUB_OFFLINE=1`，不触发下载；无缓存时给出 skip 原因（先运行 `predownload`）。本机验收已实际运行，结果见 `docs/acceptance-record.md`。
 - 测试位于 `tests/embedding/`；pytest 配置在 `src/embedding/pyproject.toml`（`testpaths` 指向 `../../tests/embedding`），因此从 `src/embedding` 运行。
 
 ### 5.3 Docker
@@ -169,7 +169,7 @@ docker run --rm -p 127.0.0.1:8080:8080 feedstock-embedding:dev
 - `/v1/embed` 与 `/healthz` 每次请求记录一条 `event=request`（4xx 为 WARNING，5xx 为 ERROR）。健康检查轮询会带来周期性 `/healthz` 日志；这是有意的可观测性取舍。
 - 未预期异常在请求中间件内捕获并映射为 `500 internal.error`，不向 Starlette/uvicorn 重新抛出，避免 uvicorn 把可能含输入文本的异常消息写进 traceback 日志；仅记录 `error_type`。启动加载失败同样只记录异常类型。
 - 错误响应不回显输入文本（见 §2）；`detail` 为固定文案。
-- 本机与容器验收均有日志抽查（不含测试文本、异常消息与路径），见 ticket Comments 与 `tests/embedding/test_errors_logging.py`。
+- 本机与容器验收均有日志抽查（不含测试文本、异常消息与路径），见 `docs/acceptance-record.md` 与 `tests/embedding/test_errors_logging.py`。
 
 ## 7. 评测结论
 
@@ -184,7 +184,7 @@ docker run --rm -p 127.0.0.1:8080:8080 feedstock-embedding:dev
 ## 8. 偏差、边界与遗留
 
 - **可选 `X-Request-Id`**：契约未声明该请求头（`spec/openapi/embedding-v1.yaml` 无 header 参数），实现按跨组件约定透传/生成并回显；不影响契约字段。
-- **`EMBEDDING_MAX_BODY_BYTES`、`EMBEDDING_HOST`、`EMBEDDING_LOG_LEVEL`**：契约/notes 未列出的实现配置，均有默认值，不改变默认契约行为。
+- **`EMBEDDING_MAX_BODY_BYTES`、`EMBEDDING_HOST`、`EMBEDDING_LOG_LEVEL`**：契约未列出的实现配置，均有默认值，不改变默认契约行为。
 - **确定性后端身份**：默认独立于真实模型；显式 `EMBEDDING_MODEL_ID` / `EMBEDDING_MODEL_VERSION` 优先（见 §3）。
 - **模型版本是声明的**：服务不计算权重 hash，也不强制与缓存快照绑定；换权重需人工提升 `EMBEDDING_MODEL_VERSION`。
 - **启动加载是后台进行**：uvicorn 先监听再加载模型，`/healthz` 在加载期返回 503；若编排器在加载期间直接调用 `/v1/embed` 也会得到 503（中心按“embedding 不可用 → 503 service.unavailable”处理，符合契约）。未实现“加载失败自动重试/重新下载”；失败后保持 503，需重启容器。

@@ -43,7 +43,7 @@ type Config struct {
 	AdminInitialPassword string
 	AdminPasswordFile    string
 
-	// Embedding 与检索（：摘要/元数据向量 + 多路加权 RRF）
+	// Embedding 与检索（摘要/元数据向量 + 多路加权 RRF）
 	EmbeddingURL     string
 	EmbeddingTimeout time.Duration
 	SemanticMinScore float64 // 摘要向量通道准入下限

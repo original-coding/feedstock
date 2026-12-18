@@ -18,7 +18,7 @@
 #   PG_PORT=55433 tests/center/run.sh ./tests/center/
 #   TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable' tests/center/run.sh
 #
-# 并行 ticket（如 /）请使用不同 PG_PORT（55433/55434）或不同的 TEST_DATABASE_URL
+# 并行测试请使用不同 PG_PORT（55433/55434）或不同的 TEST_DATABASE_URL
 # （不同数据库名/端口），避免互相清空数据。
 set -euo pipefail
 

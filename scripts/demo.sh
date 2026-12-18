@@ -163,7 +163,7 @@ feedstock 人工验收环境 — 单脚本部署与管理
 $(print_accounts)
   CA 证书:    ${ca}（固定测试 CA；Windows 安装一次即可，无需重复安装）
   账号/地址:  ./demo.sh info（单独输出访问地址与演示账号；脚本/演示时可随时查看）
- 召回评测:  ./demo.sh eval（语义召回：Recall@1/3/5/10、MRR、nDCG@10、反例与参数扫描；见 app/docs/semantic-recall.md）
+  召回评测:  ./demo.sh eval（语义召回：Recall@1/3/5/10、MRR、nDCG@10、反例与参数扫描；见 app/docs/semantic-recall.md）
   Windows:    ./demo.sh windows  （WSL 内调用 PowerShell 检查 CA 与端口；也可手动运行）
               ${ps_hint}
 

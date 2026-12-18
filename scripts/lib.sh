@@ -67,6 +67,16 @@ compose() {
   docker compose -p "$(compose_project_name)" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
 }
 
+# 开发/自动化验收栈固定使用 feedstock；人工验收部署通过 FEEDSTOCK_DEPLOYED=1 显式放行。
+require_dev_project() {
+  if [ "${FEEDSTOCK_DEPLOYED:-0}" = "1" ]; then
+    return 0
+  fi
+  local p
+  p="$(compose_project_name)"
+  [ "$p" = "feedstock" ] || die "开发/自动化验收栈必须使用 Compose 项目 feedstock；当前为 ${p}。人工验收环境请使用 scripts/demo.sh。"
+}
+
 # 读取 env 文件中的值（无则空）。只做字面匹配，不执行内容。
 env_get() {
   local key="$1" file="${2:-$ENV_FILE}"

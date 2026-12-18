@@ -707,7 +707,7 @@ paths:
       security:
       - bearerAuth: []
       summary: 项目检索
-      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按  多路加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 8 通道加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
       parameters:
       - name: q
         in: query

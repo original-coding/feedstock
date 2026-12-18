@@ -54,7 +54,7 @@ const (
 
 var requestIDRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 
-// Server 持有依赖与路由。/ 的 handler 是 *Server 的方法，可直接使用
+// Server 持有依赖与路由。所有 handler 都是 *Server 的方法，可直接使用
 // s.deps、s.auth、s.users、s.groups、s.connectors 以及 helpers.go/本文件中的辅助方法。
 type Server struct {
 	deps       *app.Deps
@@ -67,7 +67,7 @@ type Server struct {
 	connectors *connectors.Service
 }
 
-// New 构造 HTTP 服务：创建核心服务、注册 路由与 / 的 stub 注册函数。
+// New 构造 HTTP 服务：创建核心服务并注册路由。
 func New(deps *app.Deps) *Server {
 	cfg := deps.Config
 	if cfg == nil {
@@ -472,7 +472,7 @@ func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, aerr *appe
 //   - app.ErrEmbeddingUnavailable → 503 service.unavailable；
 //   - 其他 → 记录日志并返回 500 internal.error（不泄露内部细节）。
 //
-// / 的 handler 统一用 s.writeError(w, r, err) 输出错误。
+// 所有 handler 统一用 s.writeError(w, r, err) 输出错误。
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
 		return

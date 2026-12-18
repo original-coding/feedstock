@@ -86,7 +86,7 @@ def test_embedding_endpoints_and_error_responses() -> None:
         ) == []
 
 
-def test_embedding_schema_field_sets_match_the_notes() -> None:
+def test_embedding_schema_field_sets_match_the_contract() -> None:
     request = load_contract_schema("embedding-request")
     assert set(request["properties"]) == REQUEST_FIELDS
     assert set(request["required"]) == REQUEST_FIELDS

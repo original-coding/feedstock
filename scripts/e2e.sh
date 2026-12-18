@@ -25,6 +25,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$SCRIPT_DIR/lib.sh"
 
+require_dev_project
+
 SKIP_WEB=0
 SKIP_PACKAGE=0
 SKIP_LOG_SCAN=0
@@ -218,7 +220,7 @@ fi
 backend_args=(--skip-dev-up)
 [ "$NO_BUILD" -eq 1 ] && backend_args+=(--no-build)
 [ "$FAIL_FAST" -eq 1 ] && backend_args+=(--fail-fast)
-if run_step "后端 E2E（backend.py，notes 第 7 节 1–12）" "$RUN_DIR/backend.log" -- bash "$SCRIPT_DIR/e2e-backend.sh" "${backend_args[@]}"; then
+if run_step "后端 E2E（backend.py，1–12 项）" "$RUN_DIR/backend.log" -- bash "$SCRIPT_DIR/e2e-backend.sh" "${backend_args[@]}"; then
   record_step "backend" "OK" "$(cat "$RUN_DIR/.last_secs")" "$(backend_summary 2>/dev/null || true)"
 else
   record_step "backend" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/e2e-run/backend.log 与 tmp/e2e/report.json"
@@ -238,7 +240,7 @@ if [ "$OVERALL" -ne 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. 连接器打包 + 冒烟（默认执行；若 尚未提供 package 脚本则回退打包）
+# 4. 连接器打包 + 冒烟（默认执行；若 package 脚本缺失则回退打包）
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PACKAGE" -eq 1 ]; then
   record_step "connector-package" "SKIP" "0" "--skip-package"
@@ -255,12 +257,12 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 5. Web E2E（若 就绪）
+# 5. Web E2E
 # ---------------------------------------------------------------------------
 if [ "$SKIP_WEB" -eq 1 ]; then
   record_step "web" "SKIP" "0" "--skip-web"
 elif [ ! -f "$ROOT/tests/web/run.sh" ]; then
- record_step "web" "SKIP" "0" "tests/web/run.sh 未就绪（未合入）"
+  record_step "web" "SKIP" "0" "tests/web/run.sh 未就绪"
   warn "未找到 tests/web/run.sh；跳过 Web E2E"
 else
   # Web 测试可能自行启动连接器；先确保 9443 空闲（后端/打包已停止连接器）。

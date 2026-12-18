@@ -153,7 +153,7 @@ bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/feedstock-d
   预期输出：`[ok] test CA already trusted`、`HTTPS center trusted (https://localhost:8543/api/v1/health -> 200)`、`HTTPS connector :9543/:9544 trusted`。
 - 也可在 Windows PowerShell 手动运行（直接调用部署目录的脚本并带端口）：
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "& '\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock-demo\app\scripts\windows-demo-setup.ps1' -CenterPort 8543 -ConnectorPorts 9543,9544"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "& '\\wsl.localhost\Ubuntu-22.04\home\lightning\work\feedstock\tmp\feedstock-demo\app\scripts\windows-demo-setup.ps1' -CenterPort 8543 -ConnectorPorts 9543,9544"
   ```
 - 浏览器打开 **`https://localhost:8543/`**；如果 Chrome/Edge 之前打开过旧页面/旧端口，请完全退出并重启浏览器。
 - 换到别的 Windows 机器：先跑上面的 Windows 引导（安装同一测试 CA），再重启浏览器。

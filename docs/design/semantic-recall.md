@@ -125,7 +125,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 | 参数 | 类型 / 范围 | 默认（env） | 说明 |
 | --- | --- | --- | --- |
-| `top_k` | int，1..200 | 无（走 `page_size`；`` 默认页大小 20） | 最终返回项目数（单页）；设置后 `page=1`、`page_size=top_k`。与 `page_size` 互斥，且不能与 `page > 1` 同用（`page=1` 可同用）；`total` 仍为融合候选数。未传时沿用 `page`/`page_size` 分页 |
+| `top_k` | int，1..200 | 无（走 `page_size`；默认页大小 20） | 最终返回项目数（单页）；设置后 `page=1`、`page_size=top_k`。与 `page_size` 互斥，且不能与 `page > 1` 同用（`page=1` 可同用）；`total` 仍为融合候选数。未传时沿用 `page`/`page_size` 分页 |
 | `candidate_k` | int，1..500 | 100（`CANDIDATE_K`） | 每通道候选深度，同时是融合池与 `total` 的上限 |
 | `rrf_k` | int，1..1000 | 5（`RRF_K`） | 加权 RRF 平滑常数 `k` |
 | `semantic_min_score` | number，0..1 | 0.50（`SEMANTIC_MIN_SCORE`） | 摘要向量通道准入下限（只作用于摘要向量候选，不作用于 RRF 分） |
@@ -181,7 +181,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 - **指标**：项目 Recall@1/3/5/10、strict Recall@5、MRR、nDCG@10（二值相关性，BEIR 口径）、候选 Recall@100、零结果率、平均返回数、反例命中、分类别指标；文件级 Recall 可选参考、不作门禁。
 - **工具**：`scripts/semantic-recall-eval.py`（纯 live API，经 `./demo.sh eval` 调用）支持 `--search-mode semantic|hybrid|keyword`、`--param key=value`、`--sweep` 单因子扫描（默认扫 `rrf_k`、组权重、`semantic_min_score`、`metadata_min_score`，不扫 `top_k`/`candidate_k`）、`--bootstrap`、`--json-out` 与门禁阈值；指标口径、扫描开关与实测基线以 [docs/semantic-recall.md](../semantic-recall.md) 为准。
 - **设计阶段离线原型（演示集）**：摘要-only + 元数据向量 + 路径向量 + 名称/标签/路径词法（最终权重见 §3.1；k=5、`META_FLOOR=0.58`、`SEMANTIC_FLOOR=0.50`）下，hybrid 项目级 Recall@5 100%、hit@1 98.2%、MRR 0.991；semantic Recall@5 100%、hit@1 98.2%；`k` 在 2–61 无差异。演示集很小，只用于回归与参数方向验证，不据此下强结论。
-- **演示集 实测基线（2026-12-16，）**：semantic 与 hybrid 均为 Recall@5/10 100%、Recall@1 98.2%、候选 Recall@100 100%、零结果 0%、反例命中 1/4；semantic MRR 0.988/nDCG@10 0.9876，hybrid MRR 0.991/nDCG@10 0.9891；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。详见 [docs/semantic-recall.md](../semantic-recall.md) §5。
+- **演示集实测基线（2026-12-16）**：semantic 与 hybrid 均为 Recall@5/10 100%、Recall@1 98.2%、候选 Recall@100 100%、零结果 0%、反例命中 1/4；semantic MRR 0.988/nDCG@10 0.9876，hybrid MRR 0.991/nDCG@10 0.9891；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。详见 [docs/semantic-recall.md](../semantic-recall.md) §5。
 
 ### 5.2 公开集：C-MTEB EcomRetrieval（中文主验证）
 

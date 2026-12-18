@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""文档门禁：README/AGENTS 入口预算、入口互链与 Markdown 相对链接存在性。
+"""文档与当前状态门禁：README/AGENTS 入口预算、Markdown 相对链接、历史信息回流。
 
 说明：
-- 只检查仓库跟踪/未忽略的 Markdown（跳过 .scratch 历史工单、tmp、构建产物与依赖目录）。
+- 链接检查只检查仓库跟踪/未忽略的 Markdown（跳过 .scratch、tmp、构建产物与依赖目录）。
+- 历史信息检查覆盖文档、代码、配置与脚本；策略文件只允许明确列出“不做兼容”的当前决策。
 - 跳过 fenced code block、行内 code、外链（http/https/mailto）、纯锚点与带占位符的链接。
 - 链接只校验目标文件/目录存在，不校验锚点；文档内章节锚点按需人工维护。
 """
@@ -31,15 +32,20 @@ LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
 # 当前状态文档不允许保留过程历史或旧兼容说明。
-# 例外文件只允许陈述“不做兼容”的当前决策。
-HISTORY_ALLOWLIST = {
+# 策略文件只允许明确列出“不做兼容”的当前决策，不按整文件放行。
+POLICY_ALLOW_FILES = {
     "AGENTS.md",
     "docs/current.md",
     "spec/versioning.md",
     "docs/playbooks/agent-fullstack-delivery.md",
 }
+POLICY_ALLOW_LINE = re.compile(
+    r"兼容性策略|当前不提供 v1 以外的兼容层|稳定版本发布前不做兼容|稳定版前不保留历史兼容|"
+    r"擅自扩范围 \| 顺手重构无关模块、加兼容层|不保留旧参数别名/旧数据兼容|"
+    r"稳定版前维护旧参数/旧数据兼容层与迁移"
+)
 HISTORY_PATTERNS = [
-    (re.compile(r"\bT\d{2}\b"), "历史票据编号"),
+    (re.compile(r"\bT\d{2}\b|\bT\d{2}[A-Za-z_]"), "历史票据编号"),
     (re.compile(r"worktree", re.IGNORECASE), "历史 worktree 引用"),
     (re.compile(r"历史方案"), "历史方案"),
     (re.compile(r"旧分支"), "旧分支记录"),
@@ -54,7 +60,7 @@ HISTORY_PATTERNS = [
 ]
 
 HISTORY_SKIP_FILES = {"scripts/check-docs.py"}
-HISTORY_EXTS = {".md", ".json", ".yaml", ".yml", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".go", ".py", ".sh", ".ps1", ".sql"}
+HISTORY_EXTS = {".md", ".json", ".yaml", ".yml", ".js", ".cjs", ".mjs", ".ts", ".tsx", ".go", ".py", ".sh", ".ps1", ".sql", ".css", ".html"}
 
 
 def markdown_files() -> list[Path]:
@@ -166,14 +172,15 @@ def check_current_state(files: list[Path]) -> list[str]:
     errors: list[str] = []
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
-        if rel in HISTORY_ALLOWLIST:
-            continue
         lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
         iterable = strip_code(lines) if path.suffix == ".md" else list(enumerate(lines, start=1))
         for lineno, text in iterable:
             for pattern, label in HISTORY_PATTERNS:
-                if pattern.search(text):
-                    errors.append(f"{rel}:{lineno}: 出现{label}；当前文档只保留最新状态与最终决策")
+                if not pattern.search(text):
+                    continue
+                if rel in POLICY_ALLOW_FILES and label in {"旧参数别名", "兼容层说明"} and POLICY_ALLOW_LINE.search(text):
+                    continue
+                errors.append(f"{rel}:{lineno}: 出现{label}；当前文档只保留最新状态与最终决策")
     return errors
 
 

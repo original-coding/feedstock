@@ -1,8 +1,7 @@
 # `tests/center` — 中心后端集成测试与可复用 harness
 
 本目录是 Go 集成测试包（`package center`），使用**真实 PostgreSQL + pgvector**、
-**TLS httptest** 与**真实 HTTP** 验证中心端点。`harness_test.go` 由 提供给 /
-复用：/ 只需在本目录新增自己的 `*_test.go`（同 `package center`），**不要修改
+**TLS httptest** 与**真实 HTTP** 验证中心端点。`harness_test.go` 提供测试 harness，供各测试复用：其他测试只需在本目录新增自己的 `*_test.go`（同 `package center`），**不要修改
 `harness_test.go`**，也无需修改本 harness。需要扩展时优先用已有 helper 或在各自测试文件
 里加局部 helper。
 
@@ -31,7 +30,7 @@ TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55433/feedstock_test
   `feedstock-pg-<PG_PORT>-<pid>`（默认 `PG_PORT=55432`，镜像 `pgvector/pgvector:pg16`），
   无论测试成败都会删除；`--keep-db` 保留。`--no-db` 强制不启动容器（必须已有
   `TEST_DATABASE_URL`）。
-- **并行 ticket**：请各自使用不同 `PG_PORT`（如 用 55433、 用 55434）或不同
+- **并行测试**：请各自使用不同 `PG_PORT`（如分别用 55433、55434）或不同
   数据库（`TEST_DATABASE_URL`）。**不要共用同一个数据库同时跑两套测试**——每个
   `NewHarness` 会清空全部业务表。
 - 直接 `go test ./tests/center/` 时若未设置 `TEST_DATABASE_URL`，测试会 **skip** 并提示。
@@ -157,7 +156,7 @@ func TestSomething(t *testing.T) {
 资源项 `{Type: "project"|"file", ProjectID, FileID, Classification}`：`project` 的
 `ResourceID=ProjectID`；`file` 必须给 `FileID` 且 `ResourceID=*FileID`；分类默认取项目/文件
 当前密级。需要“过期授权”时传 `ExpiresAt: &past`（或 `PendingExpiresAt: &past`）。
-`SeedGrant` 直接写表，**不会**经过 的状态机/校验；用于构造可见性与审计范围场景。
+`SeedGrant` 直接写表，**不会**经过授权状态机/校验；用于构造可见性与审计范围场景。
 
 ## 4. `FakeEmbedder`
 
@@ -202,7 +201,7 @@ h.Embedder.LastTexts    // 最近一次输入（测试可控）
 - 新路由在 `catalog_routes.go` / `ingest_routes.go` / `grants_routes.go` /
   `tickets_routes.go` 的 `register*Routes(mux, s)` 里用 `mux.HandleFunc("POST /api/v1/...", s.handleX)`
   注册；后台任务在 `background.go` 的 `StartBackground(ctx, s)` 中启动（ctx 取消即退出）。
- 不要改 的其他 HTTP 文件；可新增同包文件（如 `catalog_handlers.go`）。
+ 不要改其他 HTTP 文件；可新增同包文件（如 `catalog_handlers.go`）。
 
 ## 6. 本目录测试文件
 
@@ -229,4 +228,4 @@ embedding 客户端单测见 `src/core/embedclient/client_test.go`；认证/密�
 - 调试失败时设置 `CENTER_TEST_DEBUG=1` 可让 harness 的 slog 输出到 stderr（含 SQL 错误、
   请求日志；不会打印密码/令牌）。
 - 新增表时同步更新 `src/core/store.ResetForTests` 的 TRUNCATE 列表与 `harness_test.go`
- 的说明；之后由新 ticket 负责。
+  的说明。

@@ -482,7 +482,7 @@ func TestGrantRevokePermissions(t *testing.T) {
 	// ---- 5) 组授权：成员本人（非 user 受益人）不能撤销；owner/manager/admin 可以；组 manager 成员可撤销普通授权。
 	grpGrant := w.grantCreatePending(t, alice, viewFile, grantGroupSubject(w.team.GroupID), "view", "group view", nil)
 	grpID := uuid.MustParse(grpGrant.GrantID)
-	r = h.grantRevoke(bob, grpID) // bob 是组成员，但 notes 中“受益人本人”仅指 subject user 本人
+	r = h.grantRevoke(bob, grpID) // bob 是组成员，但规则中“受益人本人”仅指 subject user 本人
 	r.ExpectProblem(t, http.StatusForbidden, "access.denied")
 	r = h.grantRevoke(carol, grpID) // carol 是 manager
 	r.ExpectStatus(t, http.StatusOK)

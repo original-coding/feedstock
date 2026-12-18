@@ -5,7 +5,7 @@
 （title≈描述符名称/元数据，正文≈摘要），并与 BM25 / dense / 同类项目默认融合参数对照。
 注意：生产 embedding 为中文模型 BAAI/bge-small-zh-v1.5；NFCorpus 为英文医学语料，
 其 dense 分数不能代表生产中文场景（仅用于观察“语义弱时权重需重新校准”和验证 BM25 基线）；
-元数据通道的正式验证仍需匹配语言的公开集或真实中文语料。详见 notes/public-nfcorpus-benchmark.md。
+元数据通道的正式验证仍需匹配语言的公开集或真实中文语料；NFCorpus 只作背景证据，见 `docs/semantic-recall.md`。
 
 数据：BEIR/NFCorpus（3,633 docs、323 test queries、12,334 qrels；标题+正文）；
 从 hf-mirror 下载（corpus/queries parquet + qrels test.tsv）；数据只放 tmp/，不入库。

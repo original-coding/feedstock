@@ -374,7 +374,7 @@ bash scripts/e2e.sh
 - 产物：`tmp/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
 
-### 8.2 后端 E2E（覆盖 notes 第 7 节 1–12 项）
+### 8.2 后端 E2E（覆盖 1–12 项）
 
 ```bash
 bash scripts/e2e-backend.sh            # 干净栈 + 干净 E2E 状态；栈未起会自动 dev-up
@@ -383,7 +383,7 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
 
 - 入口：`tests/e2e/backend.py`（Python 3 标准库；`ssl` 信任 `tmp/certs/ca.crt`）；`tests/e2e/e2e_common.py` 为公共工具，`tests/e2e/logscan.py` 为日志扫描，`tests/e2e/mint_pat.py` 供打包冒烟签发临时 PAT。
 - 使用真实 Compose 栈、真实 PostgreSQL、真实 embedding（`BAAI/bge-small-zh-v1.5`）与真实连接器（`src/connector/dist/server.js`；缺失时脚本自动 `npm ci/install + build`）。
-- 覆盖范围（对应 notes 第 7 节）：
+- 覆盖范围：
   1. 初始 admin 登录/强制改密/密码策略/会话失效/重新登录/PKCE（access JWT claims、refresh 轮换、登出）、PAT 生命周期、登录失败审计；改密后当前与其他会话均失效、cookie 清除、旧会话不能 `/auth/me`、`/oauth/authorize`、取数；
   2. 用户/组/连接器/PAT（创建、权限边界、凭据重置/撤销、admin 保护）；
   3. 连接器启动、心跳、online、CORS 预检；

@@ -193,7 +193,7 @@ type FileVersion struct {
 }
 
 // Grant 是授权记录。Resources 由 grant_resources 展开并保持 ordinal 顺序。
-// PendingExpiresAt 仅 pending 有意义；ExpiresAt 按 API 语义由 计算输出。
+// PendingExpiresAt 仅 pending 有意义；ExpiresAt 按 API 语义由服务端计算输出。
 type Grant struct {
 	GrantID          uuid.UUID       `json:"grant_id"`
 	SubjectType      string          `json:"-"`

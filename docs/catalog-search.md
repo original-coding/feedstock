@@ -67,7 +67,7 @@
 
 ### 5.2 有 q：8 通道加权 RRF
 
- 实现位于 `src/core/search/retrieval.go`（通道定义、词法/向量候选、名次与聚合）与 `search.go`（参数解析、可见性/过滤、文件与项目融合、分页、审计）。设计与校准依据见 [design/semantic-recall.md](design/semantic-recall.md)；下面是实现口径。
+实现位于 `src/core/search/retrieval.go`（通道定义、词法/向量候选、名次与聚合）与 `search.go`（参数解析、可见性/过滤、文件与项目融合、分页、审计）。设计与校准依据见 [design/semantic-recall.md](design/semantic-recall.md)；下面是实现口径。
 
 | 通道（代码 id） | 分组 | 命中条件 | 默认权重 | semantic | keyword | hybrid |
 | --- | --- | --- | --- | --- | --- | --- |

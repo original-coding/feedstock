@@ -101,7 +101,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 
 ### 4.3 本次验收记录与证据入口
 
-本次 MVP 全量验收的环境、命令与结果、逐项证据、未完成项与复现步骤见 [docs/acceptance-record.md](../acceptance-record.md)；入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）。
+当前全量验收的环境、命令、结果、未完成项与复跑方式见 [docs/acceptance-record.md](../acceptance-record.md)；入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）。
 
 - **L4 实际范围**：本轮完成本机 Linux/WSL2 的 Compose 部署与 TLS（自建 CA）自动化验证；真实 CA 的浏览器信任、Edge 人工验收、Windows/macOS 连接器与 systemd 服务化未完成。
 - **L5 实际范围**：仅完成合成回归集与公开/回归用例评测（[docs/embedding-eval.md](../embedding-eval.md)）；真实业务语料领域验收未完成，不能宣称领域检索验收通过。

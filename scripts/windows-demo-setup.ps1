@@ -183,12 +183,6 @@ Write-Host "  sha256: $sha256"
 # 1) Trusted Root (CurrentUser) via certutil + local temp copy (silent, no prompt).
 $existing = @(Get-FeedstockCerts)
 $already = @($existing | Where-Object { $_.Thumbprint -eq $cert.Thumbprint -and $_.Subject -like '*feedstock Test CA*' }).Count -gt 0
-$obsolete = @($existing | Where-Object { $_.Thumbprint -ne $cert.Thumbprint -or $_.Subject -notlike '*feedstock Test CA*' })
-if ($obsolete.Count -gt 0) {
-  $n = 0
-  foreach ($c in $obsolete) { if (Remove-CertByThumbprint -Thumbprint $c.Thumbprint) { $n++ } }
-  Write-Host "  Removed obsolete feedstock CA(s): $n"
-}
 if ($already) {
   Write-Host "  [ok] test CA already trusted by CurrentUser (thumbprint $($cert.Thumbprint))"
 } else {

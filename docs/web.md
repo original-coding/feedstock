@@ -19,6 +19,8 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 所有页面为 history 路由（中心 SPA fallback 把非 `/api/` 的 GET 返回 `index.html`）。
 
+> 界面术语：`owner` 在资源上显示为“所有者”、在用户组上显示为“负责人”；`PAT` 显示为“个人令牌”；`ticket` 显示为“取数凭证”；`hidden` 显示为“隐藏”；组合条件以“同时生效”表述。
+
 | 路由 | 页面 | 主要能力 | 数据来源（中心 API，均为 POST） |
 | --- | --- | --- | --- |
 | `/login` | 登录 | 账号密码登录；错误提示（凭据错误、停用、校验）；登录成功后按需进入强制改密或 PKCE 授权 | `POST /auth/login`、`/oauth/authorize` |
@@ -28,10 +30,10 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；无删除入口；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
 | `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
-| `/pats` | PAT | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；撤销；期限 1–3650 天 | `POST /pats/list|create|revoke` |
+| `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；撤销；期限 1–3650 天 | `POST /pats/list|create|revoke` |
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
-| `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与 owner；成员查看/加/删（admin 或组 owner）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选（候选不含系统管理员），无匹配时下拉展示全部可添加用户（可滚动选择）；非 owner 仅见组名/owner，看不到成员；组 owner 不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
+| `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选（候选不含系统管理员），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
 | `/audit` | 审计 | 过滤（action/actor_id/resource_type/resource_id/decision/from/to）+ 分页表格；展示全部约定字段（**时间精确到秒**、动作、**操作者用户名 + ID**、**来源网络 IP**、资源含**组名**/connector/project/path、决策、原因、请求 ID、事件 ID）；范围完全由服务端控制，只读 | `POST /audit/query` |
 
 状态与体验：
@@ -267,7 +269,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - **错误提示**：`describeError` 对已知 code 映射中文；未知 code 回退服务端 `detail`，可能为英文；`validation.failed` 会拼接字段消息（如混合密级项目级授权由服务端返回字段 `resources` 的英文消息，弹窗直接展示）。
 - **审计来源网络**：审计事件记录操作请求的 TCP 对端 IP（`network.ip`；不记录端口），不读取/不信任 `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等转发头；后台/系统事件无来源网络，页面显示 `—`。当前部署无内置反向代理；若生产前置反代，需按 [backlog.md](backlog.md) 的可信代理策略扩展后才能记录真实客户端 IP。
 
-### 8.2 契约缺口（不擅自扩接口；已记录 ticket Comments 通知 lead）
+### 8.2 契约缺口（不擅自扩接口）
 
 1. **`Grant` 响应缺创建者、项目 ID 与申请期限字段**：只有 `grant_id/resources/subject/action/state/purpose/created_at/expires_at/decided_*`。
    - 待办/授权页无法区分「我发起的申请」与「他人发起、我作为组受益人/管理者参与的授权」；也无法精确展示“申请期限（requested days）”，仅能展示待批截止/授权到期时间。
@@ -278,7 +280,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 4. **`access_status`/`is_admin`**：Web 按当前契约字段展示，并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
 5. **审计事件 `project.update`/`file.update`**：Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 
-以上均不阻塞主流程，并已在真实栈 Web E2E 的 15 个场景中验证可通过（前端已做降级/说明）；如后续发现后端行为与契约不一致，按 ticket Comments 记录并通知 lead 修复。
+以上均不阻塞主流程，并已在真实栈 Web E2E 的 15 个场景中验证可通过（前端已做降级/说明）；如后续发现后端行为与契约不一致，按契约缺口记录并修复。
 
 ## 9. 安全与验收要点
 

@@ -150,7 +150,7 @@ uv run python eval/run_eval.py --offline --model BAAI/bge-small-zh-v1.5 --runs 2
 
 - 合成小样本（16 文档、18 查询、3 类别），统计置信度有限；单条查询的排名变化就会影响 Hit@1 数个百分点。
 - 本模型对比未运行公开基准；另用 EcomRetrieval 完成公开召回验证（见 [design/semantic-recall.md](design/semantic-recall.md)），但未使用真实业务语料；不能宣称领域验收通过。
-- 英文语义不在 范围：NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作权重敏感性与背景证据；英文查询只保留词法/精确匹配的附带能力，不承诺语义召回。
+- 英文语义不在当前范围：NFCorpus（英文）上中文模型 dense nDCG@10 仅 0.0806，仅作权重敏感性与背景证据；英文查询只保留词法/精确匹配的附带能力，不承诺语义召回。
 - 延迟/内存是单进程、无并发、CPU 的进程内测量；未测并发吞吐、长文本（接近 4096 字符）与超过 512 token 截断的真实行为。
 - 模型许可证取自 fastembed 元数据，未逐文件复核上游模型卡；分发前需核对实际快照。
 - 未评估不同的 query/passage 前缀（两个模型在 fastembed 描述中均标注不需要前缀）；若后续引入前缀策略，需连同重新接入一起重新评测。

@@ -1,5 +1,5 @@
 // Package grants 实现授权（view/fetch_raw/manage_grants）的创建、审批、拒绝、撤销、
-// 列表与过期状态机（docs/current.md 第 8 节、docs/current.md 第 8 节）。
+// 列表与过期状态机（docs/current.md 第 8 节）。
 //
 // 可见性、原文访问与资源管理权限一律复用 src/core/policy；本包只组合这些裁决实现
 // 授权业务规则（受益人限制、批量同密级、fetch_raw 仅 L2、manage_grants 委派限制、

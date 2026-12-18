@@ -1,5 +1,4 @@
-// Package tickets 实现取数 ticket 的签发与核销（docs/current.md 第 9 节、docs/current.md 第 9 节、
-// ADR-0005）。
+// Package tickets 实现取数 ticket 的签发与核销（docs/current.md 第 9 节、ADR-0005）。
 //
 // 安全属性：
 //   - ticket 为 fst_ + 32 字节随机数的 base64url，明文只在签发响应中出现一次；

@@ -7,12 +7,12 @@
 
 > 适用范围：本机演示（Linux/WSL2 + Docker Compose + 系统 Chrome）。全部数据为合成示例，**不是真实业务数据**；固定演示密码仅用于本机演示，勿用于生产。
 
-Web 管理台与后端就是验收通过的那一套（`integration/mvp-v1`），本页只说明如何拉起一套**干净、带示例数据**的演示环境，以及建议的演示动线。
+Web 管理台与后端就是当前已验收的版本，本页只说明如何拉起一套**干净、带示例数据**的演示环境，以及建议的演示动线。
 
 ## 1. 一键准备
 
 ```bash
-cd /home/lightning/work/feedstock        # main 已包含演示脚本（亦可使用 integration/mvp-v1）
+cd /home/lightning/work/feedstock        # 仓库根目录（main 已包含演示脚本）
 source /home/lightning/work/feedstock/tmp/toolchain/env.sh   # 本机工具链（按实际环境）
 bash scripts/demo-up.sh
 ```
@@ -95,7 +95,7 @@ Import-Certificate -FilePath "C:\path\to\test-ca.crt" -CertStoreLocation Cert:\L
 - 若 Windows `localhost` 访问不了，在**管理员 PowerShell** 配置端口转发（先 `wsl hostname -I` 取 WSL IP）：
 
 ```powershell
-$wslIp = (wsl hostname -I).Trim.Split(' ')[0]
+$wslIp = (wsl hostname -I).Trim().Split(' ')[0]
 foreach ($p in 8443,9443,9444) {
   netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=$p connectaddress=$wslIp connectport=$p
 }
@@ -177,7 +177,7 @@ foreach ($p in 8443,9443,9444) {
 2. 展开 `运营周会` 详情：`收入/周报.md` 显示 **审批中**（已有 pending 申请）；`项目/计划.md` 显示 **可直接获取**（L1）；离线标记为在线。
 3. 打开 `客户成功案例库`（restricted，因组授权可见）：`客户/案例复盘.md` 显示 **已有授权** → 点击下载，浏览器走 center ticket → 直连连接器 `9443` → 校验 SHA-256 并保存文件。可在 **审计**（李娜只看到自己的操作）看到 `ticket.issue`/`ticket.redeem`。
 4. 对另一个 L2 文件（如 `方案/交付手册.md`）点击 **申请访问**，填写用途与期限提交 → 生成待审批申请（后续可在张伟待办批准）。
-5. 打开 **PAT**：查看李娜的演示令牌列表；可现场创建一个新 PAT（明文只显示一次）再撤销。
+5. 打开 **个人令牌**：查看李娜的演示令牌列表；可现场创建一个新的个人令牌（明文只显示一次）再撤销。
 6. 打开 **待办**：可见自己发起的待审批申请（李娜的 `收入/周报.md` 申请）。
 
 ### 5.2 张伟视角：审批、管理、组动态（约 4 分钟）
@@ -200,8 +200,8 @@ foreach ($p in 8443,9443,9444) {
 ### 5.4 管理员视角：账号、组、连接器、审计（约 2 分钟）
 
 1. 登录 `admin`：导航多出 **用户**；**审计** 可看全部记录，按动作（`auth.login`、`ingest.submit`、`grant.approve`、`ticket.issue`、`ticket.redeem` 等）、资源、决策、时间过滤；不显示密码/凭据/ticket 明文/原文。
-2. **用户**：可创建用户（初始密码只显示一次，首次登录强制改密）、停用/启用、重置密码；停用后该用户现有会话/PAT 立即失效（可现场用陈静演示，再启用恢复）。
-3. **用户组**：创建组、改 owner、加/删成员；**连接器**：查看全部连接器、重置/撤销凭据；**PAT**：管理员自己的 PAT 列表。
+2. **用户**：可创建用户（初始密码只显示一次，首次登录强制改密）、停用/启用、重置密码；停用后该用户现有会话/个人令牌立即失效（可现场用陈静演示，再启用恢复）。
+3. **用户组**：创建组、改负责人、加/删成员；**连接器**：查看全部连接器、重置/撤销凭据；**个人令牌**：管理员自己的个人令牌列表。
 4. 越权演示：管理员尝试给自己授权会被拒绝；访问 L2 原文（无授权）被拒绝并留审计；hidden 资源仅描述符可见、原文不可取。
 
 ## 6. 常见问题
@@ -223,4 +223,4 @@ foreach ($p in 8443,9443,9444) {
 
 - 演示脚本与数据是**附加的展示辅助**，不改变 `docs/design/acceptance.md` 的验收口径；验收仍以 `scripts/e2e.sh --with-gates` 与 [docs/acceptance-record.md](acceptance-record.md) 为准。
 - 演示数据全部合成、固定账号与密码仅本机演示使用；不要提交 `tmp/demo/`（已 gitignore）。
-- 真实业务语料 L5 验收、Windows/macOS 连接器、Edge 人工验收、真实 CA 信任与 systemd 服务化仍未完成，详见 [docs/acceptance-record.md](acceptance-record.md) 第 5 节。
+- 真实业务语料 L5 验收、Windows/macOS 连接器、Edge 人工验收、真实 CA 信任与 systemd 服务化仍未完成，详见 [docs/acceptance-record.md](acceptance-record.md) 第 3 节。

@@ -14,7 +14,7 @@
 
 约束：
   - 不打印密码、PAT、连接器凭据、ticket、access/refresh token、原文内容；失败诊断只打印状态码/code/request_id。
-  - 不修改业务实现；发现缺陷由脚本断言失败暴露，并写入报告与 ticket Comments。
+  - 不修改业务实现；发现缺陷由脚本断言失败暴露，并写入报告。
 """
 from __future__ import annotations
 
@@ -331,7 +331,7 @@ def change_password(ctx: Ctx, session_client: Client, old: str, new: str):
 
 
 def discover_openapi_enums(ctx: Ctx) -> None:
-    """保留入口：当前按 notes/spec 写死字段；若实现有偏差在失败中暴露。"""
+    """保留入口：当前按 spec 写死字段；若实现有偏差在失败中暴露。"""
     return None
 
 
@@ -2009,7 +2009,7 @@ def run(ctx: Ctx) -> int:
         rd_admin = ctx.project_detail("research", ctx.c["admin"])
         expect_status(rd_admin, 200, label="admin detail hidden")
         expect("研发知识库" in card_names(ctx.search(ctx.c["admin"])), "admin 检索应可见 hidden 项目（owner/admin 例外）")
-    # A1：hidden 阻断非 owner 取数（含 admin 可见的 L1 描述符）；owner 仍可取；admin 的状态为 requestable。
+    # hidden 阻断非 owner 取数（含 admin 可见的 L1 描述符）；owner 仍可取；admin 的状态为 requestable。
         coding_id = ctx.files["research"]["coding"]["file_id"]
         expect_eq(
             file_map(rd_admin.data)["规范/编码规范.md"].get("access_status"),
@@ -2310,7 +2310,7 @@ def run(ctx: Ctx) -> int:
         rup = ctx.c["alice"].call("POST", "/files/update", query={"file_id": report_id}, json_body={"discoverability": "hidden"})
         expect_status(rup, 200, label="hide report file")
         expect_eq((rup.data or {}).get("discoverability"), "hidden", "file discoverability hidden")
-    # A1：hidden 时 owner 仍可取原文；admin 非 owner 不可取（即使描述符可见）。
+    # hidden 时 owner 仍可取原文；admin 非 owner 不可取（即使描述符可见）。
         r_owner_hidden = ctx.fetch_ticket(ctx.c["alice"], report_id)
         expect_status(r_owner_hidden, 200, label="owner fetch-ticket hidden L2")
         register_secret("tickets", r_owner_hidden.data["ticket"])
@@ -2463,7 +2463,7 @@ def run(ctx: Ctx) -> int:
             json_body={"resources": [{"type": "file", "id": report_id}, {"type": "file", "id": plan_id}], "subject": {"type": "user", "id": bob_id}, "action": "view", "purpose": "混合密级 view 批量", "expires_in_days": 10},
         )
         expect_problem(r, 422, "validation.failed", "batch view mixed classification")
-    # A3：混合密级项目（运营周会含 L2 周报 + L1 计划/名单）不能用项目级 view/fetch_raw 一笔覆盖。
+    # 混合密级项目（运营周会含 L2 周报 + L1 计划/名单）不能用项目级 view/fetch_raw 一笔覆盖。
         weekly_id = ctx.projects["weekly"]["project_id"]
         for action in ("view", "fetch_raw"):
             r = ctx.c["alice"].call(
@@ -2592,7 +2592,7 @@ def run(ctx: Ctx) -> int:
         )
         expect_problem(r, (403, 404), ("access.denied", "resource.not_found"), "bob create grant after manage revoke")
 
-    # A2：文件级 manage_grants 只能管理该文件授权，不可更新文件摘要/discoverability。
+    # 文件级 manage_grants 只能管理该文件授权，不可更新文件摘要/discoverability。
         fg = ctx.c["alice"].call(
             "POST",
             "/grants/create",
@@ -2679,7 +2679,7 @@ def run(ctx: Ctx) -> int:
         expect_eq((rj.data or {}).get("state"), "rejected", "reject 后 state")
         expect_eq(((rj.data or {}).get("decided_by") or {}).get("user_id"), alice_id, "reject decided_by")
         rej_ev = expect_audit(ctx, ctx.c["alice"], "grant.reject", action="grant.reject", decision="deny", resource_id=agid)
-    # A5：审批自由文本只落授权记录 decision_reason，审计 reason 固定机器码，不得出现用户文本。
+    # 审批自由文本只落授权记录 decision_reason，审计 reason 固定机器码，不得出现用户文本。
         expect_eq(rej_ev.get("reason"), "rejected", "grant.reject 审计 reason 应为机器码 rejected")
         expect("验收拒绝" not in (rej_ev.get("reason") or ""), "grant.reject 审计 reason 不得包含自由文本")
         # 拒绝后 admin 仍不能取 L2。
@@ -3248,7 +3248,7 @@ def write_report(ctx: Ctx, fatal: str | None = None) -> None:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="feedstock 后端闭环 E2E（覆盖 notes 第 7 节 1–12 项）")
+    ap = argparse.ArgumentParser(description="feedstock 后端闭环 E2E（覆盖后端验收 1–12 项）")
     ap.add_argument("--self-test", action="store_true", help="仅离线自检工具函数（不接触栈）")
     ap.add_argument("--base-url", default="", help="中心地址，默认取 tmp/compose.env 的 WEB_ORIGIN 或 https://localhost:8443")
     ap.add_argument("--run-id", default="", help="运行标识（默认随机 6 位十六进制；用于原文标记）")

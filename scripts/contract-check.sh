@@ -6,9 +6,9 @@
 #
 # 用法：
 #   bash scripts/contract-check.sh
-#   CONTRACT_SKIP_IMPL=1 bash scripts/contract-check.sh   # 仅 1+2；依赖实现尚未合入时使用
+#   CONTRACT_SKIP_IMPL=1 bash scripts/contract-check.sh   # 仅 1+2；依赖实现未就绪时使用
 #
-# 依赖 ticket 未合入时，第 3 步会给出清晰失败信息；合入后必须全绿（不得设置 CONTRACT_SKIP_IMPL）。
+# 依赖实现未就绪时，第 3 步会给出清晰失败信息；依赖就绪后必须全绿（不得设置 CONTRACT_SKIP_IMPL）。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -18,7 +18,7 @@ cd "$ROOT"
 if [[ -n "${FEEDSTOCK_ENV_SH:-}" ]]; then
   ENV_SH="$FEEDSTOCK_ENV_SH"
 else
- ENV_SH="$ROOT/tmp/toolchain/env.sh"
+  ENV_SH="$ROOT/tmp/toolchain/env.sh"
 fi
 if [[ -f "$ENV_SH" ]]; then
   # shellcheck disable=SC1090
@@ -89,18 +89,18 @@ require_cmd go
 log "生成物无漂移，TypeScript 类型检查与 Go 编译通过"
 
 if [[ "$CONTRACT_SKIP_IMPL" == "1" || "$CONTRACT_SKIP_IMPL" == "true" || "$CONTRACT_SKIP_IMPL" == "yes" ]]; then
-  log "3/3 跳过跨语言实现向量（CONTRACT_SKIP_IMPL=$CONTRACT_SKIP_IMPL）；依赖合入后请去掉该变量重新运行。"
+  log "3/3 跳过跨语言实现向量（CONTRACT_SKIP_IMPL=$CONTRACT_SKIP_IMPL）；依赖就绪后请去掉该变量重新运行。"
   log "契约测试与生成物检查通过（未运行 Go 中心 / TS 连接器向量）。"
   exit 0
 fi
 
 log "3/3 运行跨语言快照向量"
-[[ -d "$ROOT/src/core/canonical" ]] || fail "未找到 的 src/core/canonical/；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
-[[ -f "$ROOT/go.mod" ]] || fail "未找到根 go.mod；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -d "$ROOT/src/core/canonical" ]] || fail "未找到 src/core/canonical/；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -f "$ROOT/go.mod" ]] || fail "未找到根 go.mod；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
 (cd "$ROOT" && go test ./src/core/canonical/ -count=1)
 
 CONNECTOR_DIR="$ROOT/src/connector"
-[[ -f "$CONNECTOR_DIR/package.json" ]] || fail "未找到 的 src/connector/package.json；若依赖尚未合入，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
+[[ -f "$CONNECTOR_DIR/package.json" ]] || fail "未找到 src/connector/package.json；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
 if [[ -f "$CONNECTOR_DIR/package-lock.json" && ! -d "$CONNECTOR_DIR/node_modules" ]]; then
   log "安装连接器依赖（npm ci --prefix src/connector）"
   npm ci --no-audit --no-fund --prefix "$CONNECTOR_DIR"

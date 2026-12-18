@@ -22,7 +22,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/store"
 )
 
-// 审计动作常量（spec/audit-actions.md + notes 2 新增的 project.update/file.update）。
+// 审计动作常量（spec/audit-actions.md，含 project.update/file.update）。
 const (
 	ActionAuthLogin           = "auth.login"
 	ActionAuthLogout          = "auth.logout"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 后端闭环 E2E：启动/复用 Compose 栈 → tests/e2e/backend.py（覆盖 notes 第 7 节 1–12 项）。
+# 后端闭环 E2E：启动/复用 Compose 栈 → tests/e2e/backend.py（覆盖后端验收 1–12 项）。
 #
 # 用法：
 #   bash scripts/e2e-backend.sh [--fresh] [--no-build] [--skip-dev-up] [--fail-fast]
@@ -20,6 +20,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$SCRIPT_DIR/lib.sh"
+
+require_dev_project
 
 FRESH=0
 NO_BUILD=0

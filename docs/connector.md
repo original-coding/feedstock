@@ -14,7 +14,7 @@
 - **本机接入 CLI**：`feedstock-connector ingest --config <path> --request <path|->`，只封装本机接入接口；另有 `--help`/`--version`。不提供取数、状态或远程管理命令。
 - **单进程本地存储**：内容寻址 blob + 不可变快照清单 + `current` 指针 + `pending` 恢复标记。
 
-连接器**不做**以下事情（与 ADR-0004/0005 与 notes 第 4 节一致）：
+连接器**不做**以下事情（与 ADR-0004/0005 一致）：
 
 - 不裁决全局授权；是否可见、是否可 `fetch_raw`、ticket 是否有效以及文件是否仍是所请求版本由中心在核销时裁决。连接器只做本地凭据校验、核销与本地完整性校验。
 - 不向中心回传下载成功/失败、耗时、用户或 hash；不保存取数回执。取数审计只有中心的 ticket 签发/核销。
@@ -312,19 +312,19 @@ export FEEDSTOCK_PAT=fspat_...
 
 ### 7.3 平台与验证范围
 
-- **Linux**：构建、打包、解压运行与端到端验证已执行（见 ticket Comments 与 `docs/acceptance-record.md`）。
+- **Linux**：构建、打包、解压运行与端到端验证已执行（见 `docs/acceptance-record.md`）。
 - **Windows / macOS**：未验证。POSIX wrapper、`rename` 语义（Windows 覆盖已存在文件）、目录 `fsync`、文件权限与路径规则需另测；当前不承诺。
 - 服务化（systemd/Windows Service）、安装/升级/签名、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围。
 
 ## 8. 与中心的边界与契约/实现偏差
 
-1. **`project_id` 不落本地**：`snapshot-manifest.json` 无 `project_id`，`current`/`pending` 按 notes 只存 `snapshot_hash`。取数时按中心核销返回的 `project_name` + `path` + `content_hash` 定位本地清单；`project_id` 不参与匹配。项目身份仍由 `connector_id + project_name` 唯一确定。
+1. **`project_id` 不落本地**：`snapshot-manifest.json` 无 `project_id`，`current`/`pending` 按设计只存 `snapshot_hash`。取数时按中心核销返回的 `project_name` + `path` + `content_hash` 定位本地清单；`project_id` 不参与匹配。项目身份仍由 `connector_id + project_name` 唯一确定。
 2. **problem 的 `request_id`/`instance`**：连接器始终使用自己的请求 ID（透传中心问题时不保留中心 ID）；`type` 按 `code` 重新生成，`title`/`detail`/`errors` 尽量保留中心值。
 3. **中心 500/未知形状响应**：非 problem 的 5xx/未识别状态映射为 `503 service.unavailable`（不把中心内部错误细节透出）。合法 problem 的 `500 internal.error` 仍按中心 problem 透传 500。
 4. **`Content-Disposition` 文件名**：使用路径末段（basename）的 RFC 5987 编码；不携带目录部分。
 5. **Range**：被忽略并返回完整 `200`（而非 `416`/`206`）；`Accept-Ranges: none`。
 6. **历史密级与项目最高密级**：本地从已确认清单集合推导（中心以数据库历史为准）；若本地存储被手工清空/破坏，本地可能放行、由中心最终拒绝（中心始终独立校验）；反之本地可能比中心更严格（例如历史清单被删）。正常流程两者一致。
-7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`（notes 第 4 节），中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
+7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`，中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
 8. **ticket 已核销后本地核对失败**：返回 `503 service.unavailable`，但 ticket 已被中心消费；调用方需重新签发 ticket（连接器不回传失败，符合 ADR-0005）。
 9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心与连接器的响应均回显连接器请求 ID，用于串联日志、审计与错误响应。
 10. **单进程假设**：项目锁为进程内锁，`pending` 恢复与 `tmp/` 清理假设单进程独占 `storage_dir`；多进程共享同一目录不受支持。

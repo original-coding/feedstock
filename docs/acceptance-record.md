@@ -1,7 +1,7 @@
 # feedstock 当前验收记录
 
 > 验收日期：2026-12-18（Asia/Shanghai）
-> 验收基线：`03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）与本次集成收口改动
+> 验收基线：`03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、本次集成收口改动与评审修复 `3413eda`（证书契约/版本边界/验收口径对齐；无业务行为变化）
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443，项目 `feedstock`）；本轮已重建验收数据。MCP 实栈、部署安装器与检索评测使用独立临时 Compose 项目/端口/数据卷并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；本次未创建或更新
 > 人工初步验收：**通过（初步）**（2026-12-18，版本 `main@e4b5eea`，Git tag `manual-acceptance-2026-12-18`）；覆盖核心 API 主链路，详见第 5 节
@@ -14,7 +14,7 @@
 | 门禁 / 专项 | 命令 | 结果 |
 | --- | --- | --- |
 | 全量 E2E + 代码/文档门禁 | `bash scripts/e2e.sh --with-gates` | 全绿（18:43:31–18:47:55，约 4m24s）：后端 E2E 60 passed/0 failed（48.8s）；连接器包构建 + 冒烟 ok（23s）；Web E2E 15 passed/0 failed/0 skipped/0 flaky（81s）；日志敏感扫描 0 命中；文档检查通过；Go 测试全绿；contract-check 通过；embedding 74 passed；web check 74 tests 通过 + build 通过 |
-| 契约与生成物 | `bash scripts/contract-check.sh` | 239 passed；SDK 生成物无漂移、TypeScript 类型检查与 Go 编译通过；Go/TS 跨语言快照向量通过 |
+| 契约与生成物 | `bash scripts/contract-check.sh` | 241 passed；SDK 生成物无漂移、TypeScript 类型检查与 Go 编译通过；Go/TS 跨语言快照向量通过（评审修复后复跑） |
 | 中心 Go 测试 | `PG_PORT=55439 bash tests/center/run.sh -count=1 ./...` | rc 0；`tests/center` 67.98s，全部包通过 |
 | 连接器 | `cd src/connector && npm test`；`npm run typecheck` | 171 passed / 0 failed；typecheck 通过 |
 | MCP 离线黑盒 | `bash tests/mcp/run.sh` | 69 tests OK（约 34s）；覆盖契约、stdio/HTTP、四工具、下载安全、认证与敏感信息 |
@@ -27,6 +27,8 @@
 | 差异检查 | `git diff --check` | 通过 |
 
 全量门禁还覆盖：Go 测试（`tests/center/run.sh`，临时 PG 端口 55439）、契约生成物无漂移与跨语言快照向量、Embedding 真实模型测试、Web 类型检查/单测/构建、文档链接与入口预算。
+
+评审修复后复核（未改业务行为，仅契约/文档/测试与 CA 错误文案）：`bash scripts/contract-check.sh` 241 passed、`PG_PORT=55439 bash tests/center/run.sh -count=1 ./...` 全部通过、证书相关 Go 测试通过、`bash scripts/check-docs.sh` 通过、`bash scripts/package-skills.sh` 通过。
 
 ### 1.1 本次产物摘要
 

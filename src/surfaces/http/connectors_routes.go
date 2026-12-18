@@ -13,7 +13,72 @@ func registerConnectorRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST "+APIPrefix+"/connectors/detail", s.handleConnectorDetail)
 	mux.HandleFunc("POST "+APIPrefix+"/connectors/credential/reset", s.handleConnectorCredentialReset)
 	mux.HandleFunc("POST "+APIPrefix+"/connectors/credential/revoke", s.handleConnectorCredentialRevoke)
+	mux.HandleFunc("POST "+APIPrefix+"/connectors/certificate/issue", s.handleConnectorCertificateIssue)
 	mux.HandleFunc("POST "+APIPrefix+"/connector/heartbeat", s.handleConnectorHeartbeat)
+	mux.HandleFunc("GET "+APIPrefix+"/ca", s.handleDeploymentCA)
+}
+
+// handleDeploymentCA 实现 GET /api/v1/ca：公开、无认证，返回部署 CA/信任链 PEM。
+//   - 仅依赖 CA 证书，不依赖 CA 私钥或签发开关；不写审计；
+//   - Content-Type: application/pem-certificate-chain；Cache-Control: no-store；
+//   - X-Feedstock-CA-SHA256 为首张证书 DER 的 SHA-256 小写 hex；
+//   - 未配置 CA 证书或不可用时 503 connector.certificate_unavailable。
+func (s *Server) handleDeploymentCA(w http.ResponseWriter, r *http.Request) {
+	pemBytes, fingerprint, ok := s.connectors.DeploymentCA()
+	if !ok {
+		s.writeProblem(w, r, apperr.FromCode(apperr.CodeConnectorCertificateUnavailable))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/pem-certificate-chain")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Feedstock-CA-SHA256", fingerprint)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(pemBytes); err != nil {
+		s.logger.Error("write deployment CA response failed", "request_id", requestID(r), "error", err.Error())
+	}
+}
+
+// handleConnectorCertificateIssue 实现 POST /api/v1/connectors/certificate/issue：
+//   - 仅当前用户（access JWT 或 PAT）可调用；连接器凭据不能调用；需改密/停用按通用规则 403；
+//   - 仅连接器所有者或管理员可签发（服务层裁决，非所有者/不存在 404 resource.not_found）；
+//   - 已认证失败写 deny 审计（reason 为 not_found 或错误码）；未认证 401 不写本动作审计；
+//   - 成功返回 200 JSON；签发/审计失败不返回证书。
+func (s *Server) handleConnectorCertificateIssue(w http.ResponseWriter, r *http.Request) {
+	user, _, aerr := s.authenticate(r)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	id, _, qerr := queryUUID(r, "connector_id", true)
+	if user.PasswordChangeRequired {
+		// queryUUID 失败时 id 为零值；审计 resource 仅带 type=connector。
+		s.connectors.AuditCertificateIssueDenied(r.Context(), user, id, apperr.CodeAuthPasswordChangeRequired)
+		s.writeProblem(w, r, apperr.FromCode(apperr.CodeAuthPasswordChangeRequired))
+		return
+	}
+	if qerr != nil {
+		s.connectors.AuditCertificateIssueDenied(r.Context(), user, id, qerr.Code)
+		s.writeProblem(w, r, qerr)
+		return
+	}
+	var req connectors.CertificateIssueRequest
+	if derr := s.decodeJSON(r, &req); derr != nil {
+		s.connectors.AuditCertificateIssueDenied(r.Context(), user, id, derr.Code)
+		s.writeProblem(w, r, derr)
+		return
+	}
+	// 请求来源 IP 只取 TCP 对端（RemoteAddr），不读取也不信任转发头。
+	sourceIP := ""
+	if network, ok := remoteNetwork(r.RemoteAddr); ok {
+		sourceIP = network.IP
+	}
+	result, aerr := s.connectors.IssueCertificate(r.Context(), user, id, sourceIP, req)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleConnectorsList(w http.ResponseWriter, r *http.Request) {

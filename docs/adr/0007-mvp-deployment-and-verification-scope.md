@@ -2,11 +2,11 @@
 
 > 状态：已接受 · 2026-12-15
 
-MVP 只考虑 Docker Compose 部署，不引入 Kubernetes、裸机编排或高可用方案。验收测试由本地脚本驱动；本地自动化只以 Linux 为主，Windows/macOS 不在开发验收范围，发布或人工验收需要时再按需验证，不把 GitHub-hosted runner 或 CI 设为硬门槛。Web 以 Chrome 自动化和 Edge 人工验收。明确不在 MVP 的内容包括：MCP、检索 CLI、检索 SKILL、备份与恢复、登录失败锁定、取数结果回传、MCP 验收门槛。账户管理（用户、组、连接器凭据、PAT、初始密码与改密、停用即时生效、管理员保护）纳入验收；单元测试保持聚焦，不追求复杂或全覆盖。
+只考虑 Docker Compose 单机部署，不引入 Kubernetes、裸机编排或高可用方案。验收测试由本地脚本驱动；自动化只以 Linux 为主，Windows 连接器实机按人工清单验收，macOS 不提供包，不把 GitHub-hosted runner 或 CI 设为硬门槛。Web 以 Chrome 自动化和 Edge 人工验收。账户管理（用户、组、连接器凭据、PAT、初始密码与改密、停用即时生效、管理员保护）纳入验收；单元测试保持聚焦，不追求复杂或全覆盖。MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包由 [ADR-0010](0010-mcp-surface.md)、[ADR-0011](0011-deployment-ca-and-connector-enrollment.md) 及 [docs/current.md](../current.md) 纳入当前版本；不包含数据检索 CLI、数据治理 MCP、备份与恢复、登录失败锁定、systemd/Windows Service、CRL/OCSP、取数结果回传与 L5 真实业务语料验收。
 
 **后果**
 
 - 无高可用与备份，数据丢失风险由部署方承担并需在运维说明中明示。
-- MCP、检索 CLI、检索 SKILL 和备份恢复进入范围前需要重新改规则；`AGENTS.md` 中原有的 MCP 验收门槛已移除，MCP 表面建立时再加。
-- 开发验证的平台覆盖以 Linux 为主；Windows/macOS 支持保留，但不在开发验收范围，发布或按需时才验证；CI 不是门禁。
+- 数据检索 CLI、数据治理 MCP、备份恢复等进入范围前需要重新改规则；MCP 表面与安装部署能力按 ADR-0010/0011 的验收要求执行。
+- 自动化验证以 Linux 为主；Windows 连接器支持保留，实机按人工清单验收；macOS 不提供包；CI 不是门禁。
 - 账户管理和安全负向用例仍必须通过，不能因“单元测试不复杂”而省略行为验收。

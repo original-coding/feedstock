@@ -23,6 +23,8 @@
 - 描述符：MVP 只验收“按描述定位数据源和位置，再完成受控取数”；六类完整描述符是长期目标，不在本轮强制。
 - 连接器凭据动作：状态上报、接入提交、ticket 核销；不能用于搜索、授权、审批或单独读取原文。
 - 实现期补充（已落定）：`User.is_admin`、`FileDetail.access_status`、审计动作 `project.update`/`file.update`、中心 `GET /api/v1/health`、embedding 内部契约（`spec/openapi/embedding-v1.yaml`，仅内部网络、无认证）以及 `X-Request-Id` 约定；明细见 `spec/README.md` 第 8 节。
+- 部署 CA 与连接器证书签发：公开 `GET /api/v1/ca`、受认证 `POST /api/v1/connectors/certificate/issue`、错误码 `connector.certificate_unavailable`/`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与证书请求/响应 schema（[ADR-0011](../../adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/README.md](../../../spec/README.md) 第 8 节）。
+- MCP 表面：独立于中心 v1 的协议契约位于 `spec/mcp/`（stdio 与无状态 Streamable HTTP、四工具、`mcp.*` 错误与下载安全边界）；只复用中心现有 API 与连接器取数接口，不新增中心业务字段、权限或审计动作（[ADR-0010](../../adr/0010-mcp-surface.md)）。
 
 详见 [ADR-0006](../../adr/0006-contract-and-descriptor-scope.md) 和 [ADR-0005](../../adr/0005-fetch-audit-and-connector-credentials.md)。
 
@@ -47,6 +49,7 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 - 审计事件字段与最小披露规则；取数审计只覆盖 ticket 操作（`spec/audit-actions.md`、`spec/schemas/audit-event.json`）。
 - 版本字段的存在和命名；MVP 不实现跨版本兼容行为（`spec/versioning.md`）。
 - Embedding 内部契约（`spec/openapi/embedding-v1.yaml`）：仅内部网络、无认证；默认模型 `BAAI/bge-small-zh-v1.5`；批量 1..64、每项文本 1..4096 字符、向量 L2 归一化；错误使用 `application/problem+json`。
+- 部署 CA 与证书签发契约：`GET /api/v1/ca` 返回公开 CA/信任链 PEM 与 `X-Feedstock-CA-SHA256`；`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>` 仅所有者/管理员可调用，请求 SPKI 公钥与受限 SAN，响应叶子证书、CA 链、指纹与有效期；SAN 按 loopback、请求来源 IP、部署允许域名/CIDR 放行并排除中心自身身份与保留名；未启用签发返回 503，不持久化证书、不提供吊销（`spec/openapi/center-v1.yaml`、`spec/schemas/connector-certificate-*.json`、`spec/errors.md`）。
 
 跨语言输入包括 Go 中心、TypeScript 连接器和 Web、Python embedding 服务；任何共享语义（尤其是快照规范化）都要有语言无关的测试向量。
 
@@ -67,8 +70,8 @@ MVP 不做跨版本兼容验收；只验证当前 v1 契约本身。
 
 ## 6. 当前待验证与遗留
 
-- 真实业务语料上的 embedding 质量验收与资源配额/超时调优（当前模型对比与评测基于固定回归集）。
-- 各实现 ticket 的功能、集成与端到端验收（中心、连接器、embedding、Web、平台）。
-- 描述符长期字段扩展和老客户端兼容策略以后另行设计。
+- 真实业务语料（L5）上的检索质量验收与默认参数重标定；当前结论基于合成演示/挑战/留出集与 EcomRetrieval 公开集。
+- 部署 CA/证书运维：系统信任安装成功路径、CRL/OCSP、部署 CA 轮换、反向代理/TLS 终止与多机/NAT 验收。
+- 描述符长期字段扩展和稳定版之后的兼容策略以后另行设计。
 - 系统配置 API 待业务规则明确后补契约。
-- MCP 表面不在本轮，相关协议不进入 v1。
+- MCP 表面契约独立位于 `spec/mcp/`；不支持 `2026-07-28` 无握手修订，数据治理 MCP/检索 CLI 不在当前契约范围。

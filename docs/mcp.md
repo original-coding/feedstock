@@ -17,7 +17,7 @@
 
 明确不做：
 
-- 不做数据治理 MCP：不接入数据、不提交快照、不修改描述符/discoverability、不管理用户/用户组/连接器；数据接入通过连接器 `ingest` 与连接器文档完成，见 [docs/connector.md](connector.md)。
+- 不做数据治理 MCP：不接入数据、不提交快照、不修改描述符/discoverability、不管理用户/用户组/连接器；数据接入通过连接器 `setup`/`ingest` 与 [docs/data-governance.md](data-governance.md)、[docs/connector-setup.md](connector-setup.md) 完成。
 - 不做管理或审批操作：不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限的入口；`feedstock_request_access` 的受益人固定为当前 PAT 所属用户。
 - 不提供检索 CLI、项目 ZIP、HTTP Range、断点续传、取数回执或原文代理；一次下载只取单个完整文件。
 
@@ -27,7 +27,7 @@
 
 开始前确认：
 
-1. **中心可用**：MCP 与中心之间为 HTTPS，`--center-url` 是中心源站地址（如 `https://localhost:8443`）。中心部署、健康检查与 CA 见 [docs/deployment.md](deployment.md)。
+1. **中心可用**：MCP 与中心之间为 HTTPS，`--center-url` 是中心源站地址（如 `https://localhost:8443` 或安装器输出的 `https://<访问主机>:<端口>`）。中心部署、健康检查与 CA 见 [docs/center-install.md](center-install.md) 与 [docs/deployment.md](deployment.md)。
 2. **当前用户的 PAT**：在中心（Web 管理台或既有 PAT 接口）以使用 MCP 的用户身份创建 personal access token；PAT 与网页会话权限等同，创建时只显示一次。创建与撤销方式见 [docs/web.md](web.md)、[spec/auth.md](../spec/auth.md) 与 [docs/current.md](current.md)。
 3. **CA 信任锚**：从部署方/管理员获取部署 CA 文件与指纹，或从中心公开接口 `GET /api/v1/ca` 下载部署 CA 并核对 `X-Feedstock-CA-SHA256` 指纹（DER 编码 SHA-256 小写十六进制）。若中心与连接器证书已由系统信任的 CA 签发，可省略 `--ca-file` 使用系统信任根。首次信任必须核对指纹，不能仅凭一次下载静默建立。
 4. **数据源连接器在线**：需要下载时，连接器须在线且其 `public_fetch_url` 对 **MCP 进程所在主机**可达；连接器的配置、证书 SAN 与防火墙见 [docs/connector.md](connector.md) 与 [docs/deployment.md](deployment.md)。
@@ -508,7 +508,7 @@ printf '%s\n' \
 ## 9. 相关文档
 
 - [MCP 表面契约](../spec/mcp/README.md) · [工具 schema](../spec/mcp/tools.json) · [服务器元数据](../spec/mcp/server.json) · [错误码](../spec/mcp/errors.json) · [示例](../spec/mcp/examples/)
-- [feedstock-mcp 安装与运行](../src/mcp/README.md) · [打包脚本](../scripts/package-mcp.sh)
+- [feedstock-mcp 安装与运行](../src/mcp/README.md) · [打包脚本](../scripts/package-mcp.sh) · [MCP 自动化测试](../tests/mcp/README.md) · [MCP 实栈 E2E](../scripts/e2e-mcp.sh)
 - [当前版本业务规则](current.md)（权限、访问申请、审批、取数、审计的唯一来源）
-- [部署与验收手册](deployment.md) · [连接器说明](connector.md) · [Web 管理台](web.md)
+- [中心 Linux 安装](center-install.md) · [连接器终端配置](connector-setup.md) · [数据治理规范](data-governance.md) · [部署与验收手册](deployment.md) · [连接器说明](connector.md) · [Web 管理台](web.md)
 - [架构决策 ADR-0010](adr/0010-mcp-surface.md) · [认证契约](../spec/auth.md) · [错误模型](../spec/errors.md) · [审计动作](../spec/audit-actions.md)

@@ -1,8 +1,9 @@
 # 连接器（feedstock-connector）实现说明
 
-> 状态：MVP v1 实现文档 · 2026-12-15
+> 状态：MVP v1 实现文档 · 2026-12-18
 > 代码：`src/connector/`（TypeScript/Node，零运行时 npm 依赖）· 测试：`src/connector/test/`
-> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`。
+> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`、`docs/adr/0011`。
+> 相关文档：[连接器终端配置](connector-setup.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md)。
 
 ## 1. 职责与边界
 
@@ -32,10 +33,10 @@
 | `connector_id` | 是 | — | 连接器 UUID（中心创建连接器时分配） |
 | `credential` | 是 | — | 连接器凭据 `fsc_...`（仅 `[A-Za-z0-9_-]`，最长 512）。用于 `X-Feedstock-Connector-Token` |
 | `center_url` | 是 | — | 中心基地址，必须 `https://`，最长 2048。连接器调用 `{center_url}/api/v1/connector/...` |
-| `ca_cert_file` | 否 | 系统信任库 | 校验中心 TLS（以及 CLI 校验本机 API TLS）的 CA 证书文件。组织 CA 场景应配置 |
+| `ca_cert_file` | 否 | 系统信任库 | 校验中心 TLS（以及 CLI 校验本机 API TLS）的 CA 证书文件。部署 CA/组织 CA 场景应配置（`setup` 默认写入） |
 | `listen_host` | 是 | — | 监听地址，如 `0.0.0.0` 或 `127.0.0.1` |
 | `listen_port` | 是 | — | 监听端口，1..65535（接入与取数共用） |
-| `tls_cert_file` | 是 | — | 服务端证书（组织 CA 签发，SAN 需覆盖调用方使用的主机名/IP） |
+| `tls_cert_file` | 是 | — | 服务端证书（部署 CA 或组织 CA 签发；SAN 需覆盖调用方使用的主机名/IP） |
 | `tls_key_file` | 是 | — | 服务端私钥 |
 | `public_fetch_url` | 是 | — | 上报给中心的取数地址，必须 `https://`，最长 2048；心跳中作为 `fetch_url` |
 | `local_api_url` | 否 | `https://127.0.0.1:<listen_port>` | CLI 调用的本机 API 基地址，必须 `https://` |
@@ -317,7 +318,7 @@ cd feedstock-connector-0.1.0-linux-x64
 - Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。
 - Windows：解压 zip 后运行 `feedstock-connector.cmd setup` / `feedstock-connector.cmd serve --config "..."` / `feedstock-connector.cmd ingest ...`，或使用等价的 `feedstock-connector.ps1`；参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 需要系统 glibc 等基础运行库与包内 Node 二进制匹配；不需要 `npm install`。
-- 运行前准备：中心可达、连接器证书与私钥、组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI）本机信任组织 CA。
+- 运行前准备：中心可达、连接器证书与私钥、部署 CA/组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI/MCP）本机信任部署 CA 或组织 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。
 
 ### 7.3 平台与验证范围
@@ -362,10 +363,10 @@ npm run verify-package
 
 ## 10. 已知遗留与风险
 
-- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）与 macOS 未验证（见 §7.3）；Windows 包本身的结构、哈希与入口脚本由 Linux 自动化检查，真实运行由 Windows 人工验收覆盖。
+- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）与 macOS 未验证（见 §7.3）；Windows 包本身的结构、哈希与入口脚本由 Linux 自动化检查，真实运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，未完成前不写“Windows 已验证”。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
 - 本地项目锁仅进程内有效；多实例共享 `storage_dir` 不受支持。
 - `storage_dir` 所在磁盘写满、目录权限错误等 I/O 故障只做错误映射与恢复语义处理，未做容量预警。
 - 心跳使用 `statfs` 估算文件系统容量/占用；在特殊文件系统上可能失败并回退 `0/0`（日志可见心跳被中心接受）。
-- 连接器与真实中心的联调由 E2E 与集成阶段验证；本组件的测试使用 fake center。
+- 连接器与真实中心的联调由后端 E2E 与 `scripts/e2e-installers.sh` 验证；本组件的单元/集成测试使用 fake center。
 - 连接器不实现审计、用户/授权管理或连接器生命周期管理；这些都在中心。

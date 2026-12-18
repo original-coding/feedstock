@@ -3,7 +3,7 @@
 > 适用对象：数据提供方、资源所有者、项目级管理者，以及执行数据接入、校验与复核的 agent。文档索引：[docs/README.md](README.md)。
 > 业务规则唯一来源：[docs/current.md](current.md)。本文与业务规则冲突时，以业务规则为准；本文不新增权限、角色或审批规则。
 > 接口与字段事实源：[spec/README.md](../spec/README.md)、[spec/openapi/center-v1.yaml](../spec/openapi/center-v1.yaml)、[spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md)。
-> 相关实现与设计：[连接器实现说明](connector.md)、[中心目录/接入/检索实现说明](catalog-search.md)、[语义召回设计](design/semantic-recall.md)、[召回评测](semantic-recall.md)、[Web 管理台](web.md)、[部署与验收手册](deployment.md)。
+> 相关实现与设计：[连接器实现说明](connector.md)、[连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[MCP 接入指南](mcp.md)、[中心目录/接入/检索实现说明](catalog-search.md)、[语义召回设计](design/semantic-recall.md)、[召回评测](semantic-recall.md)、[Web 管理台](web.md)、[部署与验收手册](deployment.md)。
 
 ## 1. 目的、范围与关系
 
@@ -21,7 +21,7 @@
 ### 1.2 适用范围与边界
 
 - **适用**：准备接入或更新 feedstock 项目的数据提供方；代为准备描述符、生成接入请求、校验、接入和复核的 agent。
-- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [部署与验收手册](deployment.md)、[连接器实现说明](connector.md) 与连接器安装文档）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP/SKILL 的协议与工具用法（见对应契约与文档）。
+- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[部署与验收手册](deployment.md) 与 [连接器实现说明](connector.md)）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP 的协议与工具用法（见 [MCP 接入指南](mcp.md) 与 [MCP 契约](../spec/mcp/README.md)）；SKILL 的触发与工作流见 [.agents/skills/](../.agents/skills/)。
 - **当前版本边界**（不承诺）：不支持 L3/L4 密级、字段级脱敏、数据删除、项目 ZIP、断点续传/HTTP Range、正文 chunk 索引；系统不提供删除入口，原文只留在数据源域。详见 [docs/current.md](current.md)。
 
 ### 1.3 与业务规则、契约和实现的关系

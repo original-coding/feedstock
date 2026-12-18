@@ -66,8 +66,8 @@ bash scripts/e2e-installers.sh --help
 
 ## 已知边界
 
-- 仅覆盖 Linux 自动化；Windows 连接器实机运行、Windows 证书存储与 `.cmd`/PowerShell 入口由人工验收清单覆盖（`tmp/connector-package/feedstock-connector-windows-x64.zip` 只做结构/哈希检查）。
+- 仅覆盖 Linux 自动化；Windows 连接器实机运行、Windows 证书存储与 `.cmd`/PowerShell 入口按 [docs/windows-connector-acceptance.md](../../docs/windows-connector-acceptance.md) 人工验收（`tmp/connector-package/feedstock-connector-windows-x64.zip` 只做结构/哈希检查）。
 - 不覆盖系统信任安装成功路径（需要 root/免密 sudo）、交互式 TTY setup、浏览器信任、systemd/HA/断点续传、CRL/OCSP、备份恢复；非交互 setup 使用 `--ca-fingerprint` 从中心下载 CA 的主路径。
-- 不覆盖组织 CA 无 CA 私钥时的预签中心证书路径（由中心安装器任务 14 的验证覆盖）；本脚本的组织 CA 场景为“组织 CA 证书 + 私钥 + 关闭签发”。
+- 不覆盖组织 CA 无 CA 私钥时的预签中心证书路径（由中心安装器验证覆盖）；本脚本的组织 CA 场景为“组织 CA 证书 + 私钥 + 关闭签发”。
 - 不修改产品实现；验证发现缺陷时在 issue 记录复现与证据，由对应任务修复，不用脚本绕过或放宽断言。
 - 首次运行耗时取决于 Docker 镜像构建缓存与连接器包构建（Node 运行时缓存/网络）；重复运行复用本地镜像与连接器包。

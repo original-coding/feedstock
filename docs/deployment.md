@@ -1,10 +1,10 @@
 # feedstock MVP 部署与验收手册
 
-> 适用版本：当前版本 · 2026-12-17
-> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、连接器原生包安装、TLS 证书、验收脚本与运维注意事项。
-> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)。
+> 适用版本：当前版本 · 2026-12-18
+> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包、MCP 与 SKILL 打包、TLS 证书、验收脚本与运维注意事项。
+> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)。
 
-本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows/macOS 连接器与浏览器验收不在本轮自动化验证范围（见第 13 节）。
+本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows 连接器实机验收、系统信任安装成功路径与真实多机/NAT 验收未完成（见第 13 节）。
 
 ---
 
@@ -25,6 +25,9 @@
 ---
 
 ## 2. 快速开始（干净部署）
+
+- **独立部署中心（Linux，推荐用于真实/人工环境）**：使用安装器 `bash scripts/install-center.sh`，生成独立目录/Compose 项目/网络/数据卷、部署 CA（或组织 CA）与证书、管理员初始密码与发布包；交互/非交互参数、证书签发开关、升级与清理见 [docs/center-install.md](center-install.md)。
+- **开发/自动化验收栈**（本节与第 4 节）：使用 `scripts/dev-up.sh`，默认使用仓库固定测试 CA、Compose 项目 `feedstock`、端口 8443。**固定测试 CA 只用于开发/自动化验收，不得用于生产或人工验收信任根。**
 
 在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
 
@@ -81,7 +84,7 @@ curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 - **不会修改或轮换仓库测试 CA**；`tmp/certs` 被删除或脚本重置后，都会重建出同一 CA；
 - 叶子证书有效期 365 天，到期前自动用同一 CA 重签；**CA 不变，所以浏览器/系统无需重新安装信任**；
 - `--force` 只重签 center/connector 叶子（CA 不变）；`--rotate-ca` 仅供维护者显式轮换 CA（会改变 `docker/certs/`，所有客户端需重新安装信任）；
-- `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` 可改用外部组织 CA（部署到真实环境时使用正式 CA）。
+- `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` 可改用自定义 CA（自签部署 CA 或组织 CA；安装器通过它们让中心证书与连接器证书由同一 CA 签发）；`CENTER_EXTRA_SAN_DNS` / `CENTER_EXTRA_SAN_IPS` 可为中心证书追加实际访问主机 SAN（安装器按访问主机写入）；`EXTRA_SAN_IPS` 仍用于连接器开发/验收证书的额外 IP SAN。
 
 运行期 `tmp/certs/` 产物：
 
@@ -122,7 +125,18 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 - **Edge 人工导入（Windows）**：与 Chrome 共用 Windows 证书存储；导入后重启 Edge。
 - **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://localhost:9443`（或 `public_fetch_url`）；`connector.crt` 与 `center.crt` 由同一测试 CA 签发，因此信任该 CA 后两者都受信任。
 - **Playwright/自动化**：仅测试环境使用 `ignoreHTTPSErrors: true` 或 `--ignore-certificate-errors`；**不得**把忽略证书校验带入生产/人工验收结论。
-- 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS`），且防火墙放行 9443/9444；见第 11 节。
+- 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS` 或 `setup` 自动签发），且防火墙放行 9443/9444；见第 11 节。
+
+### 3.3 部署 CA 与连接器证书签发（部署/人工环境）
+
+真实/人工部署不使用仓库固定测试 CA，而由中心安装器或部署方管理信任根（完整步骤见 [center-install.md](center-install.md) 与 [connector-setup.md](connector-setup.md)）：
+
+- **自签部署 CA（快速部署默认）**：安装器生成部署独占 CA（`CN=feedstock Deployment CA`），用同一 CA 签发中心 TLS 证书（SAN 含实际访问主机）与连接器短期证书；`WEB_ORIGIN` 与访问地址一致。
+- **组织 CA（生产推荐）**：使用组织 CA 签发中心证书；提供 CA 证书与私钥时中心可自动签发连接器证书，只提供 CA 证书时关闭签发（连接器使用组织预签证书或外部签发流程，`--tls-cert-file`/`--tls-key-file`）。
+- **公开 CA 下载**：`GET /api/v1/ca`（无认证、`application/pem-certificate-chain`、`Cache-Control: no-store`、响应头 `X-Feedstock-CA-SHA256`），只返回 CA 证书/信任链，不含私钥，不写审计；连接器 `setup` 与 MCP 运维必须核对指纹后再信任。
+- **签发接口**：`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`，仅连接器所有者或管理员可调用（JWT/PAT；连接器凭据不能调用）；校验请求与受限 SAN 后签发 `serverAuth` 叶子证书，写 `connector.certificate_issue` 审计，不保存证书/私钥、不提供查询/吊销。SAN 只允许 loopback、请求来源 IP、部署允许域名后缀与允许 CIDR，并排除中心自身访问身份与保留名；完整规则与错误码见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/errors.md](../spec/errors.md)。
+- **启用方式**：在安装器中使用 `--issuance auto|on|off`；手工/Compose 部署启用签发时追加 `-f docker/compose.connector-ca.yaml`（只读挂载 CA 证书/私钥并注入 `CONNECTOR_*` 变量），仅需 `/ca` 而不启用签发时使用安装器生成的 CA-only 覆盖（不挂载私钥）。
+- **限制**：不提供 CRL/OCSP、在线续期或 CA 自动轮换；连接器续期通过重新运行 `setup` 申请新叶子；部署 CA 轮换需重新分发信任并更新指纹；中心与连接器同机时默认用 loopback，跨设备需独立连接器主机名或允许 CIDR 内非中心身份 IP（见 [connector-setup.md](connector-setup.md) 第 10 节）。
 
 ## 4. Compose 管理
 
@@ -215,6 +229,24 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `EMBEDDING_TIMEOUT` | `30s` | 中心调用 embedding 超时 |
 | `LOG_LEVEL` | `info` | 日志级别 |
 
+### 6.1.1 部署 CA、证书签发与 SAN
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `CENTER_EXTRA_SAN_DNS` / `CENTER_EXTRA_SAN_IPS` | 空 | `scripts/gen-certs.sh` 为中心证书追加的 DNS/IP SAN（逗号分隔、去重、校验格式）；不替代默认 `localhost`/`127.0.0.1`；安装器把实际访问主机写入 |
+| `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` | 仓库固定测试 CA | `scripts/gen-certs.sh` 的 CA 来源（自签部署 CA 或组织 CA）；须同时设置；安装器用同一 CA 签发中心与连接器证书 |
+| `EXTRA_SAN_IPS` | 空 | 连接器开发/验收证书的额外 IP SAN；自动签发路径的连接器 SAN 由 `setup` 按实际访问地址派生，不使用任意 SAN 输入 |
+| `CONNECTOR_CA_CERT_FILE` | 空 | 中心读取的部署 CA/信任链 PEM（只读挂载；签发 CA 在首）；`GET /api/v1/ca` 与签发使用；未配置时 `/ca` 与签发均返回 `503 connector.certificate_unavailable` |
+| `CONNECTOR_CA_KEY_FILE` | 空 | 中心读取的 CA 私钥 PEM（只读挂载，与证书首张匹配）；仅与证书同时配置且有效时启用签发；显式配置但不可读/解析失败/不匹配时启动失败，不静默生成 CA 或降级 |
+| `CONNECTOR_CERT_TTL` | `720h` | 连接器叶证书有效期（`1h..8760h`；Go duration 或整数秒）；越界启动失败 |
+| `CONNECTOR_CERT_ALLOWED_DOMAINS` | 空 | 逗号分隔的小写 LDH DNS 后缀（允许自身及子域）；空值不额外允许任何非 loopback 域名；非法项启动失败 |
+| `CONNECTOR_CERT_ALLOWED_CIDRS` | 空 | 逗号分隔 IPv4/IPv6 CIDR；拒绝 `0.0.0.0/0`、`::/0` 与空项；空值不额外允许网段；非法项启动失败 |
+| `CONNECTOR_CERT_MAX_SANS` | `8` | 单次请求允许的 SAN 数量上限（`1..8`）；超限返回 `422 validation.failed`（`code=too_many`） |
+| `CONNECTOR_CA_CERT_HOST_FILE` / `CONNECTOR_CA_KEY_HOST_FILE` | `../tmp/certs/ca.crt` / `../tmp/certs/ca.key` | `docker/compose.connector-ca.yaml` 的宿主机 CA 材料路径；实际部署应显式传绝对路径，CA 私钥只读挂载 |
+
+- 中心访问身份（`WEB_ORIGIN` 主机名 + `TLS_CERT_FILE` 非 loopback SAN）无需额外变量，由中心自动推导并作为禁止签发的 SAN 集合。
+- 证书签发与 SAN 策略的完整规则、错误码与信任引导见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/errors.md](../spec/errors.md) 与 [docs/connector-setup.md](connector-setup.md)。
+
 ### 6.2 数据库与 embedding（仅内部网络）
 
 | 变量 | 默认 | 说明 |
@@ -277,44 +309,27 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 
 ### 7.2 安装与配置
 
-推荐用包内 `setup` 生成配置、PAT、CA 与 TLS 文件（交互式或非交互；完整选项、CA 指纹核对、所有权约束、自动签发/已有证书、系统信任与续期见 [connector-setup.md](connector-setup.md)）：
+推荐用包内 `setup` 完成连接器身份、PAT、CA 信任、TLS 证书与监听/存储配置（交互式或非交互；完整选项、CA 指纹核对、所有权约束、自动签发/已有证书、系统信任与续期见 [connector-setup.md](connector-setup.md)）：
 
 ```bash
-# Linux（默认写入当前目录；建议指定安装目录）
-<包目录>/bin/feedstock-connector setup --install-dir /etc/feedstock/connector
+# Linux（默认写入当前目录；建议指定安装目录；中心地址与 CA 指纹来自中心安装器输出）
+<包目录>/bin/feedstock-connector setup --install-dir /etc/feedstock/connector \
+  --center-url https://<center-host>:<port> --ca-fingerprint <64 位小写 hex>
 
 # Windows PowerShell / cmd
 .\feedstock-connector.cmd setup --install-dir "C:\ProgramData\feedstock connector"
 ```
 
-`setup` 生成 `connector.json`（`0600`，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`，不启动服务。也可在数据源机器解压到固定目录（例如 `/opt/feedstock-connector`），手工准备配置 JSON（权限 `0600`，含凭据，勿提交；字段与 setup 产物一致，示例见 `src/connector/config.example.json`）：
-
-```json
-{
-  "connector_id": "<中心创建连接器返回的 connector_id>",
-  "credential": "<创建/重置时只显示一次的 fsc_ 凭据>",
-  "center_url": "https://localhost:8443",
-  "ca_cert_file": "/abs/path/ca.crt",
-  "listen_host": "0.0.0.0",
-  "listen_port": 9443,
-  "tls_cert_file": "/abs/path/connector.crt",
-  "tls_key_file": "/abs/path/connector.key",
-  "public_fetch_url": "https://localhost:9443/v1/files/content",
-  "local_api_url": "https://127.0.0.1:9443",
-  "storage_dir": "/abs/path/storage",
-  "allowed_origins": ["https://localhost:8443"],
-  "software_version": "0.1.0",
-  "heartbeat_interval_ms": 15000
-}
-```
+`setup` 生成 `connector.json`（`0600`，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`，不启动服务。已有后台创建好的连接器、凭据、PAT 或组织 CA 预签证书时，通过 `setup` 的复用/已有参数（`--connector-id`、`--connector-credential-file`、`--pat-file`、`--tls-cert-file`/`--tls-key-file` 等）校验后写入配置，不需要手工拼装 JSON；配置字段说明见 [connector.md](connector.md) 第 2 节与 `src/connector/config.example.json`。
 
 要点：
 
-- `center_url`、`public_fetch_url` 必须为 `https://`；`ca_cert_file` 用于校验中心与本地 API 的 TLS（组织 CA）。`local_api_url` 可省略，默认 `https://127.0.0.1:<listen_port>`。
-- `public_fetch_url` 是调用方（浏览器/脚本）直连取数的地址，需对调用方可达；跨设备时填调用方可达的 IP/DNS，并让证书 SAN 包含该地址（见 3 节与第 11 节）。
+- `center_url`、`public_fetch_url` 必须为 `https://`；`ca_cert_file` 用于校验中心与本地 API 的 TLS（部署 CA/组织 CA）。`local_api_url` 可省略，默认 `https://127.0.0.1:<listen_port>`。
+- `public_fetch_url` 是调用方（浏览器/脚本/MCP）直连取数的地址，需对调用方可达；跨设备时填调用方可达的 IP/DNS，并让证书 SAN 包含该地址（自动签发由 `setup` 按 `public_fetch_url`/监听地址派生，见 [connector-setup.md](connector-setup.md) 第 10 节与第 11 节）。
+- 首次信任必须核对 CA 指纹（中心安装器输出或预先提供的 CA 文件/指纹）；`setup` 不会仅凭下载成功就信任 CA。
 - `allowed_origins` 必须包含 Web 的 `WEB_ORIGIN`（默认 `https://localhost:8443`），否则浏览器下载会被 CORS 拦截。
 - `storage_dir` 保存内容寻址原文、快照清单与当前指针；**不自动清理历史内容**，需按运维策略规划磁盘。
-- 凭据轮换：在中心重置连接器凭据后，把新凭据写入配置并重启服务；旧凭据立即失效。撤销凭据后连接器离线且不能再接入/取数。
+- 凭据轮换：在中心重置连接器凭据后，把新凭据写入配置并重启服务（或重新运行 `setup` 复用/更新）；旧凭据立即失效。撤销凭据后连接器离线且不能再接入/取数。
 
 ### 7.3 启动与 CLI 接入
 
@@ -394,6 +409,7 @@ bash scripts/e2e.sh
 - `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
 - 产物：`tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
+- `e2e.sh --with-gates` 不包含 MCP 黑盒/实栈、部署安装器端到端、检索冻结门禁与中心/SKILL/MCP 打包；这些使用独立项目/端口/目录，不重置开发栈或人工验收环境，命令见第 8.4 节与 [tests/mcp/README.md](../tests/mcp/README.md)、[tests/deploy/README.md](../tests/deploy/README.md)、[tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
 
 ### 8.2 后端 E2E（覆盖 1–12 项）
 
@@ -446,12 +462,34 @@ bash scripts/contract-check.sh
 
 # 连接器
 cd src/connector && npm test
+cd src/connector && npm run typecheck
 
 # embedding
 cd src/embedding && uv run pytest
 
 # Web
 cd web && npm run check                 # typecheck + 单测 + build
+
+# MCP：离线黑盒、实栈 E2E 与二进制打包
+bash tests/mcp/run.sh                   # 构建 tmp/feedstock-mcp → 黑盒测试（约 35s）
+bash scripts/e2e-mcp.sh                 # 独立临时栈 9243/9343,9344；默认自清理
+bash scripts/package-mcp.sh             # Linux/Windows 包 + 契约/冒烟 → tmp/mcp-package/
+
+# 部署与安装：中心 Linux 安装器/发布包 + 连接器包端到端
+bash scripts/e2e-installers.sh          # 独立项目 feedstock-eval-17、端口 9143/9644；约 40s（缓存命中）
+bash scripts/install-center.sh --help   # 安装器全部参数与默认值
+bash scripts/package-center.sh          # 中心发布包 → tmp/center-package/
+bash scripts/package-connector.sh       # 连接器 Linux/Windows 包 → tmp/connector-package/
+cd src/connector && npm run verify-package   # 校验最近构建的 Linux/Windows 包
+
+# Agent SKILL 资源包
+bash scripts/package-skills.sh          # 数据治理/检索包 → tmp/skill-packages/
+
+# 检索评测（独立临时演示部署；示例见 tests/semantic-recall/README.md 第 5 节）
+bash scripts/demo.sh deploy --dir tmp/eval --project-name feedstock-eval \
+  --center-port 8943 --connector-ports 9943,9944
+python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep \
+  --search-mode hybrid --min-recall 1.0 --max-negative-hits 2
 ```
 
 > 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source `FEEDSTOCK_ENV_SH`，否则使用当前仓库 `tmp/toolchain/env.sh`；`scripts/e2e.sh --with-gates` 固定先 docs check、Go 后 contract-check 的顺序，并在 contract-check 后清理 `tmp/.sdk-gen`。
@@ -494,9 +532,9 @@ cd web && npm run check                 # typecheck + 单测 + build
   - `POST /v1/files/content?file_id=`：跨设备取数；`Authorization: Bearer <ticket>`；连接器先向中心核销，中心二次校验通过后才流式返回原文；支持 CORS（`allowed_origins`）、`Content-Disposition`、`X-Feedstock-Content-Hash`；不支持 Range/多文件/ZIP；不回传下载结果。
 - 跨设备取数：
   1. 连接器 `public_fetch_url` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443/v1/files/content`）；
-  2. 连接器证书 SAN 包含该 IP/DNS（`EXTRA_SAN_IPS` 或重签证书），调用方信任组织 CA；
+  2. 连接器证书 SAN 包含该 IP/DNS：优先在 `setup` 中使用独立连接器主机名（部署域名子域）或允许 CIDR 内的主机 IP 由中心自动签发（`CONNECTOR_CERT_ALLOWED_DOMAINS`/`CONNECTOR_CERT_ALLOWED_CIDRS`），或使用组织 CA 预签证书；开发/验收证书用 `EXTRA_SAN_IPS` 或重签证书；调用方信任部署 CA/组织 CA；
   3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
-  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性。
+  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；MCP 同样直连连接器并校验 SHA-256。
 - 反向代理/TLS 终止：本轮不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
 - 连接器 IP 白名单不在本轮范围；互联网暴露时请自行加网络层访问控制。
 
@@ -529,14 +567,15 @@ cd web && npm run check                 # typecheck + 单测 + build
 
 ## 13. 已知限制与未完成项
 
-- **平台/环境**：Linux（含 WSL2）已验证；Windows 连接器包已完成结构/哈希/入口脚本检查，真实 Windows 安装、`setup`、证书信任与运行由任务 18 人工验收覆盖，未验证前不得宣称 Windows 通过；macOS 未验证。未接入 CI；验收由本地脚本驱动。
-- **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）。
-- **证书**：本地自建固定测试 CA（`docker/certs/test-ca.crt`，仅本机/演示）；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，MVP 开发阶段不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
-- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows 原生入口（`.cmd`/`.ps1`/`node.exe`）、证书存储与交互式 `setup` 需在真实 Windows 人工验收；macOS 不提供包。跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
+- **平台/环境**：Linux（含 WSL2）为自动化验证平台；Windows 连接器包已完成结构/哈希/入口脚本检查，真实 Windows 安装、`setup`、证书信任与运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，**未完成前不得宣称 Windows 通过**；macOS 不提供包。未接入 CI；验收由本地脚本驱动。
+- **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）；systemd/Windows Service 未实现。
+- **证书**：开发/自动化验收使用仓库固定测试 CA（`docker/certs/test-ca.crt`）；独立部署使用自签部署 CA 或组织 CA，启用签发时中心自动签发连接器短期证书，`GET /api/v1/ca` 提供公开 CA 证书。无 CRL/OCSP、在线吊销/查询、自动续期或 CA 自动轮换；系统信任安装成功路径需 root/免密 sudo 环境补测（失败/无权限提示已验证）；反向代理/TLS 终止未内置验证；连接器/MCP 包签名与发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，当前版本不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
+- **连接器**：Linux/Windows 自包含包与终端 `setup` 已交付；Windows 原生入口（`.cmd`/`.ps1`/`node.exe`）、证书存储与交互式 `setup` 需在真实 Windows 人工验收；系统服务化（systemd/Windows Service）仅给出 Linux 示例，未自动化验证。跨设备取数需证书 SAN + 网络可达，自动化以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
-- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示集评测见 [design/semantic-recall.md](design/semantic-recall.md) 与 [semantic-recall.md](semantic-recall.md)。
-- **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；不做 rerank/LLM 重排、查询改写、正文 chunk、中文分词；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
-- **范围外**：MCP、检索 CLI/SKILL、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、系统配置管理 API/界面。
+- **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料检索验收（L5）未完成，`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示/挑战/留出集评测见 [design/semantic-recall.md](design/semantic-recall.md)、[semantic-recall.md](semantic-recall.md) 与 [tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
+- **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；采用确定性词法归一化、多 token 覆盖与摘要关键词 CJK 二元 n-gram + BM25，不做词典/统计中文分词；不默认引入 rerank/LLM 重排、查询改写或新 embedding 模型；不做正文 chunk；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
+- **Agent 接入**：MCP 仅提供检索、项目详情、访问申请与直连下载，不提供数据治理 MCP、检索 CLI、审批/拒绝/撤销/管理权操作或代他人申请；共享 HTTP 模式下载目录不做多租户隔离；不支持 `2026-07-28` 无握手协议修订。数据治理通过连接器 `setup`/`ingest` 与 SKILL 完成；SKILL 不改变权限或审批规则。
+- **范围外**：数据检索 CLI、数据治理 MCP、systemd/Windows Service、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、CRL/OCSP、备份恢复、登录失败锁定、SSO/MFA、系统配置管理 API/界面。
 - **验收记录**：构建/运行耗时、用例统计与日志扫描结果见 [acceptance-record.md](acceptance-record.md)。
 
 ---
@@ -547,14 +586,21 @@ cd web && npm run check                 # typecheck + 单测 + build
 source tmp/toolchain/env.sh
 DC="docker compose --env-file tmp/compose.env -f docker/compose.yaml"
 
-bash scripts/dev-up.sh                     # 构建+启动+健康
+bash scripts/dev-up.sh                     # 开发/验收栈：构建+启动+健康
 bash scripts/dev-down.sh                   # 停止（保留卷）
 bash scripts/dev-down.sh --volumes --purge # 停止并清数据卷/tmp/e2e/连接器包
-bash scripts/e2e.sh                        # 全量验收（会重置数据卷）
-bash scripts/e2e.sh --skip-web             # 仅后端+打包+日志扫描
+bash scripts/e2e.sh                        # 全量验收（会重置开发数据卷）
+bash scripts/e2e.sh --with-gates           # 全量验收 + 代码/文档门禁
 bash scripts/e2e-backend.sh --fresh        # 单独跑后端（先重置）
-bash scripts/package-connector.sh --smoke  # 连接器包 + 冒烟
-bash scripts/gen-certs.sh                  # 同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）
+bash scripts/install-center.sh             # 中心 Linux 安装器（独立目录/项目/端口；详见 docs/center-install.md）
+bash scripts/package-center.sh             # 中心发布包 → tmp/center-package/
+bash scripts/package-connector.sh          # 连接器 Linux/Windows 包 → tmp/connector-package/
+bash scripts/package-mcp.sh                # MCP 二进制包 → tmp/mcp-package/
+bash scripts/package-skills.sh             # 数据治理/检索 SKILL 包 → tmp/skill-packages/
+bash scripts/e2e-installers.sh             # 中心安装器 + 连接器包 Linux 端到端验证（独立栈，自清理）
+bash tests/mcp/run.sh                      # MCP 离线黑盒测试
+bash scripts/e2e-mcp.sh                    # MCP 实栈 E2E（独立栈，自清理）
+bash scripts/gen-certs.sh                  # 开发/验收证书：同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）
 bash scripts/test-db.sh                    # 临时 pgvector + go test
 
 $DC ps
@@ -563,3 +609,5 @@ $DC exec center cat /data/admin-initial-password   # 初始密码（首次有效
 bash scripts/demo.sh eval                  # 语义召回评测（独立演示部署；或部署目录内 ./demo.sh eval；开发内置演示见 docs/semantic-recall.md）
 curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 ```
+
+独立部署中心的管理入口为 `<安装目录>/center.sh`（`status|info|ca|up|down|logs|read-password`），详见 [center-install.md](center-install.md) 第 8 节。

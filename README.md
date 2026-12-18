@@ -1,8 +1,8 @@
 # feedstock
 
-面向 LLM 与 agent 的数据供给层：原始数据留在本域、受控访问；中心侧只用摘要描述完成集中检索；通过统一接入标准与 SDK（API / CLI / MCP / SKILL）把治理后的数据精确、安全地交给 agent。
+面向 LLM 与 agent 的数据供给层：原始数据留在本域、受控访问；中心侧只用摘要描述完成集中检索；通过统一接入标准与 SDK（HTTP API、MCP、SKILL）把治理后的数据精确、安全地交给 agent。
 
-当前为 MVP（v1）实现：检索中心、连接器、Web 管理台、自有 embedding 服务与本地验收栈。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
+当前为 MVP（v1）实现：检索中心、连接器、Web 管理台、自有 embedding 服务、本地验收栈，以及 MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器与连接器 Linux/Windows 自包含安装包。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 核心概念
 
@@ -11,33 +11,40 @@
 - **目录（Catalog）**：描述符的集中索引与检索面。
 - **连接器（Connector）**：实现接入标准、把数据源注册进目录的适配器。
 - **上下文包（Context Package）**：在授权后交给 LLM 的最终输入，含摘要、片段或引用、出处、时效与权限标记。
+- **MCP 表面**：agent 侧独立进程，提供检索、项目详情、访问申请与直连下载；只做协议适配与下载落盘，业务裁决仍在中心。
+- **Agent SKILL**：可分发的工作流资源包（数据治理、检索/申请/下载），与 MCP、连接器 `setup`/`ingest` 配合使用。
 
 接入标准需要回答的问题（身份与出处、语义摘要、结构、访问、时效、质量）与字段约定见 [docs/design/systems/contract.md](docs/design/systems/contract.md) 与 [spec/README.md](spec/README.md)。
 
 ## 快速开始
 
-前置环境（Linux/WSL2、Docker Compose、Go/Node/Python 工具链）见 [docs/deployment.md](docs/deployment.md) 第 1–2 节。
+前置环境（Linux/WSL2、Docker Compose、Go/Node/Python 工具链）见 [docs/deployment.md](docs/deployment.md) 第 1–2 节；独立部署中心见 [docs/center-install.md](docs/center-install.md)，连接器配置见 [docs/connector-setup.md](docs/connector-setup.md)，MCP 接入见 [docs/mcp.md](docs/mcp.md)。
 
 ```bash
 source tmp/toolchain/env.sh      # 若本机尚未加载工具链
 bash scripts/dev-up.sh           # 构建并启动开发栈 → https://localhost:8443
-bash scripts/e2e.sh --with-gates # 全量验收（会重置开发数据卷）
+bash scripts/e2e.sh --with-gates # 全量自动化验收（会重置开发数据卷）
+bash scripts/install-center.sh   # 中心 Linux 交互式安装器（独立目录/项目/端口）
+bash scripts/package-connector.sh  # 连接器 Linux/Windows 自包含包 → tmp/connector-package/
+bash scripts/package-mcp.sh      # MCP 二进制包 → tmp/mcp-package/
+bash scripts/package-skills.sh   # 数据治理/检索 SKILL 包 → tmp/skill-packages/
 ```
 
 - 人工验收环境（独立部署、与开发栈隔离，默认 `tmp/acceptance/feedstock-demo`，访问 <https://localhost:8543/>；仅在明确要求时创建或更新）：`bash scripts/demo.sh deploy`，账号与管理命令见 `./demo.sh --help` 或 [docs/demo-deploy.md](docs/demo-deploy.md)。
-- 完整部署、脚本、故障排查与 Windows 访问：[docs/deployment.md](docs/deployment.md)、[docs/demo.md](docs/demo.md)。
+- 完整部署、脚本、故障排查与 Windows 访问：[docs/deployment.md](docs/deployment.md)、[docs/demo.md](docs/demo.md)、[docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md)。
 - 开发约定、不变量、改动流程、测试分项与 issue tracker：[AGENTS.md](AGENTS.md)。
 
 ## 仓库结构
 
 ```text
-spec/          接口事实源：OpenAPI、JSON Schema、错误码、审计动作、固定向量
-src/           中心（cmd/center、core、surfaces/http）、SDK 生成物、连接器、embedding 服务
+spec/          接口事实源：OpenAPI、JSON Schema、错误码、审计动作、MCP 契约（spec/mcp/）、固定向量
+src/           中心（cmd/center、core、surfaces/http）、MCP（mcp、cmd/feedstock-mcp）、SDK 生成物、连接器、embedding 服务
+.agents/skills 可分发 Agent SKILL（数据治理、检索/申请/下载）
 web/           React + TypeScript + Vite 管理与发现界面
-docker/        Compose、Center/Embedding 镜像、固定测试 CA
-scripts/       启动/停止、部署、验收、评测、连接器打包与文档检查
-tests/         契约、中心、连接器、embedding、后端 E2E、Web Playwright
-docs/          业务规则、设计与 ADR、部署与验收、实现说明
+docker/        Compose、Center/Embedding 镜像、连接器 CA 覆盖、固定测试 CA
+scripts/       启动/停止、中心安装与发布包、连接器/MCP/SKILL 打包、部署验证、评测、文档检查
+tests/         契约、中心、连接器、embedding、MCP、部署安装、检索评测、后端 E2E、Web Playwright
+docs/          业务规则、数据治理规范、设计与 ADR、部署安装与验收、实现说明
 ```
 
 ## 文档导航
@@ -45,17 +52,22 @@ docs/          业务规则、设计与 ADR、部署与验收、实现说明
 | 想了解 | 入口 |
 | --- | --- |
 | 业务规则、权限、审计、当前边界 | [docs/current.md](docs/current.md)（唯一业务规则来源） · [docs/roadmap.md](docs/roadmap.md) · [docs/backlog.md](docs/backlog.md) |
-| 接口、字段、错误码、版本与审计动作 | [spec/README.md](spec/README.md) · [docs/catalog-search.md](docs/catalog-search.md) |
+| 接口、字段、错误码、版本与审计动作 | [spec/README.md](spec/README.md) · [spec/mcp/README.md](spec/mcp/README.md) · [docs/catalog-search.md](docs/catalog-search.md) |
 | 系统设计、技术基线、ADR | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
-| 语义召回设计、评测与基线 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/semantic-recall.md](docs/semantic-recall.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
+| MCP 接入与实现 | [docs/mcp.md](docs/mcp.md) · [src/mcp/README.md](src/mcp/README.md) · [tests/mcp/README.md](tests/mcp/README.md) |
+| 数据治理与 Agent SKILL | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/) |
+| 中心安装、连接器配置与 Windows 验收 | [docs/center-install.md](docs/center-install.md) · [docs/connector-setup.md](docs/connector-setup.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
+| 语义召回设计、评测与基线 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
 | 部署、演示、运维与排障 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
 | 连接器 / Embedding / Web 实现 | [docs/connector.md](docs/connector.md) · [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
-| 验收方式与验收记录 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) |
+| 验收方式与验收记录 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) · [tests/deploy/README.md](tests/deploy/README.md) |
 | Agent 全流程参与的全栈项目落地方法论（通用、可复用） | [docs/playbooks/agent-fullstack-delivery.md](docs/playbooks/agent-fullstack-delivery.md) |
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 语义检索仅覆盖中文；真实业务语料检索验收（L5）未完成；生产部署与网络事项见 [docs/backlog.md](docs/backlog.md)。
+- 当前已交付：检索中心与 Web 管理台、连接器、embedding 服务、MCP 表面（检索/详情/申请/直连下载；服务端裁决、不代理原文、不提供治理 MCP）、检索与数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup` 与 Linux/Windows 自包含包。
+- 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
+- 尚未完成/未验证：Windows 连接器实机验收待人工执行；系统信任安装成功路径需 root/免密 sudo 环境补测；真实业务语料检索验收（L5）未完成；不提供检索 CLI、数据治理 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

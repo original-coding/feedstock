@@ -13,7 +13,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/search"
 )
 
-// 本文件覆盖混合检索词法与融合优化（任务 08）的 HTTP 集成行为：
+// 本文件覆盖混合检索词法与融合优化的 HTTP 集成行为：
 // 全半角/大小写/标点/空白归一化、中文无空格与多 token 名称/标签/路径匹配、摘要关键词
 // CJK 二元 n-gram 覆盖与 BM25 打分、标签反向包含边界、长查询负例抑制与稳定排序。
 // 响应 schema、matched_by、access_summary、分页与过滤语义保持不变。

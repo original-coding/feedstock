@@ -22,9 +22,9 @@
 ## 技术设计与决策
 
 - [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。
-- [语义召回设计](design/semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与数据生命周期、公开集评测与限制。
-- [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁。
-- [架构决策记录（ADR）](adr/)（0001–0009）；语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)。
+- [语义召回设计](design/semantic-recall.md)：描述符多向量、8 通道加权 RRF、中文词法与 BM25、查询参数、重嵌入与数据生命周期、公开集评测与限制。
+- [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁（含 MCP/agent 表面、检索质量、部署安装）。
+- [架构决策记录（ADR）](adr/)（0001–0012）：语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)、混合检索质量见 [ADR-0012](adr/0012-hybrid-retrieval-quality.md)；MCP 表面见 [ADR-0010](adr/0010-mcp-surface.md)；部署 CA 与连接器证书签发见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
 - [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
 
 ## 方法沉淀（可复用）
@@ -35,7 +35,13 @@
 
 - [人工验收环境部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）将人工验收环境部署到项目 `tmp/acceptance/feedstock-demo`（独立项目/端口/镜像/卷/连接器，与开发栈隔离；仅在明确要求时创建或更新）。
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
+- [MCP 接入指南](mcp.md)：agent 侧 MCP 的 stdio/HTTP 接入、CA 信任、四工具示例、权限/申请/下载校验语义与已知限制；契约见 [spec/mcp/](../spec/mcp/README.md)。
+- [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
+- [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
+- [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、SAN 限制与 Windows 说明。
+- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤与记录模板；未完成前不宣称 Windows 已验证。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
+- [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
 - [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
 - [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、CLI、打包与偏差。
@@ -47,9 +53,10 @@
 
 ## 契约、实现与测试入口
 
-- [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量。
+- [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量；[spec/mcp/](../spec/mcp/README.md)：MCP 工具契约与示例。
 - `src/core/`（中心核心包，`src/core/policy/README.md`、`tests/center/README.md` 为策略与测试说明）；`src/surfaces/http/`（HTTP 表面）；`src/cmd/center/`（中心入口）；`src/sdk/`（生成物与无漂移检查）。
-- `src/connector/README.md`、`tests/connector/README.md`；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）。
+- `src/mcp/README.md`、`tests/mcp/README.md`、`scripts/e2e-mcp.sh`（MCP 包、离线黑盒与实栈 E2E）；`.agents/skills/`（数据治理/检索 SKILL，`bash scripts/package-skills.sh` 打包）。
+- `src/connector/README.md`、`tests/connector/README.md`；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`（Linux 中心安装器与连接器包部署验证）。
 
 ## 文档约定
 

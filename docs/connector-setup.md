@@ -1,11 +1,11 @@
 # 连接器终端配置（setup）
 
 > 状态：当前实现 · 2026-12-18
-> 相关文档：[连接器实现与协议](connector.md) · [部署与证书](deployment.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](../docs/adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
+> 相关文档：[连接器实现与协议](connector.md) · [中心 Linux 安装](center-install.md) · [部署与证书](deployment.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
 
 `feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；完成后按输出的下一步命令启动连接器并执行本机接入。
 
-本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为见 [connector.md](connector.md)，中心部署与证书安装见 [deployment.md](deployment.md)。
+本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为见 [connector.md](connector.md)，中心部署与证书安装见 [center-install.md](center-install.md) 与 [deployment.md](deployment.md)。
 
 ## 1. 前置条件与命令入口
 
@@ -246,7 +246,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 权限：`0600` 通过 Node 文件模式写入；在 Windows 上 POSIX 权限位不提供访问控制，需依赖目录 ACL 与用户账户隔离。秘密文件所在目录应仅允许连接器运行用户访问。
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
 - 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
-- 入口：发布包的 Windows `.cmd`/PowerShell 入口需要把 `setup` 参数转发到 `dist/cli.js`；本仓库提供 `dist/cli.js setup` 等价入口。Windows 实机安装、证书信任与入口转发由人工验收清单覆盖；当前自动化仅在 Linux 验证路径逻辑与命令行行为。
+- 入口：发布包的 Windows `.cmd`/PowerShell 入口把 `setup` 参数转发到 `dist/cli.js`；本仓库提供 `dist/cli.js setup` 等价入口。Windows 实机安装、证书信任与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与命令行行为。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md)。
 
 ## 10. SAN 与同机部署限制
@@ -272,7 +272,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 监听端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。
 - 重新运行 setup 会原子替换同一路径下的 `connector.json`、`secrets/*` 文件；旧文件不保留备份。
 - 中心侧资源不随本地失败自动回滚：若在创建 PAT 或连接器后证书签发/本地写入失败，已创建的 PAT 与连接器仍保留在中心；可复用已有 `connector_id`/凭据重试，或在中心撤销 PAT、重置连接器凭据后重试。
-- 连接器 `connector.md` 与 `deployment.md` 中的入口索引由集成阶段统一维护；setup 的当前行为以本文为准。
+- setup 的当前行为以本文为准；连接器协议与配置字段见 [connector.md](connector.md)，中心安装与 CA 管理见 [center-install.md](center-install.md)。
 
 常见错误与处理：
 

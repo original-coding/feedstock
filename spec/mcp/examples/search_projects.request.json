@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "feedstock_search_projects",
+    "arguments": {
+      "q": "年度 经营 报告",
+      "search_mode": "hybrid",
+      "tags": [
+        "年度报告"
+      ],
+      "access_status": "granted",
+      "top_k": 5,
+      "page": 1
+    }
+  }
+}

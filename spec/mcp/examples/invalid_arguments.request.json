@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "feedstock_search_projects",
+    "arguments": {
+      "q": "年度报告",
+      "rrf_k": 7
+    }
+  }
+}

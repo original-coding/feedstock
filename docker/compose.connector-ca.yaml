@@ -1,0 +1,44 @@
+# 可选 Compose 覆盖文件：仅在显式启用“中心为连接器签发 TLS 证书”时使用。
+#
+# 与基础 docker/compose.yaml 组合（不要单独使用；不启用签发时不要传本文件）：
+#   docker compose --env-file <env-file> -f docker/compose.yaml -f docker/compose.connector-ca.yaml config
+#   docker compose --env-file <env-file> -f docker/compose.yaml -f docker/compose.connector-ca.yaml up -d
+#
+# 行为：
+#   - 只给 center 增加两个只读 bind 挂载与 6 个签发策略环境变量；不覆盖其他 center 环境变量，
+#     不修改 db/embedding，也不改变基础 compose 的默认行为。
+#   - 部署 CA 证书与私钥在容器内固定为 /certs/deploy-ca.crt、/certs/deploy-ca.key（只读）；
+#     主机侧路径由环境变量指定（默认使用仓库运行期证书目录，仅供本地验证；实际部署请显式传绝对路径）：
+#       CONNECTOR_CA_CERT_HOST_FILE  默认 ../tmp/certs/ca.crt（相对 docker/，即仓库 tmp/certs/ca.crt）
+#       CONNECTOR_CA_KEY_HOST_FILE   默认 ../tmp/certs/ca.key（相对 docker/，即仓库 tmp/certs/ca.key）
+#   - 签发策略环境变量（未设置时使用 ADR 0011 / 契约默认值）：
+#       CONNECTOR_CERT_TTL              默认 720h（30 天；允许 1h..8760h）
+#       CONNECTOR_CERT_ALLOWED_DOMAINS  默认空（只允许 loopback 与请求来源 IP；逗号分隔部署域名后缀）
+#       CONNECTOR_CERT_ALLOWED_CIDRS    默认空（逗号分隔允许签发的 IPv4/IPv6 CIDR；禁止 0.0.0.0/0、::/0）
+#       CONNECTOR_CERT_MAX_SANS         默认 8（1..8）
+#   - 只有 CONNECTOR_CA_CERT_FILE 与 CONNECTOR_CA_KEY_FILE 同时存在且有效时才启用签发；
+#     CA 私钥仅以只读方式进入 center，用于签发连接器叶子证书，不写入镜像、日志或数据库。
+#   - CA 私钥主机文件需对 center 运行用户可读（center 以 uid 10001 + HOST_GID 运行）；
+#     scripts/gen-certs.sh 产出的 <certs-dir>/ca.key 为 0640（属组可读），请让 compose 的 HOST_GID
+#     与该文件属组一致，或等效地授予只读访问；不要为图省事改成 world-readable。
+#   - 仅需公开 CA 下载（GET /api/v1/ca）而不启用签发时，不要使用本文件（它会挂载 CA 私钥并启用签发）；
+#     应改用只挂载 CA 证书并设置 CONNECTOR_CA_CERT_FILE 的最小覆盖（见 docs/center-install.md 或 issue 13 说明）。
+#   - 不得把仓库固定测试 CA（docker/certs/test-ca.key）用于生产或人工验收签发；本文件默认路径仅为本地验证方便。
+services:
+  center:
+    environment:
+      CONNECTOR_CA_CERT_FILE: /certs/deploy-ca.crt
+      CONNECTOR_CA_KEY_FILE: /certs/deploy-ca.key
+      CONNECTOR_CERT_TTL: ${CONNECTOR_CERT_TTL:-720h}
+      CONNECTOR_CERT_ALLOWED_DOMAINS: ${CONNECTOR_CERT_ALLOWED_DOMAINS:-}
+      CONNECTOR_CERT_ALLOWED_CIDRS: ${CONNECTOR_CERT_ALLOWED_CIDRS:-}
+      CONNECTOR_CERT_MAX_SANS: ${CONNECTOR_CERT_MAX_SANS:-8}
+    volumes:
+      - type: bind
+        source: ${CONNECTOR_CA_CERT_HOST_FILE:-../tmp/certs/ca.crt}
+        target: /certs/deploy-ca.crt
+        read_only: true
+      - type: bind
+        source: ${CONNECTOR_CA_KEY_HOST_FILE:-../tmp/certs/ca.key}
+        target: /certs/deploy-ca.key
+        read_only: true

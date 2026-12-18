@@ -1,0 +1,11 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "feedstock_get_project",
+    "arguments": {
+      "project_id": "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+    }
+  }
+}

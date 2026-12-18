@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/mcp/schemas/tool-error.v1.json",
+  "title": "MCP tool error payload",
+  "description": "MCP 工具错误结果 content[0].text 中的 JSON 对象；不含 structuredContent。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "code",
+    "message",
+    "request_id"
+  ],
+  "properties": {
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+      "description": "中心/连接器稳定错误码，或 spec/mcp/errors.json 中的 mcp.* 本地错误码。"
+    },
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "安全说明；不含原文、凭据、ticket、请求参数值或原始响应体。"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "description": "中心/连接器响应中的 request_id（若存在），否则为本次工具调用生成的 request_id。"
+    }
+  }
+}

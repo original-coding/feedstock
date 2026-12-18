@@ -1,11 +1,11 @@
 {
   "schema_version": "1",
   "name": "feedstock-retrieval-holdout-v1",
-  "description": "留出集（仅最终判定）：基于演示语料（12 个项目 / 29 个文件）独立构造，与演示集、挑战集查询不重复；覆盖中文空格/标点、长自然语言、同义改写、名称/标签/路径身份、摘要语义、别名与不相关反例；正例 39 条、反例 10 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；expected_files 仅作文件级参考、不作门禁。本集不参与参数调优，只在任务 09 做最终判定。",
+  "description": "留出集（仅最终判定）：基于演示语料（12 个项目 / 29 个文件）独立构造，与演示集、挑战集查询不重复；覆盖中文空格/标点、长自然语言、同义改写、名称/标签/路径身份、摘要语义、别名与不相关反例；正例 39 条、反例 10 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；expected_files 仅作文件级参考、不作门禁。本集不参与参数调优，仅作最终判定。",
   "corpus": "feedstock demo（12 projects / 29 files，合成语料；见 scripts/seed-demo.py）",
   "notes": [
     "构造来源：以 scripts/seed-demo.py 的项目名称、标签、摘要、文件路径与文件摘要为事实来源独立编写；与 queries-demo.json、queries-challenge.json 的查询文本不重复，尽量使用不同的查询意图/文件面向。",
-    "独立性与使用纪律：本集在任务 07 只跑一次当前基线并记录；开发阶段不得用本集调参、选参数或设计特判。任务 09 的最终判定以本集结果为准，并报告正例/反例明细与 bootstrap 95% CI。",
+    "独立性与使用纪律：本集只记录当前基线并用于最终判定；开发阶段不得用本集调参、选参数或设计特判。最终判定以本集结果为准，并报告正例/反例明细与 bootstrap 95% CI。",
     "类别（category）：space_punct=中文空格/标点/分词割裂；identity_name=名称子串/简称命中；identity_tag=标签命中；identity_path=路径/文件名/分段命中；alias=短关键词/别名；long_natural=长自然语言；paraphrase=同义改写；semantic=摘要语义（尽量少字面重叠）。",
     "expected/acceptable：expected 为必须命中的主项目；acceptable 为语义上同样合理的其它项目（如“分析”可接受季度经营复盘、“月度经营数据”可接受季度经营复盘）。Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected。",
     "expected_files 仅对文件级查询作可选参考（如 交付手册 → 方案/交付手册.md）；matched_files 可空，文件级指标不作门禁。",

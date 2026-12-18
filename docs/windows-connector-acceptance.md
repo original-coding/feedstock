@@ -1,0 +1,89 @@
+# Windows 连接器人工验收清单
+
+> 状态：**待人工执行**。本文是 Windows 连接器安装与配置的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、入口脚本内容与 launcher 转发。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。
+> 相关文档：[连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [部署与验收手册](deployment.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
+
+## 1. 验收环境与包
+
+- 一台 Windows x64 机器，**不预装 Node/npm**；建议使用与目标用户一致的普通账户（非管理员）执行连接器流程，另备管理员用于证书存储导入的对比验证。
+- 可访问已安装的 Linux 中心（自签部署 CA 或组织 CA 模式均可；自动签发路径需中心已配置部署 CA 证书与私钥）。
+- 连接器包：`bash scripts/package-connector.sh` 生成 `tmp/connector-package/feedstock-connector-windows-x64.zip`；其大小与 SHA-256 以 `tmp/connector-package/package-info.txt`（`windows_zip` / `windows_sha256`）和包内 `BUILD-INFO.json` 为准。`BUILD-INFO.json` 同时记录内置 `runtime/node.exe` 的版本与哈希。
+- 记录：Windows 版本、包 SHA-256、中心部署方式与 CA 指纹（不记录私钥/密码/PAT/凭据）。
+
+## 2. 包结构与入口
+
+在带空格路径（如 `C:\Users\<user>\feedstock connector\`）解压后逐项确认：
+
+- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
+- [ ] 包内无 `node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
+- [ ] `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
+- [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
+- [ ] `.\feedstock-connector.ps1 --version` 可运行；PowerShell 执行策略受限时，确认文档提示改用 `.cmd` 或 `-ExecutionPolicy Bypass` 的方案有效。
+
+## 3. 交互式 `setup`
+
+使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行：
+
+```powershell
+.\feedstock-connector.cmd setup --install-dir "C:\ProgramData\feedstock connector"
+```
+
+- [ ] 中文提示完整；密码/PAT/连接器凭据输入不回显；终端输出与日志无密码、PAT、连接器凭据或私钥。
+- [ ] CA 信任：从中心 `GET /api/v1/ca` 下载并显示 64 位小写 SHA-256 指纹；与中心安装器输出（`center.sh ca` 的 `CA_FINGERPRINT`）核对后才继续；指纹不一致时中止且不写配置。
+- [ ] 可选择把部署 CA 安装到当前用户受信任根（`certutil -user -addstore Root`）；无权限或失败时明确提示“未安装”和手工命令，不静默声称成功；也可改用已有 CA 文件路径。
+- [ ] 账户登录使用数据源账户；若首次登录被要求改密，在终端完成改密并重新登录；密码不落盘。
+- [ ] 创建或复用命名 PAT 与连接器；复用已有连接器时，若登录账户不是 owner（含管理员尝试复用他人连接器），明确拒绝且不产生副作用；不转移所有权、不输出他人凭据明文。
+- [ ] 自动向部署 CA 申请连接器证书；若中心未启用签发（503）或拒绝 SAN，给出可操作提示，不静默降级；也可验证已有证书/组织 CA 预签路径（`--tls-cert-file`/`--tls-key-file`）。
+- [ ] 产物：`connector.json`（不含 PAT、密码、私钥）、`secrets/pat.txt`、`secrets/ca.crt`（或系统信任模式不写）、`secrets/tls.crt`、`secrets/tls.key`、`storage/`；确认秘密文件位置合理，非运行用户不可读（Windows 依赖目录 ACL；记录实际 ACL 设置）。
+- [ ] 输出下一步 `serve` 与 `ingest` 命令（带空格路径以引号显示）；`setup` 不自动启动服务。
+
+## 4. 启动、接入、检索与取数
+
+```powershell
+.\feedstock-connector.cmd serve --config "C:\ProgramData\feedstock connector\connector.json"
+```
+
+- [ ] 中心连接器详情显示 `online=true`，`fetch_url` 与 `public_fetch_url` 一致；`software_version`、`last_seen_at` 正常。
+- [ ] 按 [docs/connector-setup.md](connector-setup.md) 与 [docs/data-governance.md](data-governance.md) 准备一个 L1 合成夹具项目，用包内 CLI 提交：
+
+  ```powershell
+  .\feedstock-connector.cmd ingest --config "C:\ProgramData\feedstock connector\connector.json" `
+    --request "C:\data\ingest-request.json" --pat-file "C:\ProgramData\feedstock connector\secrets\pat.txt"
+  ```
+
+- [ ] 接入返回 `created`（重试返回 `unchanged`）；中心检索（keyword 或 hybrid）命中项目；项目 owner 为数据源账户，`project_max_classification`、文件 hash、密级与访问状态正确。
+- [ ] 申请 ticket 并从连接器下载（可使用 Web 下载或 MCP/调用方直连），校验下载字节与 SHA-256 一致；`Content-Disposition`、CORS 头符合预期。
+- [ ] 中心/连接器日志与审计无 PAT、ticket、密码、连接器凭据或原文标记；日志中路径不含本地绝对路径（服务日志按既有约定）。
+
+## 5. 停止、续期与清理
+
+- [ ] 前台 `Ctrl+C` 停止 `serve`：服务优雅退出；记录 `.cmd` 是否提示“终止批处理操作吗”，以连接器进程实际退出、端口释放为准；确认无残留后台 `node.exe`。
+- [ ] 重新运行 `setup`（复用同一连接器与 PAT 并申请新证书）可完成续期/轮换；旧服务停止后新配置可直接启动。
+- [ ] 停止后清理测试项目（系统不提供删除入口；可保留或按测试环境重置）、临时请求与测试文件；不留下明文 secret 或后台进程。
+- [ ] 若需要移除已导入的当前用户根证书，记录实际命令与结果（`certutil -user -delstore Root <CA 名称或指纹>`）。
+
+## 6. 结果记录模板
+
+将以下内容写入交付记录（不含秘密）：
+
+| 项 | 值 |
+| --- | --- |
+| 执行日期 / 执行人 | |
+| Windows 版本与架构 | |
+| 包 SHA-256（`package-info.txt`） | |
+| 中心版本与部署模式（自签部署 CA / 组织 CA） | |
+| 自动签发路径结果 | 通过 / 失败（失败点与复现） |
+| 已有证书/组织 CA 路径结果（如执行） | |
+| 系统信任导入结果（当前用户根 / 失败提示） | |
+| `.cmd` 入口结果（含带空格路径） | |
+| `.ps1` 入口结果 | |
+| `Ctrl+C` 停止表现与残留进程 | |
+| 日志/输出脱敏结论 | |
+| 未通过项与处理 | |
+
+## 7. 已知边界
+
+- 自动化在 Linux 上只验证包结构、运行时/文件哈希、入口脚本内容、PE 头与 launcher 转发，**不等同于 Windows 实机通过**。
+- Windows 不提供 POSIX 权限位；秘密文件保护依赖目录 ACL 与运行账户隔离；`certutil -user` 只影响当前用户根存储，管理员可用 `certutil -addstore Root` 写入本机存储。
+- 不提供 Windows Service 注册、自动续期、CRL/OCSP；`serve` 为前台进程，服务化由部署方自行托管。
+- Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

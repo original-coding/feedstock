@@ -1,30 +1,31 @@
 # feedstock 接口与接入契约 v1（草案）
 
-> 状态：v1 实现基线（草案 + 已确认实现期补充）· 2026-12-15
+> 状态：v1 实现基线（草案 + 已确认实现期补充）· 2026-12-18
 > 业务规则：[docs/current.md](../docs/current.md)
-> 设计背景：[docs/design/systems/contract.md](../docs/design/systems/contract.md)
+> 设计背景：[docs/design/systems/contract.md](../docs/design/systems/contract.md) · [ADR-0010 MCP 表面](../docs/adr/0010-mcp-surface.md) · [ADR-0011 部署 CA 与连接器证书签发](../docs/adr/0011-deployment-ca-and-connector-enrollment.md)
 
-本目录是中心、连接器和 Web 之间的接口事实源。当前只发布 **v1**；API 路径带主版本，payload 预留 `schema_version`。MVP 暂不实现跨版本兼容。
+本目录是中心、连接器、MCP 和 Web 之间的接口事实源。当前只发布 **v1**；API 路径带主版本，payload 预留 `schema_version`。暂不实现跨版本兼容。
 
 ## 1. 内容
 
 | 文件 | 内容 |
 | --- | --- |
-| [openapi/center-v1.yaml](openapi/center-v1.yaml) | 中心 HTTP API 和连接器到中心的协议 |
+| [openapi/center-v1.yaml](openapi/center-v1.yaml) | 中心 HTTP API 和连接器到中心的协议（含公开 CA 下载与连接器证书签发） |
 | [openapi/connector-v1.yaml](openapi/connector-v1.yaml) | 连接器本机接入与取数 API |
 | [openapi/embedding-v1.yaml](openapi/embedding-v1.yaml) | embedding 服务内部 HTTP 契约（仅内部网络、无认证，不对外暴露） |
-| [auth.md](auth.md) | 认证、会话、PAT、连接器凭据和 ticket 的使用约定 |
+| [mcp/](mcp/) | 独立 MCP 表面契约：协议/传输/CLI、四工具 `tools.json`、`server.json`、`errors.json`、工具错误 schema 与示例（见 [mcp/README.md](mcp/README.md)） |
+| [auth.md](auth.md) | 认证、会话、PAT、连接器凭据、ticket 与证书签发调用主体的使用约定 |
 | [canonicalization.md](canonicalization.md) | 内容 hash、快照规范化和快照 hash |
 | [versioning.md](versioning.md) | 版本字段与兼容边界 |
-| [errors.md](errors.md) | 错误响应和错误码 |
-| [audit-actions.md](audit-actions.md) | 审计动作命名表 |
-| [schemas/](schemas/) | 共享 JSON Schema（2020-12），含 embedding 请求/响应/健康（`embedding-request.json`、`embedding-response.json`、`embedding-health.json`） |
+| [errors.md](errors.md) | 错误响应、错误码与证书签发/SAN 错误边界 |
+| [audit-actions.md](audit-actions.md) | 审计动作命名表（含 `connector.certificate_issue`） |
+| [schemas/](schemas/) | 共享 JSON Schema（2020-12），含 embedding 请求/响应/健康（`embedding-request.json`、`embedding-response.json`、`embedding-health.json`）与 `connector-certificate-request.json`、`connector-certificate-response.json` |
 | [fixtures/](fixtures/) | 固定测试向量 |
 
 ## 2. 基本约定
 
 - 传输：HTTPS；JSON 使用 UTF-8。时间使用 RFC 3339，统一 UTC。
-- 接口风格：HTTP/JSON。OAuth2 标准要求的 `/oauth/authorize` 保留 `GET`；其余业务端点统一使用 `POST`。路径只使用静态资源名和动作名，不包含路径变量；资源 ID 和过滤条件通过查询参数传递，请求体承载对象和快照数据。错误响应使用 `application/problem+json`。
+- 接口风格：HTTP/JSON。OAuth2 标准要求的 `/oauth/authorize` 保留 `GET`；其余业务端点统一使用 `POST`；公开 CA 下载 `GET /api/v1/ca` 是唯一返回 PEM 证书链的只读 `GET`（无认证、不写审计）。路径只使用静态资源名和动作名，不包含路径变量；资源 ID 和过滤条件通过查询参数传递，请求体承载对象和快照数据。错误响应使用 `application/problem+json`。
 - ID：`user_id`、`group_id`、`connector_id`、`project_id`、`file_id`、`grant_id`、`pat_id` 使用服务端生成的 UUID 字符串；客户端不解析其内部结构。
 - 分页：`page` 从 1 开始，`page_size` 有上限；响应包含 `page`、`page_size`、`total`。
 - 所有请求/响应和日志都不得包含原文、凭据明文、token 明文或未脱敏个人信息。
@@ -39,11 +40,13 @@
 | 主体 | 携带方式 | 说明 |
 | --- | --- | --- |
 | 网页用户 | `Authorization: Bearer <access JWT>` | OAuth2 Authorization Code + PKCE 签发的 access token |
-| CLI / 数据接入用户 | `Authorization: Bearer <PAT>` | 用户自行创建的命名 personal access token |
+| CLI / 数据接入用户 / MCP | `Authorization: Bearer <PAT>` | 用户自行创建的命名 personal access token；MCP 工具以当前 PAT 用户身份调用中心 API |
 | 连接器 | `X-Feedstock-Connector-Token: <credential>` | 连接器凭据；只用于连接器控制面和协议操作 |
 | 取数 ticket | `Authorization: Bearer <ticket>` | 只在连接器取数接口使用；中心接口使用 ticket 时必须由连接器核销 |
+| MCP HTTP 调用方 | `Authorization: Bearer <PAT>` | 每个 HTTP 请求都经中心 `/auth/me` 验证；stdio 的 PAT 来自环境变量或文件 |
+| 公开 CA 下载 | 无认证 | `GET /api/v1/ca` 返回公开部署 CA/信任链 PEM；非秘密、不写审计 |
 
-`Authorization` 中的用户 token 可以是 access JWT 或 PAT，服务端按当前接口要求区分。连接器凭据不放进 `Authorization`，不得与用户 token 混用。
+`Authorization` 中的用户 token 可以是 access JWT 或 PAT，服务端按当前接口要求区分。连接器凭据不放进 `Authorization`，不得与用户 token 混用。连接器证书签发（`POST /api/v1/connectors/certificate/issue`）是用户操作，只接受 access JWT 或 PAT，连接器凭据不能调用（见 [auth.md](auth.md)）。
 
 OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](auth.md)。这些 cookie 名称和参数是 v1 实现基线默认值；后续调整必须同批更新契约、生成物与测试。
 
@@ -70,7 +73,9 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 
 ## 6. 范围边界
 
-本轮不定义 MCP、检索 CLI、检索 SKILL、备份恢复和登录失败锁定；这些不在 MVP 契约内。连接器包内的本机接入 CLI 是 `connector-v1.yaml` 的客户端封装，不是检索表面。
+- 当前契约覆盖中心/连接器/embedding HTTP API 与独立 MCP 表面（`spec/mcp/`）；MCP 只复用既有中心 API 与连接器取数接口，不新增中心业务字段、权限或审计动作。
+- 当前不定义：数据检索 CLI、数据治理 MCP、备份恢复、登录失败锁定、CRL/OCSP、systemd/Windows Service。连接器包内的本机接入 CLI 与 `setup` 是 `connector-v1.yaml` 与中心 API 的客户端封装，不是检索表面；数据治理通过 `setup`/`ingest` 与 SKILL 完成。
+- 部署 CA 与连接器证书签发已进入 v1 契约：`GET /api/v1/ca`、`POST /api/v1/connectors/certificate/issue`、`connector.certificate_unavailable`、`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与对应 schema（详见 [ADR-0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md)）。
 
 已知缺口：当前业务规则提到系统配置，但未定义配置项和操作；v1 不提供系统配置 API，待规则明确后补契约。
 
@@ -81,6 +86,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 - 生成物由 `src/sdk/` 的脚本可重复生成（TypeScript 用 `openapi-typescript`；Go 用 `oapi-codegen`，生成前做 3.1 → 3.0 兼容打包以处理外部 `$ref`/`$defs`），并在 `scripts/contract-check.sh` 中检查无漂移与编译。
 - 快照 hash 使用 [fixtures/snapshot-hash-v1.json](fixtures/snapshot-hash-v1.json) 固定向量，在所有实现语言上运行；Python 契约测试独立重算规范化和 hash。
 - 统一入口：`bash scripts/contract-check.sh` 依次运行 Python 契约测试、生成物无漂移检查与跨语言向量（Go 中心 `go test ./src/core/canonical/`、连接器 `npm test`）。依赖实现尚未合入时可设 `CONTRACT_SKIP_IMPL=1` 仅运行契约测试与生成物检查；依赖合入后不得跳过。
+- MCP 契约（`spec/mcp/`）由独立黑盒测试校验：`bash tests/mcp/run.sh` 读取 `tools.json`、`server.json`、`errors.json`、schema 与示例，核对真实二进制的 `initialize`/`tools/list` 与示例；实栈链路与敏感扫描由 `bash scripts/e2e-mcp.sh` 覆盖。MCP 打包产物中的副本由 `bash scripts/package-mcp.sh` 校验与契约一致。
 - 生成命令、工具版本与无漂移说明见 `src/sdk/README.md`。
 
 ## 8. 实现期补充
@@ -92,3 +98,5 @@ MVP 实现期在 v1 草案上确认了以下增量；不新增业务错误码：
 - 审计动作增加 `project.update`、`file.update`（成功 allow、失败 deny）：`audit-actions.md`、`audit-event.json` 与 `/audit/query` 的 action 枚举同批更新。
 - 中心健康检查 `GET /api/v1/health` 与 embedding 内部契约（`openapi/embedding-v1.yaml`）纳入契约与测试。
 - `X-Request-Id` 请求/响应约定（见第 2 节）。
+- 部署 CA 与连接器证书签发：`GET /api/v1/ca`（公开、`application/pem-certificate-chain`、`X-Feedstock-CA-SHA256`、`Cache-Control: no-store`）、`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`（仅所有者或管理员；请求 `connector-certificate-request.json`、响应 `connector-certificate-response.json`）、错误码 `connector.certificate_unavailable` 与 `connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue`（详见 [ADR-0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md) 与 [errors.md](errors.md)）。
+- MCP 表面：独立 `feedstock-mcp` 进程的 stdio 与 Streamable HTTP 契约、四工具输入/输出、`mcp.*` 错误与安全边界，见 [mcp/README.md](mcp/README.md)（不新增中心端点）。

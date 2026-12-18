@@ -28,7 +28,7 @@ bash tests/mcp/run.sh -k search  # 其余参数传给 unittest（如 -k 过滤�
 | `test_tools.py` | 检索过滤与分页映射（`q`、`search_mode`、`connector_id`、`tags` 保序去重、密级/项目名/路径/时间 UTC 归一、`access_status`、`top_k`、`page`）；诊断参数与角色/越权参数拒绝；结果溯源字段与未声明字段投影丢弃；项目详情映射与不可见安全错误；申请访问（stdio 先 `/auth/me` 再 `/grants/create`、受益人固定当前用户、`expires_in_days` 省略不发送、pending 结果、200/201 兼容、中心错误透传、subjects/action 不一致防御）；HTTP 模式复用传输层身份；日志不含 q/purpose |
 | `test_download.py` | 下载成功（落盘、0600/0700、SHA-256、溯源、ticket 仅发连接器、PAT 不发连接器、请求 ID 关联、覆盖既有文件）；响应头/实际字节 hash 不匹配与非法 hash 格式；目录穿越（`filename*`、反斜杠、NUL/控制字符、临时名前缀）与中心 `path` 含 `..`；文件名归一化（`filename*`、反斜杠、尾随点、Windows 保留名、UTF-8 截断、回退）；空响应规则；Content-Length 与流式超限；截断响应；连接器离线/problem 透传/重定向/媒体类型/编码；ticket 响应校验；文件不在可见列表的本地 `resource.not_found`；目标为目录/符号链接冲突；日志/输出不含 PAT、ticket、原文标记、路径 |
 
-`tools/list`、`initialize`、示例与错误测试直接以 `spec/mcp/` 为期望值；`src/mcp` 包内测试（任务 02）继续承担实现内部单元/边界覆盖，本目录补齐独立黑盒与协议/安全矩阵。
+`tools/list`、`initialize`、示例与错误测试直接以 `spec/mcp/` 为期望值；`src/mcp` 包内测试继续承担实现内部单元/边界覆盖，本目录补齐独立黑盒与协议/安全矩阵。
 
 ## 与实栈验证的分工
 
@@ -37,7 +37,7 @@ bash tests/mcp/run.sh -k search  # 其余参数传给 unittest（如 -k 过滤�
 
 ## 未覆盖与边界
 
-- **Windows 实际运行**：本目录只在 Linux 运行真实二进制；Windows 交叉构建与包结构由任务 04/16 处理，Windows 真实安装/运行/ACL 行为留给任务 18 的平台验收。下载文件名规则中的 Windows 保留设备名回退已在 Linux 侧覆盖。
+- **Windows 实际运行**：本目录只在 Linux 运行真实二进制；Windows 交叉构建与包结构由 `scripts/package-mcp.sh` 校验。MCP 在 Windows 上的实机运行、证书信任与 ACL 行为尚未验证；Windows 连接器的实机验收另按 [docs/windows-connector-acceptance.md](../../docs/windows-connector-acceptance.md) 人工执行。下载文件名规则中的 Windows 保留设备名回退已在 Linux 侧覆盖。
 - **固定超时与大上限**：1 GiB 默认上限与 15s/30s/30min 超时按契约常量实现，本目录用小上限（`--max-download-bytes 16`）与截断/流式响应覆盖同一代码路径，不等待真实长超时。
 - **TLS 证书链细节**：测试 PKI 覆盖 CA 信任、主机名/IP SAN 校验与“无跳过校验参数”；不验证系统信任库或真实部署 CA 轮换（由部署/证书任务覆盖）。
 - **共享 HTTP 下载目录多租户隔离**：契约明确不在范围；测试验证单用户下载目录权限与目标冲突，不验证多租户隔离。

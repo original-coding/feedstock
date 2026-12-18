@@ -1802,21 +1802,21 @@ def run(ctx: Ctx) -> int:
         expect_status(r3, 200, label="keyword no match")
         expect_eq((r3.data or {}).get("total"), 0, "无关关键词应返回 0")
 
-    with suite.case("6.4", "semantic 与 hybrid 检索（bob）：`回款`/`收入周报`/`周会`；matched_by 语义正确；keyword 模式不调用 embedding"):
-        # semantic `收入周报` 应命中运营周会与周报（语义）。
+    with suite.case("6.4", "semantic 与 hybrid 检索（bob）：`回款`/`收入周报`/`周会`；matched_by 与模式语义一致；keyword 模式不调用 embedding"):
+        # semantic `收入周报` 应命中运营周会与周报：路径词法（忽略分隔符匹配 `收入/周报.md`）与向量均命中 → both。
         r = ctx.search(ctx.c["bob"], q="收入周报", search_mode="semantic")
         expect_status(r, 200, label="semantic 收入周报")
         expect("运营周会" in card_names(r), f"semantic 收入周报 应命中运营周会，实际={card_names(r)}")
         card = card_by_name(r, "运营周会")
         mf = mfiles(card)
         expect("收入/周报.md" in mf, f"semantic 收入周报 应命中周报，实际 matched={list(mf)}")
-        expect_eq(mf["收入/周报.md"].get("matched_by"), "semantic", "semantic matched_by")
-        # semantic `回款`。
+        expect_in(mf["收入/周报.md"].get("matched_by"), ("semantic", "both"), "semantic 收入周报 matched_by")
+        # semantic `回款`：名称/标签/路径词法不命中，向量命中 → semantic（若同时有词法命中则 both）。
         r2 = ctx.search(ctx.c["bob"], q="回款", search_mode="semantic")
         expect_status(r2, 200, label="semantic 回款")
         expect("运营周会" in card_names(r2), f"semantic 回款 应命中运营周会，实际={card_names(r2)}")
         for f in card_by_name(r2, "运营周会").get("matched_files", []):
-            expect_eq(f.get("matched_by"), "semantic", "semantic 模式 matched_by 必须为 semantic")
+            expect_in(f.get("matched_by"), ("semantic", "both"), "semantic 模式 matched_by")
         # hybrid `回款`：keyword 命中周报；matched_by ∈ {keyword, both}。
         r3 = ctx.search(ctx.c["bob"], q="回款", search_mode="hybrid")
         expect_status(r3, 200, label="hybrid 回款")

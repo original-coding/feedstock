@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""任务 17：部署验证与回归（Linux 自动化）。
+"""部署验证与回归（Linux 自动化）。
 
 由 `scripts/e2e-installers.sh` 调用。流程：
   1. 从发布包（scripts/package-center.sh 产物）在独立目录/Compose 项目/端口/数据卷安装中心；
      验证健康、权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
-  2. 用任务 16 的 Linux 连接器包对中心执行非交互 setup（下载 CA 核对指纹、数据源账户
+  2. 用 Linux 连接器包对中心执行非交互 setup（下载 CA 核对指纹、数据源账户
      alice 登录/强制改密、创建 PAT 与连接器、自动申请证书）→ serve → ingest L1 夹具 →
      中心检索/详情 → fetch-ticket → 直连连接器下载并校验 SHA-256 → 停止 serve。
   3. 同目录重跑安装器（禁用签发 + --no-build）：验证数据卷/数据保留、/ca 仍可用、
@@ -1513,7 +1513,7 @@ def summary(ctx: DeployCtx) -> None:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="任务 17 部署验证与回归（Linux 自动化；由 scripts/e2e-installers.sh 调用）")
+    ap = argparse.ArgumentParser(description="部署验证与回归（Linux 自动化；由 scripts/e2e-installers.sh 调用）")
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--install-dir", required=True)
     ap.add_argument("--center-package", required=True)

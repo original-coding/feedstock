@@ -122,7 +122,7 @@ fp := hex.EncodeToString(sum[:])
 
 ## 6. 部署配置（环境变量与默认值）
 
-以下名称由本 ADR 与契约固定，任务 12/13/14/15 共用；配置只给路径与受限策略，不把秘密写入环境变量值。
+以下名称由本 ADR 与契约固定，中心、证书脚本、安装器与连接器 `setup` 共用；配置只给路径与受限策略，不把秘密写入环境变量值。
 
 | 变量 | 默认 | 行为与校验 |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ fp := hex.EncodeToString(sum[:])
 
 中心自身访问身份不需要新增变量：由 `WEB_ORIGIN` 的主机名与 `TLS_CERT_FILE` 中非 loopback SAN 推导（未配置 `TLS_CERT_FILE` 时仅使用 `WEB_ORIGIN` 主机名）。`CONNECTOR_CA_CERT_FILE`、`CONNECTOR_CA_KEY_FILE`、`CONNECTOR_CERT_TTL`、`CONNECTOR_CERT_ALLOWED_DOMAINS`、`CONNECTOR_CERT_ALLOWED_CIDRS`、`CONNECTOR_CERT_MAX_SANS` 仅由中心进程读取。
 
-证书脚本与安装器约定（任务 13/14 共用）：
+证书脚本与安装器约定：
 
 - `CENTER_EXTRA_SAN_DNS`、`CENTER_EXTRA_SAN_IPS`：`scripts/gen-certs.sh` 为中心证书追加的 DNS/IP SAN（逗号分隔，去重、校验基本格式；不替代默认 `localhost`/`127.0.0.1`）。安装器把中心实际访问主机写入这两个变量，并令 `WEB_ORIGIN` 与访问地址一致。
 - `FEEDSTOCK_CA_CERT`、`FEEDSTOCK_CA_KEY`：`scripts/gen-certs.sh` 的 CA 来源覆盖（自签部署 CA 或组织 CA）；安装器生成/提供部署 CA 时通过它们让中心证书与连接器证书由同一 CA 签发。

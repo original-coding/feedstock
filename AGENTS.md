@@ -17,23 +17,27 @@
 | --- | --- |
 | 业务规则、权限、审批、审计、当前范围 | [docs/current.md](docs/current.md)（唯一业务规则来源） |
 | 接口、字段、错误码、审计动作、版本边界 | [spec/README.md](spec/README.md)；改契约先改 `spec/`，再改 core/表面/SDK |
+| MCP 工具契约、协议与安全边界 | [spec/mcp/README.md](spec/mcp/README.md) · [docs/mcp.md](docs/mcp.md) · [src/mcp/README.md](src/mcp/README.md) · [tests/mcp/README.md](tests/mcp/README.md) |
+| 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/) |
 | 系统划分、技术基线、ADR、已确认取舍 | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | 语义召回行为、权重、查询参数、数据生命周期 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/catalog-search.md](docs/catalog-search.md) |
-| 召回评测、公开集与演示基线 | [docs/semantic-recall.md](docs/semantic-recall.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
-| 本地部署、验收脚本、排障、演示、Windows | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
-| 连接器 / Embedding / Web 实现 | [docs/connector.md](docs/connector.md) · [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
-| 验收标准、证据与未完成项 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) |
+| 召回评测、查询集与冻结门禁 | [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
+| 中心 Linux 安装、部署 CA 与证书签发 | [docs/center-install.md](docs/center-install.md) · [docs/adr/0011-deployment-ca-and-connector-enrollment.md](docs/adr/0011-deployment-ca-and-connector-enrollment.md) |
+| 连接器配置、打包、Windows 验收与实现 | [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector.md](docs/connector.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
+| 本地部署、验收脚本、排障、演示 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
+| Embedding / Web 实现 | [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
+| 验收标准、证据与未完成项 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) · [tests/deploy/README.md](tests/deploy/README.md) |
 | Agent 全流程参与的全栈项目落地方法论（通用；非本项目专属） | [docs/playbooks/agent-fullstack-delivery.md](docs/playbooks/agent-fullstack-delivery.md) |
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 
 ## 改动流程
 
-1. 判断改动落在哪层：契约、核心、表面、SDK、Web、连接器、文档或平台。
-2. 契约变更先改 `spec/`（OpenAPI / JSON Schema / 错误码 / 审计动作），再改 core，最后改表面与 SDK 生成物。
-3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。
+1. 判断改动落在哪层：契约、核心、表面（HTTP/MCP）、SDK、Web、连接器、文档或平台。
+2. 契约变更先改 `spec/`（OpenAPI / JSON Schema / 错误码 / 审计动作；MCP 改 `spec/mcp/` 并同步 `src/mcp/assets/`），再改 core，最后改表面与 SDK 生成物。
+3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。MCP 只调用中心 API 与连接器取数接口，不直连数据库。
 4. 与改动相关的测试和文档同批完成；全量门禁、异常边界和完整 HTTP 检索在集成节点或全量验收时执行，不随每次常规迭代全量运行。
 
-完成标准：相关测试通过，且新增或变更行为在 `docs/`（及必要的 `spec/`）有对应说明；全量验收时 `bash scripts/e2e.sh --with-gates` 全绿。
+完成标准：相关测试通过，且新增或变更行为在 `docs/`（及必要的 `spec/`）有对应说明；全量验收时 `bash scripts/e2e.sh --with-gates` 全绿，MCP/安装器分项门禁按下方命令执行。
 
 ## 命令与验证
 
@@ -41,12 +45,19 @@
 source tmp/toolchain/env.sh       # 加载本机 Go/Node/uv 工具链（系统已具备可跳过）
 bash scripts/e2e.sh --with-gates  # 全量验收：重置数据卷 → 后端/连接器/Web E2E → 日志扫描 → 代码与文档门禁
 bash scripts/check-docs.sh        # 文档相对链接与 README/AGENTS 入口预算检查
+bash scripts/contract-check.sh    # 契约测试、生成物无漂移与跨语言向量
+PG_PORT=55439 bash tests/center/run.sh -count=1 ./...   # Go 中心/集成测试（自管临时库）
+cd src/connector && npm test      # 连接器单测（含 setup、打包校验）
+bash tests/mcp/run.sh             # MCP 离线黑盒测试（构建 tmp/feedstock-mcp）
+bash scripts/e2e-mcp.sh           # MCP 实栈 E2E（独立临时栈 9243/9343,9344，自清理）
+bash scripts/e2e-installers.sh    # 中心安装器 + 连接器包 Linux 端到端验证（9143/9644，自清理）
 ```
 
 - **`scripts/e2e.sh` 默认重置 `feedstock` Compose 项目的数据卷与 `tmp/e2e`**，不要在有价值数据上运行；端口 8443/9443 需空闲，不要与其他栈并行。
-- 各分项命令（Go 测试、contract-check、连接器/embedding/Web 测试、Web E2E、连接器打包、演示脚本）见 [docs/deployment.md](docs/deployment.md) 第 8.4 节；演示部署与 `./demo.sh eval` 见 [docs/demo-deploy.md](docs/demo-deploy.md) 与 [docs/semantic-recall.md](docs/semantic-recall.md)。
+- 各分项命令（Go/契约/连接器/embedding/Web 测试、MCP/安装器/SKILL/中心/连接器打包、检索评测、演示脚本）见 [docs/deployment.md](docs/deployment.md) 第 8.4 节与各专项 README；演示部署与 `./demo.sh eval` 见 [docs/demo-deploy.md](docs/demo-deploy.md) 与 [docs/semantic-recall.md](docs/semantic-recall.md)。
 - 并行跑测试库时用 `PG_PORT` 指定不同端口，避免与默认 55432/55439 冲突。
 - Web E2E 需要 `tmp/e2e/e2e-state.json`（由 `e2e-backend.sh` 产生）；Web 检查为 `cd web && npm run check`。
+- MCP、部署安装器与连接器端到端验证使用独立项目/端口/目录，不重置开发栈或人工验收环境；细节见 [tests/mcp/README.md](tests/mcp/README.md) 与 [tests/deploy/README.md](tests/deploy/README.md)。
 
 ## 约定
 
@@ -61,7 +72,9 @@ bash scripts/check-docs.sh        # 文档相对链接与 README/AGENTS 入口�
 
 ## 范围边界（不承诺）
 
-MVP 不含 MCP、检索 CLI/SKILL、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、真实 CA 浏览器信任、systemd 服务化；语义检索仅覆盖中文，不做 rerank/LLM 重排、正文 chunk、中文分词，不新增匹配原因字段。真实业务语料检索验收（L5）未完成。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+当前版本包含：MCP 表面（检索、项目详情、访问申请、直连下载，服务端裁决、不代理原文、不做治理 MCP）、检索/数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+
+当前版本不包含/未完成：检索 CLI、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 
 ## Issue tracker
 

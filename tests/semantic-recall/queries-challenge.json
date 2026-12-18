@@ -1,7 +1,7 @@
 {
   "schema_version": "1",
   "name": "feedstock-retrieval-challenge-v1",
-  "description": "挑战集（开发反馈用）：基于演示语料（12 个项目 / 29 个文件）构造，覆盖中文空格/标点/分词割裂、长自然语言、同义改写、名称/标签/路径身份命中、摘要语义命中、短关键词/别名、多项目混合与不相关反例；正例 58 条、反例 10 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；expected_files 仅作文件级参考、不作门禁。本集用于任务 08/09 的开发反馈与消融对比，不用于最终 holdout 判定。",
+  "description": "挑战集（开发反馈用）：基于演示语料（12 个项目 / 29 个文件）构造，覆盖中文空格/标点/分词割裂、长自然语言、同义改写、名称/标签/路径身份命中、摘要语义命中、短关键词/别名、多项目混合与不相关反例；正例 58 条、反例 10 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；expected_files 仅作文件级参考、不作门禁。本集用于开发反馈、消融对比与回归诊断，不用于最终 holdout 判定。",
   "corpus": "feedstock demo（12 projects / 29 files，合成语料；见 scripts/seed-demo.py）",
   "notes": [
     "构造来源：以 scripts/seed-demo.py 的项目名称、标签、摘要、文件路径与文件摘要为事实来源，按真实用户可能使用的查询方式改写；不引用真实业务数据。",
@@ -10,7 +10,7 @@
     "expected/acceptable：expected 为必须命中的主项目（可多个，如“经营”同时对应季度经营复盘与高管驾驶舱）；acceptable 为语义上同样合理的其它项目（如“规范”可接受数据治理规范）。Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；不要为了抬高指标随意扩大 acceptable。",
     "expected_files 仅对文件级查询作可选参考（如 新人手册 → 培训/新人手册.md）；matched_files 可空，文件级指标不作门禁。",
     "反例：与演示语料主题无关或只共享泛化词（流程、规范、方案、预算、销售、财务、数据等）的查询，用于观察放宽词法后的误召回；命中不代表实现错误，但应结合反例命中数评估。",
-    "使用纪律：本集用于开发阶段观察与调参；holdout 查询集（queries-holdout.json）不得参与调参，只在任务 09 做最终判定。"
+    "使用纪律：本集用于开发阶段观察与调参；holdout 查询集（queries-holdout.json）不得参与调参，仅作最终判定。"
   ],
   "queries": [
     {

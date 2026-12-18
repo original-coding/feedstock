@@ -5,7 +5,7 @@
 #   bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 #
 # 行为：
-#   - 默认取已提交的 HEAD 快照（git archive），不包含未提交改动、tmp/、构建产物、测试目录与秘密；
+#   - 默认取已提交的 HEAD 快照（git archive），不包含未提交改动、tmp/、构建产物、测试目录（tests/、src/connector/test/、web/test/）与秘密；
 #     仓库固定测试 CA（docker/certs/test-ca.{crt,key}）不进入发布包；docker/certs/README.md 保留。
 #   - 发布包顶层目录 feedstock-center-<version>/，内含 src/、web/、docker/、scripts/、docs/、spec/、
 #     go.mod/go.sum/.dockerignore、README.md、AGENTS.md、scripts/install-center.sh 与 RELEASE-INFO。
@@ -84,7 +84,8 @@ git -C "$ROOT" archive --format=tar "$COMMIT" -- "${INCLUDE_PATHS[@]}" | tar -xf
   || die "git archive 失败；请确认提交 ${VERSION} 包含完整源码"
 # 仓库固定测试 CA 不进入发布包（保留 docker/certs/README.md 供文档链接）。
 rm -f "$PKG_DIR/docker/certs/test-ca.crt" "$PKG_DIR/docker/certs/test-ca.key"
-rm -rf "$PKG_DIR/tmp" "$PKG_DIR/.scratch" "$PKG_DIR/tests" "$PKG_DIR/web/dist" "$PKG_DIR/src/connector/dist" "$PKG_DIR/src/connector/dist-package"
+rm -rf "$PKG_DIR/tmp" "$PKG_DIR/.scratch" "$PKG_DIR/tests" "$PKG_DIR/src/connector/test" "$PKG_DIR/web/test"
+rm -rf "$PKG_DIR/web/dist" "$PKG_DIR/src/connector/dist" "$PKG_DIR/src/connector/dist-package"
 find "$PKG_DIR" -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -name .pytest_cache -o -name .browser-tmp \) -prune -exec rm -rf {} + 2>/dev/null || true
 find "$PKG_DIR" -type f -name '*.log' -delete 2>/dev/null || true
 
@@ -110,7 +111,7 @@ done
 chmod 0644 "$TAR_TMP"
 
 # 禁止项扫描：tmp、构建产物、测试、测试 CA 私钥、秘密文件、日志。
-FORBIDDEN_RE='(^|/)(tmp|\.git|\.scratch|tests|node_modules|\.venv|__pycache__|\.pytest_cache|\.browser-tmp|dist|dist-package)(/|$)|(^|/)docker/certs/test-ca\.(crt|key)$|(^|/)(center\.env|install\.env|connector\.json)$|\.(key|pem|p12|pfx|log)$'
+FORBIDDEN_RE='(^|/)(tmp|\.git|\.scratch|tests|node_modules|\.venv|__pycache__|\.pytest_cache|\.browser-tmp|dist|dist-package)(/|$)|(^|/)(src/connector|web)/test(/|$)|(^|/)docker/certs/test-ca\.(crt|key)$|(^|/)(center\.env|install\.env|connector\.json)$|\.(key|pem|p12|pfx|log)$'
 LISTING="$(tar -tzf "$TAR_TMP")"
 if printf '%s\n' "$LISTING" | grep -Eq "$FORBIDDEN_RE"; then
   printf '%s\n' "$LISTING" | grep -E "$FORBIDDEN_RE" | head -n 20 >&2

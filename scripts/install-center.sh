@@ -1395,6 +1395,7 @@ else
 fi
 # 防御性剔除：测试 CA 私钥、运行期目录与构建产物绝不进入安装快照。
 rm -rf "$NEW_APP/docker/certs/test-ca.crt" "$NEW_APP/docker/certs/test-ca.key" "$NEW_APP/tmp" "$NEW_APP/.scratch" "$NEW_APP/tests"
+rm -rf "$NEW_APP/src/connector/test" "$NEW_APP/web/test"
 rm -rf "$NEW_APP/web/dist" "$NEW_APP/src/connector/dist" "$NEW_APP/src/connector/dist-package"
 find "$NEW_APP" -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} + 2>/dev/null || true
 mkdir -p "$NEW_APP/tmp/certs" "$NEW_APP/tmp/logs"

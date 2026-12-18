@@ -175,7 +175,7 @@ bash scripts/install-center.sh --non-interactive \
 - **自包含**：运行期只使用 `<安装目录>/app` 内的源码/证书与 Compose 项目的数据卷，不挂载/引用开发工作区；升级时替换 `app/` 但保留 `app/tmp`（证书、日志）。
 - **隔离**：`COMPOSE_PROJECT_NAME`、`COMPOSE_NETWORK`、`CENTER_PORT`、镜像标签（`<project>-center:<version>`、`<project>-embedding:<version>`）与数据卷（`<project>_pgdata`、`<project>_center-data`）均由安装器写入 `center.env`；执行 Compose 时会清除同名环境变量，避免被当前 shell 的开发栈变量覆盖。
 - **路径约定**：`app/docker/compose.yaml` 的 `../tmp/certs` 相对路径与构建上下文 `..` 保持仓库布局，因此证书位于 `app/tmp/certs`、构建上下文为 `app/`。
-- **不打包/复制**：`tmp/`、`.git`、`.scratch`、`tests/`、`node_modules`、构建产物（`web/dist`、`src/connector/dist`）、仓库固定测试 CA、秘密文件与日志不进入安装快照（发布包同样排除）。
+- **不打包/复制**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`）、仓库固定测试 CA、秘密文件与日志不进入安装快照（发布包同样排除）。
 
 Compose 服务与端口：
 
@@ -351,7 +351,7 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 - 默认从 `HEAD` 的已提交快照打包（不包含未提交改动；`--ref` 可指定分支/标签/提交）。
 - 产物：`tmp/center-package/feedstock-center-<version>.tar.gz` 与 `package-info.txt`（大小、sha256、文件数、校验结果）。
 - 包内顶层目录 `feedstock-center-<version>/`，包含 `src/`、`web/`、`docker/`、`scripts/`、`docs/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、`README.md`、`AGENTS.md`、`scripts/install-center.sh` 与 `RELEASE-INFO`。
-- **不包含**：`tmp/`、`.git`、`.scratch`、`tests/`、`node_modules`、构建产物（`web/dist`、`src/connector/dist`、`dist-package`）、仓库固定测试 CA（`docker/certs/test-ca.{crt,key}`）、`.env`/`center.env`/`install.env`/`connector.json`、日志与私有密钥块。
+- **不包含**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`，含测试用 PEM 占位文本）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`、`dist-package`）、仓库固定测试 CA（`docker/certs/test-ca.{crt,key}`）、`.env`/`center.env`/`install.env`/`connector.json`、日志与私有密钥块。
 - 脚本自动校验：必需文件、禁止项扫描、解压后安装器 `--help`、`bash -n` 脚本语法、无私有密钥块；校验失败非零退出。
 - 发布包只用于安装与构建；不含测试与开发工具链，目标机不需要 Go/Node/npm。
 - 从解压包安装时，安装器自动识别 `RELEASE-INFO` 并把包内容复制到 `<安装目录>/app`；安装目录不能位于解压包目录内。

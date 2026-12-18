@@ -47,7 +47,8 @@ Write scope: `src/core/app/config.go`, `src/core/search/**`（仅最终默认参
 - **分支**：`t09-retrieval-tuning`（基于 `integration/post-acceptance-capabilities` 的 `aa35ddd69`，已含任务 07 查询集与任务 08 候选实现）。
 - **提交**：
   - `3d2ee6d`：`docs(retrieval-eval): 冻结检索评测门禁并记录任务 09 结论`（更新 `tests/semantic-recall/README.md`）。
-  - 本 issue 记录另提交；合并集成分支后的最终 HEAD 以本分支 `git log` 为准。
+  - `5065e7c`：`docs(retrieval-eval): 记录任务 09 评测、标定与回归结论`（本 issue）。
+  - `c310e64`：`Merge branch 'integration/post-acceptance-capabilities' into t09-retrieval-tuning`（合并集成分支；最终 HEAD 以本分支 `git log` 为准）。
 - **改动范围**：仅 `tests/semantic-recall/README.md` 与 `.scratch/post-acceptance-capabilities/issues/09-retrieval-evaluation-tuning.md`。**未改检索实现、未改系统默认值、未改 `src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh`、人工验收环境或开发栈数据**；未新增运行时依赖；临时报告未入库。
 - **结论摘要**：任务 08 的词法归一化、多 token 匹配、摘要关键词 CJK n-gram + BM25 改动**全部保留**；系统默认参数**保持默认**（`rrf_k=5`、`candidate_k=100`、`semantic_min_score=0.50`、`metadata_min_score=0.58`、三组权重 `1.0`）。演示/留出集与基线持平，挑战集 hybrid 排序指标提升，反例未恶化；公开集 Ecom 未回退。
 

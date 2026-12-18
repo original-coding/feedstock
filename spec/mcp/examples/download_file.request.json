@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "tools/call",
+  "params": {
+    "name": "feedstock_download_file",
+    "arguments": {
+      "file_id": "9c8b7a65-4321-4fed-8cba-0123456789ab",
+      "project_id": "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+    }
+  }
+}

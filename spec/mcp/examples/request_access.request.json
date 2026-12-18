@@ -1,0 +1,15 @@
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "tools/call",
+  "params": {
+    "name": "feedstock_request_access",
+    "arguments": {
+      "resource_type": "file",
+      "resource_id": "9c8b7a65-4321-4fed-8cba-0123456789ab",
+      "action": "fetch_raw",
+      "purpose": "用于年度经营分析。",
+      "expires_in_days": 30
+    }
+  }
+}

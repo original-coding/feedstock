@@ -1,0 +1,58 @@
+{
+  "schema_version": "1",
+  "tool_error": {
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "<tool-error.json 序列化结果>"
+        }
+      ],
+      "isError": true
+    },
+    "text_json_schema": "schemas/tool-error.json",
+    "message_max_chars": 512,
+    "request_id": "优先使用中心/连接器 problem 或响应头中的 request_id；缺失或非法时使用本次工具调用生成的 request_id。"
+  },
+  "local_tool_codes": {
+    "mcp.invalid_arguments": "工具参数未通过本地 schema 或语义校验（含未知字段、类型/范围/长度错误、manage_grants、缺失必填字段）。",
+    "mcp.center_unreachable": "调用中心时在收到 HTTP 响应前失败（DNS/TCP/TLS/超时/连接中断）；没有中心 problem 可用。",
+    "mcp.center_invalid_response": "中心返回重定向、无法解析的非 problem 错误、缺失/非法必需字段、非法 ticket/connector_url，或不支持的 schema_version。",
+    "mcp.connector_unreachable": "直连连接器时在收到完整响应头前失败（连接失败、TLS 校验失败、超时）。",
+    "mcp.connector_invalid_response": "连接器返回重定向、无法解析的非 problem 错误、非 application/octet-stream、非 identity 内容编码、畸形 problem 或非法响应。",
+    "mcp.download_path_invalid": "连接器 Content-Disposition 文件名不安全（含 `/`、`..` 路径段、控制字符/NUL、保留临时文件前缀、非法 UTF-8，或 `\\` 分割出现空/`.`/`..` 段），或防御性目标路径包含校验失败。",
+    "mcp.download_too_large": "响应 Content-Length 或实际流式字节数超过 max_download_bytes。",
+    "mcp.download_incomplete": "读取响应体失败、超时，或实际字节数少于 Content-Length。",
+    "mcp.download_hash_mismatch": "X-Feedstock-Content-Hash 存在但格式非法或与 ticket.file_hash 不一致，或实际下载字节的 SHA-256 与 ticket.file_hash 不一致。",
+    "mcp.download_write_failed": "创建/写入/同步/关闭临时文件、设置权限、原子重命名、目标不是可替换的普通文件，或目标目录 I/O 失败。",
+    "mcp.internal_error": "工具执行期间发生未预期的内部错误；不返回内部细节。"
+  },
+  "local_center_code_uses": {
+    "resource.not_found": "feedstock_download_file 在项目详情成功但 file_id 不在可见文件列表中时本地返回；与中心不可见语义一致，不额外泄露存在性。"
+  },
+  "transport_problem": {
+    "content_type": "application/problem+json",
+    "schema": "../schemas/problem.json",
+    "mcp_codes": {
+      "mcp.origin_forbidden": 403,
+      "mcp.method_not_allowed": 405,
+      "mcp.not_acceptable": 406,
+      "mcp.request_too_large": 413,
+      "mcp.unsupported_media_type": 415
+    },
+    "reused_codes": {
+      "auth.login_required": 401,
+      "auth.token_invalid": 401,
+      "auth.token_expired": 401,
+      "auth.account_disabled": 403,
+      "resource.not_found": 404,
+      "internal.error": 500,
+      "service.unavailable": 503
+    },
+    "www_authenticate": "Bearer realm=\"feedstock-mcp\"（所有 401 响应）"
+  },
+  "passthrough": {
+    "center": "工具调用期间中心返回的 problem+json 保留稳定 code 与 request_id，转为 isError=true 工具错误。",
+    "connector": "直连下载期间连接器返回的 problem+json 保留稳定 code 与 request_id，转为 isError=true 工具错误。"
+  }
+}

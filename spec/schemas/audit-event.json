@@ -76,6 +76,7 @@
         "connector.create",
         "connector.credential_reset",
         "connector.credential_revoke",
+        "connector.certificate_issue",
         "ingest.submit",
         "search.execute",
         "project.view",

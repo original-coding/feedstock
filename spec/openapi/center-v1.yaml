@@ -726,7 +726,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '422':
-          description: 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed）
+          description: 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed；errors[] 定位到 public_key_pem、subject_alt_names[i] 或 subject_alt_names，重复项定位在重复出现的索引）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed；errors[] 逐项定位到 subject_alt_names[i]）
           content:
             application/problem+json:
               schema:

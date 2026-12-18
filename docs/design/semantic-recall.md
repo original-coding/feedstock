@@ -217,7 +217,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 - **词法/摘要关键词改进结论**：纯词法 `keyword` 模式在三集 Recall@5 分别提升 3.6/8.6/5.1pp，且反例命中未增加；`semantic`/`hybrid` 在 demo 与 holdout 与基线持平，challenge hybrid 的 R@1 72.4%→74.1%、R@3 96.6%→98.3%、MRR 0.8440→0.8540、nDCG@10 0.8792→0.8843，反例命中与返回条数不变。逐项对照与 `keyword` 模式数据见评测文档 §5.1、§5.2。
 - **冻结门禁**：demo `--min-recall 1.0 --max-negative-hits 2`；challenge `--min-recall 1.0 --max-negative-hits 8`（R@1/MRR/nDCG@10 不低于当前基线）；holdout `--min-recall 1.0 --max-negative-hits 7 --bootstrap 1000`（R@1/MRR/nDCG@10 不低于当前基线并报告 CI）。公开集门槛：R@5 ≥0.668、R@10 ≥0.767、R@100 ≥0.916、nDCG@10 ≥0.5819。
 - **默认值保持**：`rrf_k=5`、`candidate_k=100`、`semantic_min_score=0.50`、`metadata_min_score=0.58`、三组权重 1.0；`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh` 三处一致。参数扫描依据见评测文档 §5.5：候选改动不依赖默认变更即可在挑战集 hybrid 取得排序收益且反例未恶化；有收益的单因子变体在公开集或其他语料上有取舍（如 `rrf_k=2` 在 Ecom 的 R@10 轻微下降、`metadata_min_score` 在 0.55–0.62 非单调且 Ecom 无元数据通道可验证），避免用合成集单因子最优点替换基于公开集与演示集校准的默认值。
-- **EcomRetrieval**：校准 RRF（BM25 0.5 / dense 1.0，k=5）R@5 0.668、R@10 0.767、R@100 0.916、nDCG@10 0.5819，R@5/R@10/R@100/nDCG@10 均未回退，且仍优于 dense 与 BM25 基线。Ecom 由离线脚本评测（自带字符 bigram BM25 与缓存向量），不经过中心新词法/摘要关键词通道，且只有商品标题、无独立名称/标签/路径字段，无法验证元数据通道与多 token 身份匹配；结果只用于确认默认参数与既有融合校准未回退。
+- **EcomRetrieval**：校准 RRF（BM25 0.5 / dense 1.0，k=5）R@5 0.668、R@10 0.767、R@100 0.916、nDCG@10 0.5819，R@5/R@10/R@100/nDCG@10 均未回退，且仍优于 dense 与 BM25 基线。Ecom 由既有离线脚本评测（自带字符 bigram BM25 与缓存向量），不经过中心新词法/摘要关键词通道，且只有商品标题、无独立名称/标签/路径字段，无法验证元数据通道与多 token 身份匹配；结果只用于确认默认参数与既有融合校准未回退，**新代码对 Ecom 的直接影响未做 live 重测**（列为剩余风险）。
 - **L5 未完成**：以上为合成演示语料与 Ecom 公开标题集上的结论，不构成真实业务语料（L5）领域验收；真实语料到位后需按 §5.4 重新划分、重标定并重跑。
 
 ### 5.3 公开集 EcomRetrieval 与 NFCorpus

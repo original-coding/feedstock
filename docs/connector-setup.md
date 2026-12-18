@@ -196,6 +196,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
   ```
 
 - 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。已有 `--pat`/`FEEDSTOCK_PAT` 仍可用；setup 生成的 PAT 文件可直接用于 `ingest`。
+- **已知限制**：归属要求由流程与 `setup` 的 owner 校验保证；中心 `POST /api/v1/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验。首次接入后应核对项目 `owner`（见 [data-governance.md](data-governance.md) 第 7.1 节）。
 
 ## 8. TLS 证书：自动签发、已有证书与组织 CA
 

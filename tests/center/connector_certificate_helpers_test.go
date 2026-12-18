@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -140,6 +141,48 @@ func newCertTestCA(t *testing.T, cn string, parent *certTestCA, rsaKey bool) *ce
 		Signer:   signer,
 		CertPEM:  encodeCertPEM(cert),
 		KeyPEM:   encodeKeyPEM(t, signer),
+		CertFile: dir + "/ca.crt",
+		KeyFile:  dir + "/ca.key",
+	}
+	writeFile0600(t, ca.CertFile, ca.CertPEM)
+	writeFile0600(t, ca.KeyFile, ca.KeyPEM)
+	return ca
+}
+
+// newEd25519CertTestCA 生成临时 Ed25519 自签 CA，用于验证 CA 密钥类型与叶子签名算法。
+func newEd25519CertTestCA(t *testing.T, cn string) *certTestCA {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate Ed25519 CA key: %v", err)
+	}
+	now := time.Now().UTC()
+	ski := randomSubjectKeyID(t)
+	tmpl := &x509.Certificate{
+		SerialNumber:          randomSerial(t),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(48 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SubjectKeyId:          ski,
+		AuthorityKeyId:        ski,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatalf("create Ed25519 CA certificate %q: %v", cn, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse Ed25519 CA certificate: %v", err)
+	}
+	dir := t.TempDir()
+	ca := &certTestCA{
+		Cert:     cert,
+		Signer:   priv,
+		CertPEM:  encodeCertPEM(cert),
+		KeyPEM:   encodeKeyPEM(t, priv),
 		CertFile: dir + "/ca.crt",
 		KeyFile:  dir + "/ca.key",
 	}

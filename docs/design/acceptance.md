@@ -36,7 +36,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 ### 2.1 增量能力的验收入口
 
 - **MCP/agent 表面**：契约与工具定义以 `spec/mcp/` 为准；离线黑盒覆盖见 [tests/mcp/README.md](../../tests/mcp/README.md)（`bash tests/mcp/run.sh`，构建真实二进制，覆盖契约、stdio/HTTP、四工具、下载安全、认证与敏感信息）；实栈覆盖见 `bash scripts/e2e-mcp.sh`（独立临时部署，检索 → 详情 → 申请 `pending` → 真实 ticket 下载校验 → 权限边界 → 日志扫描）。打包与 fake 中心冒烟由 `bash scripts/package-mcp.sh` 覆盖。MCP 不新增权限/审批规则，验收以服务端裁决与最小披露为准。
-- **检索质量**：查询集与冻结门禁见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)；演示/挑战/留出三集分别以 R@5 与反例条数冻结（留出集加 bootstrap 1000），公开集 EcomRetrieval 以校准 RRF 基线为不回退门槛；`keyword` 消融与参数扫描仅作诊断。所有结论附查询集、命令、参数、模型/环境版本；L5 未完成前不宣称领域验收。
+- **检索质量**：查询集与冻结门禁见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)；演示/挑战/留出三集分别以 R@5 与反例条数冻结（留出集加 bootstrap 1000），公开集 EcomRetrieval 以既有离线脚本的校准 RRF 基线为不回退门槛（不经过中心新词法，新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描仅作诊断。所有结论附查询集、命令、参数、模型/环境版本；L5 未完成前不宣称领域验收。
 - **部署与安装**：Linux 自动化矩阵见 [tests/deploy/README.md](../../tests/deploy/README.md)（`bash scripts/e2e-installers.sh`，独立 Compose 项目/端口/数据卷，覆盖中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、启用/禁用签发、组织 CA 切换、重跑保留数据、连接器 Linux 包 `setup`/`serve`/`ingest`/ticket 下载、敏感扫描与清理）；Windows 包只做结构/哈希/入口检查，实机按 [docs/windows-connector-acceptance.md](../windows-connector-acceptance.md) 人工验收。
 
 ## 3. 验收环境与夹具
@@ -86,7 +86,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 | 11 审计 | 中心、Web | 事件覆盖（含 `connector.certificate_issue`）、取数仅 ticket 操作、查询范围、字段完整、无敏感信息、不可经 API 删除 | 真实操作核对 |
 | 12 主业务链路 | 中心、连接器、HTTP/MCP 调用方 | 后端主链路闭环 + 至少一个越权分支；MCP 实栈检索/详情/申请/下载 | 干净环境完整跑通一次；Web 另行验收 |
 | MCP 表面（`spec/mcp/`） | MCP、中心、连接器 | 工具契约一致；stdio/HTTP 协议与鉴权；检索/详情/申请/下载；hash 不符、穿越、离线、越权与不可见拒绝；日志/输出无 PAT/ticket/原文 | 真实 MCP 客户端接入；Windows 实机；共享 HTTP 下载目录访问控制 |
-| 检索质量（演示/挑战/留出/Ecom） | 检索、评测 | 三集冻结门禁（R@5 与反例条数）；holdout bootstrap CI；Ecom 基线不回退；`keyword` 消融与参数扫描可复现 | 真实业务语料（L5）与默认参数重标定 |
+| 检索质量（演示/挑战/留出/Ecom） | 检索、评测 | 三集冻结门禁（R@5 与反例条数）；holdout bootstrap CI；Ecom 既有离线脚本基线不回退（新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描可复现 | 真实业务语料（L5）与默认参数重标定 |
 | 部署与安装（中心 Linux / 连接器 Linux/Windows） | 平台、连接器 | 中心发布包安装与重跑保留数据；CA 指纹与 `/api/v1/ca`；启用/禁用签发与组织 CA 切换；连接器 Linux 包 `setup`/`serve`/`ingest`/ticket；敏感扫描与清理 | Windows 实机；系统信任成功路径；真实多机/NAT；CRL/OCSP |
 
 ### 4.1 必须存在的行为验收（完整验收范围内）
@@ -103,7 +103,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 连接器 CLI 只提供本机接入与终端 `setup` 命令；不提供取数/状态/远程管理；连接器写入具备原子性。
 - Web 下载走中心 ticket + 连接器取数，属于独立 Web 界面验收；Chrome 自动化、Edge 人工；不作为后端闭环的依赖。
 - MCP：`feedstock_search_projects`/`feedstock_get_project`/`feedstock_request_access`/`feedstock_download_file` 实栈可用；下载经真实 ticket 直连连接器并校验 SHA-256；无/错 PAT、越权、不可见资源、hash 不符、目录穿越、过大/截断响应与连接器离线被拒绝；MCP 输出、中心与连接器日志 0 敏感命中。
-- 检索冻结门禁：演示集 `--min-recall 1.0 --max-negative-hits 2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）；Ecom 校准 RRF 基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 不回退。
+- 检索冻结门禁：演示集 `--min-recall 1.0 --max-negative-hits 2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）；Ecom 既有离线脚本校准 RRF 基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 不回退（不经过中心新词法；新代码对 Ecom 的直接影响未做 live 重测）。
 - 部署安装：从中心发布包在临时目录/独立 Compose 项目/端口完成安装与健康检查；部署 CA 指纹与 `/api/v1/ca` 一致；启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；重跑保留数据；组织 CA 切换可用；日志与配置 0 敏感命中。
 
 ### 4.2 范围口径
@@ -152,7 +152,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 中心、连接器和 HTTP/MCP 调用方在干净环境按主链路跑通后端闭环；账户管理测试通过。Web 界面验收独立执行，不阻塞后端闭环。
 - MCP 分项门禁：`bash tests/mcp/run.sh`（离线黑盒，69 项）与 `bash scripts/e2e-mcp.sh`（实栈，独立临时部署，敏感扫描 0 命中）通过；`bash scripts/package-mcp.sh` 交付 Linux/Windows 包并做契约/冒烟校验。
 - 部署安装分项门禁：`bash scripts/e2e-installers.sh`（中心安装器 + 连接器 Linux 包端到端，独立项目/端口/数据卷，20 项与敏感扫描 0 命中）；Windows 包结构/哈希/入口检查；Windows 实机按人工清单另验。
-- 检索质量分项门禁：演示集 `1.0/2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）通过；Ecom 校准 RRF 基线不回退；L5 完成前明确标注领域验收未完成。
+- 检索质量分项门禁：演示集 `1.0/2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）通过；Ecom 既有离线脚本校准 RRF 基线不回退；L5 完成前明确标注领域验收未完成。
 - 打包与资源分项：`bash scripts/package-skills.sh` 生成数据治理/检索 SKILL 包并完成结构/链接/秘密校验；`bash scripts/package-connector.sh` 构建并验证 Linux/Windows 连接器包。
 - 各系统待验证事项已有结论或明确不阻塞。
 

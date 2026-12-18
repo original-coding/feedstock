@@ -109,3 +109,42 @@ Write scope: `README.md`, `AGENTS.md`, `docs/README.md`, `docs/current.md`, `doc
 - 任务 19 文档/索引/范围/验收/部署收口完成；共享入口已全部指向 MCP、SKILL、中心安装器、连接器 `setup` 与部署 CA/证书签发，未完成项如实标注；未改产品实现与默认参数。
 - 所有要求门禁在 Linux 自动化范围通过（全量 E2E 全绿 + MCP/安装器/打包/检索专项）；首次全量失败的 6.4 为过期测试断言，已按 ADR-0012 对齐并记录，请 lead 确认接受该测试改动。
 - 需 lead 跟进：Windows 连接器实机人工验收（任务 18）；root/免密 sudo 主机补测系统信任成功路径；L5 真实语料到位后按 `docs/semantic-recall.md` 重标定；人工验收环境本次未更新（如需更新按 `docs/demo-deploy.md` 执行）；`tmp/acceptance/feedstock-demo` 全程未触碰。
+
+## 代码评审修复
+
+- 2026-12-18 · implementer · 分支 `t20-review-fixes`（评审修复提交见本分支最新提交）
+- 范围：仅修复集成分支代码评审发现（Standards 与 Spec）；不改变业务权限、审批、审计语义、默认检索参数与既有业务规则；未触碰人工验收环境与任务 18 状态/结论。
+
+### 修复项与文件
+
+1. **重复 SAN 错误字段契约对齐**：`spec/errors.md` 将 `duplicate` 的 `field` 由整体 `subject_alt_names` 修订为逐项 `subject_alt_names[i]`（`message` 指向首次出现的索引），并区分 `too_many`/空数组；同步 `spec/openapi/center-v1.yaml` 422 描述、`spec/schemas/connector-certificate-request.json` 描述、SDK 生成物（`src/sdk/ts/center.d.ts`、`src/sdk/go/center/types.gen.go`）；新增契约夹具与断言 `tests/contract/fixtures/positive/problem/connector-certificate-validation-duplicate.json`、`tests/contract/test_connector_certificate_contract.py`。实现与既有 Go 测试未改（本就逐项定位）。
+2. **叶证书签名算法 profile 与 Ed25519 CA**：保留 Ed25519 CA 支持；`docs/adr/0011-deployment-ca-and-connector-enrollment.md` 明确 RSA/ECDSA 使用 SHA-256（`SHA256WithRSA`/`ECDSAWithSHA256`）、Ed25519 使用 `PureEd25519`；ADR 配置表、`docs/deployment.md`、`docs/center-install.md` 明确 CA 私钥支持未加密 RSA/ECDSA/Ed25519；`src/core/connectors/cert/ca.go` 私钥类型错误文案同步；新增 `newEd25519CertTestCA`、`TestConnectorCertificateEd25519CA` 与不支持私钥类型错误文案测试（断言不泄露密钥内容）。
+3. **非交互信任引导例外统一**：`spec/auth.md`、ADR 0011 决策 6 与 §5.2 明确非交互必须显式提供期望指纹、CA 文件，或显式选择已配置的系统信任库（`--ca-source system`，先以系统信任根校验中心 TLS，再经已验证 TLS 获取 `/api/v1/ca`）；不提供静默默认或跳过校验开关，并补充系统信任库模式说明；与 `docs/connector-setup.md` 一致。
+4. **版本契约补 MCP 表面与证书端点**：`spec/versioning.md` 增加 MCP 协议修订（`2025-11-25` 默认 / `2025-06-18`，不支持 `2026-07-28` 无握手修订）、服务版本 `0.1.0` 与工具列表固定策略、`/api/v1/ca` 与证书签发端点、`schema_version`、错误码/字段码与 `connector.certificate_issue` 审计动作的版本说明；`spec/README.md` 同步 MCP 版本与证书请求/响应 `schema_version`。
+5. **连接器归属与首次接入口径**：`docs/data-governance.md` §7.1 由“尽量一致”改为明确要求（连接器所属账户与数据/项目所属账户一致；`setup` 复用强制 owner 校验；直接 API/`ingest` 同样使用所有者账户、不提供跨账户代接入；既有项目更新规则按 `docs/current.md` 不变），并如实记录中心 `/connector/ingest` 不额外做服务端 owner==PAT 校验的当前限制；`docs/connector-setup.md`、数据治理 SKILL 与 `docs/acceptance-record.md` §3 同步记录已知限制，不写成服务端已强制。
+6. **EcomRetrieval 验证边界**：`docs/acceptance-record.md` §1.2/§3、`docs/semantic-recall.md`、`tests/semantic-recall/README.md`、`docs/design/{README,semantic-recall,acceptance}.md` 明确 Ecom 复跑使用既有离线脚本、不经过中心 Go 新词法/摘要关键词实现、仅标题无描述符摘要/元数据通道；“未回退”只证明默认参数/离线校准与既有基线一致，新代码对 Ecom 的直接影响未做 live 重测，列为剩余风险；原数字保留。
+7. **标准/文档卫生**：清理 `tests/mcp/README.md`、`tests/deploy/README.md` 的任务性表述、`docs/deployment.md` 的“本轮”过程表述，以及 `docs/embedding*.md` 的历史分支名；复核 `docs/current.md`、`AGENTS.md`、`README.md`、`docs/README.md`、`docs/design/README.md`、`spec/README.md` 的发现性与链接；`docs/adr/0011`、`docs/deployment.md` 等无遗留任务号/旧方案/“三平台包”表述。
+
+### 验证命令与结果
+
+- `bash scripts/contract-check.sh` → 通过：Python 契约 241 passed；SDK 生成物无漂移、TS 类型检查与 Go 编译通过；Go/TS 跨语言快照向量通过（连接器 171 passed / 0 failed）。
+- `PG_PORT=55439 bash tests/center/run.sh -count=1 ./tests/center/ -run 'Certificate'` → 通过；`go test ./src/core/connectors/... -count=1` → 通过；`PG_PORT=55439 bash tests/center/run.sh -count=1 ./...` → 全部包通过（`tests/center` 64.113s）。
+- `gofmt -l` 对改动的 Go 文件无输出；`bash scripts/check-docs.sh` → OK（83 个 Markdown，755 条相对链接；README 73/120，AGENTS 89/180）；`bash scripts/package-skills.sh` → 两个 SKILL 包校验通过（26/26 固定用例）；`git diff --check` → 通过。
+- 未运行全量 `scripts/e2e.sh --with-gates`：本次无业务行为/环境变化，仅 CA 私钥类型错误文案、契约、测试与文档变更；已运行契约、Go、文档与 SKILL 打包门禁；人工验收环境未触碰。
+
+### 判断项（C8）与保留理由
+
+- `scripts/install-center.sh` 与 `scripts/gen-certs.sh` 的 SAN 校验重复：二者分别校验“允许签发域名后缀/CIDR”与“额外 SAN 主机名/IP”，语义与入口不同且各自用于独立脚本/发布包执行；抽公共 bash 库会改动安装器/发布包组织与独立运行方式，收益不足以覆盖稳定门禁的回归风险。保留现状。
+- `scripts/package-mcp.sh` 内嵌 fake 中心/连接器与 `tests/mcp/harness.py` 重复：前者针对解包后的发布二进制做自包含冒烟，后者是离线黑盒测试矩阵（含完整协议/安全断言）；共享需把测试 harness 提升为发布脚本依赖并调整打包范围，风险大于收益。保留现状。
+- 上述判断项均有现有门禁/测试间接覆盖（`scripts/e2e-installers.sh`、`tests/mcp/run.sh`、`scripts/package-mcp.sh` 冒烟），本次不做大规模重构。
+
+### 剩余风险
+
+- EcomRetrieval 新代码直接影响未做 live 重测（既有离线脚本不经过中心 Go 新词法；Ecom 无元数据通道），已列入 `docs/acceptance-record.md` §3。
+- 中心 `/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验，依赖流程与 `setup` owner 校验；已列入 `docs/acceptance-record.md` §3 与规范/SKILL。
+- 原有未完成项不变：Windows 连接器实机验收（任务 18，未改其状态/结论）、系统信任成功路径、L5 真实语料、真实多机/NAT、CRL/OCSP、systemd/Windows Service 等。
+- 未修改业务权限、审批、审计语义、默认检索参数或既有业务规则；唯一运行时文案变化为 CA 私钥类型错误提示。
+
+### 合并与复测
+
+- 已执行 `git merge integration/post-acceptance-capabilities --no-edit` 合入集成分支新增提交（任务 18 issue 记录）；合并后在合并结果上复跑 `bash scripts/check-docs.sh`、`bash scripts/contract-check.sh` 与 `git diff --check`。

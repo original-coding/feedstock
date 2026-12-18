@@ -105,7 +105,7 @@ bash scripts/install-center.sh --non-interactive \
 | `--admin-password-file <文件>` | `CENTER_INSTALL_ADMIN_PASSWORD_FILE` | 空 | 从文件首行读取初始密码（去掉末尾换行）；不打印内容 |
 | `--tls-mode <self-signed\|org-ca>` | `CENTER_INSTALL_TLS_MODE` | `self-signed` | TLS 模式；`self-signed` 生成部署独占 CA；`org-ca` 使用组织 CA/预签证书 |
 | `--ca-cert <PEM>` | `CENTER_INSTALL_CA_CERT` | 空 | 组织 CA 证书/信任链（签发 CA 在首张）；`org-ca` 首次安装必填 |
-| `--ca-key <PEM>` | `CENTER_INSTALL_CA_KEY` | 空 | 组织 CA 私钥；用于签发中心证书和/或启用连接器证书签发；加密私钥不支持 |
+| `--ca-key <PEM>` | `CENTER_INSTALL_CA_KEY` | 空 | 组织 CA 私钥；用于签发中心证书和/或启用连接器证书签发；支持未加密 RSA/ECDSA/Ed25519，加密私钥不支持 |
 | `--tls-cert <PEM>` | `CENTER_INSTALL_TLS_CERT` | 空 | 预签发的中心 TLS 证书；与 `--tls-key` 成对 |
 | `--tls-key <PEM>` | `CENTER_INSTALL_TLS_KEY` | 空 | 预签发的中心 TLS 私钥；与 `--tls-cert` 成对 |
 | `--issuance <auto\|on\|off>` | `CENTER_INSTALL_ISSUANCE` | `auto` | 连接器证书签发开关；`auto`：`self-signed` 开启，`org-ca` 关闭；已有安装且模式未变时沿用既有开关 |

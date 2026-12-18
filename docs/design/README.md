@@ -63,7 +63,7 @@ flowchart LR
 | 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期 Linux 自动化，Windows 连接器实机待人工；不做备份/锁定 | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
 | 语义召回 | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
-| 混合检索质量 | 确定性中文词法归一化与多 token 覆盖；摘要关键词字段隔离 + CJK 二元 n-gram 覆盖 + BM25（`k1=1.2`、`b=0`）；默认参数保持；三集冻结门禁与 Ecom 公开集不回退 | [ADR-0012](../adr/0012-hybrid-retrieval-quality.md)、[召回评测](../semantic-recall.md) |
+| 混合检索质量 | 确定性中文词法归一化与多 token 覆盖；摘要关键词字段隔离 + CJK 二元 n-gram 覆盖 + BM25（`k1=1.2`、`b=0`）；默认参数保持；三集冻结门禁；Ecom 公开集仅既有离线脚本校准复跑（不经过中心新词法，新代码未在 Ecom live 重测） | [ADR-0012](../adr/0012-hybrid-retrieval-quality.md)、[召回评测](../semantic-recall.md) |
 | MCP 表面 | 独立 agent 侧进程；stdio 与无状态 Streamable HTTP；四工具；直连连接器取数、中心不代理原文；不做治理 MCP | [ADR-0010](../adr/0010-mcp-surface.md)、[MCP 接入](../mcp.md) |
 | 部署 CA 与证书签发 | 自签部署 CA 或组织 CA；中心受认证签发连接器短期 TLS 证书；公开 `GET /api/v1/ca` 与指纹核对；SAN 受限策略；无 CRL/OCSP | [ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、[中心安装](../center-install.md) |
 

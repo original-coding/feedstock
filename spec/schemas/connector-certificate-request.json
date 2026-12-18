@@ -40,7 +40,7 @@
           }
         ]
       },
-      "description": "请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。"
+      "description": "请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed，`errors[].field` 定位到重复出现的 `subject_alt_names[i]`（`code=duplicate`，`message` 指向首次出现的索引）。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。"
     }
   }
 }

@@ -120,6 +120,8 @@ func parseFirstCertificate(data []byte) (*x509.Certificate, error) {
 	}
 }
 
+// loadPrivateKeyFile 读取并解析未加密的 PEM 私钥（PKCS#1 RSA、SEC1 EC 或 PKCS#8；
+// 支持 RSA、ECDSA 与 Ed25519）。错误信息不包含文件内容或私钥。
 func loadPrivateKeyFile(path string) (crypto.Signer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -145,7 +147,7 @@ func loadPrivateKeyFile(path string) (crypto.Signer, error) {
 	case "PRIVATE KEY":
 		key, err = x509.ParsePKCS8PrivateKey(block.Bytes)
 	default:
-		return nil, errors.New("CONNECTOR_CA_KEY_FILE must contain an unencrypted RSA or ECDSA private key")
+		return nil, errors.New("CONNECTOR_CA_KEY_FILE must contain an unencrypted RSA, ECDSA or Ed25519 private key")
 	}
 	if err != nil {
 		return nil, errors.New("CONNECTOR_CA_KEY_FILE is not a valid private key")

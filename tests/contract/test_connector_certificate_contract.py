@@ -165,6 +165,22 @@ def test_issue_request_schema_limits_sans_and_public_key() -> None:
     assert validate_instance(schema, {**valid, "subject_alt_names": []})
 
 
+def test_validation_failed_duplicate_san_locates_repeated_index() -> None:
+    """重复 SAN 的 field 定位到重复出现的索引（与中心实现一致），不是整体字段。"""
+    schema = load_json(SCHEMA_DIR / "problem.json")
+    duplicate = load_json(
+        FIXTURE_DIR / "positive" / "problem" / "connector-certificate-validation-duplicate.json"
+    )
+    assert validate_instance(schema, duplicate) == []
+    assert duplicate["code"] == "validation.failed"
+    assert duplicate["status"] == 422
+    errors = duplicate["errors"]
+    assert len(errors) == 1
+    assert errors[0]["field"] == "subject_alt_names[1]"
+    assert errors[0]["code"] == "duplicate"
+    assert "subject_alt_names[0]" in errors[0]["message"]
+
+
 def test_issue_response_schema_fingerprint_is_sha256_of_der() -> None:
     schema = load_json(SCHEMA_DIR / "connector-certificate-response.json")
     valid = load_json(

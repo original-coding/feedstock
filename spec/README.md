@@ -16,7 +16,7 @@
 | [mcp/](mcp/) | 独立 MCP 表面契约：协议/传输/CLI、四工具 `tools.json`、`server.json`、`errors.json`、工具错误 schema 与示例（见 [mcp/README.md](mcp/README.md)） |
 | [auth.md](auth.md) | 认证、会话、PAT、连接器凭据、ticket 与证书签发调用主体的使用约定 |
 | [canonicalization.md](canonicalization.md) | 内容 hash、快照规范化和快照 hash |
-| [versioning.md](versioning.md) | 版本字段与兼容边界 |
+| [versioning.md](versioning.md) | 版本字段、MCP 协议/服务版本、证书端点与兼容边界 |
 | [errors.md](errors.md) | 错误响应、错误码与证书签发/SAN 错误边界 |
 | [audit-actions.md](audit-actions.md) | 审计动作命名表（含 `connector.certificate_issue`） |
 | [schemas/](schemas/) | 共享 JSON Schema（2020-12），含 embedding 请求/响应/健康（`embedding-request.json`、`embedding-response.json`、`embedding-health.json`）与 `connector-certificate-request.json`、`connector-certificate-response.json` |
@@ -53,8 +53,9 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 ## 4. 版本与版本字段
 
 - 中心 API 路径前缀 `/api/v1`；连接器本机 API 路径前缀 `/v1`。
-- 跨组件或持久化的结构化 payload（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应）使用 `schema_version` 字段；v1 当前值为字符串 `"1"`。普通 REST 资源对象由 API 路径的 `v1` 版本化；中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带版本字段。
+- 跨组件或持久化的结构化 payload（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应、连接器证书签发请求/响应）使用 `schema_version` 字段；v1 当前值为字符串 `"1"`。普通 REST 资源对象由 API 路径的 `v1` 版本化；中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带版本字段；`GET /api/v1/ca` 返回 PEM 证书链，不携带 `schema_version`。
 - 快照 hash 使用 `snapshot_hash_algorithm` 标识算法；v1 为 `sha256-jcs-v1`。
+- MCP 表面不改变中心/连接器 API 版本：协议修订仅支持初始化握手时代的 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28` 无握手修订；服务版本当前 `0.1.0`，工具列表与 schema 每个服务版本固定，结果带 `schema_version: "1"`。详见 [mcp/README.md](mcp/README.md) 与 [versioning.md](versioning.md)。
 - 当前不定义 v1 之外的兼容、迁移或旧客户端支持窗口。详细边界见 [versioning.md](versioning.md)。
 
 ## 5. 草案默认值（v1 实现基线）

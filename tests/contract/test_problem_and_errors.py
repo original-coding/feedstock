@@ -31,6 +31,8 @@ EXPECTED_CODES = {
     "connector.credential_invalid",
     "connector.offline",
     "connector.conflict",
+    "connector.certificate_unavailable",
+    "connector.certificate_san_not_allowed",
     "ingest.empty_files",
     "ingest.invalid_snapshot",
     "ingest.hash_mismatch",
@@ -120,3 +122,35 @@ def test_problem_fixtures_never_leak_sensitive_fields() -> None:
         assert not (forbidden_keys & set(problem)), fixture.name
         # No embedding request text is echoed in error fixtures.
         assert "收入周报" not in json.dumps(problem, ensure_ascii=False), fixture.name
+
+
+def test_certificate_error_codes_and_problem_fixtures() -> None:
+    """部署 CA 未启用与 SAN 越界使用稳定错误码，并给出字段级 SAN 定位。"""
+    table = _error_table()
+    assert table["connector.certificate_unavailable"] == 503
+    assert table["connector.certificate_san_not_allowed"] == 422
+
+    unavailable = load_json(
+        FIXTURE_DIR / "positive" / "problem" / "connector-certificate-unavailable.json"
+    )
+    assert unavailable["code"] == "connector.certificate_unavailable"
+    assert unavailable["status"] == 503
+    assert unavailable["type"] == "urn:feedstock:error:connector.certificate_unavailable"
+    assert validate_instance(PROBLEM_SCHEMA, unavailable) == []
+
+    san = load_json(
+        FIXTURE_DIR / "positive" / "problem" / "connector-certificate-san-not-allowed.json"
+    )
+    assert san["code"] == "connector.certificate_san_not_allowed"
+    assert san["status"] == 422
+    assert san["type"] == "urn:feedstock:error:connector.certificate_san_not_allowed"
+    assert validate_instance(PROBLEM_SCHEMA, san) == []
+    assert san["errors"], "SAN 越界响应应带 errors[] 定位"
+    assert all(
+        item["field"].startswith("subject_alt_names") for item in san["errors"]
+    )
+    assert {item["code"] for item in san["errors"]} <= {
+        "center_identity",
+        "reserved_name",
+        "not_allowed",
+    }

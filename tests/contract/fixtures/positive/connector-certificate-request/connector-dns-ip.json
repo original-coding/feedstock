@@ -1,0 +1,10 @@
+{
+  "schema_version": "1",
+  "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtIk61nh7XYEAWE0zX/Bv\nq0DCKxr9z0+PzQH47mBR2juxP+oiPlfy8BABePt6VKovAMoUpsVKm1SupiPnyRbo\n1PqMX4yI4qafIQXco3xcyEAjiYf+TnXFue8YqoGqY0JoZZiui4M3DiUtH7eLVfK1\nFvVNqzZJqY2fbEk4pZjaYJnHn1x8vRpLr29oA4rqMUl/kd9Gk95uQrkLToBBs8qz\n/YEZIWgd0F6nEt8MP6T848lgnQHazuZJ+9xCnErUglq0WD3o0E0VCJBi7RFfad2B\nXak50tCXLNfZGYwNqy+hbKhhU/BTv0aD5bLOnEkBOQ4F/1AaxPylCIz48+XGPfVZ\nIwIDAQAB\n-----END PUBLIC KEY-----\n",
+  "subject_alt_names": [
+    "dns:connector.example.internal",
+    "ip:192.168.1.10",
+    "ip:127.0.0.1",
+    "dns:localhost"
+  ]
+}

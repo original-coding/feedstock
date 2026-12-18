@@ -1,0 +1,10 @@
+{
+  "schema_version": "1",
+  "public_key_pem": "-----BEGIN PRIVATE KEY-----\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n-----END PRIVATE KEY-----\n",
+  "subject_alt_names": [
+    "dns:connector.example.internal",
+    "ip:192.168.1.10",
+    "ip:127.0.0.1",
+    "dns:localhost"
+  ]
+}

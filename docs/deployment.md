@@ -258,23 +258,36 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 ## 7. 连接器：打包、安装、配置与运行
 
-连接器在数据源机器上运行，单端口 HTTPS（默认 9443）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带 Node 运行时。**Linux 已实际验证；Windows/macOS 未验证**（见第 13 节）。
+连接器在数据源机器上运行，单端口 HTTPS（默认 9443）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。**Linux 包已完整验证；Windows 包已完成结构/哈希/入口检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
 
 ### 7.1 构建与打包
 
 ```bash
-bash scripts/package-connector.sh            # 构建 + 打包 + 解压验证 --help/--version
-bash scripts/package-connector.sh --smoke    # 额外用解压后的包启动连接器并对既有项目做一次真实接入（需已跑完后端 E2E）
+bash scripts/package-connector.sh            # 构建 + 打包 Linux tar.gz 与 Windows zip + 解压/校验
+bash scripts/package-connector.sh --smoke    # 额外用解压后的 Linux 包启动连接器并对既有项目做一次真实接入（需已跑完后端 E2E）
+bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物，重新运行 verify-package 并核对入口
 ```
 
-- 打包由 `src/connector` 的 `npm run package` 完成（若该脚本缺失会回退为内置打包：`dist/` + Node 运行时 + wrapper + 示例配置 + README）。
-- 产物位于 `tmp/connector-package/feedstock-connector-<platform>.tar.gz`（平台形如 `linux-x86_64`），解压验证摘要写入 `tmp/connector-package/package-info.txt`（含大小、sha256、wrapper 路径、`--help`/`--version` 与可选冒烟结果；不含秘密）。
-- 包内 CLI 只提供 `ingest`（以及 `--help`/`--version`），不提供取数、状态或远端管理命令；服务进程由 `serve`（或 `node dist/server.js --config`）启动。
-- 解压后可执行文件与目录结构以 `package-info.txt` 为准；Linux 验证项包括：解压 → `--help`/`--version` → 启动连接器 → 中心显示 online → 用包内 CLI 完成一次 `unchanged` 接入 → 停止。
+- 打包由 `src/connector` 的 `npm run package` 完成：构建 `dist/`、下载并按官方 `SHASUMS256.txt` 校验 Node LTS 运行时（默认 `v22.22.2`，缓存于 `src/connector/tmp/node-runtime-cache/`）、打包 Linux tar.gz 与 Windows zip、运行 `scripts/verify-package.ts`。网络不可用且缓存不完整时明确报错并非零退出，不会省略 Windows 包；`FEEDSTOCK_NODE_MIRROR` / `NODE_DIST_MIRROR` 可指定镜像源。
+- 产物位于 `tmp/connector-package/feedstock-connector-linux-<arch>.tar.gz` 与 `tmp/connector-package/feedstock-connector-windows-x64.zip`，解压验证摘要写入 `tmp/connector-package/package-info.txt`（含两个包的大小、sha256、入口路径、`--help`/`--version`/`setup --help` 与可选冒烟结果；不含秘密）。
+- Linux 包内含 `bin/feedstock-connector`（wrapper）与 `runtime/bin/node`；Windows 包内含根目录 `feedstock-connector.cmd`/`feedstock-connector.ps1`、`bin/feedstock-connector.cjs` 与 `runtime/node.exe`。两包均含 `dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`，不包含 `node_modules`、测试、源码、秘密或构建机路径。
+- 包内 CLI 提供 `ingest` 与 `setup`（以及 `--help`/`--version`），不提供取数、状态或远端管理命令；服务进程由 `serve`（或 `node dist/server.js --config`）启动。包级 `--help` 列出 `setup`/`serve`/`ingest`。
+- Linux 验证项：解压与包内容/哈希检查 → `--help`/`--version`/`setup --help`/`serve --help`/`ingest --help` → 对 fake 中心非交互 `setup` → 用生成的配置 `serve`、心跳、`ingest`、停止与日志脱敏 → ticket 核销与取数 → 写入摘要。Windows 验证项：归档结构、运行时 PE 与哈希、官方校验和链、入口脚本内容、与 Linux 包共享文件一致性、用宿主 Node 交叉验证 launcher 的参数转发/带空格路径/退出码；Windows 原生执行在 Linux 上标记跳过，不计为通过。
+- `--smoke` 使用的解压后入口与验证摘要以 `package-info.txt` 为准；解压校验包含启动连接器 → 中心显示 online → 包内 CLI 完成一次 `unchanged` 接入 → 停止。
 
 ### 7.2 安装与配置
 
-在数据源机器解压到固定目录（例如 `/opt/feedstock-connector`），准备配置 JSON（权限 `0600`，含凭据，勿提交）：
+推荐用包内 `setup` 生成配置、PAT、CA 与 TLS 文件（交互式或非交互；完整选项、CA 指纹核对、所有权约束、自动签发/已有证书、系统信任与续期见 [connector-setup.md](connector-setup.md)）：
+
+```bash
+# Linux（默认写入当前目录；建议指定安装目录）
+<包目录>/bin/feedstock-connector setup --install-dir /etc/feedstock/connector
+
+# Windows PowerShell / cmd
+.\feedstock-connector.cmd setup --install-dir "C:\ProgramData\feedstock connector"
+```
+
+`setup` 生成 `connector.json`（`0600`，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`，不启动服务。也可在数据源机器解压到固定目录（例如 `/opt/feedstock-connector`），手工准备配置 JSON（权限 `0600`，含凭据，勿提交；字段与 setup 产物一致，示例见 `src/connector/config.example.json`）：
 
 ```json
 {
@@ -306,16 +319,24 @@ bash scripts/package-connector.sh --smoke    # 额外用解压后的包启动连
 ### 7.3 启动与 CLI 接入
 
 ```bash
-# 启动连接器服务（前台；生产建议 systemd 等托管）
-<包目录>/feedstock-connector serve --config /etc/feedstock/connector.json
+# Linux：启动连接器服务（前台；生产建议 systemd 等托管）
+<包目录>/bin/feedstock-connector serve --config /etc/feedstock/connector/connector.json
 # 或（包内/源码构建产物）
 node dist/server.js --config /abs/connector.json
 
-# 本机接入（在连接器所在机器；PAT 建议放环境变量，不要写进命令历史/日志）
+# Linux：本机接入（优先用 setup 生成的 PAT 文件，避免 PAT 进入命令行/环境）
+<包目录>/bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json \
+  --request /path/ingest-request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
+# 或使用环境变量
 export FEEDSTOCK_PAT='fspat_...'
-<包目录>/feedstock-connector ingest --config /etc/feedstock/connector.json --request /path/ingest-request.json
-# 或
-node dist/cli.js ingest --config /abs/connector.json --request /path/ingest-request.json
+<包目录>/bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json --request /path/ingest-request.json
+```
+
+```powershell
+# Windows：启动与接入（带空格的路径用双引号；.cmd 与 .ps1 等价，退出码与 Linux 一致）
+.\feedstock-connector.cmd serve --config "C:\ProgramData\feedstock connector\connector.json"
+.\feedstock-connector.cmd ingest --config "C:\ProgramData\feedstock connector\connector.json" `
+  --request "C:\data\ingest-request.json" --pat-file "C:\ProgramData\feedstock connector\secrets\pat.txt"
 ```
 
 - 接入请求体形状见 `spec/schemas/ingest-request.json`：`schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`。
@@ -336,7 +357,7 @@ Wants=network-online.target
 Type=simple
 User=feedstock
 Group=feedstock
-ExecStart=/opt/feedstock-connector/feedstock-connector serve --config /etc/feedstock/connector.json
+ExecStart=/opt/feedstock-connector/bin/feedstock-connector serve --config /etc/feedstock/connector/connector.json
 Restart=on-failure
 RestartSec=3
 # 日志到 stdout/journald；不写秘密
@@ -508,10 +529,10 @@ cd web && npm run check                 # typecheck + 单测 + build
 
 ## 13. 已知限制与未完成项
 
-- **平台/环境**：仅 Linux（含 WSL2）验证；Windows/macOS 连接器安装、服务化、TLS、文件锁未验证。未接入 CI；验收由本地脚本驱动。
+- **平台/环境**：Linux（含 WSL2）已验证；Windows 连接器包已完成结构/哈希/入口脚本检查，真实 Windows 安装、`setup`、证书信任与运行由任务 18 人工验收覆盖，未验证前不得宣称 Windows 通过；macOS 未验证。未接入 CI；验收由本地脚本驱动。
 - **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）。
 - **证书**：本地自建固定测试 CA（`docker/certs/test-ca.crt`，仅本机/演示）；无在线轮换/CRL/OCSP/自动信任分发；反向代理/TLS 终止未内置验证。三平台连接器包的签名/发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，MVP 开发阶段不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
-- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows/macOS 未验证；跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
+- **连接器**：服务化（systemd/Windows Service/launchd）仅给出 Linux 示例，未自动化验证；Windows 原生入口（`.cmd`/`.ps1`/`node.exe`）、证书存储与交互式 `setup` 需在真实 Windows 人工验收；macOS 不提供包。跨设备取数需证书 SAN + 网络可达，本轮 E2E 以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
 - **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料验收与检索质量评测（L5）不在本轮脚本范围；`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示集评测见 [design/semantic-recall.md](design/semantic-recall.md) 与 [semantic-recall.md](semantic-recall.md)。
 - **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；不做 rerank/LLM 重排、查询改写、正文 chunk、中文分词；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。

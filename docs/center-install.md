@@ -1,0 +1,396 @@
+# 中心 Linux 交互式部署与发布包
+
+[返回文档索引](README.md) · [部署与验收手册](deployment.md) · [人工验收环境部署](demo-deploy.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
+
+本文说明如何在 Linux 主机上安装、升级和运维 feedstock 中心（Docker Compose）：终端交互式安装器、非交互参数/环境变量、部署 CA 与证书、连接器证书签发开关、初始密码交付、管理入口与发布包。
+
+- 安装器：[scripts/install-center.sh](../scripts/install-center.sh)
+- 发布包构建：[scripts/package-center.sh](../scripts/package-center.sh)
+- 证书脚本：[scripts/gen-certs.sh](../scripts/gen-certs.sh)
+- 基础 Compose：[docker/compose.yaml](../docker/compose.yaml) · 签发覆盖：[docker/compose.connector-ca.yaml](../docker/compose.connector-ca.yaml)
+
+> 仅支持 Linux（含 WSL2）；仅支持 Docker Compose 单机部署。不实现 systemd/HA/备份恢复；不默认使用仓库固定测试 CA，不灌演示数据，不调用 E2E 重置。
+
+---
+
+## 1. 前置条件
+
+| 依赖 | 要求 | 说明 |
+| --- | --- | --- |
+| 操作系统 | Linux | macOS/Windows 不支持本安装器；WSL2 可用 |
+| Docker | Docker 29+，含 `docker compose` 插件 | 安装器会检查 `docker info`；当前用户需可访问 Docker daemon |
+| 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`stat`、`chgrp`、`realpath`、`awk`、`sed`、`grep`、`find`、`install` | 缺少时安装器明确退出并给出安装提示；`ss` 可选（用于端口检查，否则读 `/proc/net/tcp`） |
+| 源码 | 仓库当前 HEAD 的已提交快照，或发布包 | 从仓库运行时只复制已提交内容；发布包由 `scripts/package-center.sh` 生成 |
+| 端口 | 默认中心 HTTPS 端口 `9043` | 默认不占用开发栈 `8443` 与人工验收 `8543`；安装前会检查端口占用 |
+| 权限 | 安装目录可写；安装系统信任时需要 root 或 sudo | 安装目录默认 `/opt/feedstock-center`；普通用户可改到 `$HOME/feedstock-center` 或临时目录 |
+| 网络 | 首次构建/启动需拉取或构建镜像 | 与现有 Compose 栈相同的构建来源（Go/npm/Python/模型镜像源），可通过 env 文件中的构建变量覆盖 |
+
+发布包解压后不需要目标机安装 Go/Node/npm；镜像构建在容器内完成。
+
+---
+
+## 2. 快速开始
+
+### 2.1 交互式安装（推荐）
+
+在仓库根目录运行：
+
+```bash
+bash scripts/install-center.sh
+```
+
+安装器会先用中文逐项提问（默认值放在方括号中，直接回车采用默认值；密码输入不回显），确认后开始安装。完成后输出访问地址、CA 路径/指纹、公开 CA 下载地址、初始密码读取方式与管理命令，**不打印任何密码明文**。
+
+### 2.2 从发布包安装
+
+```bash
+bash scripts/package-center.sh
+# 产出 tmp/center-package/feedstock-center-<version>.tar.gz
+tar -xzf tmp/center-package/feedstock-center-<version>.tar.gz
+cd feedstock-center-<version>
+bash scripts/install-center.sh
+```
+
+发布包中的 `scripts/install-center.sh` 会自动识别发布包，并把包内源码快照安装到 `<安装目录>/app`；也可直接使用非交互参数。
+
+### 2.3 非交互安装（自动化）
+
+```bash
+bash scripts/install-center.sh --non-interactive \
+  --install-dir /opt/feedstock-center \
+  --host center.example.internal \
+  --port 9043 \
+  --project-name feedstock-center \
+  --admin-user admin \
+  --tls-mode self-signed \
+  --issuance on \
+  --allowed-domains center.example.internal \
+  --allowed-cidrs 192.168.1.0/24 \
+  --trust-system-ca \
+  --build
+```
+
+- 非交互模式下，缺失项使用环境变量、已有安装值或默认值；不等待输入。
+- 未提供 `--admin-password`/`--admin-password-file`/`CENTER_INSTALL_ADMIN_PASSWORD` 时，初始密码由中心在首次启动时随机生成并写入容器 `/data/admin-initial-password`（`0600`）。
+- 自动化读取初始密码：`<安装目录>/center.sh read-password`（显式调用；或按第 7 节从容器内读取）。
+- 等价的参数环境变量见第 3 节；例如 `CENTER_INSTALL_NON_INTERACTIVE=1 CENTER_INSTALL_DIR=...`。
+
+### 2.4 隔离示例（与开发/人工验收栈并存）
+
+```bash
+bash scripts/install-center.sh --non-interactive \
+  --install-dir /tmp/feedstock-center-install \
+  --host 127.0.0.1 --port 9043 \
+  --project-name feedstock-center-install \
+  --tls-mode self-signed --issuance on --no-build
+```
+
+默认 Compose 项目/网络为 `feedstock-center`（网络名默认同项目名），默认端口 `9043`；数据卷为 `<project>_pgdata`、`<project>_center-data`。不得使用开发栈/人工验收保留名 `feedstock`、`feedstock-demo`（安装器会拒绝）。
+
+---
+
+## 3. 参数与环境变量
+
+优先级：**命令行参数 > 环境变量 > 已有安装值（同目录重复运行时）> 默认值**。布尔环境变量取 `1/0`（也接受 `true/false`、`yes/no`、`on/off`）；显式空串对 `CENTER_INSTALL_ALLOWED_DOMAINS`、`CENTER_INSTALL_ALLOWED_CIDRS` 表示“留空”，对 `CENTER_INSTALL_ADMIN_PASSWORD` 表示自动生成。
+
+| 命令行参数 | 环境变量 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `--install-dir <目录>` | `CENTER_INSTALL_DIR` | `/opt/feedstock-center` | 安装目录；须为空目录、已有安装目录，或仅含失败安装残留的已知条目 |
+| `--host <DNS/IP>` | `CENTER_INSTALL_HOST` | `localhost` | 访问主机（DNS 或 IPv4/IPv6）；写入中心证书 SAN 与 `WEB_ORIGIN`；不接受协议/端口/路径/通配符；`0.0.0.0`、`::` 拒绝 |
+| `--port <端口>` | `CENTER_INSTALL_PORT` | `9043` | 中心 HTTPS 宿主机端口（容器内固定 8443）；默认避开开发 8443 与人工验收 8543 |
+| `--project-name <名称>` | `CENTER_INSTALL_PROJECT` | `feedstock-center` | Compose 项目名（小写字母/数字/`_`/`-`，1..48 位）；禁止 `feedstock`、`feedstock-demo` |
+| `--network <名称>` | `CENTER_INSTALL_NETWORK` | 同项目名 | Compose 网络名；禁止保留名；已有安装不可更改 |
+| `--admin-user <用户名>` | `CENTER_INSTALL_ADMIN_USER` | `admin` | 管理员用户名；`A-Za-z0-9_.-`，1..64 位 |
+| `--admin-password <密码>` | `CENTER_INSTALL_ADMIN_PASSWORD` | 空（自动生成） | 管理员初始密码；仅首次初始化有效；须为可打印 ASCII、≥8 位、含字母与数字；与密码文件二选一 |
+| `--admin-password-file <文件>` | `CENTER_INSTALL_ADMIN_PASSWORD_FILE` | 空 | 从文件首行读取初始密码（去掉末尾换行）；不打印内容 |
+| `--tls-mode <self-signed\|org-ca>` | `CENTER_INSTALL_TLS_MODE` | `self-signed` | TLS 模式；`self-signed` 生成部署独占 CA；`org-ca` 使用组织 CA/预签证书 |
+| `--ca-cert <PEM>` | `CENTER_INSTALL_CA_CERT` | 空 | 组织 CA 证书/信任链（签发 CA 在首张）；`org-ca` 首次安装必填 |
+| `--ca-key <PEM>` | `CENTER_INSTALL_CA_KEY` | 空 | 组织 CA 私钥；用于签发中心证书和/或启用连接器证书签发；加密私钥不支持 |
+| `--tls-cert <PEM>` | `CENTER_INSTALL_TLS_CERT` | 空 | 预签发的中心 TLS 证书；与 `--tls-key` 成对 |
+| `--tls-key <PEM>` | `CENTER_INSTALL_TLS_KEY` | 空 | 预签发的中心 TLS 私钥；与 `--tls-cert` 成对 |
+| `--issuance <auto\|on\|off>` | `CENTER_INSTALL_ISSUANCE` | `auto` | 连接器证书签发开关；`auto`：`self-signed` 开启，`org-ca` 关闭；已有安装且模式未变时沿用既有开关 |
+| `--allowed-domains <列表>` | `CENTER_INSTALL_ALLOWED_DOMAINS` | 非 loopback DNS 访问主机时取该主机，否则空 | 允许签发的部署域名后缀（逗号分隔、小写 LDH、不含通配符/前导点/端口）；子域按 `.` 边界允许 |
+| `--allowed-cidrs <列表>` | `CENTER_INSTALL_ALLOWED_CIDRS` | 空 | 允许签发的连接器网段 CIDR（逗号分隔）；禁止 `0.0.0.0/0`、`::/0` |
+| `--cert-ttl <时长>` | `CENTER_INSTALL_CERT_TTL` | `720h` | 连接器证书有效期；`1h..8760h`（也接受整数秒） |
+| `--max-sans <1..8>` | `CENTER_INSTALL_MAX_SANS` | `8` | 单次签发最大 SAN 数 |
+| `--trust-system-ca` / `--no-trust-system-ca` | `CENTER_INSTALL_TRUST_CA=1\|0` | 不安装 | 是否把部署 CA 安装到 Linux 系统信任；非交互模式需要 root 或免密 sudo |
+| `--build` / `--no-build` | `CENTER_INSTALL_BUILD=1\|0` | 构建 | 是否构建/重建镜像；`--no-build` 复用对应版本标签的已有镜像 |
+| `--force-certs` | `CENTER_INSTALL_FORCE_CERTS=1\|0` | 关 | 强制重签中心证书（CA 不变；用于精确收缩 SAN）；预签证书模式不允许 |
+| `--health-timeout <秒>` | `CENTER_INSTALL_HEALTH_TIMEOUT` | `300` | 等待中心健康检查的秒数（1..3600） |
+| `--non-interactive` | `CENTER_INSTALL_NON_INTERACTIVE=1` | 交互 | 非交互模式；无 TTY 且未指定时会明确报错提示使用本参数 |
+
+### 3.1 组织 CA 模式组合
+
+| 场景 | 参数 | 签发 | 中心证书来源 |
+| --- | --- | --- | --- |
+| 组织 CA 提供私钥 | `--tls-mode org-ca --ca-cert <链> --ca-key <key> [--issuance on\|off]` | 可选（需 `--ca-key`） | 安装器调用 `gen-certs.sh` 用组织 CA 签发/重签 |
+| 组织 CA 只提供证书（无 CA 私钥） | `--tls-mode org-ca --ca-cert <链> --tls-cert <中心证书> --tls-key <中心私钥> --issuance off` | 强制关闭 | 使用组织预签中心证书；安装器校验证书链、私钥、SAN 与有效期 |
+| 组织 CA 私钥 + 预签中心证书 | `--tls-mode org-ca --ca-cert <链> --ca-key <key> --tls-cert <证书> --tls-key <私钥> --issuance on\|off` | 可选 | 使用预签中心证书；CA 私钥仅用于启用签发时挂载 |
+| 自签部署 CA | `--tls-mode self-signed [--issuance on\|off]` | 默认开启 | 安装器生成部署独占 CA，并用它签发中心证书 |
+
+- `org-ca` 下若 `--ca-key` 与 `--tls-cert/--tls-key` 都未提供，安装器明确报错；无 CA 私钥时不能启用签发。
+- 组织 CA 私钥会复制到 `<安装目录>/app/tmp/certs/ca.key`：启用签发时权限 `0640` 且只读挂载进中心；不启用签发时权限 `0600`、不挂载。
+- 组织 CA 证书/信任链应“签发 CA 在前、上级/根 CA 在后”，否则链校验会失败。
+- 自签模式不接受 `--ca-cert`/`--ca-key`/`--tls-cert`/`--tls-key`。
+
+---
+
+## 4. 交互步骤
+
+交互模式按以下顺序提问（回车采用方括号中的当前/默认值）：
+
+1. 安装目录（默认 `/opt/feedstock-center`；已有安装会显示当前值）
+2. Compose 项目名、网络名（默认 `feedstock-center` / 同项目名）
+3. 访问主机（DNS 或 IP，默认 `localhost`）与 HTTPS 端口（默认 `9043`）
+4. TLS 模式：`1) 自签部署 CA`（默认）或 `2) 组织 CA`；选组织 CA 时继续询问 CA 证书、CA 私钥；无 CA 私钥时询问中心 TLS 证书/私钥
+5. 是否启用连接器证书签发（`self-signed` 默认是；`org-ca` 默认否；已有安装默认沿用）
+6. 允许签发的部署域名后缀、连接器网段 CIDR、证书有效期、最大 SAN 数
+7. 管理员用户名、初始密码（留空自动生成；输入不回显；已有安装默认保留现有初始密码）
+8. 是否构建/重建镜像、是否安装 CA 到 Linux 系统信任
+9. 确认开始安装/更新（输入 `n` 取消，不产生更改）
+
+---
+
+## 5. 安装目录布局与 Compose 隔离
+
+安装完成后的目录：
+
+```text
+<安装目录>/
+  app/                         # 自包含源码快照（docker/、src/、web/、scripts/、docs/、spec/、go.mod 等）
+    docker/
+      compose.yaml             # 基础 Compose
+      compose.connector-ca.yaml  # 启用签发时的覆盖文件（源码自带）
+      compose.ca-only.generated.yaml  # 不启用签发时安装器生成的 CA-only 覆盖
+    tmp/
+      certs/                   # 部署 CA 与中心证书（目录 0750；证书 0644；私钥 0640/0600）
+      logs/                    # 安装与 center.sh up 的日志（0600）
+  center.env                   # 运行期环境变量（0600；含 JWT/DB 口令等秘密，不打印）
+  install.env                  # 非秘密安装状态（项目/网络/端口/主机/CA 指纹/签发开关/信任状态/版本）
+  center.sh                    # 管理入口（status|up|down|logs|info|ca|read-password|--help）
+  install-info.txt             # 本次安装的访问地址、CA 指纹、管理命令与初始密码读取方式（非秘密）
+  .docker-config/              # 仅当 ~/.docker 不可写时自动创建
+```
+
+- **自包含**：运行期只使用 `<安装目录>/app` 内的源码/证书与 Compose 项目的数据卷，不挂载/引用开发工作区；升级时替换 `app/` 但保留 `app/tmp`（证书、日志）。
+- **隔离**：`COMPOSE_PROJECT_NAME`、`COMPOSE_NETWORK`、`CENTER_PORT`、镜像标签（`<project>-center:<version>`、`<project>-embedding:<version>`）与数据卷（`<project>_pgdata`、`<project>_center-data`）均由安装器写入 `center.env`；执行 Compose 时会清除同名环境变量，避免被当前 shell 的开发栈变量覆盖。
+- **路径约定**：`app/docker/compose.yaml` 的 `../tmp/certs` 相对路径与构建上下文 `..` 保持仓库布局，因此证书位于 `app/tmp/certs`、构建上下文为 `app/`。
+- **不打包/复制**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`）、仓库固定测试 CA、秘密文件与日志不进入安装快照（发布包同样排除）。
+
+Compose 服务与端口：
+
+| 服务 | 端口 | 卷 | 说明 |
+| --- | --- | --- | --- |
+| `db` | 不发布 | `<project>_pgdata` | PostgreSQL + pgvector；使用随机数据库口令，仅内部网络可达 |
+| `embedding` | 不发布 | 无 | 构建 `src/embedding/Dockerfile`；仅内部网络可达 |
+| `center` | `<CENTER_PORT>:8443` | `<project>_center-data` | 仅发布中心 HTTPS；只读挂载证书与（启用签发时的）CA 私钥 |
+
+---
+
+## 6. 证书、CA 与信任
+
+### 6.1 自签部署 CA（默认）
+
+安装器为每个安装生成**部署独占**的 CA，不使用仓库固定测试 CA（`CN=feedstock Test CA` 会被安装器拒绝）：
+
+- CA 证书：`CN=feedstock Deployment CA, O=feedstock, OU=Linux Deployment`；RSA 3072；`basicConstraints=critical,CA:TRUE,pathlen:0`；`keyUsage=critical,keyCertSign,cRLSign`；有效期 3650 天（10 年）。
+- CA 材料：`app/tmp/certs/ca.crt`（0644）、`app/tmp/certs/ca.key`（启用签发时 0640，不启用时 0600；属组为 `HOST_GID`，与中心容器运行组一致）。
+- 中心证书：由 `scripts/gen-certs.sh` 用该 CA 签发，SAN 为 `localhost`、`127.0.0.1` 加实际访问主机（DNS 或 IP）；有效期 365 天；位于 `app/tmp/certs/center.crt`（0644）、`center.key`（0640）。
+- `WEB_ORIGIN` 固定为 `https://<访问主机>:<端口>`，与证书 SAN 及实际访问地址一致；IPv6 访问主机在 URL 中使用方括号。
+
+部署 CA 指纹规范（见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md)）：
+
+```bash
+# 规范化指纹 = PEM 首张证书 DER 编码的 SHA-256 小写 hex（64 字符、无冒号、无前缀）
+openssl x509 -in app/tmp/certs/ca.crt -outform DER | sha256sum | awk '{print $1}'
+```
+
+安装器输出、`center.sh ca`/`info`、`install.env` 的 `CA_FINGERPRINT`、`GET /api/v1/ca` 响应头 `X-Feedstock-CA-SHA256` 与响应体首张证书独立计算的指纹必须一致；安装结束时安装器会自动校验这四项。
+
+### 6.2 连接器证书签发开关与 SAN 策略
+
+- **启用签发（`--issuance on` 或 `self-signed` 默认）**：Compose 叠加 `docker/compose.connector-ca.yaml`，把 `ca.crt`/`ca.key` 以只读方式挂载到容器 `/certs/deploy-ca.crt`、`/certs/deploy-ca.key`，并注入 `CONNECTOR_CA_CERT_FILE`/`CONNECTOR_CA_KEY_FILE`、`CONNECTOR_CERT_TTL`、`CONNECTOR_CERT_ALLOWED_DOMAINS`、`CONNECTOR_CERT_ALLOWED_CIDRS`、`CONNECTOR_CERT_MAX_SANS`。中心据此提供 `POST /api/v1/connectors/certificate/issue`。
+- **不启用签发（`--issuance off` 或无 CA 私钥的组织 CA）**：安装器生成 `app/docker/compose.ca-only.generated.yaml`，只设置 `CONNECTOR_CA_CERT_FILE=/certs/ca.crt`、`CONNECTOR_CA_KEY_FILE=""`；基础 Compose 已只读挂载 `ca.crt`，因此 `GET /api/v1/ca` 仍可用，且**不会挂载 CA 私钥**。安装结束会检查容器内不存在 `/certs/deploy-ca.key` 与 `/certs/ca.key`。
+- **`GET /api/v1/ca` 始终可用**：自签与组织 CA 模式都会配置部署 CA 证书；安装器启动后校验其返回 200、`Content-Type: application/pem-certificate-chain`、`Cache-Control: no-store`、`X-Feedstock-CA-SHA256` 与响应体首张证书指纹一致、响应体不含私钥。
+
+签发范围与同机取舍（权威规则见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md)）：
+
+- 默认只允许 loopback（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）与请求来源 IP；`--allowed-domains` 允许部署域名及子域；`--allowed-cidrs` 允许网段。
+- 访问主机为非 loopback DNS 时，默认把该主机写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`，便于使用其子域（如 `connector.<访问主机>`）作为连接器主机名；IP 访问主机或 loopback 默认留空；仅同机 loopback 时可留空，或显式传 `--allowed-domains ""`。
+- **中心自身访问身份（`WEB_ORIGIN` 主机与中心证书非 loopback SAN）不能作为连接器 SAN**，即使它等于部署域名或落在允许 CIDR 内；裸访问主机名/IP 会被拒绝，跨设备连接器请使用独立子域（如 `connector.<部署域名>`）或允许 CIDR 内且不属于中心身份的主机 IP。
+- 本安装器生成的部署 CA **不嵌入 X.509 name constraints**；中心侧 SAN 裁决是权威控制。需要 name constraints 时使用组织 CA 自行配置。
+
+连接器 `setup` 的信任引导：
+
+- 运行连接器 `setup` 时，必须把中心公开 CA 下载结果与安装器输出的指纹核对一致（或直接使用本机 `app/tmp/certs/ca.crt`），确认后再信任；**仅下载成功不构成信任**。
+- 安装器输出的核对值：CA 指纹 `CA_FINGERPRINT`（见 `center.sh ca`/`info`、`install-info.txt`）与 CA 文件 `app/tmp/certs/ca.crt`。
+- 未启用签发时，连接器应使用组织预签证书或 `setup` 的已有证书路径；中心签发接口返回 `503 connector.certificate_unavailable`。
+
+### 6.3 系统信任与浏览器
+
+使用 `--trust-system-ca` 时，安装器按发行版把 CA 复制到系统信任目录并更新信任库：
+
+| 发行版 | 目标文件 | 更新命令 |
+| --- | --- | --- |
+| Debian/Ubuntu | `/usr/local/share/ca-certificates/<project>-deploy-ca.crt` | `update-ca-certificates` |
+| RHEL/Fedora/CentOS | `/etc/pki/ca-trust/source/anchors/<project>-deploy-ca.crt` | `update-ca-trust extract` |
+| Arch | `/etc/ca-certificates/trust-source/anchors/<project>-deploy-ca.crt` | `trust extract-compat` |
+| SUSE | `/etc/pki/trust/anchors/<project>-deploy-ca.crt` | `update-ca-certificates` |
+
+- 非交互模式需要 root 或免密 `sudo`（`sudo -n`）；否则会明确失败并提示手动导入，不会静默声称成功。
+- 未指定 `--trust-system-ca` 时不会修改系统信任；`center.sh info` 会显示当前状态与 CA 文件路径。
+- 浏览器（Chrome/Edge 等）可能使用独立信任库（NSS）或需完全重启；必要时按 [部署手册](deployment.md) 第 3.2 节手动导入 `app/tmp/certs/ca.crt`。安装器不自动修改浏览器信任。
+- 卸载系统信任（以 Debian/Ubuntu 为例）：`sudo rm /usr/local/share/ca-certificates/<project>-deploy-ca.crt && sudo update-ca-certificates --fresh`；其他发行版删除对应锚点文件并重跑更新命令。
+
+### 6.4 重签、轮换与限制
+
+- 中心证书过期或访问主机变化：重新运行安装器（可加 `--force-certs`）用同一 CA 重签，安装器会重建 center 容器加载新证书；CA 不变，客户端/连接器无需重新信任。手动替换证书文件后可用 `center.sh up` 重建 center 容器。
+- 部署 CA 轮换：停止中心后删除/移走 `<安装目录>/app/tmp/certs`（**不要删除数据卷**），重新运行安装器会生成新部署 CA；随后需向所有客户端与连接器重新分发信任并更新指纹；如已安装系统信任，重跑时加 `--trust-system-ca` 更新。
+- 不提供 CRL/OCSP/在线吊销或证书查询；部署 CA 轮换和中心证书重签不自动进行。
+- 不默认使用仓库固定测试 CA；检测到现有 `ca.crt` 为测试 CA 时安装器报错并要求清理证书目录后重装。
+
+---
+
+## 7. 初始管理员密码
+
+- 未显式提供初始密码时，中心在**首次初始化**时随机生成，并原子写入容器内 `/data/admin-initial-password`（`0600`，位于命名卷 `<project>_center-data`）；安装器只显示位置与读取方式，不打印明文。
+- 显式提供（`--admin-password`、`--admin-password-file` 或 `CENTER_INSTALL_ADMIN_PASSWORD`）时，密码写入 `<安装目录>/center.env`（`0600`），中心首次初始化后同样写入 `/data/admin-initial-password`。命令行参数可能出现在进程列表中，自动化建议使用密码文件或环境变量。
+- 读取方式（按需、交付后建议清理）：
+
+```bash
+# 方式 A：显式读取（推荐；仅首次初始化有效）
+<安装目录>/center.sh read-password
+
+# 方式 B：容器内读取
+docker compose -p <project> --env-file <安装目录>/center.env \
+  -f <安装目录>/app/docker/compose.yaml [-f <覆盖文件>] \
+  exec center cat /data/admin-initial-password
+```
+
+- 首次登录必须改密（`password_change_required=true`）；改密后初始密码文件不再代表当前密码。
+- 重复运行安装器不会重置已存在管理员：`ADMIN_INITIAL_PASSWORD`/`ADMIN_USERNAME` 的修改仅对全新数据卷的首次初始化生效；安装器会给出警告。需要恢复初始密码时使用中心管理员重置密码流程；需要完全重置时按第 10 节删除数据卷。
+- 安装器会检查 `/data/admin-initial-password` 权限为 `600`（不读取/不打印内容）。
+
+---
+
+## 8. 管理入口 `center.sh`
+
+安装目录内生成 `<安装目录>/center.sh`，自动读取同目录 `install.env`/`center.env`，可在任意目录运行（如 `/opt/feedstock-center/center.sh status`）。
+
+| 命令 | 说明 |
+| --- | --- |
+| `status` | 安装信息、健康检查、直接访问检查、容器与数据卷状态；不健康时非零退出 |
+| `info` | 访问地址、CA 路径/指纹、公开 CA 地址、签发/系统信任状态、初始密码读取方式、管理命令（不打印密码） |
+| `ca` | 输出 `CA_CERT=`、`CA_FINGERPRINT=`、`PUBLIC_CA_URL=`（供脚本/连接器 setup 核对） |
+| `up [--build\|--no-build] [--timeout <秒>]` | 启动/重启；构建镜像（默认按需）、重建 center 容器以加载最新证书/配置（数据卷保留）并等待健康检查；`--build` 强制重建镜像 |
+| `down [--volumes]` | 停止并移除容器/网络；默认保留数据卷；`--volumes` 删除数据卷（永久丢失） |
+| `logs [--service center\|db\|embedding] [--lines <n>] [-f\|--follow]` | 查看容器日志（默认 `center`，100 行） |
+| `read-password` | 显式读取初始密码到 stdout（仅首次初始化有效；请勿记录/外传） |
+| `help` / `--help` | 命令帮助与当前访问地址/CA 指纹/签发状态 |
+
+```bash
+/opt/feedstock-center/center.sh --help
+/opt/feedstock-center/center.sh status
+/opt/feedstock-center/center.sh ca
+/opt/feedstock-center/center.sh logs --service center --lines 100
+/opt/feedstock-center/center.sh down            # 停止，保留数据卷
+/opt/feedstock-center/center.sh up              # 重新启动并等待健康
+```
+
+---
+
+## 9. 升级、重建镜像与重启
+
+- **升级/重建镜像**：从新仓库提交或新发布包重新运行 `scripts/install-center.sh`，保持同一 `--install-dir`；安装器会：
+  1. 保留 `app/tmp`（证书、日志）与现有 CA/密钥；
+  2. 用新快照替换 `app/` 其余内容；
+  3. 保留 `center.env` 中的随机 JWT/数据库口令与已有初始密码，除非显式传入新初始密码；
+  4. 默认重新构建镜像（`--build`，标签随源码版本变化）并 `up -d`；随后重建 center 容器以加载最新证书/配置（单文件 bind mount 需要新容器）；
+  5. 保留数据卷（`<project>_pgdata`、`<project>_center-data`），不重置数据。
+- **仅重启/重建**：`center.sh up --build` 或 `center.sh up`（不强制构建）；仅重启容器不会丢数据。
+- **不重建镜像**：`--no-build`；要求对应版本标签的镜像已存在（同版本重复运行或预先构建），否则 Compose 会报镜像缺失，安装器输出诊断与日志位置。
+- **已有安装的约束**：`--project-name`/`--network` 不可更改（会切换数据卷/网络，安装器拒绝并提示先清理旧安装）；`--host`/`--port` 可改，证书会按新 SAN/`WEB_ORIGIN` 重签（CA 不变；原有 SAN 可能保留，需要精确收缩时加 `--force-certs`）；`--tls-mode` 可切换，会重新准备证书并提示客户端重新信任。
+- **系统信任**：重跑时默认不重复安装系统信任；若 CA 未变且之前安装的文件仍匹配，状态保留；若 CA 变化或文件缺失，请加 `--trust-system-ca` 更新。
+- **发布包升级**：把新发布包解压到新目录，对其 `scripts/install-center.sh` 传入原 `--install-dir` 即可；不要从 `<安装目录>/app` 内运行安装器（安装器会拒绝，避免覆盖自身）。
+
+---
+
+## 10. 停止、清理与重置
+
+```bash
+# 停止并保留数据（容器/网络移除；卷、CA、env、app/tmp 保留）
+<安装目录>/center.sh down
+
+# 停止并删除数据卷（数据库、管理员/授权/审计数据与 /data 永久丢失，不可恢复）
+<安装目录>/center.sh down --volumes
+```
+
+彻底清理一个安装：
+
+```bash
+<安装目录>/center.sh down --volumes
+# 可选：删除项目镜像（标签中的版本号见 install.env 的 SOURCE_VERSION）
+docker image rm <project>-center:<version> <project>-embedding:<version>
+# 删除安装目录（含 CA/私钥、env 与源码快照）
+rm -rf <安装目录>
+```
+
+- 安装器不提供自动重置/清理开关；重置数据必须显式执行 `down --volumes`（或 `docker compose ... down -v`），没有任何隐式重置。
+- 删除 `app/tmp` 或整个安装目录不会删除 Docker 命名卷；仅删除数据卷才会丢失数据库与 `/data`。反过来，仅删除数据卷不会改变 CA/env/初始密码文件编排。
+- 系统信任文件、浏览器信任与防火墙/端口转发需按 6.3 节手动清理；不自动回滚。
+- 停止后若要保留现场，请勿运行 `down --volumes`；先备份 `app/tmp`（CA/私钥/日志）与数据卷（本版本不提供备份恢复工具）。
+
+---
+
+## 11. 发布包 `scripts/package-center.sh`
+
+```bash
+bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
+```
+
+- 默认从 `HEAD` 的已提交快照打包（不包含未提交改动；`--ref` 可指定分支/标签/提交）。
+- 产物：`tmp/center-package/feedstock-center-<version>.tar.gz` 与 `package-info.txt`（大小、sha256、文件数、校验结果）。
+- 包内顶层目录 `feedstock-center-<version>/`，包含 `src/`、`web/`、`docker/`、`scripts/`、`docs/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、`README.md`、`AGENTS.md`、`scripts/install-center.sh` 与 `RELEASE-INFO`。
+- **不包含**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`，含测试用 PEM 占位文本）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`、`dist-package`）、仓库固定测试 CA（`docker/certs/test-ca.{crt,key}`）、`.env`/`center.env`/`install.env`/`connector.json`、日志与私有密钥块。
+- 脚本自动校验：必需文件、禁止项扫描、解压后安装器 `--help`、`bash -n` 脚本语法、无私有密钥块；校验失败非零退出。
+- 发布包只用于安装与构建；不含测试与开发工具链，目标机不需要 Go/Node/npm。
+- 从解压包安装时，安装器自动识别 `RELEASE-INFO` 并把包内容复制到 `<安装目录>/app`；安装目录不能位于解压包目录内。
+
+---
+
+## 12. 错误路径与排障
+
+| 现象 | 诊断与处理 |
+| --- | --- |
+| 依赖缺失 | 安装器列出缺失命令并退出，给出 Debian/Ubuntu 安装示例；先安装依赖再重跑 |
+| Docker 不可用 | `docker info` 失败时提示确认 Docker 已启动且当前用户可访问；`$HOME/.docker` 不可写时自动改用 `<安装目录>/.docker-config` |
+| 端口占用 | 安装前检查 `<port>`；被其他进程/Compose 项目占用时明确报错并提示换端口或停止占用者。已有安装自身占用当前端口时允许升级重建 |
+| 网络冲突 | 目标 `--network` 已存在且不属于本安装时拒绝；使用独立网络名或先清理旧网络 |
+| 构建失败 | 原始输出经脱敏后写入 `<install>/app/tmp/logs/install-*.log`；安装器打印脱敏末尾并提示常见原因（网络/镜像源/磁盘/源码不完整）；修复后重跑，数据卷/CA 保留 |
+| 健康超时 | 打印容器状态与脱敏日志末尾（完整日志在 `install-*.log`），提示用 `center.sh logs --service center --lines 100` 排查；常见原因：数据库口令不一致、embedding 未就绪、证书/私钥权限（`HOST_GID`）、`WEB_ORIGIN`/SAN 不匹配 |
+| 证书/私钥权限 | 证书目录 `0750`，证书 `0644`，`center.key`/启用签发时的 `ca.key` `0640` 且属组为 `HOST_GID`；`center.env` `0600`。容器内 CA 私钥不可读时，安装器提示检查 `HOST_GID` 与 `ca.key` 属组/权限，并打印容器内 `/certs` 列表 |
+| 组织 CA/预签证书校验失败 | 安装器报告具体原因（首张非 CA、过期/30 天内到期、测试 CA、CA 私钥不匹配/加密、链或 SAN 不匹配）；修正文件后重跑 |
+| 系统信任安装失败 | 无 root/sudo 或 sudo 需要密码（非交互）、未识别发行版、更新命令失败时明确报错；可省略 `--trust-system-ca` 后手动导入 CA |
+| 初始密码文件缺失/权限异常 | 首次安装缺失或权限非 `600` 时安装失败并提示检查 center 日志与 `/data` 卷；已有安装可能已改密/删除该文件，仅警告 |
+| `/api/v1/ca` 校验失败 | 安装器校验 200、响应头/响应体指纹与本地 CA 一致、无 `PRIVATE KEY`；失败时提示检查覆盖文件与 center 日志 |
+| 交互模式无 TTY | 非终端环境（CI/管道）未加 `--non-interactive` 时明确报错并给出参数；自动化请加 `--non-interactive` |
+| 输出含秘密疑虑 | 安装器不打印密码/JWT/数据库口令/env 文件内容；构建/启动输出与失败日志末尾统一经已知秘密字面量脱敏；`center.env`、`app/tmp/certs` 与日志为 `0600`/`0750` |
+
+日志位置：
+
+- 安装/构建/启动：`<安装目录>/app/tmp/logs/install-<时间>.log`
+- `center.sh up`：`<安装目录>/app/tmp/logs/center-up-<时间>.log`
+- 容器日志：`<安装目录>/center.sh logs --service center|db|embedding --lines 100`
+
+---
+
+## 13. 已知限制
+
+- 仅 Linux + Docker Compose 单机；不提供 systemd/Windows Service、Kubernetes、高可用、多副本、零中断升级、备份恢复、监控告警或自动日志轮转。
+- 不提供 CRL/OCSP/在线吊销、证书查询或自动续期/轮换；中心/连接器证书续期通过重跑安装器或重新 `setup` 申请；部署 CA 轮换需重新分发信任并更新指纹。
+- 自签部署 CA 不嵌入 X.509 name constraints；中心侧 SAN 策略是权威控制（见 ADR 0011）。
+- 浏览器信任不自动安装；系统信任安装依赖发行版工具与 root/sudo；失败时明确报告。
+- 同机跨设备连接器若只能使用中心访问主机名/IP，则自动签发不可用；需独立连接器子域/主机 IP 或组织 CA 预签证书（见 ADR 0011 第 4.2 节）。
+- 已有数据卷时修改管理员用户名/初始密码不会修改已存在账户；初始密码仅在首次初始化时写入密码文件。
+- 安装器不修改共享索引文档（`README.md`、`docs/README.md`、`docs/deployment.md` 等）；相关入口由文档索引统一维护。
+- 生产部署的网络/NAT、多机、组织 CA 策略等事项不在本安装器范围；部署前请按组织安全要求评估 CA 私钥托管边界。

@@ -1,7 +1,7 @@
 # feedstock 当前验收记录
 
 > 验收日期：2026-12-18（Asia/Shanghai）
-> 验收基线：`main@4b662bdce`
+> 验收基线：`main@71d4e77ea`
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443）；本轮已重建验收数据
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；仅在明确要求时创建或更新，不随本次自动验收更新
 > 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本

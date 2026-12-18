@@ -112,3 +112,13 @@ cd src/connector && npm run verify-package                # 默认校验最新 L
 - **Node 版本固定**：默认 `v22.22.2` 写在 `package.mjs`；如需升级同步更新 `RUNTIME_VERSION`、运行时校验测试与文档。`FEEDSTOCK_NODE_VERSION` 覆盖时 verify 需在相同环境变量下运行。
 - **构建主机限制**：`package.mjs` 仅支持在 Linux x64 上构建/校验 Linux x64 与 Windows x64 包；`python3` 用于创建/检查 zip，`git` 缺失时 `commit` 记为 `unknown`。
 - **未改共享索引与 `scripts/e2e.sh`**：任务 19 统一收口；`check-docs` 的既有 `src/mcp` 问题不在本任务写入范围。
+
+### 合并后复测（integration/post-acceptance-capabilities）
+
+- 已合并 `integration/post-acceptance-capabilities`（`e0f0ffb`，含任务 04 MCP 打包与 `src/mcp/stdio_test.go` 注释修正），合并提交 `d2ec706`；无冲突，未改动本任务写入范围内文件（合入内容仅为 `docs/mcp.md`、`scripts/package-mcp.sh`、`src/mcp/README.md`、`src/mcp/stdio_test.go` 与任务 04 issue）。
+- 合并后 `cd src/connector && npm test` → **171 passed / 0 failed**；`npm run typecheck` 通过；`git diff --check` 通过。
+- 合并后 `bash scripts/check-docs.sh` → **OK（79 个 Markdown，568 条相对链接）**；集成分支中 `src/mcp/stdio_test.go` 注释修正后，建包阶段存在的既有文档门禁问题已消失。
+- 合并后 `bash scripts/package-connector.sh --no-build` → 通过（Linux 完整冒烟 + Windows 结构/哈希/入口 + cross 一致性 + 解压入口检查）；产物与哈希保持不变：
+  - Linux `2089c4ee710fd025c38161307d4295b7af8703cc9137ebb356a2c1c3e4eb2ace`（43996331 字节）
+  - Windows `0cd432c681ed9e76f253728439261dee8f6fc09795b88d2a153b26bf773189b2`（33295934 字节）
+- `BUILD-INFO.json` 的 `commit` 为打包实现提交 `646997dac6c5dfd0379729fa55ddef43a08989f0`；合并提交未改动包内任何文件（合入的 MCP 文件不进入连接器包），产物继续保持有效。

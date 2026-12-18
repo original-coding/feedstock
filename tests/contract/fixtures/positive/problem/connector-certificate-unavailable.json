@@ -1,0 +1,9 @@
+{
+  "type": "urn:feedstock:error:connector.certificate_unavailable",
+  "title": "Certificate issuance unavailable",
+  "status": 503,
+  "detail": "Deployment CA signing is not enabled for this center.",
+  "instance": "req_01JCERTUNAVAILABLE",
+  "code": "connector.certificate_unavailable",
+  "request_id": "req_01JCERTUNAVAILABLE"
+}

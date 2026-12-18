@@ -42,6 +42,8 @@
 | `connector.credential_invalid` | 401 | 连接器凭据无效或已撤销 |
 | `connector.offline` | 409 | 连接器离线，无法完成取数或接入 |
 | `connector.conflict` | 409 | 同一项目正在处理或状态冲突 |
+| `connector.certificate_unavailable` | 503 | 部署 CA 未配置、未启用连接器证书签发或 CA 材料不可用；不得静默签发或降级 |
+| `connector.certificate_san_not_allowed` | 422 | 请求的 SAN 超出部署允许范围，或属于中心自身访问身份/保留名/IP |
 | `ingest.empty_files` | 422 | 文件列表为空 |
 | `ingest.invalid_snapshot` | 422 | 快照结构、字段或 hash 算法不合法 |
 | `ingest.hash_mismatch` | 422 | 内容或快照 hash 校验失败 |
@@ -56,6 +58,16 @@
 | `internal.error` | 500 | 服务内部错误；不返回内部细节 |
 
 错误码会随契约评审补充；新增码不得改变已有码的语义。错误 `detail` 仅作辅助说明，客户端应以 `code` 和 `status` 为准。
+
+### 3.1 连接器证书签发错误
+
+`POST /api/v1/connectors/certificate/issue` 的错误边界（SAN 策略与信任模型见 `docs/adr/0011-deployment-ca-and-connector-enrollment.md`）：
+
+- `503 connector.certificate_unavailable`：部署未同时配置 CA 证书与私钥（未启用签发），或 CA 材料不可用。调用方应改用已有/组织 CA 预签证书或联系部署管理员，**不得**静默跳过校验或降级为明文；`GET /api/v1/ca` 在未配置 CA 证书时同样返回该码。
+- `422 connector.certificate_san_not_allowed`：请求格式合法，但一个或多个 SAN 落在允许范围（loopback、请求 TCP 对端来源 IP、部署允许域名后缀、部署允许 CIDR）之外，或等于中心自身访问身份、保留名/IP。`errors[]` 逐项给出 `field`（`subject_alt_names[i]`）、`message` 与 `code`：`center_identity`（中心自身访问主机名/IP）、`reserved_name`（保留名/保留 IP）或 `not_allowed`（不在允许范围）。
+- `422 validation.failed`：字段、公钥 PEM 或 SAN 语法/数量/重复不合法；`errors[]` 字段如 `public_key_pem`（`code=invalid_public_key`）、`subject_alt_names[i]`（`code=invalid_format`）、`subject_alt_names`（`code=too_many`/`duplicate`）。未启用签发时的错误不是字段校验错误，不得混用 `validation.failed`。
+- `422 version.unsupported`：`schema_version` 缺失或不等于 `"1"`。
+- 认证、所有权与可见性沿用通用规则：未认证 401；需先改密/账号停用等 403；连接器不存在或非所有者且非管理员 404 `resource.not_found`（不泄露存在性；管理员可为任意连接器签发）。
 
 ## 4. 示例
 

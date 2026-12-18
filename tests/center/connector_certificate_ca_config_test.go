@@ -193,6 +193,45 @@ func TestDeploymentCAEndpoint(t *testing.T) {
 	})
 }
 
+func TestConnectorCertificateEd25519CA(t *testing.T) {
+	ca := newEd25519CertTestCA(t, "Feedstock Test Ed25519 Deployment CA")
+	h := newCertHarness(t, ca, nil)
+	alice := h.SeedUser("alice", "Alice")
+	conn, _ := h.SeedConnector(alice.UserID)
+	aliceClient := h.UserClient("alice")
+	key := newECClientKey(t)
+
+	res := issueCertificate(aliceClient, conn.ConnectorID, certificateIssueBody(key.PublicKeyPEM, "dns:localhost"))
+	res.ExpectStatus(t, http.StatusOK)
+	var resp certificateIssueResponseJSON
+	res.Decode(t, &resp)
+	now := h.Now().UTC().Truncate(time.Second)
+	leaf := verifyIssuedCertificate(t, &resp, []*x509.Certificate{ca.Cert}, key.PublicKey, []string{"dns:localhost"}, now.Add(-5*time.Minute), now.Add(720*time.Hour))
+	if leaf.SignatureAlgorithm != x509.PureEd25519 {
+		t.Errorf("leaf signature algorithm=%v want PureEd25519 for Ed25519 CA", leaf.SignatureAlgorithm)
+	}
+	expectCertificateAudit(t, h, alice.UserID, conn.ConnectorID, "allow", "ok")
+}
+
+func TestConnectorCAKeyUnsupportedTypeNamesSupportedAlgorithms(t *testing.T) {
+	ca := newCertTestCA(t, "Feedstock Test Deployment CA", nil, false)
+	unsupported := filepath.Join(t.TempDir(), "ca-openssh.key")
+	writeFile0600(t, unsupported, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"))
+	cfg := validConfig()
+	cfg.ConnectorCACertFile = ca.CertFile
+	cfg.ConnectorCAKeyFile = unsupported
+	err := cfg.ValidateForServe()
+	if err == nil {
+		t.Fatal("ValidateForServe should reject an unsupported CA key type")
+	}
+	if !strings.Contains(err.Error(), "RSA, ECDSA or Ed25519") {
+		t.Errorf("error should name supported CA key types (RSA, ECDSA or Ed25519): %v", err)
+	}
+	if strings.Contains(err.Error(), "AAAA") {
+		t.Errorf("error must not leak key file contents: %v", err)
+	}
+}
+
 // caMarker 用于断言错误响应不泄露 CA 证书 PEM 内容。
 const caMarker = "-----BEGIN CERTIFICATE-----"
 

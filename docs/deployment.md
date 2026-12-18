@@ -12,7 +12,7 @@
 
 | 依赖 | 要求 | 说明 |
 | --- | --- | --- |
-| 操作系统 | Linux（WSL2 可用）；本轮在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
+| 操作系统 | Linux（WSL2 可用）；当前在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
 | Docker | Docker 29+，Compose v5（`docker compose` 插件） | 本机已有镜像：`pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
 | 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
 | 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`python3`、`node`（≥20）、`npm` | `scripts/*.sh` 会自动加载仓库 `tmp/toolchain/env.sh`（若存在） |
@@ -237,7 +237,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` | 仓库固定测试 CA | `scripts/gen-certs.sh` 的 CA 来源（自签部署 CA 或组织 CA）；须同时设置；安装器用同一 CA 签发中心与连接器证书 |
 | `EXTRA_SAN_IPS` | 空 | 连接器开发/验收证书的额外 IP SAN；自动签发路径的连接器 SAN 由 `setup` 按实际访问地址派生，不使用任意 SAN 输入 |
 | `CONNECTOR_CA_CERT_FILE` | 空 | 中心读取的部署 CA/信任链 PEM（只读挂载；签发 CA 在首）；`GET /api/v1/ca` 与签发使用；未配置时 `/ca` 与签发均返回 `503 connector.certificate_unavailable` |
-| `CONNECTOR_CA_KEY_FILE` | 空 | 中心读取的 CA 私钥 PEM（只读挂载，与证书首张匹配）；仅与证书同时配置且有效时启用签发；显式配置但不可读/解析失败/不匹配时启动失败，不静默生成 CA 或降级 |
+| `CONNECTOR_CA_KEY_FILE` | 空 | 中心读取的 CA 私钥 PEM（只读挂载，与证书首张匹配；支持未加密 RSA/ECDSA/Ed25519）；仅与证书同时配置且有效时启用签发；显式配置但不可读/解析失败/类型不支持/不匹配时启动失败，不静默生成 CA 或降级 |
 | `CONNECTOR_CERT_TTL` | `720h` | 连接器叶证书有效期（`1h..8760h`；Go duration 或整数秒）；越界启动失败 |
 | `CONNECTOR_CERT_ALLOWED_DOMAINS` | 空 | 逗号分隔的小写 LDH DNS 后缀（允许自身及子域）；空值不额外允许任何非 loopback 域名；非法项启动失败 |
 | `CONNECTOR_CERT_ALLOWED_CIDRS` | 空 | 逗号分隔 IPv4/IPv6 CIDR；拒绝 `0.0.0.0/0`、`::/0` 与空项；空值不额外允许网段；非法项启动失败 |
@@ -388,7 +388,7 @@ WantedBy=multi-user.target
 ```
 
 - 配置、证书与私钥应限制为运行用户可读（`0600`）；`storage_dir` 指向可写目录。
-- 服务化与 systemd 单元未纳入本轮自动化验证；本轮验证以 Linux 前台进程 + 包的 `serve`/`ingest` 为准。Windows/macOS 的服务化（Windows Service / launchd）未验证。
+- 服务化与 systemd 单元未纳入当前自动化验证；当前验证以 Linux 前台进程 + 包的 `serve`/`ingest` 为准。Windows/macOS 的服务化（Windows Service / launchd）未验证。
 
 ---
 
@@ -535,8 +535,8 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
   2. 连接器证书 SAN 包含该 IP/DNS：优先在 `setup` 中使用独立连接器主机名（部署域名子域）或允许 CIDR 内的主机 IP 由中心自动签发（`CONNECTOR_CERT_ALLOWED_DOMAINS`/`CONNECTOR_CERT_ALLOWED_CIDRS`），或使用组织 CA 预签证书；开发/验收证书用 `EXTRA_SAN_IPS` 或重签证书；调用方信任部署 CA/组织 CA；
   3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
   4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；MCP 同样直连连接器并校验 SHA-256。
-- 反向代理/TLS 终止：本轮不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
-- 连接器 IP 白名单不在本轮范围；互联网暴露时请自行加网络层访问控制。
+- 反向代理/TLS 终止：当前不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
+- 连接器 IP 白名单不在当前范围；互联网暴露时请自行加网络层访问控制。
 
 ---
 

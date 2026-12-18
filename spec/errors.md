@@ -65,7 +65,7 @@
 
 - `503 connector.certificate_unavailable`：部署未同时配置 CA 证书与私钥（未启用签发），或 CA 材料不可用。调用方应改用已有/组织 CA 预签证书或联系部署管理员，**不得**静默跳过校验或降级为明文；`GET /api/v1/ca` 在未配置 CA 证书时同样返回该码。
 - `422 connector.certificate_san_not_allowed`：请求格式合法，但一个或多个 SAN 落在允许范围（loopback、请求 TCP 对端来源 IP、部署允许域名后缀、部署允许 CIDR）之外，或等于中心自身访问身份、保留名/IP。`errors[]` 逐项给出 `field`（`subject_alt_names[i]`）、`message` 与 `code`：`center_identity`（中心自身访问主机名/IP）、`reserved_name`（保留名/保留 IP）或 `not_allowed`（不在允许范围）。
-- `422 validation.failed`：字段、公钥 PEM 或 SAN 语法/数量/重复不合法；`errors[]` 字段如 `public_key_pem`（`code=invalid_public_key`）、`subject_alt_names[i]`（`code=invalid_format`）、`subject_alt_names`（`code=too_many`/`duplicate`）。未启用签发时的错误不是字段校验错误，不得混用 `validation.failed`。
+- `422 validation.failed`：字段、公钥 PEM 或 SAN 语法/数量/重复不合法；`errors[]` 逐项给出 `field`：`public_key_pem`（`code=invalid_public_key`）、`subject_alt_names[i]`（`code=invalid_format`；`code=duplicate` 时定位到重复出现的索引，`message` 指向首次出现的索引）、`subject_alt_names`（`code=too_many`，仅整体数量超过上限时不逐项；空数组无 `code`）。未启用签发时的错误不是字段校验错误，不得混用 `validation.failed`。
 - `422 version.unsupported`：`schema_version` 缺失或不等于 `"1"`。
 - 认证、所有权与可见性沿用通用规则：未认证 401；需先改密/账号停用等 403；连接器不存在或非所有者且非管理员 404 `resource.not_found`（不泄露存在性；管理员可为任意连接器签发）。
 

@@ -11,7 +11,7 @@
 3. **不提供在线吊销**：本方案不实现 CRL、OCSP 或中心侧吊销列表。连接器证书有效期由部署配置决定且应短于 CA；轮换/续期通过重新运行连接器 `setup` 申请新叶子实现（同一 CA 下客户端信任不变）。中心 TLS 证书由安装器用同一 CA 重签；部署 CA 轮换需要重新分发信任并更新指纹，不提供在线轮换。
 4. **签发开关由部署配置决定**：仅当 `CONNECTOR_CA_CERT_FILE` 与 `CONNECTOR_CA_KEY_FILE` 同时配置且有效时启用签发；未配置时接口明确返回 `503 connector.certificate_unavailable`，不得启动失败、静默生成 CA 或降级为无证书/明文。`GET /api/v1/ca` 只依赖 CA 证书，不依赖私钥或签发开关。
 5. **SAN 只按受限范围签发**：证书 SAN 与请求（规范化后）完全一致，不自动追加名字；中心按“loopback、请求来源 IP、部署允许域名后缀、部署允许 CIDR”的并集放行，并强制排除中心自身访问身份与保留名/IP。中心侧校验是权威控制，部署 CA 的 X.509 name constraints 仅作纵深防御。
-6. **指纹与信任引导固定**：证书指纹统一为 DER 编码的 SHA-256 小写十六进制（64 字符、无冒号、无前缀）。`GET /api/v1/ca` 响应头 `X-Feedstock-CA-SHA256` 给出部署 CA（PEM 首张证书）指纹；签发响应 `fingerprint_sha256` 给出叶子证书指纹。连接器 `setup`/安装器必须把 CA 指纹与安装器输出的指纹或预先提供的 CA 文件/指纹核对后再信任；仅下载成功不构成信任。
+6. **指纹与信任引导固定**：证书指纹统一为 DER 编码的 SHA-256 小写十六进制（64 字符、无冒号、无前缀）。`GET /api/v1/ca` 响应头 `X-Feedstock-CA-SHA256` 给出部署 CA（PEM 首张证书）指纹；签发响应 `fingerprint_sha256` 给出叶子证书指纹。连接器 `setup`/安装器必须把 CA 指纹与安装器输出的指纹或预先提供的 CA 文件/指纹核对后再信任，或显式选择已配置的系统信任库（`--ca-source system`，以系统信任根校验中心 TLS）；仅下载成功不构成信任。
 7. **签发接口写审计**：`connector.certificate_issue` 记录成功 `allow`/失败 `deny`，resource 为 `connector`（`id=<connector_id>`），不记录公钥、证书、SAN 或私钥内容；`GET /api/v1/ca` 是公开非秘密端点，不写审计。
 
 ## 1. 信任模式与材料
@@ -40,7 +40,7 @@
 - 请求（`spec/schemas/connector-certificate-request.json`）：`schema_version` 固定 `"1"`；`public_key_pem` 为 SPKI 公钥 PEM（仅 `BEGIN PUBLIC KEY`，支持 RSA 2048/3072/4096 与 ECDSA P-256/P-384）；`subject_alt_names` 为 1..8 项 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4/IPv6 字面量>`，接受部署 `CONNECTOR_CERT_MAX_SANS`（默认 8，不得超过 8）进一步收紧。
 - 响应（`spec/schemas/connector-certificate-response.json`）：`200`，JSON 包含 `schema_version`、`certificate_pem`（单张叶子证书）、`ca_certificate_pem`（部署 CA/信任链，与同一时刻 `GET /api/v1/ca` 一致）、`fingerprint_sha256`（叶子证书 DER 的 SHA-256 小写 hex）、`expires_at`（RFC 3339 UTC，等于叶子 `notAfter`）。
 - 状态码与错误：`200` 成功；`401` 未认证/token 无效或过期；`403` 需改密或账号停用等；`404 resource.not_found`；`422 validation.failed`（字段、公钥、SAN 语法/数量/重复）、`422 version.unsupported`（`schema_version` 不支持）、`422 connector.certificate_san_not_allowed`（SAN 超出范围/中心身份/保留名）；`503 connector.certificate_unavailable`（未启用签发或 CA 材料不可用）、`503 service.unavailable`（依赖不可用）；其他内部错误 `500 internal.error`。不引入 `409`（无状态、无并发冲突）或 `413`（请求体受全局上限约束，超限沿用现有 `422 validation.failed`）。错误码定义见 [spec/errors.md](../../spec/errors.md)。
-- 叶子证书 profile：X.509 v3；`basicConstraints` 为 `CA:FALSE`；`keyUsage` 为 `digitalSignature,keyEncipherment`；`extendedKeyUsage` 仅 `serverAuth`（不含 `clientAuth`）；Subject `CN=feedstock-connector`；签名算法随 CA 密钥采用 SHA-256；序列号为随机正整数；`notBefore = 签发时刻 - 5m`（时钟偏差容忍），`notAfter = 签发时刻 + CONNECTOR_CERT_TTL`；SAN 扩展与请求（规范化后）完全一致。
+- 叶子证书 profile：X.509 v3；`basicConstraints` 为 `CA:FALSE`；`keyUsage` 为 `digitalSignature,keyEncipherment`；`extendedKeyUsage` 仅 `serverAuth`（不含 `clientAuth`）；Subject `CN=feedstock-connector`；签名算法随 CA 密钥类型：RSA 与 ECDSA 使用 SHA-256（`SHA256WithRSA` / `ECDSAWithSHA256`），Ed25519 使用 `PureEd25519`；序列号为随机正整数；`notBefore = 签发时刻 - 5m`（时钟偏差容忍），`notAfter = 签发时刻 + CONNECTOR_CERT_TTL`；SAN 扩展与请求（规范化后）完全一致。
 - 审计：`connector.certificate_issue`，resource `{"type":"connector","id":"<connector_id>"}`，actor 为当前用户；成功 `allow`/`reason=ok`，已认证请求失败 `deny`（`reason` 为 `not_found` 或对应错误码）。不记录公钥、证书、SAN、私钥或 CA 路径。成功签发必须在返回证书前完成 `allow` 审计写入；审计写入失败时不返回证书（`500 internal.error`）。未认证的 401 不写本动作审计。`GET /api/v1/ca` 不写审计。
 
 ## 4. SAN 范围策略与同机部署
@@ -115,8 +115,9 @@ fp := hex.EncodeToString(sum[:])
 - 信任引导必须满足其一：
   1. 用户从中心安装器输出获得 CA 指纹（以及 CA 文件路径/下载地址），`setup` 下载 `/api/v1/ca` 后比对指纹；或
   2. 用户提供已知 CA 文件/指纹，`setup` 直接使用该信任锚；或
-  3. 非交互自动化显式传入期望指纹或 CA 文件（不提供默认跳过校验的开关）。
+  3. 非交互自动化显式传入期望指纹、CA 文件，或显式选择已配置的系统信任库（`--ca-source system`；要求部署 CA 已安装到系统受信任根）；不提供静默默认或跳过校验的开关。
 - 确认指纹后，`setup` 保存 CA 文件、把它作为 `ca_cert_file` 并用于校验中心 TLS；之后才调用认证接口与签发接口。若响应头、响应体独立计算值与期望值任一不一致，必须中止并不写入信任/配置。
+- 系统信任库模式不写入 `ca_cert_file`：`setup` 先以系统信任根校验中心 TLS，再经已验证 TLS 获取 `/api/v1/ca` 并校验后续证书链；系统信任库未包含该 CA 时直接失败，不回退为跳过校验。
 - 签发后 `setup` 还须校验：叶子证书由受信任 CA 签发、SAN 与请求一致、`expires_at` 与叶子 `notAfter` 一致、叶子公钥与本机私钥匹配、`fingerprint_sha256` 与独立计算一致；全部通过后以 `0600` 写入证书/私钥/配置。
 - 组织 CA/已有证书路径同样必须校验证书链、私钥匹配、SAN 与有效期，不得跳过校验或静默降级。
 
@@ -127,7 +128,7 @@ fp := hex.EncodeToString(sum[:])
 | 变量 | 默认 | 行为与校验 |
 | --- | --- | --- |
 | `CONNECTOR_CA_CERT_FILE` | 空（未配置） | 部署 CA 证书/信任链 PEM 文件（只读挂载；签发 CA 在首；只含 `CERTIFICATE` 块）。`GET /api/v1/ca` 与签发使用；未配置时 `/ca` 与签发均返回 `503 connector.certificate_unavailable`。 |
-| `CONNECTOR_CA_KEY_FILE` | 空（未配置） | 部署 CA 私钥 PEM 文件（只读挂载；与 `CONNECTOR_CA_CERT_FILE` 首张证书匹配）。仅同时配置证书与私钥时启用签发；仅配置其一不启用（未配置一侧视为功能关闭），签发返回 `503 connector.certificate_unavailable`。显式配置但文件不可读/解析失败/证书与私钥不匹配属配置错误，启动失败且错误不含秘密；不得静默生成 CA 或降级。 |
+| `CONNECTOR_CA_KEY_FILE` | 空（未配置） | 部署 CA 私钥 PEM 文件（只读挂载；与 `CONNECTOR_CA_CERT_FILE` 首张证书匹配）。支持未加密的 RSA、ECDSA 或 Ed25519 私钥（PKCS#1 `RSA PRIVATE KEY`、SEC1 `EC PRIVATE KEY` 或 PKCS#8 `PRIVATE KEY`）；自签部署 CA 默认由安装器生成 RSA 3072。仅同时配置证书与私钥时启用签发；仅配置其一不启用（未配置一侧视为功能关闭），签发返回 `503 connector.certificate_unavailable`。显式配置但文件不可读/解析失败/密钥类型不支持/证书与私钥不匹配属配置错误，启动失败且错误不含秘密；不得静默生成 CA 或降级。 |
 | `CONNECTOR_CERT_TTL` | `720h`（30 天） | 叶证书有效期；Go duration 或整数秒；允许 `1h..8760h`（365 天）。`notBefore = 签发时刻 - 5m`，`notAfter = 签发时刻 + CONNECTOR_CERT_TTL`，`expires_at = notAfter`。越界启动失败。 |
 | `CONNECTOR_CERT_ALLOWED_DOMAINS` | 空 | 逗号分隔的小写 LDH DNS 后缀（无通配符、无前导点、无端口、无空项）；允许该项本身及其子域。空值不允许任何非 loopback 部署域名。非法项启动失败。 |
 | `CONNECTOR_CERT_ALLOWED_CIDRS` | 空 | 逗号分隔的 IPv4/IPv6 CIDR；必须拒绝 `0.0.0.0/0`、`::/0` 与空项。空值不额外允许任何网段（loopback 与请求来源 IP 仍按 4.1 允许）。非法项启动失败。 |

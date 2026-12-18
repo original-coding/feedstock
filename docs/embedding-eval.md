@@ -1,6 +1,6 @@
 # Embedding 模型对比评测
 
-> 运行日期：2026-12-15（UTC 03:47 / Asia/Shanghai 11:47） · 分支 `t02-embedding` · 脚本：`src/embedding/eval/run_eval.py` · 数据集：`src/embedding/eval/dataset.json` · 服务说明：[embedding.md](embedding.md)
+> 评测日期：2026-12-15（UTC 03:47 / Asia/Shanghai 11:47） · 脚本：`src/embedding/eval/run_eval.py` · 数据集：`src/embedding/eval/dataset.json` · 服务说明：[embedding.md](embedding.md)
 
 ## 1. 目的与范围
 

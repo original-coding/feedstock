@@ -1,6 +1,6 @@
 # Embedding 推理服务
 
-> 实现：`src/embedding/`（分支 `t02-embedding`） · 契约：`spec/openapi/embedding-v1.yaml`、`spec/schemas/embedding-*.json` · 评测：[embedding-eval.md](embedding-eval.md)
+> 实现：`src/embedding/` · 契约：`spec/openapi/embedding-v1.yaml`、`spec/schemas/embedding-*.json` · 评测：[embedding-eval.md](embedding-eval.md)
 
 ## 1. 职责与边界
 

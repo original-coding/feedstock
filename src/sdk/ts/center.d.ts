@@ -1130,7 +1130,7 @@ export interface components {
             schema_version: "1";
             /** @description 连接器本机生成的 TLS 私钥对应的 SubjectPublicKeyInfo（SPKI）公钥 PEM，LF 换行；仅接受 `BEGIN PUBLIC KEY`（不接受 PKCS#1 `RSA PUBLIC KEY`、证书或任何私钥块）。支持 RSA 2048/3072/4096 位与 ECDSA P-256/P-384；其他密钥类型返回 422 validation.failed（code=invalid_public_key）。 */
             public_key_pem: string;
-            /** @description 请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。 */
+            /** @description 请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed，`errors[].field` 定位到重复出现的 `subject_alt_names[i]`（`code=duplicate`，`message` 指向首次出现的索引）。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。 */
             subject_alt_names: (string | unknown | unknown)[];
         };
         /**
@@ -2149,7 +2149,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["problem"];
                 };
             };
-            /** @description 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed） */
+            /** @description 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed；errors[] 定位到 public_key_pem、subject_alt_names[i] 或 subject_alt_names，重复项定位在重复出现的索引）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed；errors[] 逐项定位到 subject_alt_names[i]） */
             422: {
                 headers: {
                     [name: string]: unknown;

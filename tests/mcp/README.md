@@ -39,5 +39,5 @@ bash tests/mcp/run.sh -k search  # 其余参数传给 unittest（如 -k 过滤�
 
 - **Windows 实际运行**：本目录只在 Linux 运行真实二进制；Windows 交叉构建与包结构由 `scripts/package-mcp.sh` 校验。MCP 在 Windows 上的实机运行、证书信任与 ACL 行为尚未验证；Windows 连接器的实机验收另按 [docs/windows-connector-acceptance.md](../../docs/windows-connector-acceptance.md) 人工执行。下载文件名规则中的 Windows 保留设备名回退已在 Linux 侧覆盖。
 - **固定超时与大上限**：1 GiB 默认上限与 15s/30s/30min 超时按契约常量实现，本目录用小上限（`--max-download-bytes 16`）与截断/流式响应覆盖同一代码路径，不等待真实长超时。
-- **TLS 证书链细节**：测试 PKI 覆盖 CA 信任、主机名/IP SAN 校验与“无跳过校验参数”；不验证系统信任库或真实部署 CA 轮换（由部署/证书任务覆盖）。
+- **TLS 证书链细节**：测试 PKI 覆盖 CA 信任、主机名/IP SAN 校验与“无跳过校验参数”；不验证系统信任库或真实部署 CA 轮换（由部署与证书验收覆盖）。
 - **共享 HTTP 下载目录多租户隔离**：契约明确不在范围；测试验证单用户下载目录权限与目标冲突，不验证多租户隔离。

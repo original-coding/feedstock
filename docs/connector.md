@@ -11,7 +11,7 @@
 - **本机项目接入**（`POST /v1/projects/ingest`，只接受本机回环直连）：校验输入与密级规则、校验/复制本地文件到内容寻址 blob、生成规范化快照与 `sha256-jcs-v1` 快照 hash、提交中心、在中心确认后原子切换当前快照。
 - **凭 ticket 取数**（`POST /v1/files/content`，可跨设备）：先向中心核销一次性 ticket，再按中心返回的项目/路径/hash 定位本地当前清单与 blob，校验 blob 的 SHA-256 后流式返回完整单文件。
 - **心跳**：启动即报、之后每 `heartbeat_interval_ms`（默认 15 秒）向中心上报取数地址、软件版本、`storage_dir` 所在磁盘容量与占用。
-- **本机接入 CLI**：`feedstock-connector ingest --config <path> --request <path|->`，只封装本机接入接口；另有 `--help`/`--version`。不提供取数、状态或远程管理命令。
+- **本机接入 CLI 与终端配置**：`feedstock-connector ingest --config <path> --request <path|->` 只封装本机接入接口（PAT 可来自 `--pat`、`--pat-file` 或环境变量）；`feedstock-connector setup` 在终端完成连接器身份、PAT、TLS 与启动配置生成（见 [connector-setup.md](connector-setup.md)）；另有 `--help`/`--version`。不提供取数、状态或远程管理命令。
 - **单进程本地存储**：内容寻址 blob + 不可变快照清单 + `current` 指针 + `pending` 恢复标记。
 
 连接器**不做**以下事情（与 ADR-0004/0005 一致）：
@@ -257,16 +257,18 @@ feedstock-connector serve --config /path/to/connector.json
 - 日志：stdout 上的 JSON lines（`time`、`level`、`msg`，请求完成日志另含 `request_id`、`method`、`path`（仅 pathname，不含查询串）、`status`、`duration_ms`，错误响应另含 `code`）。不记录 Authorization、cookie、请求体、响应体、文件内容、凭据、ticket 或本地绝对路径。启动/恢复/心跳失败只记元数据。
 - 参数：`--config <path>`；`--help`/`-h`；`--version`/`-V`；错误参数退出码 2；启动失败退出码 1（JSON 错误日志，不含凭据）。
 
-### 6.2 CLI（仅本机接入）
+### 6.2 CLI（本机接入与终端配置）
 
 ```sh
-feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT>]
+feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
+feedstock-connector setup [options]
 feedstock-connector --help
 feedstock-connector --version
 ```
 
-- 只提供 `ingest`、`--help`、`--version`；`fetch`/`status`/`serve`/`list`/`download` 等一律 `unknown command` 退出码 2。`serve` 是打包 wrapper 的服务入口，不属于 `dist/cli.js` 的命令集。
-- PAT：`--pat` 优先，否则环境变量 `FEEDSTOCK_PAT`；都没有 → 退出码 2。PAT 不写入输出/错误/日志。
+- `dist/cli.js` 提供 `ingest`、`setup`、`--help`、`--version`；`fetch`/`status`/`serve`/`list`/`download` 等一律 `unknown command` 退出码 2。`serve` 是打包 wrapper 的服务入口，不属于 `dist/cli.js` 的命令集；打包入口 `feedstock-connector --help` 列出 `setup`/`serve`/`ingest`，`setup --help`、`ingest --help`、`serve --help` 分别显示对应命令的用法。
+- PAT 优先级：`--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；都没有 → 退出码 2。PAT 不写入输出/错误/日志。`setup` 写出的 `secrets/pat.txt` 可直接作为 `--pat-file`。
+- `setup` 的交互/非交互流程、CA 指纹核对、所有权约束、自动签发与已有证书路径见 [connector-setup.md](connector-setup.md)；`setup` 不启动服务。
 - CLI 读取配置得到 `local_api_url`、`connector credential`、`ca_cert_file`；向 `{local_api_url}/v1/projects/ingest` 发送 `POST`（HTTPS，校验本机证书），头 `Authorization: Bearer <PAT>`、`X-Feedstock-Connector-Token`、`Content-Type: application/json`。
 - `--request -` 从 stdin 读取原始请求 JSON；否则按当前目录解析文件路径。CLI 不做请求语义校验（由连接器服务校验），只负责传输并呈现结果。
 - 输出与退出码：
@@ -283,37 +285,46 @@ feedstock-connector --version
 cd src/connector
 npm install          # 仅开发依赖：typescript、@types/node、tsx
 npm run build        # tsc -> dist/
-npm run package      # 构建 + 打包 + 解压端到端验证
+npm run package      # 构建 + 获取/校验官方 Node 运行时 + 打包 Linux tar.gz 与 Windows zip + 完整校验
+npm run verify-package
 ```
 
 `npm run package`：
 
-- 产出 `dist-package/feedstock-connector-<version>-linux-<arch>.tar.gz`（不提交，`dist-package/` 已 gitignore）。
-- 包内容：`dist/`、`runtime/bin/node`（构建机当前 Node 运行时，`process.execPath` 真实二进制）、`bin/feedstock-connector`（POSIX sh wrapper）、`config.example.json`、`README.md`、`docs/connector.md`、`BUILD-INFO.json`。
-- 自动解压到 `dist-package/verify/` 并运行 `scripts/verify-package.ts`：用打包的 wrapper 执行 `--help`/`--version`/`ingest --help`；用打包 Node 启动 `serve`，对本地 fake HTTPS 中心完成心跳、CLI `ingest`（created + unchanged）、ticket 核销与流式取数、优雅退出与日志脱敏检查。任何一步失败则 `npm run package` 非零退出。
-- 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 tar.gz）。跳过验证：`node scripts/package.mjs --skip-verify`。
-- 打包依赖系统 `tar` 与 `openssl`（验证阶段生成测试证书）；不需要网络。
+- 产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 与 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
+- 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会省略 Windows 包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
+- Linux 包内容：`dist/`、`runtime/bin/node`、`runtime/LICENSE`、`bin/feedstock-connector`（POSIX sh wrapper，支持 `setup`/`serve`/`ingest`/`--help`/`--version`）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
+- Windows 包内容：`dist/`、`runtime/node.exe`、`runtime/LICENSE`、根目录 `feedstock-connector.cmd` 与 `feedstock-connector.ps1`（定位 `runtime\node.exe` 并原样转发参数与退出码）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）、`config.example.json`、`README.md`、`docs/*`、`BUILD-INFO.json`。
+- 不打包 `node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径；目标机无需安装 Node/npm。
+- `BUILD-INFO.json` 记录 `package`/`version`/`platform`/`arch`/`entrypoint`、`node_version`/`node_binary`、`runtime{version,source,archive,archive_sha256,binary,binary_sha256}`、`commit`/`commit_short`/`built_at` 与除自身外的全部文件 SHA-256（`files`）。
+- 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup` 并用生成配置启动 `serve`/心跳/`ingest`/停止、对另一 fake 中心完成 `ingest` created+unchanged、ticket 核销与流式取数、优雅退出与日志脱敏）；Windows 包检查归档结构、入口脚本、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
+- 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 Linux tar.gz 与 Windows zip，两者缺一即失败；可传 `--linux-only`/`--windows-only` 或显式产物路径）。跳过验证：`node scripts/package.mjs --skip-verify`。
+- 打包依赖系统 `tar`、`python3`（创建/检查 Windows zip）、`git`（记录 commit，缺失时记为 `unknown`）；验证阶段另需 `openssl` 生成测试证书与 `python3`。
 
 ### 7.2 解压与运行
 
 ```sh
 tar -xzf feedstock-connector-0.1.0-linux-x64.tar.gz
 cd feedstock-connector-0.1.0-linux-x64
-cp config.example.json /etc/feedstock/connector.json   # 按实际填写
-./bin/feedstock-connector serve --config /etc/feedstock/connector.json
-export FEEDSTOCK_PAT=fspat_...
-./bin/feedstock-connector ingest --config /etc/feedstock/connector.json --request request.json
+./bin/feedstock-connector --help                 # 列出 setup / serve / ingest
+./bin/feedstock-connector setup --install-dir /etc/feedstock/connector
+./bin/feedstock-connector serve --config /etc/feedstock/connector/connector.json
+./bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json \
+  --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
 ```
 
-- wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（默认）或 `dist/server.js`（`serve`）；不依赖系统 Node。
+- `setup` 生成 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；`config.example.json` 仅用于手工配置（字段与 setup 产物一致，凭据为占位符）。
+- Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。
+- Windows：解压 zip 后运行 `feedstock-connector.cmd setup` / `feedstock-connector.cmd serve --config "..."` / `feedstock-connector.cmd ingest ...`，或使用等价的 `feedstock-connector.ps1`；参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 需要系统 glibc 等基础运行库与包内 Node 二进制匹配；不需要 `npm install`。
 - 运行前准备：中心可达、连接器证书与私钥、组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI）本机信任组织 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。
 
 ### 7.3 平台与验证范围
 
-- **Linux**：构建、打包、解压运行与端到端验证已执行（见 `docs/acceptance-record.md`）。
-- **Windows / macOS**：未验证。POSIX wrapper、`rename` 语义（Windows 覆盖已存在文件）、目录 `fsync`、文件权限与路径规则需另测；当前不承诺。
+- **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。
+- **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口与相同 `dist/`；自动化检查归档结构、运行时/文件哈希、官方校验和链、入口脚本内容，并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
+- **macOS**：不提供安装包，未验证。
 - 服务化（systemd/Windows Service）、安装/升级/签名、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围。
 
 ## 8. 与中心的边界与契约/实现偏差
@@ -339,18 +350,19 @@ cd src/connector
 npm test             # pretest 先构建；node --import tsx --test test/*.test.ts
 npm run build        # tsc -p tsconfig.json
 npm run typecheck    # tsc --noEmit
-npm run package      # 构建 + tar.gz + 解压验证
+npm run package      # 构建 + 获取运行时 + 打包 Linux/Windows + 完整校验
 npm run verify-package
 ```
 
 - 测试不依赖真实中心：每个测试套件用 `openssl` 在 `src/connector/tmp/` 临时生成 CA/服务端证书，启动本地 fake HTTPS 中心（实现 heartbeat/ingest/tickets redeem 三个连接器协议端点），连接器进程内启动（或由 CLI/打包验证以子进程启动），存储与数据均在 `tmp/` 临时目录，结束清理。
 - 测试覆盖：固定快照向量（`spec/fixtures/snapshot-hash-v1.json` 两向量 + 乱序/请求元数据不影响 hash）、本机来源（回环允许、非回环拒绝且伪造转发头无效）、正向接入（创建/更新/幂等/密级继承/移除-恢复/历史保留）、负向接入（结构/版本/空列表/L3-L4/字段/路径/标签/重复 path/hash 不匹配/文件缺失/密级变更/高于最高密级/认证组合/中心错误透传）、原子写与并发读者、同项目冲突/不同项目并行/锁释放、崩溃恢复（pending submitted/prepared/缺清单/损坏/临时文件）、取数（核销、错误映射、并发一次性、blob 缺失/篡改、响应不匹配、CORS、无 Range/ZIP、不回传下载结果）、心跳（字段/周期/失败重试/中心宕机恢复）、CLI（命令面/退出码/stdin/--pat/env/错误不泄密）、敏感信息（日志/错误/problem 不含 PAT/凭据/ticket/内容/请求体）。
+- 打包相关测试（`test/package-*.test.ts`）覆盖运行时版本/校验和解析、镜像选择与离线模式、Linux wrapper 与 Windows launcher 的参数转发/退出码、入口脚本内容与包内容禁止项；测试不访问网络。
 - 测试文件与说明见 `tests/connector/README.md`。
 - 非回环来源测试需要本机存在一个非回环 IPv4 地址（自动读取网卡）；没有时该用例会跳过。IPv6 `::1` 的判定由单元测试覆盖。
 
 ## 10. 已知遗留与风险
 
-- Windows/macOS 未验证（见 §7.3）。
+- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）与 macOS 未验证（见 §7.3）；Windows 包本身的结构、哈希与入口脚本由 Linux 自动化检查，真实运行由 Windows 人工验收覆盖。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
 - 本地项目锁仅进程内有效；多实例共享 `storage_dir` 不受支持。
 - `storage_dir` 所在磁盘写满、目录权限错误等 I/O 故障只做错误映射与恢复语义处理，未做容量预警。

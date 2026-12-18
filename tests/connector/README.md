@@ -9,7 +9,7 @@
   - `https-client.ts`：测试用 HTTPS 客户端（校验测试 CA）。
   - `stack.ts`：临时目录 + fake center + 进程内连接器 + 快照/请求辅助。
   - `tmp.ts`：临时目录工具（全部位于 `src/connector/tmp/`，不依赖系统 `/tmp`）。
-- 打包端到端验证脚本：`src/connector/scripts/package.mjs` + `src/connector/scripts/verify-package.ts`。
+- 打包脚本与验证：`src/connector/scripts/package.mjs` + `src/connector/scripts/verify-package.ts`（Linux tar.gz 与 Windows zip；打包测试见 `test/package-*.test.ts`）。
 
 ## 运行
 
@@ -18,10 +18,11 @@ cd src/connector
 npm install          # 首次（仅 typescript / @types/node / tsx）
 npm test             # pretest 会先 npm run build；随后跑 test/*.test.ts 全部用例
 npm run build
-npm run package      # 产出 dist-package/feedstock-connector-*.tar.gz 并解压执行端到端验证
+npm run package      # 产出 Linux tar.gz 与 Windows zip，下载/校验官方 Node 运行时并执行端到端校验
+npm run verify-package   # 重新校验 dist-package/ 下最新 Linux 与 Windows 产物（可用 --linux-only/--windows-only）
 ```
 
-- 测试不依赖真实中心、数据库、Docker 或外部网络；只依赖 Node 22 与 `openssl`（生成临时证书）和 Linux 文件系统语义。
+- 测试不依赖真实中心、数据库、Docker 或外部网络；只依赖 Node 22 与 `openssl`（生成临时证书）和 Linux 文件系统语义。打包测试只验证运行时选择、校验和解析、镜像/离线逻辑、入口脚本与包内容规则，不访问网络；实际运行时下载/校验由 `npm run package` 执行。
 - 每次测试运行会在 `src/connector/tmp/` 创建临时目录（已 gitignore），用例结束清理。
 - 非回环来源用例需要主机存在非回环 IPv4；若没有会自动跳过（`t.skip`），其余用例不跳过。
 
@@ -42,15 +43,19 @@ npm run package      # 产出 dist-package/feedstock-connector-*.tar.gz 并解�
 | `heartbeat.test.ts` | 启动即报与字段/周期、失败日志与重试、期间接入/取数可用、中心宕机恢复 |
 | `cli.test.ts` | CLI 仅暴露 ingest/help/version、文件/stdin/`--pat`/`FEEDSTOCK_PAT` 端到端、退出码 0/1/2、错误不泄露 PAT/凭据、`dist/server.js` 进程启动/服务/优雅退出/JSON 日志 |
 | `sensitive.test.ts` | 日志、problem、响应头不含 PAT/连接器凭据/ticket/请求体/文件内容/本地路径；请求 ID 注入无效；日志仅元数据 |
+| `setup-*.test.ts` | 终端 setup：交互/非交互、登录/改密、PAT/连接器创建与复用、所有权、CA 指纹/系统信任、自动签发/已有证书、预检、PAT 文件与 ingest 优先级、脱敏 |
+| `package-runtime.test.ts` | 运行时版本固定、官方 SHASUMS256 解析、镜像解析与离线模式、下载 URL 拼装 |
+| `package-entries.test.ts` | Linux wrapper 与 Windows launcher 的行为（setup/serve/ingest 分发、带空格参数、退出码、缺失运行时）；`.cmd`/`.ps1` 与 launcher 内容 |
+| `package-inspect.test.ts` | 包内容禁止项（node_modules、测试、源码、秘密、VCS/临时文件） |
 
 ## 手动验证
 
 ```sh
 cd src/connector
 npm run package
-# 产物：dist-package/feedstock-connector-0.1.0-linux-x64.tar.gz
+# 产物：dist-package/feedstock-connector-0.1.0-linux-x64.tar.gz 与 feedstock-connector-0.1.0-windows-x64.zip
 # 解压后可直接：
-dist-package/verify/feedstock-connector-0.1.0-linux-x64/bin/feedstock-connector --version
+dist-package/verify-linux/feedstock-connector-0.1.0-linux-x64/bin/feedstock-connector --version
 ```
 
-打包验证（`scripts/verify-package.ts`）会自行生成临时证书、启动 fake HTTPS 中心，并用解压包内的 Node 运行时与 wrapper 完成 `serve`、CLI `ingest`（created/unchanged）、ticket 核销取数与日志脱敏检查。
+打包验证（`scripts/verify-package.ts`）会自行生成临时证书、启动 fake HTTPS 中心：Linux 包完成 `setup`（非交互）→ 生成配置 `serve`/心跳/`ingest` → 停止与日志脱敏，以及 `serve`/`ingest`（created/unchanged）/ticket 核销取数流程；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、入口脚本与 launcher 转发（宿主 Node），Windows 原生执行明确标记跳过。仓库根 `bash scripts/package-connector.sh` 另产出 `tmp/connector-package/` 摘要并支持 `--smoke`。

@@ -1,6 +1,6 @@
 # 契约测试（`tests/contract/`）
 
-校验 `spec/` 中的 OpenAPI 与 JSON Schema，并保护实现期契约补充（`User.is_admin`、`FileDetail.access_status`、`project.update`/`file.update`、`/api/v1/health`、embedding 内部契约、`X-Request-Id`）。
+校验 `spec/` 中的 OpenAPI 与 JSON Schema，并保护实现期契约补充（`User.is_admin`、`FileDetail.access_status`、`project.update`/`file.update`、`/api/v1/health`、embedding 内部契约、`X-Request-Id`）以及部署 CA 与连接器证书签发契约（`POST /api/v1/connectors/certificate/issue`、`GET /api/v1/ca`、`connector.certificate_issue`、`connector.certificate_*` 错误码和 ADR 0011）。
 
 ## 运行
 
@@ -25,13 +25,14 @@ tmp/contract-venv/bin/python -m pytest -q tests/contract
 | 文件 | 覆盖 |
 | --- | --- |
 | `test_openapi_contract.py` | 三个 OpenAPI 3.1 文档合法性、全部 `$ref` 可解析；`/health`、`User.is_admin`、`FileDetail.access_status`、审计动作、连接器 Problem 响应 |
-| `test_json_schemas.py` | 所有 `spec/schemas/*.json` 的 2020-12 元校验、正/负例夹具、边界值（批量/文本长度/tags/page_size） |
+| `test_connector_certificate_contract.py` | 证书签发/CA 下载接口形状与认证边界、SAN 语法/数量上限、指纹 = 叶子证书 DER 的 SHA-256、错误/状态码约定、ADR 0011 固定配置项与信任引导、认证文档同步 |
+| `test_json_schemas.py` | 所有 `spec/schemas/*.json` 的 2020-12 元校验、正/负例夹具、边界值（批量/文本长度/tags/page_size/证书 SAN 与 PEM 格式） |
 | `test_snapshot_vectors.py` | `spec/fixtures/snapshot-hash-v1.json` 的规范化、JCS、SHA-256 独立重算；乱序稳定性；与 `canonicalization.md` 一致 |
-| `test_problem_and_errors.py` | `spec/errors.md` 的 problem 示例与错误码表一致性；错误体不含敏感字段 |
-| `test_audit_actions.py` | `audit-actions.md`、`audit-event.json`、`/audit/query` 三处动作枚举完全一致 |
+| `test_problem_and_errors.py` | `spec/errors.md` 的 problem 示例与错误码表一致性；证书错误码（503/422）与 SAN 字段定位；错误体不含敏感字段 |
+| `test_audit_actions.py` | `audit-actions.md`、`audit-event.json`、`/audit/query` 三处动作枚举完全一致；`connector.certificate_issue` 的 allow/deny 与 resource 约定 |
 | `test_embedding_contract.py` | embedding API 仅内部/无认证；请求/响应/健康字段集合、错误码与跨字段语义（等长、维度、L2 归一化、不回显文本） |
 | `test_contract_docs.py` | `spec/README.md`、版本文档、设计文档与 `scripts/contract-check.sh` 入口约定 |
-| `test_sdk_artifacts.py` | `src/sdk/` 生成物包含新契约字段；生成工具版本固定；README/package.json/Go 模块与忽略规则 |
+| `test_sdk_artifacts.py` | `src/sdk/` 生成物包含新契约字段与证书类型/动作枚举；生成工具版本固定；README/package.json/Go 模块与忽略规则 |
 
 ## 夹具布局
 

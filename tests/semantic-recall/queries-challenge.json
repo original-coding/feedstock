@@ -1,0 +1,690 @@
+{
+  "schema_version": "1",
+  "name": "feedstock-retrieval-challenge-v1",
+  "description": "挑战集（开发反馈用）：基于演示语料（12 个项目 / 29 个文件）构造，覆盖中文空格/标点/分词割裂、长自然语言、同义改写、名称/标签/路径身份命中、摘要语义命中、短关键词/别名、多项目混合与不相关反例；正例 58 条、反例 10 条。expected 为主要期望项目，acceptable 为可接受的其它项目；Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；expected_files 仅作文件级参考、不作门禁。本集用于任务 08/09 的开发反馈与消融对比，不用于最终 holdout 判定。",
+  "corpus": "feedstock demo（12 projects / 29 files，合成语料；见 scripts/seed-demo.py）",
+  "notes": [
+    "构造来源：以 scripts/seed-demo.py 的项目名称、标签、摘要、文件路径与文件摘要为事实来源，按真实用户可能使用的查询方式改写；不引用真实业务数据。",
+    "与 queries-demo.json 的分工：不重复演示集的 56 正例/4 反例，重点覆盖演示集未覆盖的查询形态（空格/标点割裂、长句、子串名称、路径分段、摘要语义、别名）与新的反例。",
+    "类别（category）：space_punct=中文空格/标点/分词割裂；identity_name=名称子串/简称命中；identity_tag=标签命中；identity_path=路径/文件名/分段命中；alias=短关键词/别名；long_natural=长自然语言；paraphrase=同义改写；semantic=摘要语义（尽量少字面重叠）；multi_project=一句多意图、expected 含多个相关项目。",
+    "expected/acceptable：expected 为必须命中的主项目（可多个，如“经营”同时对应季度经营复盘与高管驾驶舱）；acceptable 为语义上同样合理的其它项目（如“规范”可接受数据治理规范）。Recall@k 以命中 expected∪acceptable 为准，strict@5 只认 expected；不要为了抬高指标随意扩大 acceptable。",
+    "expected_files 仅对文件级查询作可选参考（如 新人手册 → 培训/新人手册.md）；matched_files 可空，文件级指标不作门禁。",
+    "反例：与演示语料主题无关或只共享泛化词（流程、规范、方案、预算、销售、财务、数据等）的查询，用于观察放宽词法后的误召回；命中不代表实现错误，但应结合反例命中数评估。",
+    "使用纪律：本集用于开发阶段观察与调参；holdout 查询集（queries-holdout.json）不得参与调参，只在任务 09 做最终判定。"
+  ],
+  "queries": [
+    {
+      "id": "c-sp-01",
+      "category": "space_punct",
+      "query": "招聘 面试",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": [],
+      "note": "空格割裂两个标签/关键词；当前实现按空白切 token，但标签反向包含对含空白查询不生效。"
+    },
+    {
+      "id": "c-sp-02",
+      "category": "space_punct",
+      "query": "编码 规范",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [],
+      "note": "空格割裂“编码”“规范”；对应文件路径 规范/编码规范.md 与标签 规范。"
+    },
+    {
+      "id": "c-sp-03",
+      "category": "space_punct",
+      "query": "客户/案例",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "客户/案例复盘.md"
+      ],
+      "note": "斜杠标点与路径 客户/案例复盘.md 身份命中；expected_files 仅参考。"
+    },
+    {
+      "id": "c-sp-04",
+      "category": "space_punct",
+      "query": "收入、回款",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": [],
+      "note": "中文顿号分隔；标签“收入”与摘要“收入回款”语义。"
+    },
+    {
+      "id": "c-sp-05",
+      "category": "space_punct",
+      "query": "客服 FAQ",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": [],
+      "note": "中文+英文别名+空格；路径 客服/FAQ.md 与标签 FAQ。"
+    },
+    {
+      "id": "c-sp-06",
+      "category": "space_punct",
+      "query": "市场 活动 预算 投放 复盘",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "note": "空格切分多个标签/关键词；市场活动素材命中“市场/活动/投放/复盘”但项目侧检索文本不含“预算”，观察多 token 覆盖与融合排序。"
+    },
+    {
+      "id": "c-name-01",
+      "category": "identity_name",
+      "query": "招聘面试",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": [],
+      "note": "项目名称子串（名称词法 tier 1），非全名。"
+    },
+    {
+      "id": "c-name-02",
+      "category": "identity_name",
+      "query": "报销指南",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": [],
+      "note": "项目名称子串。"
+    },
+    {
+      "id": "c-name-03",
+      "category": "identity_name",
+      "query": "案例库",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "note": "项目名称子串。"
+    },
+    {
+      "id": "c-name-04",
+      "category": "identity_name",
+      "query": "驾驶舱",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "note": "项目名称子串；hidden 项目对 zhangwei 可见。"
+    },
+    {
+      "id": "c-tag-01",
+      "category": "identity_tag",
+      "query": "人才",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": [],
+      "note": "仅项目标签 人才，摘要未直接出现。"
+    },
+    {
+      "id": "c-tag-02",
+      "category": "identity_tag",
+      "query": "规范",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [
+        "数据治理规范"
+      ],
+      "note": "标签 规范（研发知识库）与名称子串（数据治理规范）交叉；允许数据治理规范作为可接受项。"
+    },
+    {
+      "id": "c-tag-03",
+      "category": "identity_tag",
+      "query": "交付",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "note": "项目标签 交付，摘要/文件摘要含交付与验收。"
+    },
+    {
+      "id": "c-tag-04",
+      "category": "identity_tag",
+      "query": "模板",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [
+        "招聘面试题库"
+      ],
+      "note": "标签 模板（研发知识库）；招聘摘要也含“录用建议模板”，可接受。"
+    },
+    {
+      "id": "c-tag-05",
+      "category": "identity_tag",
+      "query": "素材",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "note": "仅项目标签/摘要 素材。"
+    },
+    {
+      "id": "c-tag-06",
+      "category": "identity_tag",
+      "query": "经营",
+      "expected": [
+        "季度经营复盘",
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "note": "标签 经营 同时出现在两个项目；expected 允许两个主项目同时相关。"
+    },
+    {
+      "id": "c-tag-07",
+      "category": "identity_tag",
+      "query": "活动复盘素材",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "note": "三个标签词组合（活动/素材/复盘）；客户成功案例库与季度经营复盘仅有“复盘”标签，观察多 token 覆盖能否压过单标签命中。"
+    },
+    {
+      "id": "c-tag-08",
+      "category": "identity_tag",
+      "query": "需求评审流程",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [
+        "产品需求池"
+      ],
+      "note": "“流程”是客服/财务/研发共有标签，“需求评审”对应研发评审流程与产品需求池；观察泛化标签“流程”造成的误召回。"
+    },
+    {
+      "id": "c-path-01",
+      "category": "identity_path",
+      "query": "新人手册",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "培训/新人手册.md"
+      ],
+      "note": "文件名/去扩展名 新人手册 身份命中；expected_files 仅参考。"
+    },
+    {
+      "id": "c-path-02",
+      "category": "identity_path",
+      "query": "升级流程",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "客服/升级流程.md"
+      ],
+      "note": "文件名/去扩展名 升级流程；同时命中摘要“客诉升级与跨部门协作流程”。"
+    },
+    {
+      "id": "c-path-03",
+      "category": "identity_path",
+      "query": "行动计划",
+      "expected": [
+        "季度经营复盘"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "复盘/行动计划.md"
+      ],
+      "note": "文件名/去扩展名 行动计划；摘要含“下季度行动计划”。"
+    },
+    {
+      "id": "c-path-04",
+      "category": "identity_path",
+      "query": "宣传文案",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "物料/宣传文案.md"
+      ],
+      "note": "文件名/去扩展名 宣传文案。"
+    },
+    {
+      "id": "c-path-05",
+      "category": "identity_path",
+      "query": "月度分析",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "经营/月度分析.md"
+      ],
+      "note": "文件名/去扩展名 月度分析；摘要为“月度经营分析”（非连续子串）。"
+    },
+    {
+      "id": "c-alias-01",
+      "category": "alias",
+      "query": "客诉",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": [],
+      "note": "业务别名（客诉=客户投诉），摘要/文件摘要含“客诉升级”。"
+    },
+    {
+      "id": "c-alias-02",
+      "category": "alias",
+      "query": "续约",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "note": "短关键词；摘要“续约跟进记录”，文件 客户/续约记录.md。"
+    },
+    {
+      "id": "c-alias-03",
+      "category": "alias",
+      "query": "利润",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "note": "短关键词；摘要“利润、现金流”。"
+    },
+    {
+      "id": "c-alias-04",
+      "category": "alias",
+      "query": "双十二",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "note": "活动别名；文件 活动/双十二方案.md。"
+    },
+    {
+      "id": "c-alias-05",
+      "category": "alias",
+      "query": "话术库",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": [],
+      "note": "去扩展名文件名；文件 培训/话术库.md。"
+    },
+    {
+      "id": "c-alias-06",
+      "category": "alias",
+      "query": "回款进度",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "收入/周报.md"
+      ],
+      "note": "短关键词组合；文件摘要“重点客户回款进度”。"
+    },
+    {
+      "id": "c-long-01",
+      "category": "long_natural",
+      "query": "新入职的销售怎么安排第一个月的学习和跟单练习",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-02",
+      "category": "long_natural",
+      "query": "公司季度收入目标没有达成，主要偏差在哪里、下季度准备怎么改",
+      "expected": [
+        "季度经营复盘"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-03",
+      "category": "long_natural",
+      "query": "报销的电子发票能不能重复提交，跨月的发票怎么处理",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-04",
+      "category": "long_natural",
+      "query": "客户投诉影响很大时应该多久升级给值班负责人，一般咨询多久回复",
+      "expected": [
+        "客服常见问题"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-05",
+      "category": "long_natural",
+      "query": "老板想了解这个月利润、现金流和主要风险，应该看哪些材料",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-06",
+      "category": "long_natural",
+      "query": "市场活动做完以后怎么做复盘，预算和渠道投放怎么分配",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-long-07",
+      "category": "long_natural",
+      "query": "销售新人遇到客户压价、说预算有限时怎么回应",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": [],
+      "note": "长句含多个异议处理场景；标签/摘要“客户”可能把客户成功案例库拉前，观察融合排序。"
+    },
+    {
+      "id": "c-par-01",
+      "category": "paraphrase",
+      "query": "报销单据丢失怎么处理",
+      "expected": [
+        "财务报销指南"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-par-02",
+      "category": "paraphrase",
+      "query": "发布上线前要核对哪些事项",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "模板/上线检查单.md"
+      ],
+      "note": "同义改写“上线检查清单”；expected_files 仅参考。"
+    },
+    {
+      "id": "c-par-03",
+      "category": "paraphrase",
+      "query": "大客户交付验收怎么做",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-par-04",
+      "category": "paraphrase",
+      "query": "需求优先级怎么评估",
+      "expected": [
+        "产品需求池"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-par-05",
+      "category": "paraphrase",
+      "query": "数据异常怎么上报",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "规范/质量检查.md"
+      ],
+      "note": "文件摘要“数据质量检查规则与问题上报流程”；本句仅 8 字，可能触发标签反向包含（数据）。"
+    },
+    {
+      "id": "c-par-06",
+      "category": "paraphrase",
+      "query": "候选人评分标准",
+      "expected": [
+        "招聘面试题库"
+      ],
+      "acceptable": []
+    },
+    {
+      "id": "c-par-07",
+      "category": "paraphrase",
+      "query": "上线后要观察什么指标",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "模板/上线检查单.md"
+      ],
+      "note": "上线检查单含“核心指标与错误日志观察 30 分钟”；标签“指标”可能误召回数据治理规范。"
+    },
+    {
+      "id": "c-par-08",
+      "category": "paraphrase",
+      "query": "客户拜访前要准备什么",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": [],
+      "note": "新人手册“跟随资深销售完成至少 2 次客户拜访”、话术库“客户拜访与异议处理”；标签“客户”可能误召回客户成功案例库。"
+    },
+    {
+      "id": "c-par-09",
+      "category": "paraphrase",
+      "query": "客户续约合同审批流程",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "note": "续约记录“合同已进入审批流程”；泛化标签“流程”可能误召回客服/财务/研发。"
+    },
+    {
+      "id": "c-par-10",
+      "category": "paraphrase",
+      "query": "上线前检查和回滚预案",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [],
+      "expected_files": [
+        "模板/上线检查单.md"
+      ],
+      "note": "上线检查单摘要“上线前检查清单与回滚预案模板”；观察“上线/检查/指标/预案”类泛化词造成的排序分散。"
+    },
+    {
+      "id": "c-sem-01",
+      "category": "semantic",
+      "query": "统计数字的说法不一致、口径对不上怎么办",
+      "expected": [
+        "数据治理规范"
+      ],
+      "acceptable": [],
+      "note": "摘要语义（指标口径、统计边界）；无标签/名称字面命中。"
+    },
+    {
+      "id": "c-sem-02",
+      "category": "semantic",
+      "query": "线上出事故怎么回滚",
+      "expected": [
+        "研发知识库"
+      ],
+      "acceptable": [],
+      "note": "摘要语义（上线检查清单与回滚预案模板）；不出现“上线/研发/规范/模板”标签词。"
+    },
+    {
+      "id": "c-sem-03",
+      "category": "semantic",
+      "query": "项目做完后怎么验收、什么算合格",
+      "expected": [
+        "客户成功案例库"
+      ],
+      "acceptable": [],
+      "note": "摘要语义（验收手册、验收标准）；避免使用标签词“交付”。"
+    },
+    {
+      "id": "c-sem-04",
+      "category": "semantic",
+      "query": "公司赚钱能力和资金周转怎么样",
+      "expected": [
+        "高管驾驶舱"
+      ],
+      "acceptable": [
+        "季度经营复盘"
+      ],
+      "note": "摘要语义（利润、现金流）；季度经营复盘涉及收入/毛利率，可接受。"
+    },
+    {
+      "id": "c-sem-05",
+      "category": "semantic",
+      "query": "客户被压价时怎么回应",
+      "expected": [
+        "销售培训资料"
+      ],
+      "acceptable": [],
+      "note": "摘要语义（异议处理案例、客户拜访话术）。"
+    },
+    {
+      "id": "c-sem-06",
+      "category": "semantic",
+      "query": "办完一场推广后怎么做总结和下次优化",
+      "expected": [
+        "市场活动素材"
+      ],
+      "acceptable": [],
+      "note": "摘要语义（活动复盘素材）；不出现“市场/活动/素材”标签词；“复盘”也可能吸引季度经营复盘/客户成功案例库，观察误召回。"
+    },
+    {
+      "id": "c-sem-07",
+      "category": "semantic",
+      "query": "开会定下来的事谁跟进、进度怎么同步",
+      "expected": [
+        "运营周会"
+      ],
+      "acceptable": [
+        "季度经营复盘"
+      ],
+      "note": "摘要语义（周会纪要与行动项跟踪）；季度经营复盘有“下季度行动计划/责任人”，可接受。"
+    },
+    {
+      "id": "c-multi-01",
+      "category": "multi_project",
+      "query": "项目交付验收和风险清单",
+      "expected": [
+        "客户成功案例库",
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "note": "一句两意图：交付验收/验收手册（客户成功案例库）+ 风险清单（高管驾驶舱）；两个主项目都在 expected。"
+    },
+    {
+      "id": "c-multi-02",
+      "category": "multi_project",
+      "query": "市场活动复盘和季度经营复盘",
+      "expected": [
+        "市场活动素材",
+        "季度经营复盘"
+      ],
+      "acceptable": [],
+      "note": "两个“复盘”主题分别对应市场活动素材与季度经营复盘；观察“复盘”标签被客户成功案例库借用的误召回。"
+    },
+    {
+      "id": "c-multi-03",
+      "category": "multi_project",
+      "query": "研发上线回滚预案和风险清单",
+      "expected": [
+        "研发知识库",
+        "高管驾驶舱"
+      ],
+      "acceptable": [],
+      "note": "回滚预案（研发知识库）+ 风险清单（高管驾驶舱）；观察“风险/预案”与“研发/上线”两组信号的融合排序。"
+    },
+    {
+      "id": "c-multi-04",
+      "category": "multi_project",
+      "query": "项目里程碑和交付时间",
+      "expected": [
+        "产品需求池",
+        "运营周会"
+      ],
+      "acceptable": [],
+      "note": "产品需求池（交付里程碑）+ 运营周会（项目计划、里程碑）；“交付”也可能误召回客户成功案例库。"
+    },
+    {
+      "id": "c-multi-05",
+      "category": "multi_project",
+      "query": "项目预算、回款和风险清单",
+      "expected": [
+        "运营周会",
+        "高管驾驶舱"
+      ],
+      "acceptable": [
+        "市场活动素材"
+      ],
+      "note": "回款（运营周会）+ 风险清单（高管驾驶舱）+ 项目预算（市场活动素材/财务）；观察多意图查询中弱相关项目的排名（nDCG@10）。"
+    }
+  ],
+  "negative_queries": [
+    {
+      "id": "c-neg-01",
+      "query": "员工考勤请假制度",
+      "note": "无关 HR 制度；泛化词“制度/流程”可能误召回财务/研发/客服类项目。"
+    },
+    {
+      "id": "c-neg-02",
+      "query": "采购招标流程",
+      "note": "无关采购流程；泛化词“流程/供应商”可能误召回。"
+    },
+    {
+      "id": "c-neg-03",
+      "query": "团建旅游行程安排",
+      "note": "无关行政活动；泛化词“活动/安排”可能误召回市场活动素材。"
+    },
+    {
+      "id": "c-neg-04",
+      "query": "劳动合同续签模板",
+      "note": "劳动人事合同，不是客户续约；易被“续签/续约”“模板”误召回客户成功案例库/研发知识库。"
+    },
+    {
+      "id": "c-neg-05",
+      "query": "员工绩效考核办法",
+      "note": "无关绩效；易被“考核/评估”误召回招聘面试题库/销售培训资料。"
+    },
+    {
+      "id": "c-neg-06",
+      "query": "服务器机房搬迁方案",
+      "note": "无关基础设施；易被“服务器/方案/上线”误召回研发知识库。"
+    },
+    {
+      "id": "c-neg-07",
+      "query": "专利申报流程",
+      "note": "无关知识产权；易被“研发/流程/规范”误召回。"
+    },
+    {
+      "id": "c-neg-08",
+      "query": "财务审计年报",
+      "note": "审计年报，不是报销/经营；易被“财务/年报”误召回财务报销指南/季度经营复盘。"
+    },
+    {
+      "id": "c-neg-09",
+      "query": "销售提成计算规则",
+      "note": "薪酬提成，不是销售培训；易被“销售”误召回销售培训资料。"
+    },
+    {
+      "id": "c-neg-10",
+      "query": "数据仓库搭建教程",
+      "note": "数据工程技术，不是数据治理；易被“数据”误召回数据治理规范/研发知识库。"
+    }
+  ]
+}

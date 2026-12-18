@@ -92,7 +92,7 @@ def test_audit_event_fixtures_use_known_actions() -> None:
         load_json(path)["action"]
         for path in (FIXTURE_DIR / "positive" / "audit-event").glob("*.json")
     }
-    assert {"project.update", "file.update"} <= fixture_actions
+    assert {"project.update", "file.update", "connector.certificate_issue"} <= fixture_actions
 
 
 def test_audit_event_schema_has_optional_actor_username_and_group_name() -> None:
@@ -149,3 +149,25 @@ def test_audit_event_schema_has_optional_network() -> None:
     assert validate_instance(event_schema, {**base, "network": {"ip": "1" * 46}})
     assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "port": 54321}})
     assert validate_instance(event_schema, {**base, "network": {"ip": "127.0.0.1", "extra": 1}})
+
+
+def test_connector_certificate_issue_action_is_contracted() -> None:
+    """连接器证书签发：成功 allow、失败 deny，resource 为 connector。"""
+    rows = {row[0]: row for row in _documented_actions()}
+    assert "connector.certificate_issue" in rows
+    trigger, resource_type, decisions = rows["connector.certificate_issue"][1:]
+    assert resource_type == "connector"
+    assert set(decisions) == {"allow", "deny"}
+    assert "证书" in trigger or "签发" in trigger
+
+    event_schema = load_contract_schema("audit-event")
+    base = _minimal_audit_event()
+    for decision, reason in (("allow", "ok"), ("deny", "connector.certificate_san_not_allowed")):
+        event = {
+            **base,
+            "action": "connector.certificate_issue",
+            "resource": {"type": "connector", "id": "33333333-3333-4333-8333-333333333333"},
+            "decision": decision,
+            "reason": reason,
+        }
+        assert validate_instance(event_schema, event) == [], decision

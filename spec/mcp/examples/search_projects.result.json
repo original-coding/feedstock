@@ -1,0 +1,54 @@
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"schema_version\":\"1\",\"request_id\":\"3c1a9d2e-7b4f-4c8a-9e1d-2f3a4b5c6d7e\",\"items\":[{\"project_id\":\"0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01\",\"connector_id\":\"6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d\",\"connector_online\":true,\"project_name\":\"2026 年度经营分析\",\"project_summary\":\"年度经营分析相关的报告、明细与会议材料。\",\"tags\":[\"年度报告\",\"财务\"],\"project_max_classification\":\"L2\",\"owner\":{\"user_id\":\"1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b\",\"display_name\":\"数据所有者\"},\"updated_at\":\"2026-12-18T08:30:00Z\",\"matched_files\":[{\"file_id\":\"9c8b7a65-4321-4fed-8cba-0123456789ab\",\"path\":\"reports/2026/annual-summary.pdf\",\"summary\":\"2026 年度经营分析报告（示例摘要）。\",\"content_hash\":\"6db23940dd6bb612ae795b188cb2542a5c6eca991ba35e467f7f66d088f0aaa7\",\"classification\":\"L2\",\"discoverability\":\"public\",\"snippet\":\"2026 年度经营分析报告（示例片段）。\",\"access_status\":\"granted\",\"updated_at\":\"2026-12-18T08:25:00Z\",\"matched_by\":\"both\"}],\"access_summary\":\"partial\"}],\"page\":1,\"page_size\":5,\"total\":1}"
+      }
+    ],
+    "structuredContent": {
+      "schema_version": "1",
+      "request_id": "3c1a9d2e-7b4f-4c8a-9e1d-2f3a4b5c6d7e",
+      "items": [
+        {
+          "project_id": "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01",
+          "connector_id": "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+          "connector_online": true,
+          "project_name": "2026 年度经营分析",
+          "project_summary": "年度经营分析相关的报告、明细与会议材料。",
+          "tags": [
+            "年度报告",
+            "财务"
+          ],
+          "project_max_classification": "L2",
+          "owner": {
+            "user_id": "1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b",
+            "display_name": "数据所有者"
+          },
+          "updated_at": "2026-12-18T08:30:00Z",
+          "matched_files": [
+            {
+              "file_id": "9c8b7a65-4321-4fed-8cba-0123456789ab",
+              "path": "reports/2026/annual-summary.pdf",
+              "summary": "2026 年度经营分析报告（示例摘要）。",
+              "content_hash": "6db23940dd6bb612ae795b188cb2542a5c6eca991ba35e467f7f66d088f0aaa7",
+              "classification": "L2",
+              "discoverability": "public",
+              "snippet": "2026 年度经营分析报告（示例片段）。",
+              "access_status": "granted",
+              "updated_at": "2026-12-18T08:25:00Z",
+              "matched_by": "both"
+            }
+          ],
+          "access_summary": "partial"
+        }
+      ],
+      "page": 1,
+      "page_size": 5,
+      "total": 1
+    },
+    "isError": false
+  }
+}

@@ -85,5 +85,6 @@
 
 - 自动化在 Linux 上只验证包结构、运行时/文件哈希、入口脚本内容、PE 头与 launcher 转发，**不等同于 Windows 实机通过**。
 - Windows 不提供 POSIX 权限位；秘密文件保护依赖目录 ACL 与运行账户隔离；`certutil -user` 只影响当前用户根存储，管理员可用 `certutil -addstore Root` 写入本机存储。
+- 当前 Windows 交付为自带 Node 运行时的前台 CLI 包；托盘/后台应用托管与安装/更新器尚未实现，不在本次验收清单范围。
 - 不提供 Windows Service 注册、自动续期、CRL/OCSP；`serve` 为前台进程，服务化由部署方自行托管。
 - Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

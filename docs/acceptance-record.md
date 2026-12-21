@@ -1,11 +1,11 @@
 # feedstock 当前验收记录
 
-> 验收日期：2026-12-18（Asia/Shanghai）
-> 验收基线：`03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、本次集成收口改动与评审修复 `3413eda`（证书契约/版本边界/验收口径对齐；无业务行为变化）
+> 验收日期：2026-12-18（主体验收）；2026-12-21（Linux 离线安装/更新包补充验证）（Asia/Shanghai）
+> 验收基线：主体验收 `03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、集成收口与评审修复 `3413eda`；Linux 离线安装/更新包补充验证 `48dd6bcec`
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443，项目 `feedstock`）；本轮已重建验收数据。MCP 实栈、部署安装器与检索评测使用独立临时 Compose 项目/端口/数据卷并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；本次未创建或更新
 > 人工初步验收：**通过（初步）**（2026-12-18，版本 `main@e4b5eea`，Git tag `manual-acceptance-2026-12-18`）；覆盖核心 API 主链路，详见第 5 节
-> 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本、MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 包
+> 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本、MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器与离线镜像包、Linux 连接器容器离线包、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 包
 > 验收命令：`bash scripts/e2e.sh --with-gates`（全量）与第 1 节列出的分项专项命令
 > 结论：**Linux 范围自动化验收通过**。Windows 连接器实机验收待人工执行、系统信任安装成功路径未在无 root 环境实测、L5 真实业务语料检索验收未完成；真实多机/NAT、CRL/OCSP、systemd/Windows Service 未完成（见第 3 节）。
 
@@ -41,6 +41,21 @@
 | SKILL 包（`tmp/skill-packages/`） | `feedstock-data-governance.zip` 50,603 字节 / `3c3e5495390fa9b4d97dda5d537251369a3f5572544c7bc89e0ff3e15b511fa6`；`feedstock-retrieval.zip` 51,384 字节 / `b08d0febf8914c34bb3303ded22083460d41477ab7aec633eb3e17c272d19d58` |
 
 > 连接器、中心与 MCP 包哈希随归档时间戳和构建 commit 变化，复跑后以 `tmp/connector-package/package-info.txt`、`tmp/center-package/package-info.txt`、`tmp/mcp-package/package-info.txt` 与各包 `BUILD-INFO.json` 为准。
+
+### 1.3 Linux 离线安装/更新包专项（2026-12-21）
+
+> 基线：`48dd6bcec`（Linux 离线镜像中心包、连接器 Linux 容器包、中心 `data/` 持久化目录、连接器容器 setup/ingest 与管理入口）。
+> 环境：Ubuntu 22.04（WSL2），Docker 29.7.2 / Compose v5.5.0；使用独立临时项目/端口/目录，结束后清理；不触碰开发栈与人工验收环境。
+
+| 验证项 | 命令 | 结果 |
+| --- | --- | --- |
+| 离线安装/更新包全流程 | `bash scripts/e2e-offline-packages.sh` | 通过：构建中心离线包与连接器容器包 → 安装中心（离线镜像、自签 CA、启用签发）→ 创建 alice → 容器化连接器 setup（自动签发、host 网络）→ online、ingest、检索、ticket、下载 hash → 同目录升级并验证中心/连接器 `data/` 保留；约 2 分钟；临时栈/镜像/目录已清理 |
+| 现有安装器回归 | `bash scripts/e2e-installers.sh` | 20/20 通过，36.7s；中心 `data/postgres`、`data/center` 持久化目录、中心重跑/组织 CA 切换数据保留、连接器包 setup/serve/ingest/ticket、敏感扫描 49 目标 0 命中；开发栈/人工验收栈保持运行健康 |
+| 连接器单元测试/类型 | `cd src/connector && npm test`；`npm run typecheck` | 171 passed / 0 failed；typecheck 通过；含 Node 20 证书日期字段兼容回退 |
+| 文档检查 | `bash scripts/check-docs.sh` | OK（84 个 Markdown，772 条相对链接；README 75/120 行，AGENTS 92/180 行） |
+| Ubuntu 22.04 基础容器验证 | `ubuntu:22.04` 容器（共享宿主 Docker socket、`--network host`）内执行中心安装器 | 中心发布包安装、健康、`/api/v1/ca`、CA 私钥只读挂载、初始密码文件 `0600` 通过；临时栈与镜像已清理。该次为安装包基础验证，离线镜像包与连接器容器包的全流程由上一行脚本在 Ubuntu 22.04 主机执行 |
+
+**产物**：构建的临时包由验证脚本清理，不在仓库保留；复跑以 `scripts/e2e-offline-packages.sh` 与 `tmp/connector-container-package/package-info.txt`、`tmp/center-package-offline/package-info.txt` 为准。
 
 ### 1.2 检索质量专项
 
@@ -85,6 +100,7 @@
 - **新代码在 Ecom 公开集的直接验证缺口**：EcomRetrieval 复跑使用既有离线脚本（自带字符 bigram BM25 与缓存向量），不经过中心 Go 新词法/摘要关键词实现，且 Ecom 仅商品标题、无描述符摘要/元数据通道；“未回退”只证明默认参数与既有离线校准一致，**新代码对 Ecom 的直接影响未做 live 重测**，列为剩余风险。新词法收益证据来自三套演示语料查询集的 `keyword`/`hybrid` 对照；真实语料到位后按 L5 重新评测。
 - **首次接入归属的服务端校验缺口**：`setup` 复用已有连接器时强制校验 owner 与登录账户一致，但中心 `POST /api/v1/connector/ingest` 只校验连接器凭据与有效用户身份，不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的项目 owner 归属由流程与 `setup` 约束保证（既有业务规则不改），需按 [docs/data-governance.md](data-governance.md) 第 7.1 节核对项目 `owner`。
 - **真实环境与生产事项**：跨设备真实多机/NAT 取数、浏览器/Edge 人工证书信任、反向代理/TLS 终止、CRL/OCSP、部署 CA 轮换、systemd/Windows Service 未完成。
+- **Windows 连接器托盘/后台应用**：当前 Windows 交付仍是自带 Node 运行时的前台 CLI 包；托盘后台运行、登录自启/服务托管与安装/更新器尚未实现。Linux 侧已完成容器化离线安装/更新包，Windows 形态为后续交付项。
 - **MCP 边界**：Windows 上的 MCP 实机运行/证书/ACL 未验证；共享 HTTP 下载目录不做多租户隔离；仅支持初始化握手时代修订（`2025-11-25`/`2025-06-18`），不支持 `2026-07-28`。
 - **当前版本不包含**：数据检索 CLI、数据治理 MCP、L3/L4 密级、SSO/MFA、字段级脱敏、项目 ZIP、断点续传、HTTP Range、取数回执、备份恢复、登录失败锁定、连接器 IP 白名单、数据删除、默认 LLM 重排/查询改写/新 embedding 模型、系统配置 API/界面。
 

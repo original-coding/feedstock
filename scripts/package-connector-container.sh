@@ -61,6 +61,7 @@ case "$(uname -m)" in
   *) die "不支持的构建主机架构: $(uname -m)（当前支持 x86_64/arm64）" ;;
 esac
 PLATFORM="linux/${ARCH}"
+PLATFORM_TAG="linux-${ARCH}"
 IMAGE_REF="feedstock-connector:${VERSION}"
 
 mkdir -p "$OUT_DIR"
@@ -127,8 +128,8 @@ IMAGE_CONNECTOR_FILE=images/connector.tar
 EOF
 chmod 0644 "$PKG/images/manifest.env"
 
-ARCHIVE="$OUT_DIR/feedstock-connector-${VERSION}-${PLATFORM}.tar.gz"
-ARCHIVE_TMP="$OUT_DIR/.feedstock-connector-${VERSION}-${PLATFORM}.tar.gz.tmp.$$"
+ARCHIVE="$OUT_DIR/feedstock-connector-${VERSION}-${PLATFORM_TAG}.tar.gz"
+ARCHIVE_TMP="$OUT_DIR/.feedstock-connector-${VERSION}-${PLATFORM_TAG}.tar.gz.tmp.$$"
 ( cd "$WORK/package" && tar -czf "$ARCHIVE_TMP" "feedstock-connector-${VERSION}" ) || die "创建连接器容器发布包失败"
 mv -f "$ARCHIVE_TMP" "$ARCHIVE"
 

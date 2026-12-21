@@ -10,7 +10,7 @@
 #     feedstock-embedding:<version>），并 docker save 到包内 images/。
 #   - 写入 images/manifest.env（架构、镜像名、文件路径）与更新后的 RELEASE-INFO。
 #   - 目标机安装时 install-center.sh 默认 docker load 这些镜像，不访问构建网络。
-  - --reuse-images/--skip-build 跳过构建，直接保存本机已有同名镜像（用于重复打包）。
+#   - --reuse-images/--skip-build 跳过构建，直接保存本机已有同名镜像（用于重复打包）。
 #   - 产物：tmp/center-package-offline/feedstock-center-<version>-<platform>.tar.gz。
 #
 # 说明：只支持从已提交 git 快照打包；默认按当前主机架构构建（linux/amd64 或 linux/arm64）。
@@ -65,6 +65,7 @@ case "$(uname -m)" in
   *) die "不支持的构建主机架构: $(uname -m)（当前支持 x86_64/arm64）" ;;
 esac
 PLATFORM="linux/${ARCH}"
+PLATFORM_TAG="linux-${ARCH}"
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
@@ -152,8 +153,8 @@ chmod 0644 "$PKG/images/manifest.env"
 } >>"$PKG/RELEASE-INFO"
 
 # 重新打包（顶层目录保持不变）。
-ARCHIVE="$OUT_DIR/feedstock-center-${VERSION}-${PLATFORM}.tar.gz"
-ARCHIVE_TMP="$OUT_DIR/.feedstock-center-${VERSION}-${PLATFORM}.tar.gz.tmp.$$"
+ARCHIVE="$OUT_DIR/feedstock-center-${VERSION}-${PLATFORM_TAG}.tar.gz"
+ARCHIVE_TMP="$OUT_DIR/.feedstock-center-${VERSION}-${PLATFORM_TAG}.tar.gz.tmp.$$"
 ( cd "$WORK/src" && tar -czf "$ARCHIVE_TMP" "feedstock-center-${VERSION}" ) || die "创建离线发布包失败"
 mv -f "$ARCHIVE_TMP" "$ARCHIVE"
 

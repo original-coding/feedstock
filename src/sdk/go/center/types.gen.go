@@ -22,6 +22,7 @@ const (
 	AuditEventActionAuthLogin                 AuditEventAction = "auth.login"
 	AuditEventActionAuthLogout                AuditEventAction = "auth.logout"
 	AuditEventActionAuthPasswordChange        AuditEventAction = "auth.password_change"
+	AuditEventActionConnectorCertificateIssue AuditEventAction = "connector.certificate_issue"
 	AuditEventActionConnectorCreate           AuditEventAction = "connector.create"
 	AuditEventActionConnectorCredentialReset  AuditEventAction = "connector.credential_reset"
 	AuditEventActionConnectorCredentialRevoke AuditEventAction = "connector.credential_revoke"
@@ -96,6 +97,16 @@ const (
 // Defines values for AuthorizationCodeTokenRequestGrantType.
 const (
 	AuthorizationCode AuthorizationCodeTokenRequestGrantType = "authorization_code"
+)
+
+// Defines values for ConnectorCertificateRequestSchemaVersion.
+const (
+	ConnectorCertificateRequestSchemaVersionN1 ConnectorCertificateRequestSchemaVersion = "1"
+)
+
+// Defines values for ConnectorCertificateResponseSchemaVersion.
+const (
+	ConnectorCertificateResponseSchemaVersionN1 ConnectorCertificateResponseSchemaVersion = "1"
 )
 
 // Defines values for FileDetailAccessStatus.
@@ -307,6 +318,7 @@ const (
 	QueryAuditParamsActionAuthLogin                 QueryAuditParamsAction = "auth.login"
 	QueryAuditParamsActionAuthLogout                QueryAuditParamsAction = "auth.logout"
 	QueryAuditParamsActionAuthPasswordChange        QueryAuditParamsAction = "auth.password_change"
+	QueryAuditParamsActionConnectorCertificateIssue QueryAuditParamsAction = "connector.certificate_issue"
 	QueryAuditParamsActionConnectorCreate           QueryAuditParamsAction = "connector.create"
 	QueryAuditParamsActionConnectorCredentialReset  QueryAuditParamsAction = "connector.credential_reset"
 	QueryAuditParamsActionConnectorCredentialRevoke QueryAuditParamsAction = "connector.credential_revoke"
@@ -496,6 +508,38 @@ type Connector struct {
 	Owner             UserRef            `json:"owner"`
 	SoftwareVersion   *string            `json:"software_version,omitempty"`
 }
+
+// ConnectorCertificateRequest 连接器向部署 CA 申请 TLS 服务器证书的请求。连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；不提交私钥。SAN 是否属于部署允许范围由中心按 spec/errors.md 与 ADR 0011 的 SAN 策略裁决，JSON Schema 只校验语法与数量上限。
+type ConnectorCertificateRequest struct {
+	// PublicKeyPem 连接器本机生成的 TLS 私钥对应的 SubjectPublicKeyInfo（SPKI）公钥 PEM，LF 换行；仅接受 `BEGIN PUBLIC KEY`（不接受 PKCS#1 `RSA PUBLIC KEY`、证书或任何私钥块）。支持 RSA 2048/3072/4096 位与 ECDSA P-256/P-384；其他密钥类型返回 422 validation.failed（code=invalid_public_key）。
+	PublicKeyPem  string                                   `json:"public_key_pem"`
+	SchemaVersion ConnectorCertificateRequestSchemaVersion `json:"schema_version"`
+
+	// SubjectAltNames 请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed，`errors[].field` 定位到重复出现的 `subject_alt_names[i]`（`code=duplicate`，`message` 指向首次出现的索引）。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。
+	SubjectAltNames []string `json:"subject_alt_names"`
+}
+
+// ConnectorCertificateRequestSchemaVersion defines model for ConnectorCertificateRequest.SchemaVersion.
+type ConnectorCertificateRequestSchemaVersion string
+
+// ConnectorCertificateResponse 部署 CA 为连接器签发的 TLS 服务器证书。中心不保存证书与私钥，不提供查询或吊销；`certificate_pem` 为单张叶子证书，`ca_certificate_pem` 与 `GET /api/v1/ca` 返回的部署 CA/信任链一致。
+type ConnectorCertificateResponse struct {
+	// CaCertificatePem 部署 CA/信任链 PEM（一张或多张，签发 CA 在首）；与同一时刻 `GET /api/v1/ca` 的响应体一致，不含私钥。
+	CaCertificatePem string `json:"ca_certificate_pem"`
+
+	// CertificatePem 签发的 TLS 服务器叶子证书 PEM（恰好一张，LF 换行）；EKU 仅 serverAuth，CA:FALSE；SAN 等于请求（规范化后）。
+	CertificatePem string `json:"certificate_pem"`
+
+	// ExpiresAt RFC 3339 UTC 时间，等于叶子证书 `notAfter`；有效期由部署配置 CONNECTOR_CERT_TTL 决定。
+	ExpiresAt time.Time `json:"expires_at"`
+
+	// FingerprintSha256 `certificate_pem` 中叶子证书 DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无 `sha256:` 前缀）。CA 指纹按同一算法对 `ca_certificate_pem` 的首张证书计算。定义与跨脚本实现见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
+	FingerprintSha256 string                                    `json:"fingerprint_sha256"`
+	SchemaVersion     ConnectorCertificateResponseSchemaVersion `json:"schema_version"`
+}
+
+// ConnectorCertificateResponseSchemaVersion defines model for ConnectorCertificateResponse.SchemaVersion.
+type ConnectorCertificateResponseSchemaVersion string
 
 // ConnectorCreateResponse defines model for ConnectorCreateResponse.
 type ConnectorCreateResponse struct {
@@ -1000,6 +1044,11 @@ type QueryAuditParamsAction string
 // QueryAuditParamsDecision defines parameters for QueryAudit.
 type QueryAuditParamsDecision string
 
+// IssueConnectorCertificateParams defines parameters for IssueConnectorCertificate.
+type IssueConnectorCertificateParams struct {
+	ConnectorId ConnectorId `form:"connector_id" json:"connector_id"`
+}
+
 // ResetConnectorCredentialParams defines parameters for ResetConnectorCredential.
 type ResetConnectorCredentialParams struct {
 	ConnectorId ConnectorId `form:"connector_id" json:"connector_id"`
@@ -1212,6 +1261,9 @@ type ConnectorIngestJSONRequestBody = SnapshotManifest
 
 // RedeemTicketJSONRequestBody defines body for RedeemTicket for application/json ContentType.
 type RedeemTicketJSONRequestBody = TicketRedemptionRequest
+
+// IssueConnectorCertificateJSONRequestBody defines body for IssueConnectorCertificate for application/json ContentType.
+type IssueConnectorCertificateJSONRequestBody = ConnectorCertificateRequest
 
 // PatchFileJSONRequestBody defines body for PatchFile for application/json ContentType.
 type PatchFileJSONRequestBody = FilePatch

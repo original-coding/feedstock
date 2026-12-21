@@ -31,6 +31,7 @@ type Service struct {
 	cfg    *app.Config
 	audit  *audit.Writer
 	logger *slog.Logger
+	certs  *certificateManager
 }
 
 // NewService 构造连接器服务。
@@ -41,7 +42,7 @@ func NewService(pool *pgxpool.Pool, clock app.Clock, cfg *app.Config, auditWrite
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(discard{}, &slog.HandlerOptions{Level: slog.LevelError}))
 	}
-	return &Service{pool: pool, clock: clock, cfg: cfg, audit: auditWriter, logger: logger}
+	return &Service{pool: pool, clock: clock, cfg: cfg, audit: auditWriter, logger: logger, certs: newCertificateManager(cfg, logger)}
 }
 
 type discard struct{}

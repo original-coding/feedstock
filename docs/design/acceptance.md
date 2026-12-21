@@ -2,7 +2,7 @@
 
 [返回技术设计](README.md)
 
-> 状态：已确认 · 2026-12-15
+> 状态：已确认 · 2026-12-18
 
 ## 1. 目的与原则
 
@@ -24,14 +24,20 @@
 
 | 层级 | 内容 | 主要执行者 | 证据 |
 | --- | --- | --- | --- |
-| L0 契约 | OpenAPI/JSON Schema 校验、生成客户端、固定 hash 向量 | `spec` | 本地测试输出、向量结果、生成物无漂移检查 |
-| L1 单元/组件 | 策略矩阵、状态机、规范化、原子写、token/ticket 状态 | 各系统 | 单元测试报告；失败用例名 |
-| L2 集成 | 中心 + 真实 PostgreSQL；连接器 + 临时工作目录 + 中心边界；Web + 真实 API | 各系统 | 集成测试报告；数据库/文件状态断言 |
-| L3 后端闭环 | 真实中心、连接器、PostgreSQL、HTTP API 调用方（不依赖 Web）；跨设备取数；重启和离线 | `platform` | 后端闭环报告；脱敏请求记录 |
-| L4 真实环境/运维 | 干净主机部署、TLS、服务安装、离线恢复（开发期以 Linux 为主；Windows/macOS 发布或按需时验证） | `platform` + 验收人 | 部署验收清单；命令输出；按需验证记录 |
-| L5 质量评估 | 检索相关性、交互可用性、场景真实使用效果 | 产品/场景负责人 + 研发 | 评测记录；人工验收记录；场景反馈 |
+| L0 契约 | OpenAPI/JSON Schema 校验、生成客户端、固定 hash 向量、MCP 工具/协议契约 | `spec`、MCP | 本地测试输出、向量结果、生成物无漂移检查、`tests/mcp` 契约用例 |
+| L1 单元/组件 | 策略矩阵、状态机、规范化、原子写、token/ticket 状态、下载路径与 hash 校验 | 各系统 | 单元测试报告；失败用例名 |
+| L2 集成 | 中心 + 真实 PostgreSQL；连接器 + 临时工作目录 + 中心边界；Web + 真实 API；MCP + fake 中心/连接器 | 各系统 | 集成测试报告；数据库/文件状态断言；`tests/mcp` 黑盒矩阵 |
+| L3 后端闭环 | 真实中心、连接器、PostgreSQL、HTTP/MCP 调用方（不依赖 Web）；真实 ticket 直连取数；重启和离线 | `platform` | 后端闭环报告；`scripts/e2e-mcp.sh` 报告；脱敏请求记录 |
+| L4 真实环境/运维 | 干净主机部署、TLS、中心安装器与发布包、部署 CA/连接器证书签发、连接器 `setup`/打包、离线恢复（Linux 自动化；Windows 实机人工） | `platform` + 验收人 | `tests/deploy` 验证报告；部署验收清单；命令输出；人工验收记录 |
+| L5 质量评估 | 检索相关性、交互可用性、场景真实使用效果 | 产品/场景负责人 + 研发 | `tests/semantic-recall` 冻结门禁与评测报告；人工验收记录；场景反馈 |
 
-L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、服务安装、浏览器证书和跨平台分发至少做一次真实环境确认。Web 界面验收独立执行（Chrome 自动化、Edge 人工），不作为后端闭环的依赖。
+L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、服务安装、证书签发/信任、跨平台分发至少做一次真实环境确认。Web 界面验收独立执行（Chrome 自动化、Edge 人工），不作为后端闭环的依赖。
+
+### 2.1 增量能力的验收入口
+
+- **MCP/agent 表面**：契约与工具定义以 `spec/mcp/` 为准；离线黑盒覆盖见 [tests/mcp/README.md](../../tests/mcp/README.md)（`bash tests/mcp/run.sh`，构建真实二进制，覆盖契约、stdio/HTTP、四工具、下载安全、认证与敏感信息）；实栈覆盖见 `bash scripts/e2e-mcp.sh`（独立临时部署，检索 → 详情 → 申请 `pending` → 真实 ticket 下载校验 → 权限边界 → 日志扫描）。打包与 fake 中心冒烟由 `bash scripts/package-mcp.sh` 覆盖。MCP 不新增权限/审批规则，验收以服务端裁决与最小披露为准。
+- **检索质量**：查询集与冻结门禁见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)；演示/挑战/留出三集分别以 R@5 与反例条数冻结（留出集加 bootstrap 1000），公开集 EcomRetrieval 以既有离线脚本的校准 RRF 基线为不回退门槛（不经过中心新词法，新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描仅作诊断。所有结论附查询集、命令、参数、模型/环境版本；L5 未完成前不宣称领域验收。
+- **部署与安装**：Linux 自动化矩阵见 [tests/deploy/README.md](../../tests/deploy/README.md)（`bash scripts/e2e-installers.sh`，独立 Compose 项目/端口/数据卷，覆盖中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、启用/禁用签发、组织 CA 切换、重跑保留数据、连接器 Linux 包 `setup`/`serve`/`ingest`/ticket 下载、敏感扫描与清理）；Windows 包只做结构/哈希/入口检查，实机按 [docs/windows-connector-acceptance.md](../windows-connector-acceptance.md) 人工验收。
 
 ## 3. 验收环境与夹具
 
@@ -52,7 +58,9 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 内容 hash 固定向量；错误 hash、缺失文件、L3/L4、空文件列表、密级变更（尝试修改已有文件）、高于项目最高密级等负向快照。
 - 密级变更拒绝逻辑必须覆盖：尝试修改已有文件密级时整次接入失败，上一版快照和授权保持不变。
 - 非质量类集成测试可用确定性 embedding 替身；中文检索质量评估要使用真实模型和记录版本的评测。
-- 中文评测先跑公开基准和固定回归用例；真实业务语料由使用方在人工验收时按接入标准组织。
+- 中文评测使用演示集（56+4）、挑战集（58+10）、留出集（39+10）与公开集 EcomRetrieval；留出集只做最终判定、不参与调参；真实业务语料由使用方在人工验收时按接入标准组织。
+- MCP 夹具：fake 中心/连接器（HTTPS、problem/重定向/截断/分块响应）、临时 PKI、合成下载文件与秘密登记/扫描；真实链路使用独立临时演示部署与演示账号。MCP 不新增业务夹具，复用既有 L1/L2、visible/hidden、pending 等场景。
+- 部署安装夹具：临时发布包与独立 Compose 项目/网络/数据卷/端口；自签部署 CA 与独立组织 CA（仅测试期生成）；禁用签发与启用签发两种模式；合成 `alice` 数据源账户、L1 夹具与唯一原文标记。
 
 ### 3.3 时间与故障注入
 
@@ -75,8 +83,11 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 | 8 授权与审批 | 中心、Web | 申请/主动授权、状态机、7/90 天、撤销、组动态、批量同密级、管理权、不能转授 | 审批队列、站内待办、真实授权流程 |
 | 9 取数 | 中心、连接器 | ticket 签发、绑定、一次性、过期、并发、二次检查、流式、无 Range/ZIP、无下载回执 | 跨设备取数、TLS 信任、断网/恢复、浏览器下载 |
 | 10 数据管理与运营界面 | Web、中心 | 文件夹视图、详情、授权/申请/撤销、待办、账号/组/连接器管理 | 各角色完整操作路径、空/错/离线状态 |
-| 11 审计 | 中心、Web | 事件覆盖、取数仅 ticket 操作、查询范围、字段完整、无敏感信息、不可经 API 删除 | 真实操作核对 |
-| 12 主业务链路 | 中心、连接器、HTTP API 调用方 | 后端主链路闭环 + 至少一个越权分支 | 干净环境完整跑通一次；Web 另行验收 |
+| 11 审计 | 中心、Web | 事件覆盖（含 `connector.certificate_issue`）、取数仅 ticket 操作、查询范围、字段完整、无敏感信息、不可经 API 删除 | 真实操作核对 |
+| 12 主业务链路 | 中心、连接器、HTTP/MCP 调用方 | 后端主链路闭环 + 至少一个越权分支；MCP 实栈检索/详情/申请/下载 | 干净环境完整跑通一次；Web 另行验收 |
+| MCP 表面（`spec/mcp/`） | MCP、中心、连接器 | 工具契约一致；stdio/HTTP 协议与鉴权；检索/详情/申请/下载；hash 不符、穿越、离线、越权与不可见拒绝；日志/输出无 PAT/ticket/原文 | 真实 MCP 客户端接入；Windows 实机；共享 HTTP 下载目录访问控制 |
+| 检索质量（演示/挑战/留出/Ecom） | 检索、评测 | 三集冻结门禁（R@5 与反例条数）；holdout bootstrap CI；Ecom 既有离线脚本基线不回退（新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描可复现 | 真实业务语料（L5）与默认参数重标定 |
+| 部署与安装（中心 Linux / 连接器 Linux/Windows） | 平台、连接器 | 中心发布包安装与重跑保留数据；CA 指纹与 `/api/v1/ca`；启用/禁用签发与组织 CA 切换；连接器 Linux 包 `setup`/`serve`/`ingest`/ticket；敏感扫描与清理 | Windows 实机；系统信任成功路径；真实多机/NAT；CRL/OCSP |
 
 ### 4.1 必须存在的行为验收（完整验收范围内）
 
@@ -89,32 +100,36 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 密级变更尝试被拒绝：整次接入失败，上一版快照和授权保持不变。
 - 管理权不能继续转授；管理员不能给自己授权或审批自己作为受益人的申请。
 - 连接器离线时取数失败；恢复后状态正确。
-- 连接器 CLI 只提供本机接入命令；连接器写入具备原子性。
+- 连接器 CLI 只提供本机接入与终端 `setup` 命令；不提供取数/状态/远程管理；连接器写入具备原子性。
 - Web 下载走中心 ticket + 连接器取数，属于独立 Web 界面验收；Chrome 自动化、Edge 人工；不作为后端闭环的依赖。
+- MCP：`feedstock_search_projects`/`feedstock_get_project`/`feedstock_request_access`/`feedstock_download_file` 实栈可用；下载经真实 ticket 直连连接器并校验 SHA-256；无/错 PAT、越权、不可见资源、hash 不符、目录穿越、过大/截断响应与连接器离线被拒绝；MCP 输出、中心与连接器日志 0 敏感命中。
+- 检索冻结门禁：演示集 `--min-recall 1.0 --max-negative-hits 2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）；Ecom 既有离线脚本校准 RRF 基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 不回退（不经过中心新词法；新代码对 Ecom 的直接影响未做 live 重测）。
+- 部署安装：从中心发布包在临时目录/独立 Compose 项目/端口完成安装与健康检查；部署 CA 指纹与 `/api/v1/ca` 一致；启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；重跑保留数据；组织 CA 切换可用；日志与配置 0 敏感命中。
 
 ### 4.2 范围口径
 
-- 本轮不含 MCP、检索 CLI/SKILL；`AGENTS.md` 中本轮验收不再要求 MCP 端到端检索。MCP 表面建立时另增规则和验收。
-- 登录失败锁定、备份恢复和取数回传不在本轮验收范围。
-- 系统配置 API 尚未定义，本轮不验收系统配置管理。
-- 真实业务语料验收延后；公开基准和回归用例不能冒充领域验收。
+- 当前版本验收包含：MCP 表面（检索/详情/申请/直连下载）、检索与数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包、确定性中文词法/BM25 检索质量改进。
+- 当前版本不验收/不包含：数据检索 CLI、数据治理 MCP、systemd/Windows Service、L3/L4、项目 ZIP/HTTP Range/断点续传、取数回执、字段级脱敏、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型；系统配置 API 尚未定义，不验收系统配置管理。
+- Windows 连接器实机验收按人工清单执行，未完成前不写“Windows 已验证”；系统信任安装成功路径需 root/免密 sudo 环境补测。
+- 真实业务语料验收（L5）延后；公开基准、合成演示集与回归用例不能冒充领域验收。
 
 ### 4.3 本次验收记录与证据入口
 
-当前全量验收的环境、命令、结果、未完成项与复跑方式见 [docs/acceptance-record.md](../acceptance-record.md)；入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）。
+当前全量验收的环境、命令、结果、未完成项与复跑方式见 [docs/acceptance-record.md](../acceptance-record.md)；全量入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）；MCP、部署安装器、检索评测与打包为独立分项门禁（命令见第 6.2 节与 [docs/deployment.md](../deployment.md) 第 8.4 节）。
 
-- **L4 实际范围**：本轮完成本机 Linux/WSL2 的 Compose 部署与 TLS（自建 CA）自动化验证；真实 CA 的浏览器信任、Edge 人工验收、Windows/macOS 连接器与 systemd 服务化未完成。
-- **L5 实际范围**：仅完成合成回归集与公开/回归用例评测（[docs/embedding-eval.md](../embedding-eval.md)）；真实业务语料领域验收未完成，不能宣称领域检索验收通过。
+- **L4 实际范围**：完成本机 Linux/WSL2 的 Compose 部署与 TLS（测试 CA）、中心 Linux 安装器/发布包（部署 CA、启用/禁用签发、组织 CA 切换）、连接器 Linux 包 `setup`/`serve`/`ingest`/ticket 取数的自动化验证；Windows 连接器实机、系统信任安装成功路径、真实多机/NAT、浏览器/Edge 人工路径与 systemd 服务化未完成。
+- **L5 实际范围**：完成演示/挑战/留出集冻结门禁与公开集 EcomRetrieval 回归（[docs/semantic-recall.md](../semantic-recall.md)）；真实业务语料领域验收未完成，不能宣称领域检索验收通过。
 
 ## 5. 待验证与待评审
 
 | 问题 | 影响 | 处理 |
 | --- | --- | --- |
-| 连接器自包含安装包的发布细节 | 影响三平台交付、安装升级和签名 | 形式已定（内置官方 Node LTS，不要求单文件）；服务化、签名和发布验证按需进行 |
-| 中文分词实现路线 | 影响关键词检索质量 | 按分层基准对比后定 |
-| Embedding 模型 | 影响语义检索质量和重建 | 按分层基准对比后定 |
-| 真实业务语料 | 影响领域验收时点 | 人工验收时使用方按接入标准提供 |
-| 契约默认值 | 影响字段和协议实现 | 在 `spec` 评审中确认 |
+| 连接器/MCP 包的发布细节 | 影响 Linux/Windows 交付、安装升级、签名与服务化 | Linux/Windows 包已构建并做结构/哈希/入口检查；Windows 实机按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 人工验收；签名与服务化后续评估 |
+| 中文关键词路线 | 影响关键词检索质量与后续成本 | 已采用确定性归一化 + 多 token 覆盖 + 摘要关键词 CJK 二元 n-gram + BM25（[ADR-0012](../adr/0012-hybrid-retrieval-quality.md)）；真实语料到位后再评估分词、下推或查询改写 |
+| Embedding 模型 | 影响语义检索质量和重建 | 当前选定 `BAAI/bge-small-zh-v1.5`；换模型需按 ADR-0009 重置数据卷并重新接入 |
+| 真实业务语料（L5） | 影响领域验收时点与默认参数 | 人工验收时使用方按接入标准提供；到位后按 [semantic-recall.md](../semantic-recall.md) 重新划分 dev/holdout 并标定 |
+| 部署信任与运维 | 影响生产落地与多机访问 | 自签部署 CA/自动签发与组织 CA 切换已验证；系统信任成功路径、CRL/OCSP、反向代理/TLS 终止、多机/NAT 与 CA 轮换待补测或另行设计 |
+| 契约默认值 | 影响字段和协议实现 | 在 `spec` 评审中确认；MCP 协议版本与证书签发/SAN 策略已固定 |
 
 
 ## 6. 验收门禁与完成定义
@@ -131,20 +146,23 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 
 以下为集成节点或全量验收时的完整门禁，不要求每次常规迭代都全量执行：
 
-- 契约测试全绿。
-- 文档检查全绿：README/AGENTS 入口预算与相对链接（`scripts/check-docs.sh`）。
-- 至少一条成功 HTTP 检索、一条成功取数。
-- 至少一条越权请求被拒绝并留下审计。
-- 中心、连接器和 HTTP API 调用方在干净环境按主链路跑通后端闭环；账户管理测试通过。Web 界面验收独立执行，不阻塞后端闭环。
+- 契约测试全绿（`bash scripts/contract-check.sh`，含生成物无漂移与跨语言向量）。
+- 文档检查全绿：README/AGENTS 入口预算与相对链接（`bash scripts/check-docs.sh`）。
+- 至少一条成功 HTTP 检索、一条成功取数；至少一条越权请求被拒绝并留下审计。
+- 中心、连接器和 HTTP/MCP 调用方在干净环境按主链路跑通后端闭环；账户管理测试通过。Web 界面验收独立执行，不阻塞后端闭环。
+- MCP 分项门禁：`bash tests/mcp/run.sh`（离线黑盒，69 项）与 `bash scripts/e2e-mcp.sh`（实栈，独立临时部署，敏感扫描 0 命中）通过；`bash scripts/package-mcp.sh` 交付 Linux/Windows 包并做契约/冒烟校验。
+- 部署安装分项门禁：`bash scripts/e2e-installers.sh`（中心安装器 + 连接器 Linux 包端到端，独立项目/端口/数据卷，20 项与敏感扫描 0 命中）；Windows 包结构/哈希/入口检查；Windows 实机按人工清单另验。
+- 检索质量分项门禁：演示集 `1.0/2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）通过；Ecom 既有离线脚本校准 RRF 基线不回退；L5 完成前明确标注领域验收未完成。
+- 打包与资源分项：`bash scripts/package-skills.sh` 生成数据治理/检索 SKILL 包并完成结构/链接/秘密校验；`bash scripts/package-connector.sh` 构建并验证 Linux/Windows 连接器包。
 - 各系统待验证事项已有结论或明确不阻塞。
 
-全量验收可用 `bash scripts/e2e.sh --with-gates` 一次执行上述行为与代码门禁；本次实际结果、证据与未完成项记录在 [docs/acceptance-record.md](../acceptance-record.md)。
+全量验收可用 `bash scripts/e2e.sh --with-gates` 一次执行行为与代码/文档门禁；MCP、部署安装器、检索评测与打包为独立分项门禁（不并入默认重置流程，避免与开发栈/人工验收环境冲突）。本次实际结果、证据与未完成项记录在 [docs/acceptance-record.md](../acceptance-record.md)。
 
 ### 6.3 人工验收
 
 - 使用方按接入标准组织自己的数据，验证能定位数据源/文件、按权限和配额取到正确数据。
-- Chrome 自动化和 Edge 人工验收；Windows/macOS 连接器不在本轮开发验收范围，发布或按需时再验证。
+- Chrome 自动化和 Edge 人工验收；Windows 连接器按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 实机验收，未完成前不写“Windows 已验证”；系统信任成功路径在可 root/免密 sudo 主机补测。
 - 初始 admin 密码通过安全渠道交付且首次登录改密。
-- 真实检索评测结果记录版本；未跑真实业务语料时明确标注领域验收未完成。
+- 真实检索评测结果记录版本；未跑真实业务语料（L5）时明确标注领域验收未完成。
 
 验收记录只保留结论、版本、环境、夹具标识、本次运行范围（关联改动或全量）和脱敏证据，不保留真实原文和凭据。

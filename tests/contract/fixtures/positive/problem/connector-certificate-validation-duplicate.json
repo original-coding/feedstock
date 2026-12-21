@@ -1,0 +1,16 @@
+{
+  "type": "urn:feedstock:error:validation.failed",
+  "title": "Validation failed",
+  "status": 422,
+  "detail": "One or more fields are invalid.",
+  "instance": "req_01JCERTDUP",
+  "code": "validation.failed",
+  "request_id": "req_01JCERTDUP",
+  "errors": [
+    {
+      "field": "subject_alt_names[1]",
+      "message": "duplicates subject_alt_names[0]",
+      "code": "duplicate"
+    }
+  ]
+}

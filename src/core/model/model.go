@@ -304,9 +304,9 @@ func FileMetadataText(path string) string {
 	return path
 }
 
-// ProjectSearchText 返回项目检索文本：项目名称、标签（空格分隔）与项目摘要，按行连接。
-// 用于 keyword/hybrid 的摘要关键词匹配（名称+标签+摘要）；摘要向量只由项目摘要生成。
-// 文件检索文本仍为文件摘要（file_embeddings 与 keyword 对文件摘要匹配）。
+// ProjectSearchText 返回项目描述符的文本拼接：项目名称、标签（空格分隔）与项目摘要，按行连接。
+// 摘要关键词通道由 search 按字段分别归一化并用分隔符隔离（避免跨字段拼出子串或二元组），不直接使用本函数；
+// 摘要向量只由项目摘要生成，文件摘要关键词只使用文件摘要。
 func ProjectSearchText(name, summary string, tags []string) string {
 	parts := make([]string, 0, 3)
 	if name != "" {

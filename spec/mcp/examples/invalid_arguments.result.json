@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"code\":\"mcp.invalid_arguments\",\"message\":\"invalid arguments: rrf_k: unknown argument\",\"request_id\":\"8b7c6d5e-4f3a-4b2c-8d1e-0f9a8b7c6d5e\"}"
+      }
+    ],
+    "isError": true
+  }
+}

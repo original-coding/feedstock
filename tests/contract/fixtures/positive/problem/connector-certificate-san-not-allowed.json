@@ -1,0 +1,21 @@
+{
+  "type": "urn:feedstock:error:connector.certificate_san_not_allowed",
+  "title": "Subject alternative name not allowed",
+  "status": 422,
+  "detail": "One or more subject alternative names are outside the allowed deployment scope.",
+  "instance": "req_01JCERTSAN",
+  "code": "connector.certificate_san_not_allowed",
+  "request_id": "req_01JCERTSAN",
+  "errors": [
+    {
+      "field": "subject_alt_names[0]",
+      "message": "is the center access hostname and cannot be issued to a connector",
+      "code": "center_identity"
+    },
+    {
+      "field": "subject_alt_names[1]",
+      "message": "is not in an allowed deployment domain, CIDR, source IP or loopback",
+      "code": "not_allowed"
+    }
+  ]
+}

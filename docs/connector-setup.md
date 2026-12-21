@@ -1,0 +1,304 @@
+# 连接器终端配置（setup）
+
+> 状态：当前实现 · 2026-12-18
+> 相关文档：[连接器实现与协议](connector.md) · [中心 Linux 安装](center-install.md) · [部署与证书](deployment.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
+
+`feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；完成后按输出的下一步命令启动连接器并执行本机接入。
+
+本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为见 [connector.md](connector.md)，中心部署与证书安装见 [center-install.md](center-install.md) 与 [deployment.md](deployment.md)。
+
+## 1. 前置条件与命令入口
+
+```sh
+feedstock-connector setup                 # 交互式（需要 TTY）
+feedstock-connector setup --help          # 全部选项与退出码
+feedstock-connector setup --non-interactive <选项...>   # 自动化/测试
+node dist/cli.js setup [选项...]          # 源码构建产物等价入口
+```
+
+- 交互模式：`--non-interactive` 未设置且 stdin 是 TTY。提示为中文，密码/PAT/连接器凭据提示不回显。
+- 非交互模式：`--non-interactive` 或 stdin 不是 TTY。缺少必需输入直接失败（退出码 2），不会等待输入。
+- 前置条件：中心已启动且可从连接器主机通过 HTTPS 访问；已有中心安装器输出的部署 CA 指纹或 CA 文件（或部署 CA 已安装到系统信任）；连接器所属数据源账户的 PAT 或用户名/密码。
+- 平台：Linux 为当前验证平台；Windows 使用 `node:path` 路径逻辑并支持 `certutil` 系统信任，实机验收由人工清单覆盖（见第 9 节）。macOS 不在交付范围。Linux 运维场景也可使用容器离线包（`scripts/package-connector-container.sh`）：`setup` 在一次性容器内执行、数据目录挂载到 `/data`，见 [connector-container.md](connector-container.md)。
+
+## 2. 产物、目录与权限
+
+默认布局（`--install-dir` 缺省时取当前目录；只提供 `--config` 时取其所在目录）：
+
+```
+<install-dir>/
+  connector.json          0600  启动配置；含 connector_id/credential/路径/端口/URL 等，不含 PAT
+  secrets/                0700
+    pat.txt               0600  数据接入 PAT（单行）；用于 ingest
+    ca.crt                0600  部署 CA/信任链 PEM（使用系统信任库时不写入）
+    tls.crt               0600  连接器 TLS 叶子证书
+    tls.key               0600  TLS 私钥（仅本机生成或用户提供，绝不发送给中心）
+  storage/                0700  连接器本地存储根目录
+```
+
+- `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
+- 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
+- 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。
+- setup 不启动连接器服务，也不写入 `storage/` 之外的数据。成功后输出启动命令与各文件路径，例如：
+
+```sh
+feedstock-connector serve --config "/abs/path/connector.json"
+feedstock-connector ingest --config "/abs/path/connector.json" --request request.json --pat-file "/abs/path/secrets/pat.txt"
+```
+
+退出码：`0` 成功；`1` 中心/认证/所有权/CA 信任/TLS 签发失败；`2` 用法、输入、本地路径/端口或已有证书校验错误。
+
+## 3. 交互流程
+
+交互式流程允许对四项来源分别选择“终端创建/自动申请”或“复用已有/手动提供”，可任意混合：
+
+1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
+2. **中心 URL**：默认 `https://localhost:8443`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
+3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（默认 `9443`）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
+4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，监听端口未被占用。预检失败不会访问中心、不会创建中心资源。
+5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后交互式询问是否尝试安装到系统信任库（默认否）。
+6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。
+7. **连接器身份**：默认新建连接器；也可复用已有 `connector_id` + 凭据（会校验所有权，见第 6 节）。
+8. **数据接入 PAT**：可登录后创建新 PAT（默认），或从文件读取/直接粘贴已有 PAT。密码、凭据与 PAT 输入均不回显。
+9. **登录与所有权**：选择登录时提示使用**连接器所属数据源账户**（不是管理员或共享服务账号）；若账户被要求改密，先引导改密并重新登录，再创建 PAT/连接器。setup 不保存用户密码。
+10. **签发/写入**：自动申请并校验证书，或校验已有证书；随后写入秘密文件与 `connector.json`，重新加载配置并输出下一步命令。
+
+## 4. 非交互参数
+
+完整列表以 `feedstock-connector setup --help` 为准。显式参数优先于环境变量。
+
+| 类别 | 选项 | 说明 |
+| --- | --- | --- |
+| 输出位置 | `--install-dir <dir>`、`--config <path>`、`--secrets-dir <dir>`、`--pat-output-file <path>` | 默认布局见第 2 节；`--config` 可单独指定配置文件路径 |
+| 中心与 CA | `--center-url <url>`、`--ca-source <download\|file\|system>`、`--ca-file <path>`、`--ca-fingerprint <hex>`、`--install-system-ca` | 环境变量 `FEEDSTOCK_CENTER_URL`、`FEEDSTOCK_CA_FILE`、`FEEDSTOCK_CA_FINGERPRINT` |
+| 监听与配置 | `--listen-host`、`--listen-port`、`--public-fetch-url`、`--local-api-url`、`--storage-dir`、`--allowed-origins <逗号分隔>`、`--software-version`、`--heartbeat-interval-ms` | 不传时使用默认值 |
+| 连接器身份 | `--connector-id <uuid>`、`--connector-credential <secret>`、`--connector-credential-file <path>` | 两者都不传则新建；复用必须同时提供 id 与凭据；优先使用文件避免秘密进入命令行 |
+| PAT | `--pat <token>`、`--pat-file <path>`、`--pat-name <name>` | 环境变量 `FEEDSTOCK_PAT`、`FEEDSTOCK_PAT_FILE`；不提供时通过登录创建（`--pat-name` 默认 `feedstock-connector-<hostname>`） |
+| 登录 | `--username <name>`、`--password-file <path>`、`--password-stdin`、`--new-password-file <path>` | 环境变量 `FEEDSTOCK_USERNAME`；密码只从文件、stdin 或交互式提示读取，不接受环境变量或命令行明文；`--new-password-file` 仅用于账户被要求改密时 |
+| TLS | `--tls-cert-file <path>`、`--tls-key-file <path>` | 两者同时提供则走已有证书校验路径；都不传则自动申请 |
+| 模式 | `--non-interactive`、`--help`/`-h` | 非交互下下载 CA 必须显式提供 `--ca-fingerprint` 或 `--ca-file`；`--ca-source system` 为显式选择 |
+
+常用组合示例（占位符 `<...>` 需替换）：
+
+```sh
+# 1) 已有 PAT + 新建连接器 + 从中心下载 CA 并核对指纹 + 自动申请证书
+feedstock-connector setup --non-interactive \
+  --install-dir /etc/feedstock/connector \
+  --center-url https://center.example.internal:8443 \
+  --ca-fingerprint <64位小写hex> \
+  --pat-file /run/secrets/feedstock-pat \
+  --listen-host 0.0.0.0 --listen-port 9443 \
+  --public-fetch-url https://connector.example.internal:9443/v1/files/content \
+  --storage-dir /var/lib/feedstock-connector
+
+# 2) 使用数据源账户登录，创建 PAT 与连接器（密码从文件读取；被要求改密时额外传 --new-password-file）
+feedstock-connector setup --non-interactive \
+  --install-dir /etc/feedstock/connector \
+  --center-url https://center.example.internal:8443 \
+  --ca-file /etc/feedstock/installer/ca.crt \
+  --username alice --password-file /run/secrets/center-password \
+  --listen-host 0.0.0.0 --listen-port 9443
+
+# 3) 复用已有连接器（owner 必须是当前账户）+ 已有 PAT + 已有 TLS 证书
+feedstock-connector setup --non-interactive \
+  --install-dir /etc/feedstock/connector \
+  --center-url https://center.example.internal:8443 \
+  --ca-file /etc/feedstock/installer/ca.crt \
+  --pat-file /run/secrets/feedstock-pat \
+  --connector-id <uuid> --connector-credential-file /run/secrets/connector-credential \
+  --tls-cert-file /etc/feedstock/certs/connector.crt --tls-key-file /etc/feedstock/certs/connector.key \
+  --listen-host 0.0.0.0 --listen-port 9443
+
+# 4) 使用系统信任库（部署 CA 已安装到操作系统受信任根）
+feedstock-connector setup --non-interactive \
+  --install-dir /etc/feedstock/connector \
+  --center-url https://center.example.internal:8443 \
+  --ca-source system --pat-file /run/secrets/feedstock-pat \
+  --listen-host 0.0.0.0 --listen-port 9443
+```
+
+密码输入示例：`--password-file` 读取单行密码（去掉行尾换行，保留其余字符）；`--password-stdin` 从 stdin 读取单行密码，适合 `... --password-stdin < /run/secrets/pw` 或管道。`--pat` 与 `--connector-credential` 会出现在进程参数/命令历史中，自动化应优先使用文件或环境变量。
+
+## 5. CA 指纹核对与系统信任
+
+部署 CA 指纹唯一规范为**证书 DER 编码的 SHA-256 小写十六进制**（64 字符、无冒号、无前缀）；定义与跨语言实现见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 5.1 节。用户输入可带大写、冒号或 `sha256:` 前缀，setup 会规范化后再比较。
+
+### 5.1 从中心下载（默认）
+
+1. setup 以未验证 TLS 的单个 `GET /api/v1/ca` 引导下载部署 CA（此时还没有可信锚），随后解析 PEM、独立计算首张证书指纹。
+2. 先要求响应头 `X-Feedstock-CA-SHA256` 与响应体首张证书独立计算的指纹一致，否则拒绝。
+3. 再与调用方提供的期望指纹核对：`--ca-fingerprint` / `FEEDSTOCK_CA_FINGERPRINT`；交互模式下也可显示指纹后由用户输入该指纹或 `yes` 确认已与安装器输出核对一致。**仅下载成功不构成信任**；非交互模式未提供期望指纹是非交互输入错误（退出码 2）。
+4. 确认后写入 `secrets/ca.crt`，并立即用该 CA 校验中心 TLS（`GET /api/v1/health`）；之后所有登录、PAT、连接器与签发调用都在校验 TLS 的连接上进行。
+5. 若中心未配置部署 CA，`/api/v1/ca` 返回 `503 connector.certificate_unavailable`；setup 提示改用 `--ca-file` 或联系管理员配置 `CONNECTOR_CA_CERT_FILE`，不会写入信任或配置。
+
+### 5.2 已有 CA 文件
+
+`--ca-file <path>`（或 `FEEDSTOCK_CA_FILE`，或 `--ca-source file` + 文件）直接指定信任锚：
+
+- 文件必须只包含 `CERTIFICATE` 块，签发 CA 在首、上级/根在后；可含 CRLF 换行。
+- setup 计算并显示首张证书指纹；提供 `--ca-fingerprint` 时必须一致；交互模式无期望指纹时要求用户输入指纹或 `yes` 确认。
+- 确认后复制为 `secrets/ca.crt`（`0600`），并用于中心 TLS 校验。非交互模式显式提供 CA 文件即视为完成信任引导，不要求额外 `--ca-source`。
+
+### 5.3 系统信任库
+
+`--ca-source system` 使用操作系统信任库验证中心 TLS，不写入 `ca_cert_file`：
+
+- 前提：部署 CA 已由安装器或管理员安装到操作系统受信任根，且中心提供 `GET /api/v1/ca`（用于校验签发/已有证书的 CA 链与指纹）。
+- setup 先用系统信任库校验中心 TLS 并做健康检查，再通过已验证 TLS 获取 `/api/v1/ca`；若 `/api/v1/ca` 返回 503 则失败并提示改用 `--ca-file` 或 `--ca-fingerprint`。
+- 系统信任库未包含该 CA 时 TLS 校验直接失败，不会回退为跳过校验。
+
+### 5.4 安装到系统信任（可选）
+
+`--install-system-ca`（交互模式中对应确认 CA 后的“是否尝试把部署 CA 安装到系统信任库”提示，默认否）在 CA 文件写入后尽力把 `secrets/ca.crt` 加入系统信任，并如实报告结果：
+
+| 平台 | 行为 |
+| --- | --- |
+| Linux（Debian/Ubuntu 系） | 需要 root；复制到 `/usr/local/share/ca-certificates/feedstock-connector-ca.crt` 并运行 `update-ca-certificates` |
+| Linux（RHEL 系） | 需要 root；复制到 `/etc/pki/ca-trust/source/anchors/feedstock-connector-ca.crt` 并运行 `update-ca-trust extract` |
+| Windows | 运行 `certutil -user -addstore Root <ca.crt>`（当前用户受信任根存储） |
+| 其他平台 | 不支持自动安装，输出手工导入命令 |
+
+权限不足（非 root）、目录缺失、复制失败或更新命令失败时，输出**未安装**与手工命令（如 `sudo cp ... && sudo update-ca-certificates`），绝不声称已完成；本地 CA 文件与配置仍有效。使用 `--ca-source system` 时无需也不执行该安装步骤。
+
+CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要重新信任。
+
+## 6. 账户、所有权与凭据
+
+- **必须使用连接器所属数据源账户**：连接器与 PAT 都归属该账户；首次成功接入的项目所有者也是该账户。不要使用管理员账号或共享服务账号登录或创建 PAT。交互模式在登录前与用户名提示中明确说明这一点。
+- **登录与会话**：登录调用 `POST /api/v1/auth/login`（`--username` + 密码；密码只从 `--password-file`、`--password-stdin` 或交互式不回显提示读取）。登录响应要求改密时（`password_change_required`），setup 引导修改密码（交互两次输入并校验策略，非交互使用 `--new-password-file`），随后用新密码重新登录。setup 不在磁盘、配置、日志或输出中保存密码。
+- **PAT 创建**：未提供可用 PAT 时，setup 在验证连接器所有权（复用路径）之后调用 `POST /api/v1/pats/create` 创建命名 PAT（默认 `feedstock-connector-<hostname>`，`--pat-name` 可覆盖），把只返回一次的 token 写入独立 `0600` 文件，不打印 token，仅显示名称、有效期与文件路径。
+- **连接器创建**：未提供 `connector_id`/凭据时调用 `POST /api/v1/connectors/create`；返回的 `fsc_...` 凭据只写入 `connector.json`（`0600`），不打印；显示新建的 `connector_id`。
+- **复用已有连接器**：必须同时提供 `--connector-id` 与 `--connector-credential`/`--connector-credential-file`。setup 以当前 PAT 或登录会话调用 `POST /api/v1/connectors/detail` 并比较 `owner.user_id` 与当前账户：
+  - 非所有者：中心按不可见返回 `404`，setup 拒绝并提示改用所有者账户。
+  - 管理员：中心可返回他人连接器详情，但 setup 仍要求 `owner.user_id` 等于当前账户；不一致时明确拒绝，**管理员不能借 setup 复用/接管他人连接器、转移所有权或获取他人凭据明文**；setup 也不调用凭据重置/撤销接口。
+  - 复用且需要登录时，所有权先于 PAT 创建校验；不匹配时不会创建 PAT、连接器或证书，也不会写入文件。
+- **已有 PAT**：`--pat`、`--pat-file`、`FEEDSTOCK_PAT`、`FEEDSTOCK_PAT_FILE` 均可；setup 先用 `POST /api/v1/auth/me` 校验 PAT 并确定当前账户，再执行所有权校验。提供已有 PAT 时跳过登录与改密流程；若该 PAT 所属账户处于“必须改密”状态，后续接口返回 `403 auth.password_change_required`，setup 提示先用该账户登录改密（或不带 `--pat` 运行 setup）。
+- **命名与归属**：setup 创建的 PAT 与连接器均归属当前账户；不会使用管理员权限代创建、不会为他人创建 PAT 或连接器。若当前账户是系统管理员，setup 会额外提示确认它是连接器所属数据源账户；管理员账户只在其本身就是所有者时才能复用或新建。
+
+## 7. PAT 文件与 `ingest`
+
+- setup 把 PAT 写入 `<pat-output-file>`（默认 `secrets/pat.txt`，`0600`），内容为单个 token 加换行；`connector.json` 与服务启动配置**不包含 PAT**。
+- `ingest` 新增 PAT 文件读取，并保持原有 `--pat` 与 `FEEDSTOCK_PAT` 行为。优先级：
+
+  ```text
+  --pat <PAT>  >  --pat-file <path>  >  FEEDSTOCK_PAT  >  FEEDSTOCK_PAT_FILE
+  ```
+
+- `--pat-file` 读取 UTF-8 文件并去除首尾空白；空文件、不可读文件、或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
+- 推荐用法（避免 PAT 进入命令行参数、shell 历史或日志）：
+
+  ```sh
+  feedstock-connector ingest --config /etc/feedstock/connector.json \
+    --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
+  # 或
+  FEEDSTOCK_PAT_FILE=/etc/feedstock/connector/secrets/pat.txt \
+    feedstock-connector ingest --config /etc/feedstock/connector.json --request request.json
+  ```
+
+- 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。已有 `--pat`/`FEEDSTOCK_PAT` 仍可用；setup 生成的 PAT 文件可直接用于 `ingest`。
+- **已知限制**：归属要求由流程与 `setup` 的 owner 校验保证；中心 `POST /api/v1/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验。首次接入后应核对项目 `owner`（见 [data-governance.md](data-governance.md) 第 7.1 节）。
+
+## 8. TLS 证书：自动签发、已有证书与组织 CA
+
+### 8.1 自动向部署 CA 申请（默认）
+
+1. setup 在本机用 Node `crypto` 生成 RSA 2048 密钥对，只把 SPKI 公钥 PEM（`BEGIN PUBLIC KEY`）与 SAN 列表发给中心，私钥不出本机。
+2. SAN 仅从实际访问地址派生，**不提供任意 SAN 输入**：
+   - 始终包含 loopback：`dns:localhost`、`ip:127.0.0.1`（以及实际使用的其他 loopback 地址，如 `::1`）。
+   - `public_fetch_url` 的主机（DNS 小写或 IP 规范化）。
+   - `listen_host` 为非通配地址时加入该主机/IP（`0.0.0.0`/`::` 不加入）。
+   - `local_api_url` 的主机必须是 loopback，或已被 `public_fetch_url`/`listen_host` 覆盖；否则作为输入错误拒绝，避免证书 SAN 与本地调用地址不一致。
+   - SAN 规范化：DNS 小写 LDH（无通配符、尾点、端口、下划线），IPv4 点分十进制，IPv6 压缩小写；IPv4-mapped IPv6 归一为 IPv4；最多 8 项。
+3. 调用 `POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`（`Authorization: Bearer <PAT>`）。
+4. 写入前校验证书响应（见 [响应 schema](../spec/schemas/connector-certificate-response.json) 与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 5.2 节）：响应字段与版本、`ca_certificate_pem` 首张指纹等于已信任部署 CA、叶子证书链到该 CA、`CA:FALSE`、EKU 含 `serverAuth`、SAN 与请求集合完全一致、`fingerprint_sha256` 等于独立计算值、`expires_at` 等于叶子 `notAfter`、叶子公钥与本机私钥匹配、证书在有效期内。全部通过后才以 `0600` 写入 `tls.crt`/`tls.key`。
+5. 失败不写入证书/私钥/配置，也不降级为跳过校验、明文或自签：
+   - `503 connector.certificate_unavailable`：中心未启用签发或 CA 材料不可用；提示改用已有/组织 CA 预签证书（`--tls-cert-file`/`--tls-key-file`）或由管理员启用 `CONNECTOR_CA_CERT_FILE` 与 `CONNECTOR_CA_KEY_FILE`。
+   - `422 connector.certificate_san_not_allowed`：逐项显示被拒 SAN 与原因（`center_identity`/`reserved_name`/`not_allowed`），提示改用 loopback、部署域名下独立连接器主机名、允许域/CIDR 内的主机 IP，或已有证书（见第 10 节）。
+   - `404 resource.not_found`：连接器不存在或当前账户非所有者；提示使用所有者账户。
+   - 其他验证失败（指纹、CA、SAN、密钥、有效期、响应格式）给出具体原因并中止。
+
+### 8.2 已有证书与组织 CA（可选路径）
+
+使用 `--tls-cert-file <path> --tls-key-file <path>` 时 setup 不调用签发接口，改为校验证书与私钥：
+
+- 证书链到已信任 CA（`ca_certificate` 信任锚来自下载、`--ca-file` 或系统信任模式取得的 `/api/v1/ca`）；支持“签发 CA 在首、上级/根在后”的证书链。
+- 叶子为 `CA:FALSE`；若存在扩展密钥用法则必须包含 `serverAuth`；证书在有效期内；私钥未加密且为 RSA 2048/3072/4096 或 ECDSA P-256/P-384；证书公钥与私钥匹配；证书 SAN **覆盖**全部必需 SAN（允许组织证书携带额外 SAN）。
+- 校验通过后把证书与私钥复制到 `secrets/tls.crt`、`secrets/tls.key`（`0600`），配置指向复制后的文件；不把私钥发给中心。
+
+组织 CA 场景的三种用法：
+
+| 中心配置 | 连接器证书获取方式 |
+| --- | --- |
+| 组织 CA 证书 + 私钥（启用签发） | 直接使用自动申请路径（SAN 策略仍由中心裁决） |
+| 仅组织 CA 证书（无 CA 私钥，签发关闭） | 用组织预签/外部签发的证书与私钥，传 `--tls-cert-file`/`--tls-key-file`；`--ca-file` 提供组织 CA 信任链 |
+| 未配置 `GET /api/v1/ca` | 仍可用 `--ca-file` + 已有证书路径；下载模式会因 `/ca` 不可用而明确失败 |
+
+**不提供**“仅生成密钥并输出待签公钥/CSR”的单步模式：如需组织 CA 人工签发，请先用组织流程或外部工具生成密钥/CSR 并取得证书，再运行 `setup --tls-cert-file ... --tls-key-file ...`；或直接调用中心签发接口（自行保存返回证书与本地私钥）。已有证书路径同样执行完整校验，不跳过、不降级。
+
+### 8.3 续期与轮换
+
+- 连接器证书续期：停掉现有连接器（或改用另一端口）后重新运行 setup，重新向部署 CA 申请叶子证书（同一 CA 下客户端信任不变）。
+- 重新运行 setup 时若复用同一个 `connector_id`/凭据与已有 PAT，可保持连接器身份与 PAT 不变，只轮换证书（或同时轮换监听/存储配置）；不传复用参数时会新建连接器与 PAT。
+- 部署 CA 轮换不在线进行：需重新分发新 CA、更新客户端信任与指纹；setup 不会自动信任新 CA，仍要求指纹核对。
+
+## 9. Windows 与跨平台说明
+
+- 路径：setup 使用 `node:path` 解析安装目录、配置、秘密文件与存储路径，Windows 下遵循 `C:\...` 与 `\` 分隔符；带空格路径在生成的下一步命令中以双引号显示，`loadConfig` 使用绝对路径。`--install-dir`、`--config`、`--secrets-dir` 等支持 Windows 绝对/相对路径。
+- 权限：`0600` 通过 Node 文件模式写入；在 Windows 上 POSIX 权限位不提供访问控制，需依赖目录 ACL 与用户账户隔离。秘密文件所在目录应仅允许连接器运行用户访问。
+- 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
+- 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
+- 入口：发布包的 Windows `.cmd`/PowerShell 入口把 `setup` 参数转发到 `dist/cli.js`；本仓库提供 `dist/cli.js setup` 等价入口。Windows 实机安装、证书信任与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与命令行行为。
+- Windows 托盘安装/更新包：包内 `install-connector-windows.cmd` 可把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`），保留 `<安装目录>\data` 中的配置与秘密，并以托盘应用后台运行；安装脚本首次可调用 `setup --install-dir <安装目录>\data`。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
+- 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md)。
+
+## 10. SAN 与同机部署限制
+
+中心对连接器证书 SAN 做范围裁决（完整规则见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节与 [errors.md](../spec/errors.md) 第 3.1 节）：
+
+- loopback（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）始终允许，不受中心访问身份限制；同机默认可用。
+- 中心自身访问主机名/IP（`WEB_ORIGIN` 主机与中心 TLS 证书中非 loopback SAN）一律拒绝；保留名/IP 拒绝；其余仅允许请求来源 IP、部署允许域名后缀（`CONNECTOR_CERT_ALLOWED_DOMAINS`）与允许 CIDR（`CONNECTOR_CERT_ALLOWED_CIDRS`）。
+- 因此：
+  - **同机部署**：`public_fetch_url` 使用 `https://localhost:<port>/v1/files/content`（或 `127.0.0.1`/`::1`）即可自动签发并访问；`listen_host` 为 `0.0.0.0`/`::` 时不会把通配地址加入 SAN。
+  - **跨设备访问**：使用部署域名下独立的连接器主机名（如 `connector.<domain>`，需 DNS/主机记录指向连接器主机，并由管理员把部署域名加入 `CONNECTOR_CERT_ALLOWED_DOMAINS`），或使用不属于中心访问身份且在允许 CIDR 内的主机 IP。
+  - 若只能使用中心访问主机名/IP（例如中心与连接器同名或同 IP 访问），自动签发会被拒绝；请改用 loopback（同机）或组织 CA 预签证书（`--tls-cert-file`/`--tls-key-file`）。
+- setup 只从实际 `public_fetch_url`、非通配 `listen_host` 与 loopback 派生 SAN；不提供 `--san` 等任意输入参数。`public_fetch_url` 的路径固定为 `/v1/files/content`。
+
+## 11. 已知限制与故障排查
+
+已知限制：
+
+- setup 不启动服务、不注册 systemd/Windows Service、不自动续期；续期通过重新运行 setup。
+- 不实现 CRL/OCSP/在线吊销与证书查询；不处理 CA 私钥；不提供 CSR/待签公钥单独输出模式。
+- `--install-system-ca` 仅覆盖 Linux Debian/RHEL 系（需 root）与 Windows 当前用户根存储；其他平台/权限不足时明确提示未安装与手工命令。
+- `--ca-source system` 依赖 `/api/v1/ca` 可用来获取校验证书链；若中心未暴露 `/ca` 请使用 `--ca-file`。
+- 监听端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。
+- 重新运行 setup 会原子替换同一路径下的 `connector.json`、`secrets/*` 文件；旧文件不保留备份。
+- 中心侧资源不随本地失败自动回滚：若在创建 PAT 或连接器后证书签发/本地写入失败，已创建的 PAT 与连接器仍保留在中心；可复用已有 `connector_id`/凭据重试，或在中心撤销 PAT、重置连接器凭据后重试。
+- setup 的当前行为以本文为准；连接器协议与配置字段见 [connector.md](connector.md)，中心安装与 CA 管理见 [center-install.md](center-install.md)。
+
+常见错误与处理：
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `非交互模式不会仅凭下载成功就信任 CA` | 下载模式缺少期望指纹；传 `--ca-fingerprint`（或 `FEEDSTOCK_CA_FINGERPRINT`），或使用 `--ca-file` / `--ca-source system` |
+| `CA 指纹不匹配` / `响应头…不一致` | 指纹与中心实际 CA 不符或响应异常；核对安装器输出/CA 文件，确认中心未被替换或篡改 |
+| `中心未提供部署 CA（503 connector.certificate_unavailable）` | 中心未配置 `CONNECTOR_CA_CERT_FILE`；用 `--ca-file` 提供 CA 或联系管理员 |
+| `中心未启用连接器证书自动签发（503…）` | 中心未同时配置 CA 证书与私钥；改用已有/组织 CA 预签证书或由管理员启用签发 |
+| `中心拒绝了请求的 SAN…` | SAN 属于中心身份/保留名/允许范围外；按提示改用 loopback、独立连接器主机名、允许域/CIDR 或已有证书 |
+| `连接器…属于账户…管理员不能…` / `所有者不是当前登录账户` | 使用了非所有者（含管理员）账户；改用连接器所属数据源账户 |
+| `监听端口…已被占用` | 停止占用进程或换 `--listen-port`；续期时先停止旧连接器 |
+| `已有 TLS 证书校验失败：…` | 证书未覆盖实际访问地址、未链到受信任 CA、私钥不匹配、缺少 `serverAuth` 或已过期；修正证书/参数 |
+| `系统信任: 未安装…` | 当前用户无权限或平台不支持；按输出的手工命令导入 CA |
+| `登录失败：用户名或密码错误` | 核对数据源账户与密码；setup 不回显密码，也不会保存密码 |
+
+## 12. 验证
+
+测试使用本地 fake HTTPS 中心与临时目录，不连接真实中心、不使用真实凭据：
+
+```sh
+cd src/connector
+npm test           # 构建 + 全部连接器测试（含 setup 交互/非交互、CA/TLS、所有权、PAT 文件与 ingest）
+npm run typecheck
+```
+
+测试覆盖：交互与非交互关键路径、登录与强制改密、创建/复用 PAT 与连接器、owner 不一致（含管理员）、CA 指纹缺失/不符/响应头不一致、`/ca` 503、已有 CA 文件与系统信任、证书签发成功/503/SAN 拒绝/响应不一致/私钥不匹配/过期、已有证书校验、0600 权限、目录不存在/不可写/端口占用、URL/端口/SAN 校验、Windows 路径逻辑与系统信任命令、`ingest` PAT 文件与优先级、输出与错误脱敏。

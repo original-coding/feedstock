@@ -1,0 +1,15 @@
+# 独立安装的中心：把持久化工作目录固定到安装目录下 data/，不使用 Docker 命名卷。
+#
+# 由 scripts/install-center.sh 与生成的 center.sh 叠加在 docker/compose.yaml 之后。
+# - 数据目录由安装器在 <install-dir>/data 下创建并设置属主/权限；
+# - 容器以安装用户或镜像内非 root 用户运行，使数据文件可由安装用户直接备份；
+# - 开发/自动化验收栈（scripts/dev-up.sh、e2e）不加载本文件，继续使用命名卷 pgdata/center-data。
+services:
+  db:
+    user: "${CENTER_DB_UID:?CENTER_DB_UID 未设置}:${CENTER_DB_GID:?CENTER_DB_GID 未设置}"
+    volumes:
+      - ${CENTER_POSTGRES_DATA_DIR:?CENTER_POSTGRES_DATA_DIR 未设置}:/var/lib/postgresql/data
+  center:
+    user: "${CENTER_APP_UID:?CENTER_APP_UID 未设置}:${HOST_GID:?HOST_GID 未设置}"
+    volumes:
+      - ${CENTER_DATA_DIR:?CENTER_DATA_DIR 未设置}:/data

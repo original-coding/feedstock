@@ -111,6 +111,53 @@ paths:
                 $ref: '#/components/schemas/HealthResponse'
         '503':
           $ref: '#/components/responses/Problem'
+  /ca:
+    get:
+      tags:
+      - Certificates
+      operationId: getDeploymentCa
+      security: []
+      summary: 下载部署 CA/信任链 PEM
+      description: |
+        公开、无认证端点，供连接器 setup、MCP 客户端与其他内部工具获取部署 CA/信任链 PEM（不含私钥）。
+        这是公开证书材料，不是秘密：不写审计（与 /health 同类），不返回私钥、CA 私钥路径、内部主机名或任何其他秘密。
+        响应体为一个或多个 PEM 证书块，签发中心/连接器叶子的部署 CA 在前，其后为上级/根 CA；自签部署 CA 模式仅一张自签根 CA。
+        X-Feedstock-CA-SHA256 响应头是部署 CA（PEM 首张证书）DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无前缀）；指纹与信任引导定义见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
+        连接器 setup / 安装器必须把该指纹与中心安装器输出的指纹（或预先提供的 CA 文件/指纹）核对后再信任，不得仅凭未验证 TLS 连接下载成功就静默信任。
+        响应固定 Cache-Control: no-store（不缓存，避免 CA 轮换后继续使用旧信任锚）；不依赖 CA 私钥或签发开关，只要配置 CONNECTOR_CA_CERT_FILE 即可下载（Content-Type: application/pem-certificate-chain）。
+        未配置部署 CA 证书时返回 503 connector.certificate_unavailable，不返回错误细节或秘密。
+      responses:
+        '200':
+          description: 部署 CA/信任链 PEM（公开证书；不含私钥）
+          headers:
+            X-Feedstock-CA-SHA256:
+              description: 部署 CA（PEM 首张证书）DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无前缀）
+              required: true
+              schema:
+                type: string
+                pattern: '^[a-f0-9]{64}$'
+            Cache-Control:
+              description: 固定 no-store，不缓存 CA 响应
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/pem-certificate-chain:
+              schema:
+                type: string
+                minLength: 200
+                maxLength: 65536
+                pattern: '^(?:-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n?)+$'
+                description: 部署 CA/信任链 PEM（一张或多张 `CERTIFICATE` 块，签发 CA 在首）；不含私钥，LF 换行。
+        '503':
+          description: 部署 CA 证书未配置或不可用（connector.certificate_unavailable）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /oauth/authorize:
     get:
       tags:
@@ -627,6 +674,71 @@ paths:
           description: 已撤销
         default:
           $ref: '#/components/responses/Problem'
+  /connectors/certificate/issue:
+    post:
+      tags:
+      - Connectors
+      operationId: issueConnectorCertificate
+      security:
+      - bearerAuth: []
+      summary: 为连接器签发部署 CA 信任的 TLS 服务器证书
+      description: |
+        受认证的用户操作：主体是当前用户（access JWT 或 PAT），仅连接器所有者或系统管理员可调用；服务端按当前数据裁决，不接受客户端自报角色，连接器凭据不能调用。
+        非所有者按不可见处理（404 resource.not_found）；管理员可为任意连接器签发且不改变所有权。
+        中心使用部署 CA 私钥在内存中签发 TLS 服务器叶子证书（serverAuth，CA:FALSE，EKU 仅 serverAuth；SAN 与请求规范化后完全一致，不自动追加）：
+        连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；中心不接收、不保存私钥，不保存证书，不提供查询或吊销（无 CRL/OCSP）。
+        证书有效期由部署配置 CONNECTOR_CERT_TTL 决定；notBefore 为签发时刻减 5 分钟时钟偏差，notAfter 为签发时刻加 TTL，expires_at 等于 notAfter。部署配置项固定为 CONNECTOR_CA_CERT_FILE、CONNECTOR_CA_KEY_FILE、CONNECTOR_CERT_TTL、CONNECTOR_CERT_ALLOWED_DOMAINS、CONNECTOR_CERT_ALLOWED_CIDRS、CONNECTOR_CERT_MAX_SANS（默认值与校验见 ADR 0011）；中心访问身份由 WEB_ORIGIN 与 TLS_CERT_FILE（若配置）推导。
+        签发开关由部署配置决定：仅当同时配置部署 CA 证书与私钥时启用；未配置/未启用时返回 503 connector.certificate_unavailable，不静默签发或降级。
+        SAN 范围校验（不是只校验字符串格式）：允许 loopback、请求的 TCP 对端来源 IP、部署配置的允许域名后缀与允许 CIDR；中心自身访问身份（WEB_ORIGIN 主机及中心 TLS 证书中的非 loopback SAN）与保留名/IP 一律拒绝，超出允许范围或属于中心身份/保留名时返回 422 connector.certificate_san_not_allowed（errors[] 定位到具体 SAN）；loopback 例外仅限 localhost/*.localhost、127.0.0.0/8、::1，且该例外不受中心自身访问身份限制。若部署域名与中心访问主机名相同，连接器不能使用该主机名，同机使用 loopback 或部署域名下独立的连接器主机名（如 connector.<domain>）或非中心身份 IP；详见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
+        成功（allow，reason=ok）与已认证请求的失败（deny，reason 为 not_found 或对应错误码）写审计动作 connector.certificate_issue，resource 为 connector（id=connector_id）；不记录公钥、证书、SAN 或私钥内容。审计写入失败时不返回证书。认证失败的 401 不写本动作审计。
+        不持久化证书或签发状态，因此不存在 409 冲突；请求体受全局大小限制，超限沿用现有 422 validation.failed（不单独返回 413）。
+      parameters:
+      - $ref: '#/components/parameters/ConnectorId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorCertificateRequest'
+      responses:
+        '200':
+          description: 已签发连接器 TLS 服务器证书（不持久化；仅返回本次结果）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorCertificateResponse'
+        '401':
+          description: 未认证、token 无效或过期（auth.login_required、auth.token_invalid、auth.token_expired）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: 已认证但当前状态不允许（如 auth.password_change_required、auth.account_disabled）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: 连接器不存在，或调用方非所有者且非管理员（resource.not_found；不泄露存在性）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed；errors[] 定位到 public_key_pem、subject_alt_names[i] 或 subject_alt_names，重复项定位在重复出现的索引）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed；errors[] 逐项定位到 subject_alt_names[i]）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          description: 未同时配置部署 CA 证书与私钥（未启用签发）或 CA 材料不可用（connector.certificate_unavailable）；依赖不可用（service.unavailable）
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        default:
+          $ref: '#/components/responses/Problem'
   /projects/detail:
     post:
       tags:
@@ -1095,6 +1207,7 @@ paths:
           - connector.create
           - connector.credential_reset
           - connector.credential_revoke
+          - connector.certificate_issue
           - ingest.submit
           - search.execute
           - project.view
@@ -1684,6 +1797,10 @@ components:
         credential:
           type: string
           description: 连接器凭据，只返回一次
+    ConnectorCertificateRequest:
+      $ref: ../schemas/connector-certificate-request.json
+    ConnectorCertificateResponse:
+      $ref: ../schemas/connector-certificate-response.json
     ConnectorCredentialResetResponse:
       type: object
       additionalProperties: false

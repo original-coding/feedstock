@@ -98,6 +98,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ca": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 下载部署 CA/信任链 PEM
+         * @description 公开、无认证端点，供连接器 setup、MCP 客户端与其他内部工具获取部署 CA/信任链 PEM（不含私钥）。
+         *     这是公开证书材料，不是秘密：不写审计（与 /health 同类），不返回私钥、CA 私钥路径、内部主机名或任何其他秘密。
+         *     响应体为一个或多个 PEM 证书块，签发中心/连接器叶子的部署 CA 在前，其后为上级/根 CA；自签部署 CA 模式仅一张自签根 CA。
+         *     X-Feedstock-CA-SHA256 响应头是部署 CA（PEM 首张证书）DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无前缀）；指纹与信任引导定义见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
+         *     连接器 setup / 安装器必须把该指纹与中心安装器输出的指纹（或预先提供的 CA 文件/指纹）核对后再信任，不得仅凭未验证 TLS 连接下载成功就静默信任。
+         *     响应固定 Cache-Control: no-store（不缓存，避免 CA 轮换后继续使用旧信任锚）；不依赖 CA 私钥或签发开关，只要配置 CONNECTOR_CA_CERT_FILE 即可下载（Content-Type: application/pem-certificate-chain）。
+         *     未配置部署 CA 证书时返回 503 connector.certificate_unavailable，不返回错误细节或秘密。
+         */
+        get: operations["getDeploymentCa"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/authorize": {
         parameters: {
             query?: never;
@@ -516,6 +542,34 @@ export interface paths {
          * @description 所有者或管理员可撤销；撤销后连接器不能再上报、提交或核销 ticket。
          */
         post: operations["revokeConnectorCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connectors/certificate/issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 为连接器签发部署 CA 信任的 TLS 服务器证书
+         * @description 受认证的用户操作：主体是当前用户（access JWT 或 PAT），仅连接器所有者或系统管理员可调用；服务端按当前数据裁决，不接受客户端自报角色，连接器凭据不能调用。
+         *     非所有者按不可见处理（404 resource.not_found）；管理员可为任意连接器签发且不改变所有权。
+         *     中心使用部署 CA 私钥在内存中签发 TLS 服务器叶子证书（serverAuth，CA:FALSE，EKU 仅 serverAuth；SAN 与请求规范化后完全一致，不自动追加）：
+         *     连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；中心不接收、不保存私钥，不保存证书，不提供查询或吊销（无 CRL/OCSP）。
+         *     证书有效期由部署配置 CONNECTOR_CERT_TTL 决定；notBefore 为签发时刻减 5 分钟时钟偏差，notAfter 为签发时刻加 TTL，expires_at 等于 notAfter。部署配置项固定为 CONNECTOR_CA_CERT_FILE、CONNECTOR_CA_KEY_FILE、CONNECTOR_CERT_TTL、CONNECTOR_CERT_ALLOWED_DOMAINS、CONNECTOR_CERT_ALLOWED_CIDRS、CONNECTOR_CERT_MAX_SANS（默认值与校验见 ADR 0011）；中心访问身份由 WEB_ORIGIN 与 TLS_CERT_FILE（若配置）推导。
+         *     签发开关由部署配置决定：仅当同时配置部署 CA 证书与私钥时启用；未配置/未启用时返回 503 connector.certificate_unavailable，不静默签发或降级。
+         *     SAN 范围校验（不是只校验字符串格式）：允许 loopback、请求的 TCP 对端来源 IP、部署配置的允许域名后缀与允许 CIDR；中心自身访问身份（WEB_ORIGIN 主机及中心 TLS 证书中的非 loopback SAN）与保留名/IP 一律拒绝，超出允许范围或属于中心身份/保留名时返回 422 connector.certificate_san_not_allowed（errors[] 定位到具体 SAN）；loopback 例外仅限 localhost/*.localhost、127.0.0.0/8、::1，且该例外不受中心自身访问身份限制。若部署域名与中心访问主机名相同，连接器不能使用该主机名，同机使用 loopback 或部署域名下独立的连接器主机名（如 connector.<domain>）或非中心身份 IP；详见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
+         *     成功（allow，reason=ok）与已认证请求的失败（deny，reason 为 not_found 或对应错误码）写审计动作 connector.certificate_issue，resource 为 connector（id=connector_id）；不记录公钥、证书、SAN 或私钥内容。审计写入失败时不返回证书。认证失败的 401 不写本动作审计。
+         *     不持久化证书或签发状态，因此不存在 409 冲突；请求体受全局大小限制，超限沿用现有 422 validation.failed（不单独返回 413）。
+         */
+        post: operations["issueConnectorCertificate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -945,6 +999,8 @@ export interface components {
             /** @description 连接器凭据，只返回一次 */
             credential: string;
         };
+        ConnectorCertificateRequest: components["schemas"]["connector-certificate-request"];
+        ConnectorCertificateResponse: components["schemas"]["connector-certificate-response"];
         ConnectorCredentialResetResponse: {
             /** Format: uuid */
             connector_id: string;
@@ -1064,6 +1120,37 @@ export interface components {
                 message: string;
                 code?: string;
             }[];
+        };
+        /**
+         * Connector TLS certificate issuance request
+         * @description 连接器向部署 CA 申请 TLS 服务器证书的请求。连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；不提交私钥。SAN 是否属于部署允许范围由中心按 spec/errors.md 与 ADR 0011 的 SAN 策略裁决，JSON Schema 只校验语法与数量上限。
+         */
+        "connector-certificate-request": {
+            /** @constant */
+            schema_version: "1";
+            /** @description 连接器本机生成的 TLS 私钥对应的 SubjectPublicKeyInfo（SPKI）公钥 PEM，LF 换行；仅接受 `BEGIN PUBLIC KEY`（不接受 PKCS#1 `RSA PUBLIC KEY`、证书或任何私钥块）。支持 RSA 2048/3072/4096 位与 ECDSA P-256/P-384；其他密钥类型返回 422 validation.failed（code=invalid_public_key）。 */
+            public_key_pem: string;
+            /** @description 请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed，`errors[].field` 定位到重复出现的 `subject_alt_names[i]`（`code=duplicate`，`message` 指向首次出现的索引）。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。 */
+            subject_alt_names: (string | unknown | unknown)[];
+        };
+        /**
+         * Connector TLS certificate issuance response
+         * @description 部署 CA 为连接器签发的 TLS 服务器证书。中心不保存证书与私钥，不提供查询或吊销；`certificate_pem` 为单张叶子证书，`ca_certificate_pem` 与 `GET /api/v1/ca` 返回的部署 CA/信任链一致。
+         */
+        "connector-certificate-response": {
+            /** @constant */
+            schema_version: "1";
+            /** @description 签发的 TLS 服务器叶子证书 PEM（恰好一张，LF 换行）；EKU 仅 serverAuth，CA:FALSE；SAN 等于请求（规范化后）。 */
+            certificate_pem: string;
+            /** @description 部署 CA/信任链 PEM（一张或多张，签发 CA 在首）；与同一时刻 `GET /api/v1/ca` 的响应体一致，不含私钥。 */
+            ca_certificate_pem: string;
+            /** @description `certificate_pem` 中叶子证书 DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无 `sha256:` 前缀）。CA 指纹按同一算法对 `ca_certificate_pem` 的首张证书计算。定义与跨脚本实现见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。 */
+            fingerprint_sha256: string;
+            /**
+             * Format: date-time
+             * @description RFC 3339 UTC 时间，等于叶子证书 `notAfter`；有效期由部署配置 CONNECTOR_CERT_TTL 决定。
+             */
+            expires_at: string;
         };
         matchedFile: {
             /** Format: uuid */
@@ -1195,7 +1282,7 @@ export interface components {
              * @description 使用 audit-actions.md 中列出的 v1 动作名
              * @enum {string}
              */
-            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
             resource: {
                 /** @enum {string} */
                 type: "user" | "group" | "pat" | "connector" | "project" | "file" | "grant" | "ticket" | "session" | "catalog" | "system";
@@ -1437,6 +1524,40 @@ export interface operations {
                 };
             };
             503: components["responses"]["Problem"];
+        };
+    };
+    getDeploymentCa: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 部署 CA/信任链 PEM（公开证书；不含私钥） */
+            200: {
+                headers: {
+                    /** @description 部署 CA（PEM 首张证书）DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无前缀） */
+                    "X-Feedstock-CA-SHA256": string;
+                    /** @description 固定 no-store，不缓存 CA 响应 */
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/pem-certificate-chain": string;
+                };
+            };
+            /** @description 部署 CA 证书未配置或不可用（connector.certificate_unavailable） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
         };
     };
     oauthAuthorize: {
@@ -1977,6 +2098,78 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    issueConnectorCertificate: {
+        parameters: {
+            query: {
+                connector_id: components["parameters"]["ConnectorId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["connector-certificate-request"];
+            };
+        };
+        responses: {
+            /** @description 已签发连接器 TLS 服务器证书（不持久化；仅返回本次结果） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["connector-certificate-response"];
+                };
+            };
+            /** @description 未认证、token 无效或过期（auth.login_required、auth.token_invalid、auth.token_expired） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            /** @description 已认证但当前状态不允许（如 auth.password_change_required、auth.account_disabled） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            /** @description 连接器不存在，或调用方非所有者且非管理员（resource.not_found；不泄露存在性） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            /** @description 请求字段或公钥/SAN 语法、数量、重复不合法（validation.failed；errors[] 定位到 public_key_pem、subject_alt_names[i] 或 subject_alt_names，重复项定位在重复出现的索引）；schema_version 缺失或不支持（version.unsupported）；SAN 超出允许范围或属于中心自身身份/保留名/IP（connector.certificate_san_not_allowed；errors[] 逐项定位到 subject_alt_names[i]） */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            /** @description 未同时配置部署 CA 证书与私钥（未启用签发）或 CA 材料不可用（connector.certificate_unavailable）；依赖不可用（service.unavailable） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     getProject: {
         parameters: {
             query: {
@@ -2261,7 +2454,7 @@ export interface operations {
     queryAudit: {
         parameters: {
             query?: {
-                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
                 actor_id?: string;
                 resource_type?: string;
                 resource_id?: string;

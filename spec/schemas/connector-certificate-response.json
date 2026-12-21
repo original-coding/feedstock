@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/connector-certificate-response.v1.json",
+  "title": "Connector TLS certificate issuance response",
+  "description": "部署 CA 为连接器签发的 TLS 服务器证书。中心不保存证书与私钥，不提供查询或吊销；`certificate_pem` 为单张叶子证书，`ca_certificate_pem` 与 `GET /api/v1/ca` 返回的部署 CA/信任链一致。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "certificate_pem",
+    "ca_certificate_pem",
+    "fingerprint_sha256",
+    "expires_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "certificate_pem": {
+      "type": "string",
+      "minLength": 200,
+      "maxLength": 65536,
+      "pattern": "^-----BEGIN CERTIFICATE-----\\n[A-Za-z0-9+/=\\n]+-----END CERTIFICATE-----\\n?$",
+      "description": "签发的 TLS 服务器叶子证书 PEM（恰好一张，LF 换行）；EKU 仅 serverAuth，CA:FALSE；SAN 等于请求（规范化后）。"
+    },
+    "ca_certificate_pem": {
+      "type": "string",
+      "minLength": 200,
+      "maxLength": 65536,
+      "pattern": "^(?:-----BEGIN CERTIFICATE-----\\n[A-Za-z0-9+/=\\n]+-----END CERTIFICATE-----\\n?)+$",
+      "description": "部署 CA/信任链 PEM（一张或多张，签发 CA 在首）；与同一时刻 `GET /api/v1/ca` 的响应体一致，不含私钥。"
+    },
+    "fingerprint_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "`certificate_pem` 中叶子证书 DER 编码的 SHA-256 小写十六进制指纹（64 字符、无冒号、无 `sha256:` 前缀）。CA 指纹按同一算法对 `ca_certificate_pem` 的首张证书计算。定义与跨脚本实现见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 UTC 时间，等于叶子证书 `notAfter`；有效期由部署配置 CONNECTOR_CERT_TTL 决定。"
+    }
+  }
+}

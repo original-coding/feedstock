@@ -9,66 +9,74 @@
 
 ## 1. 范围
 
-本轮只覆盖 feedstock 本仓库的六个工作流：
+当前版本覆盖 feedstock 本仓库的以下工作流：
 
-- **契约**：OpenAPI、JSON Schema、快照与协议、错误码、示例和契约测试。
-- **检索中心**：账号与登录、用户组、项目/文件模型、接入处理、索引检索、授权审批、策略裁决、ticket、审计和连接器管理。
-- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、状态上报、ticket 核销和受控取数。
+- **契约**：OpenAPI、JSON Schema、快照与协议、错误码、示例、MCP 工具契约和契约测试。
+- **检索中心**：账号与登录、用户组、项目/文件模型、接入处理、索引检索、授权审批、策略裁决、ticket、审计、连接器管理与部署 CA/连接器证书签发。
+- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销和受控取数；Windows 另以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md)。
 - **Embedding**：feedstock 自有的语义向量推理服务。
 - **Web**：数据发现、数据管理、审批、账户管理和审计查询界面。
-- **平台**：Docker Compose、本地验证脚本、端到端测试环境和部署说明。
+- **MCP 与 Agent 接入资产**：独立 agent 侧 MCP 进程（检索、项目详情、访问申请、直连下载）与可分发检索/数据治理 SKILL。
+- **平台与部署**：Docker Compose、本地验证脚本、端到端测试环境、中心 Linux 安装器与发布包、连接器 Linux/Windows 自包含包、部署说明。
 
 整体解决方案中的数据质量评估、流程编排、模型网关、Agent 资产管理和其他业务系统接入不在本轮范围。
 
-MVP 不含 MCP、检索 CLI、检索 SKILL、备份恢复和登录失败锁定；连接器包内的本机接入 CLI 不属于检索 CLI。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)。
+当前版本包含 MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、Linux 离线安装/更新包、Windows 连接器托盘后台应用与 Linux/Windows 自包含包；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0010](../adr/0010-mcp-surface.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
 
 ## 2. 系统划分与依赖
 
 | 工作流 | 交付物 | 主要负责 | 不负责 | 目录 |
 | --- | --- | --- | --- | --- |
-| 契约 | `spec/`、生成客户端、契约测试 | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/` |
-| 检索中心 | 中心服务、PostgreSQL schema、HTTP API | 控制面：身份、授权、目录、检索、ticket、审计 | 保存原文、直连外部业务系统 | `src/core/`、`src/surfaces/http/` |
-| 连接器 | 三平台自包含安装包、本机存储 | 数据面：快照、原文、取数、状态上报、接入 CLI | 全局授权裁决、搜索 | `src/connector/` |
+| 契约 | `spec/`、生成客户端、契约测试、`spec/mcp/` | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/`、`tests/mcp/` |
+| 检索中心 | 中心服务、PostgreSQL schema、HTTP API、部署 CA 签发 | 控制面：身份、授权、目录、检索、ticket、审计、证书签发 | 保存原文、直连外部业务系统、运行 MCP 协议 | `src/core/`、`src/surfaces/http/` |
+| 连接器 | Linux/Windows 自包含安装包、本机存储、终端 `setup` | 数据面：快照、原文、取数、状态上报、接入 CLI、终端配置与证书申请 | 全局授权裁决、搜索 | `src/connector/` |
+| MCP 与 Agent 接入资产 | `feedstock-mcp` 独立进程、SKILL 资源包 | 协议适配、参数映射、直连下载落盘与校验、工作流指引 | 业务裁决、直连数据库、保存原文 | `src/mcp/`、`src/cmd/feedstock-mcp/`、`.agents/skills/` |
 | Embedding | Python 推理服务 | 文本向量、模型版本和内部 HTTP 接口 | 业务索引、授权和检索裁决 | `src/embedding/` |
 | Web | 浏览器管理台 | 交互与展示、调用中心 API | 业务裁决、原文持久化 | `web/` |
-| 平台 | Compose、测试脚本、E2E | 可重复部署与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/` |
+| 平台 | Compose、中心安装器、测试脚本、E2E | 可重复部署、安装与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/`、`tests/deploy/` |
 
 ```mermaid
 flowchart LR
   W["Web 管理台"] -->|"HTTPS / OAuth2 + JWT"| C["检索中心"]
   A["Web / API 调用方"] -->|"HTTPS / PAT 或 JWT"| C
+  M["MCP 表面（agent 侧）"] -->|"HTTPS / PAT"| C
   K["连接器"] -->|"HTTPS / 连接器凭据 + 用户 PAT"| C
   C -->|"元数据、索引、ticket、审计"| DB[("PostgreSQL + pgvector")]
   C -->|"内部 HTTP"| E["Embedding 服务"]
   A -->|"HTTPS / 一次性 ticket"| K
+  M -->|"HTTPS / 一次性 ticket"| K
   K -->|"本地快照与原文"| S[("数据源本机存储")]
 ```
 
-中心、连接器和 Web 之间的执行边界：中心不保存原文；连接器只读取数据源本机文件；取数由调用方凭中心签发的 ticket 直连连接器完成；连接器在开始取数前向中心核销 ticket。
+中心、连接器、Web 与 MCP 之间的执行边界：中心不保存原文；连接器只读取数据源本机文件；取数由调用方（Web、API 或 MCP）凭中心签发的 ticket 直连连接器完成；连接器在开始取数前向中心核销 ticket。MCP 是独立 agent 侧进程，只调用中心 API 与连接器取数接口，不复制业务裁决。
 
 ## 3. 已确认基线
 
 | 主题 | 已确认 | 记录 |
 | --- | --- | --- |
-| 运行时 | 中心 Go/Linux；连接器 TypeScript/Node，三平台零运行时依赖自包含安装包 | [ADR-0001](../adr/0001-runtime-and-connector-delivery.md) |
+| 运行时 | 中心 Go/Linux；连接器 TypeScript/Node，Linux/Windows 零运行时依赖自包含安装包 | [ADR-0001](../adr/0001-runtime-and-connector-delivery.md) |
 | 中心存储与检索 | PostgreSQL + pgvector，同库完成元数据、全文、向量、授权和审计；质量不达标再评估独立搜索服务 | [ADR-0002](../adr/0002-postgres-and-vector-search.md) |
 | 身份与 Web | 中心内嵌 OAuth2/OIDC；Web 为 React + TypeScript + Vite SPA；access 只放内存，refresh 放 HttpOnly cookie | [ADR-0003](../adr/0003-embedded-auth-and-web-session.md) |
-| 连接器 | 单端口统一 HTTPS、组织 CA、本地磁盘、内容寻址 blob + 不可变清单、仅本地接入 CLI | [ADR-0004](../adr/0004-connector-architecture.md) |
+| 连接器 | 单端口统一 HTTPS、部署 CA/组织 CA、本地磁盘、内容寻址 blob + 不可变清单、本机接入 CLI 与终端 `setup` | [ADR-0004](../adr/0004-connector-architecture.md) |
 | 取数审计 | 连接器不回传下载结果；中心只审计 ticket 操作；连接器凭据只做状态、接入、ticket 核销 | [ADR-0005](../adr/0005-fetch-audit-and-connector-credentials.md) |
 | 契约与描述符 | OpenAPI 3.1 + JSON Schema；v1 和 schema_version 预留；MVP 只需定位与取数 | [ADR-0006](../adr/0006-contract-and-descriptor-scope.md) |
-| 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期只验证 Linux；不做备份/锁定/MCP | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
+| 部署与验证 | 只用 Docker Compose；本地脚本验收；开发期 Linux 自动化，Windows 连接器实机待人工；不做备份/锁定 | [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md) |
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
 | 语义召回 | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
+| 混合检索质量 | 确定性中文词法归一化与多 token 覆盖；摘要关键词字段隔离 + CJK 二元 n-gram 覆盖 + BM25（`k1=1.2`、`b=0`）；默认参数保持；三集冻结门禁；Ecom 公开集仅既有离线脚本校准复跑（不经过中心新词法，新代码未在 Ecom live 重测） | [ADR-0012](../adr/0012-hybrid-retrieval-quality.md)、[召回评测](../semantic-recall.md) |
+| MCP 表面 | 独立 agent 侧进程；stdio 与无状态 Streamable HTTP；四工具；直连连接器取数、中心不代理原文；不做治理 MCP | [ADR-0010](../adr/0010-mcp-surface.md)、[MCP 接入](../mcp.md) |
+| 部署 CA 与证书签发 | 自签部署 CA 或组织 CA；中心受认证签发连接器短期 TLS 证书；公开 `GET /api/v1/ca` 与指纹核对；SAN 受限策略；无 CRL/OCSP | [ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、[中心安装](../center-install.md) |
 
 ## 4. 尚未定稿的技术事项
 
-以下事项不阻塞契约草案和工程脚手架，但会阻塞对应实现或验收锁定：
+以下事项不阻塞当前契约与实现，但会影响后续发布或验收结论：
 
-- 连接器自包含安装包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；安装/升级、服务化和代码签名仍需验证。
-- 中文关键词分词实现：先沿用空白 token 子串匹配（摘要关键词）与名称/标签/路径规则，不做中文分词；在公开基准、真实业务语料和回归用例对比后再决定是否引入分词或下推 SQL。
+- 连接器与 MCP 包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；Linux/Windows 包已构建并做结构/哈希/入口检查，Windows 实机验收、代码签名、安装/升级与服务化仍需完成。
+- 中文关键词路线：已采用确定性词法归一化、名称/标签/路径多 token 覆盖与摘要关键词 CJK 二元 n-gram + BM25，不做词典/统计中文分词（[ADR-0012](../adr/0012-hybrid-retrieval-quality.md)）；真实业务语料到位后再评估分词、下推或查询改写。
 - Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
-- 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段已在 `spec` 与实现中确认。
-- 真实业务语料：已用公开集 EcomRetrieval 与演示集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
+- 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段、证书签发与 SAN 策略已在 `spec` 与实现中确认。
+- 真实业务语料：已用公开集 EcomRetrieval 与演示/挑战/留出集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
+- 部署与信任：自签部署 CA 与连接器证书自动签发已在 Linux 自动化验证；系统信任安装成功路径需 root/免密 sudo 环境、CRL/OCSP、反向代理/TLS 终止、多机/NAT 与组织 CA 轮换策略仍待验证或另行设计。
 
 ## 5. 工作流与并行推进
 
@@ -83,7 +91,8 @@ flowchart LR
   - [Embedding](systems/embedding.md)
   - [Web](systems/web.md)
   - [平台](systems/platform.md)
-- [语义召回设计](semantic-recall.md)：描述符多向量、8 通道加权 RRF、查询参数、重嵌入与数据生命周期、评测与限制。
+- [语义召回设计](semantic-recall.md)：描述符多向量、8 通道加权 RRF、中文词法与 BM25、查询参数、重嵌入与数据生命周期、评测与限制。
 - [功能验收方式](acceptance.md)
-- [架构决策记录](../adr/)
+- [架构决策记录](../adr/)：MVP 基线 0001–0009；MCP 表面 [0010](../adr/0010-mcp-surface.md)、部署 CA 与连接器证书签发 [0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、混合检索质量 [0012](../adr/0012-hybrid-retrieval-quality.md)。
+- [MCP 接入指南](../mcp.md) · [数据治理规范](../data-governance.md) · [中心 Linux 安装](../center-install.md) · [连接器终端配置](../connector-setup.md) · [Windows 连接器人工验收清单](../windows-connector-acceptance.md)
 - [验收记录](../acceptance-record.md)、[部署与验收手册](../deployment.md)、[文档总索引](../README.md)

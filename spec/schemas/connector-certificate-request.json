@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://feedstock.local/schemas/connector-certificate-request.v1.json",
+  "title": "Connector TLS certificate issuance request",
+  "description": "连接器向部署 CA 申请 TLS 服务器证书的请求。连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；不提交私钥。SAN 是否属于部署允许范围由中心按 spec/errors.md 与 ADR 0011 的 SAN 策略裁决，JSON Schema 只校验语法与数量上限。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "public_key_pem",
+    "subject_alt_names"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1"
+    },
+    "public_key_pem": {
+      "type": "string",
+      "minLength": 100,
+      "maxLength": 8192,
+      "pattern": "^-----BEGIN PUBLIC KEY-----\\n[A-Za-z0-9+/=\\n]+-----END PUBLIC KEY-----\\n?$",
+      "description": "连接器本机生成的 TLS 私钥对应的 SubjectPublicKeyInfo（SPKI）公钥 PEM，LF 换行；仅接受 `BEGIN PUBLIC KEY`（不接受 PKCS#1 `RSA PUBLIC KEY`、证书或任何私钥块）。支持 RSA 2048/3072/4096 位与 ECDSA P-256/P-384；其他密钥类型返回 422 validation.failed（code=invalid_public_key）。"
+    },
+    "subject_alt_names": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 5,
+        "maxLength": 260,
+        "anyOf": [
+          {
+            "pattern": "^dns:(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+          },
+          {
+            "pattern": "^ip:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}|[0-9A-Fa-f:]{2,39})$"
+          }
+        ]
+      },
+      "description": "请求签发的 SAN 列表（1..8 项；部署可用 CONNECTOR_CERT_MAX_SANS 进一步收紧，但不得超过 8）。每项为 `dns:<小写 LDH 主机名>` 或 `ip:<IPv4 点分十进制或 IPv6 字面量>`：不接受通配符、尾点、端口、CIDR、zone id、IPv4-mapped IPv6 或裸主机名。DNS 总长 1..253（不含 `dns:` 前缀），每个 label 1..63。中心按 canonical 形式去重/比对；重复（如 IPv6 大小写变体）返回 422 validation.failed，`errors[].field` 定位到重复出现的 `subject_alt_names[i]`（`code=duplicate`，`message` 指向首次出现的索引）。证书 SAN 与请求（规范化后）完全一致，不自动追加 loopback 或其他名字。"
+    }
+  }
+}

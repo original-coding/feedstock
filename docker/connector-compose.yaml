@@ -1,0 +1,28 @@
+# feedstock 连接器容器服务（独立安装/更新包使用）。
+#
+# 由 scripts/install-connector.sh 与安装目录下的 connector.sh 使用；数据目录通过
+# CONNECTOR_DATA_DIR 绑定到宿主机安装目录的 data/，镜像通过安装包内离线镜像加载。
+# 容器内配置路径固定为 /data/connector.json、/data/secrets/、/data/storage/。
+# 使用 host 网络：连接器单端口 HTTPS 直接监听宿主端口（默认 9443），并可在同机通过
+# 127.0.0.1 访问中心；不发布 Compose 端口映射。
+name: ${COMPOSE_PROJECT_NAME:-feedstock-connector}
+
+services:
+  connector:
+    image: ${CONNECTOR_IMAGE:?CONNECTOR_IMAGE 未设置}
+    user: "${CONNECTOR_UID:?CONNECTOR_UID 未设置}:${HOST_GID:?HOST_GID 未设置}"
+    command: ["serve", "--config", "/data/connector.json"]
+    network_mode: host
+    volumes:
+      - ${CONNECTOR_DATA_DIR:?CONNECTOR_DATA_DIR 未设置}:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "const s=require('net').connect(${CONNECTOR_PORT:-9443},'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),2000)"
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 6

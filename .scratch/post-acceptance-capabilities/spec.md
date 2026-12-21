@@ -1,6 +1,6 @@
 # feedstock 验收后三项目标规划
 
-> 状态：规划稿，**尚未实施**。执行者从 `issues/` 领取任务；本文件只定义范围、接口、依赖和验收口径。
+> 状态：**已实施**于集成分支 `integration/post-acceptance-capabilities`。任务 01–17、19 已完成并合并；任务 18（Windows 连接器实机验收）为 `ready-for-human`，待人工执行。本文件保留范围、接口、依赖和验收口径；各任务交付记录见 `issues/` 的 `## Comments`。
 > 规划日期：2026-12-18
 > 依据：[docs/current.md](../../docs/current.md)、[docs/design/README.md](../../docs/design/README.md)、[docs/deployment.md](../../docs/deployment.md)、[docs/backlog.md](../../docs/backlog.md)、[docs/deliverables/opat-两个项目-业务功能清单.xlsx](../../docs/deliverables/opat-两个项目-业务功能清单.xlsx)
 > 前提：HTTP API 主流程已通过人工验收（`docs/acceptance-record.md` 第 5 节）。本规划不重复验收已通过的主链路，只覆盖下列增量。

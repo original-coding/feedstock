@@ -1,47 +1,47 @@
-# 语义召回设计：描述符多向量与加权 RRF
+# 语义召回设计：描述符多向量、加权 RRF 与中文词法
 
-> 状态：已实现 · 2026-12-16
-> 决策记录：[ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)
+> 状态：已实现 · 2026-12-18
+> 决策记录：[ADR-0009 描述符多向量与加权 RRF](../adr/0009-descriptor-multivector-rrf-recall.md) · [ADR-0012 混合检索词法与融合质量](../adr/0012-hybrid-retrieval-quality.md)
 > 业务规则：[docs/current.md](../current.md) · 实现说明：[docs/catalog-search.md](../catalog-search.md) · 召回评测：[docs/semantic-recall.md](../semantic-recall.md)
 > 接口事实源：[spec/openapi/center-v1.yaml](../../spec/openapi/center-v1.yaml)（`POST /api/v1/search`）
 
-本文说明语义召回的设计：为什么把描述符拆成摘要向量与元数据向量、8 个召回通道如何加权融合、查询参数与阈值语义、重嵌入与数据生命周期，以及评测结论与限制。实现以 `src/core/search/{search,retrieval}.go`、`src/core/ingest`、`src/core/catalog` 与迁移 `src/core/migrations/0001_init.sql` 为准。
+本文说明语义召回的设计：为什么把描述符拆成摘要向量与元数据向量、8 个召回通道如何加权融合、中文词法归一化与摘要关键词如何工作、查询参数与阈值语义、重嵌入与数据生命周期，以及评测结论与限制。实现以 `src/core/search/{search,retrieval,lexical,summary_keyword}.go`、`src/core/ingest`、`src/core/catalog` 与迁移 `src/core/migrations/0001_init.sql` 为准。
 
 ## 1. 目标与范围
 
 - **检索单元 = 描述符（chunk）**：项目描述符（名称、标签、摘要）与文件描述符（路径、摘要）。不切正文、不索引原文内容；原文仍留在数据源域。
-- **两向量 + 词法元数据**：摘要只进摘要向量；名称、标签、路径作为独立元数据信号（元数据向量 + 词法），不再拼接进摘要向量。
+- **两向量 + 词法信号**：摘要只进摘要向量；名称、标签、路径作为独立身份元数据信号（元数据向量 + 词法），不再拼接进摘要向量；摘要关键词使用字段隔离的 CJK 二元 n-gram 覆盖 + BM25。
 - **召回优先、身份优先**：相关描述符必须能被匹配；名称/标签/路径等身份元数据通道权重高于摘要语义；通用摘要关键词权重低于摘要语义（按公开集校准）。
 - **项目级命中即可**：查询命中项目描述符即返回项目卡片，不要求同时命中项目下的文件；`matched_files` 仅在文件自身通道命中时返回，可以为空；文件级召回不作为门禁。
-- **响应字段保持不变是当前设计**：响应仍为项目卡片 + `matched_files`；`matched_by` 沿用 `keyword`/`semantic`/`both`，不新增匹配原因字段；可见性、权限、过滤、分页、访问状态与审计边界不变。新增查询参数全部可选，缺省使用系统默认值。
+- **响应字段保持不变是当前设计**：响应为项目卡片 + `matched_files`；`matched_by` 沿用 `keyword`/`semantic`/`both`，不新增匹配原因字段；可见性、权限、过滤、分页、访问状态与审计边界不变。查询参数全部可选，缺省使用系统默认值。
+- **确定性中文词法**：查询与文本统一 NFKC/空白/标点归一化与 token 切分；名称/标签/路径要求多 token 覆盖并限制反向包含；摘要关键词使用 CJK 二元 n-gram 覆盖 + BM25。不引入词典/统计中文分词、外部搜索服务或新模型；词法规则不落库，在查询时基于可见描述符实时计算。
 - **产品决定**：当前**仅中文语义**（默认模型 `BAAI/bge-small-zh-v1.5`），不考虑英文语义、不承诺英文语义召回；查询时可传相关参数，缺省使用系统默认；文件元数据只用文件自身信息（路径）；不保留旧版本/旧数据兼容，切换向量方案或模型时重置数据卷并重新接入。
-- **MVP 不引入**：rerank/LLM 重排、LLM 查询改写/多查询扩展、正文 chunk、中文分词。
+- **MVP 不引入**：rerank/LLM 重排、LLM 查询改写/多查询扩展、正文 chunk、词典/统计中文分词。
 
 ## 2. 索引模型
 
-### 2.1 四类向量与词法元数据
+### 2.1 四类向量与词法信号
 
-| 描述符 | 摘要向量 S（文本 → 表） | 元数据向量 M（文本 → 表） | 词法元数据 |
-| --- | --- | --- | --- |
-| 项目 | `project.Summary` → `project_embeddings` | `model.ProjectMetadataText(name, tags)`：名称 + 排序后的标签（空格分隔），按行连接 → `project_meta_embeddings` | 项目名称、项目标签 |
-| 文件 | `file.Summary` → `file_embeddings` | `model.FileMetadataText(path)`：文件路径本身 → `file_meta_embeddings` | 完整路径、文件名、去扩展名文件名、目录分段 |
+| 描述符 | 摘要向量 S（文本 → 表） | 元数据向量 M（文本 → 表） | 身份词法信号 | 摘要关键词信号 |
+| --- | --- | --- | --- | --- |
+| 项目 | `project.Summary` → `project_embeddings` | `model.ProjectMetadataText(name, tags)`：名称 + 排序后的标签（空格分隔），按行连接 → `project_meta_embeddings` | 项目名称、项目标签 | 项目名称、各标签、项目摘要（按字段隔离） |
+| 文件 | `file.Summary` → `file_embeddings` | `model.FileMetadataText(path)`：文件路径本身 → `file_meta_embeddings` | 完整路径、文件名、去扩展名文件名、目录分段 | 文件摘要 |
 
 要点：
 
-- 摘要向量**只由摘要原文**生成，不把名称/标签/摘要拼成单一向量；名称/标签作为项目元数据向量与词法信号，路径作为文件元数据向量与词法信号。文件元数据只用文件自身路径，不拼项目名/标签。
+- 摘要向量**只由摘要原文**生成，不把名称/标签/摘要拼成单一向量；名称/标签作为项目元数据向量与身份词法信号，路径作为文件元数据向量与路径词法信号。文件元数据只用文件自身路径，不拼项目名/标签。
+- **摘要关键词信号不参与向量生成**：项目侧读取名称、各标签与摘要，文件侧只读取文件摘要；字段分别归一化并用分隔符隔离（见 3.2），避免跨字段拼出子串或二元组。
 - 向量模型身份为 `model_id + model_version + dimension`；查询和索引只比较同模型同版本的向量，维度不符或无法解析的行被跳过，不混用（见 `search.loadEmbeddings`）。
 - 迁移 `0001_init.sql` 定义四张向量表：`project_embeddings`、`file_embeddings`、`project_meta_embeddings`、`file_meta_embeddings`；元数据向量表主键分别为 `(project_id, model_id, model_version)` / `(file_id, model_id, model_version)`，含 `dimension`、`embedding vector`、`updated_at`，随项目/文件级联删除；摘要向量存放于 `project_embeddings` / `file_embeddings`。
 - 写入语义（接入、patch）均为“每个项目/文件在当前模型下各表一条”：先删除该实体在对应表的非当前模型版本行再插入当前模型行；移除文件（`present=false`）保留其向量行、不参与检索、不阻塞后续重接入。
 
 ### 2.2 摘要与标签写作规范
 
-召回质量高度依赖摘要与标签的写法，接入与编辑时遵循：
+摘要、标签、项目/文件命名与路径的完整写作与治理规范见 [数据治理规范](../data-governance.md)，本节不再重复。与召回直接相关的技术事实：
 
-- **摘要** 1–3 句，覆盖名称、核心对象/主题、业务别名/同义说法与典型查询意图；不写测试元信息；中文为主，保留关键英文缩写。例：
-  - `招聘面试题库`：“招聘面试数据与题库：各岗位招聘面试题库、候选人评估表与录用建议模板，供面试官统一评估标准。”
-  - `数据治理规范`：“数据治理规范：核心经营指标口径、数据质量检查规则与问题上报流程。”
-- **文件摘要** 写清主题、关键实体与典型问题；路径与文件名尽量语义化（文件元数据向量直接取自路径）。
-- **标签** 作为可检索别名（简称、同义词、缩写、业务场景），2–8 个为宜；参与标签词法与项目元数据向量。
+- 项目摘要原文只进入项目摘要向量；项目名称与排序后的标签进入项目元数据向量与名称/标签词法；文件摘要与文件路径分别进入摘要/元数据向量与对应词法通道（见 2.1、3.1）。
+- 摘要关键词通道在项目侧读取名称、各标签与摘要（按字段隔离），在文件侧读取文件摘要；字段的覆盖度（主题、对象、别名/同义说法、典型查询意图）直接影响召回。
+- 未命中时先按规范核对名称、标签、摘要与路径是否覆盖查询意图，再按 [召回评测](../semantic-recall.md) 的评测口径判断是否需要调整检索参数；不要靠堆砌关键词或改默认参数掩盖描述符覆盖问题。
 
 ## 3. 召回与融合
 
@@ -51,10 +51,10 @@
 
 | # | 通道 | 分组 | 信号 / 命中条件 | 默认权重 w | semantic | keyword | hybrid（默认） |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | 名称词法 | 词法 | 查询与项目名称全等（精确）或查询是名称子串（子串） | 2.5 | ✅ | ✅ | ✅ |
-| 2 | 标签词法 | 词法 | 查询命中任一项目标签（全等；查询是标签子串；短关键词查询包含标签） | 2.0 | ✅ | ✅ | ✅ |
-| 3 | 路径词法 | 词法 | 查询与文件路径/文件名/去扩展名/目录分段全等或子串 | 1.5 | ✅ | ✅ | ✅ |
-| 4 | 摘要关键词 | 词法 | 空白 token 全包含（项目侧检索文本见 3.2；文件侧为文件摘要） | 0.5 | ❌ | ✅ | ✅ |
+| 1 | 名称词法 | 词法 | 查询与项目名称归一化/compact 全等（tier 2）；全部查询 token 出现在名称中（tier 1）；不做反向包含 | 2.5 | ✅ | ✅ | ✅ |
+| 2 | 标签词法 | 词法 | 标签全等（tier 2）；查询是标签子串、全部查询 token 被标签集合覆盖（可跨标签），或短关键词查询包含标签（tier 1） | 2.0 | ✅ | ✅ | ✅ |
+| 3 | 路径词法 | 词法 | 完整路径/文件名/去扩展名/目录分段全等（tier 2）；查询子串（忽略空白/标点/全半角/大小写）或全部 token 出现在路径中（tier 1）；不做反向包含 | 1.5 | ✅ | ✅ | ✅ |
+| 4 | 摘要关键词 | 词法 | 项目侧=名称+各标签+摘要、文件侧=文件摘要（按字段隔离）；查询 token 全部被覆盖：精确覆盖 tier 1 / CJK 模糊 n-gram 覆盖 tier 0；BM25 排序 | 0.5 | ❌ | ✅ | ✅ |
 | 5 | 项目元数据向量 | 元数据向量 | 项目 `名称+标签` 向量 cosine ≥ 元数据准入下限 | 1.5 | ✅ | ❌ | ✅ |
 | 6 | 文件元数据向量 | 元数据向量 | 文件 `路径` 向量 cosine ≥ 元数据准入下限 | 1.2 | ✅ | ❌ | ✅ |
 | 7 | 项目摘要向量 | 摘要向量 | 项目摘要向量 cosine ≥ 语义准入下限 | 1.0 | ✅ | ❌ | ✅ |
@@ -65,7 +65,8 @@
 - **描述符身份元数据**（名称 2.5、标签 2.0、路径 1.5、项目元数据向量 1.5、文件元数据向量 1.2）均高于**摘要语义**（项目 1.0、文件 0.8），满足“元数据/词法排序权重高于语义本身”。
 - **通用摘要关键词**默认 0.5，低于摘要语义：EcomRetrieval 上通用 BM25 权重高于语义（0.7/0.3、2.0/1.0）会降低 R@5/R@10/nDCG；最佳区间为 BM25 0.4–0.6 × 语义。RAGFlow 默认 keyword 0.7/vector 0.3 是其自有评分尺度下的选择，不具跨数据集普适性。
 - 若业务上坚持“所有词法都高于语义”，可通过查询参数调高 `lexical_weight`；默认值按公开数据校准为 0.5。
-- 查询参数按**组**缩放（词法 / 元数据向量 / 摘要向量）；组权重为 0 时该组不产生有效分数与命中（可用于消融验证）。
+- 查询参数按**组**缩放（词法 / 元数据向量 / 摘要向量），内部通道比例不变；组权重为 0 时该组不贡献分数、不能单独使结果命中（可用于消融验证）。
+- 名称/标签/路径的精确档位（2/1）与摘要关键词的档位（1/0）不改通道权重，只影响通道内排序与最终并列层次（见 3.2、3.3）。
 
 模式：
 
@@ -77,15 +78,37 @@
 
 无 `q`（缺失或 `TrimSpace` 后为空）时忽略 `search_mode` 与全部检索参数，按 `updated_at` 降序、`project_id` 升序返回；`search_mode` 与查询参数的语法/范围仍会被校验。
 
-### 3.2 词法规则
+### 3.2 词法归一化与匹配规则
 
-统一先做小写化与 `TrimSpace`（`normalizeQuery`）；不做中文分词。
+实现位于 `src/core/search/lexical.go`（归一化、切分、名称/标签/路径匹配）与 `src/core/search/summary_keyword.go`（摘要关键词 n-gram 覆盖、BM25 与分档）。查询与文本使用同一套归一化与 token 切分；不做词典/统计中文分词。
 
-- **名称词法**：整查询与项目名称全等为精确档（2）；查询是项目名称的子串为子串档（1）。不做“名称包含于长查询”的反向匹配，避免自然语言长查询因包含短名称误召回；通道权重统一为 2.5，精确/子串通过通道内排序与最终并列层次体现，不改通道权重。
-- **标签词法**：任一标签与查询全等为精确档（2）；查询是标签子串为子串档（1）；对**短关键词查询**（≤8 rune 且不含空白）额外允许“查询包含标签”（如 `招聘数据` 含标签 `招聘`）为子串档（1）。长自然语言查询不做反向包含，避免长查询因包含短标签误召回（交给向量/摘要关键词通道）。
-- **路径词法**（文件级）：查询与完整路径、文件名、去扩展名文件名、任一路径分段全等为精确档（2）；查询是上述任一文本或分段的子串为子串档（1）。路径词法大小写不敏感；查询参数 `path` 的精确过滤仍是大小写敏感子串，二者不同（见 `catalog-search.md`）。
-- **摘要关键词**（仅 `keyword`/`hybrid`）：查询按空白切分并小写为 token，所有 token 都必须是文本的小写子串才命中；空 token 集不命中；无 BM25、无覆盖率阈值。项目侧文本沿用 `model.ProjectSearchText(name, summary, tags)`（名称 + 标签 + 摘要），文件侧文本为文件摘要。因此名称/标签命中也会进入低权重的摘要关键词通道，但不会改变精确/子串档位。
-- 通道内排序：词法通道按精确档位降序 → `updated_at` 降序 → 项目 `project_id` 升序（文件按 `project_id` 升序、再 `path` 升序）；向量通道按 cosine 降序 → `updated_at` 降序 → 同样稳定次序。每通道只保留前 `candidate_k` 名。
+**归一化与切分**
+
+- 统一流程：NFKC 全半角归一 → 小写 → Unicode 空白折叠为单个空格并去首尾（`normalizeText`）；空白、标点、连字符等作为分隔符。
+- `compact` 文本去掉空白与标点、保留 CJK、字母、数字与下划线（`compactText`），用于忽略空格/标点/全半角差异的匹配；`token` 切分把 CJK 连续片段与拉丁/数字/下划线词分开（`tokenizeText`），token 首尾下划线裁剪。示例：`2024年Q4收入周报` → `2024`、`年`、`q4`、`收入周报`；`ＦＡＱ` 与 `faq` 归一后一致。
+- CJK token 在 `compact` 文本中匹配；拉丁/数字/下划线 token 在归一化文本中匹配（不跨分隔符拼接）。
+- 纯标点查询（无 token）在名称/标签/路径词法只允许全等匹配，摘要关键词不命中。
+
+**名称 / 标签 / 路径**
+
+- **名称词法**：归一化或 compact 与项目名称全等为 tier 2；全部查询 token 均出现在名称中为 tier 1；不做“名称包含于长查询”的反向匹配，避免自然语言长查询因包含短名称误召回。
+- **标签词法**：任一标签归一化或 compact 全等为 tier 2；查询是标签子串、全部查询 token 被标签集合覆盖（可跨标签），或短关键词查询包含标签为 tier 1。反向包含仅限**无空白/标点分隔且 ≤8 rune** 的查询，且标签长度 ≥2 rune；多词/含标点/长查询不做反向包含，避免长查询因包含短标签误召回（交给向量/摘要关键词通道）。
+- **路径词法**（文件级）：完整路径、文件名、去扩展名文件名或任一路径分段归一化/compact 全等为 tier 2；查询子串（归一化或 compact，忽略空格/标点/全半角/大小写）或全部查询 token 出现在路径中为 tier 1；不做路径反向包含。示例：`收入周报` → `收入/周报.md`；`编码 规范` / `规范 编码` → `规范/编码规范.md`；`客户/案例` / `客户 案例` → `客户/案例复盘.md`。
+- 名称/标签/路径通道无独立打分，按档位、`updated_at` 与标识排序；精确档位仍为 2/1，通道权重固定为 2.5/2.0/1.5。
+- 路径词法与查询参数 `path` 的精确过滤不同：后者仍是大小写敏感的可见文件路径子串过滤（见 [catalog-search.md](../catalog-search.md)）。
+
+**摘要关键词（仅 `keyword`/`hybrid`）**
+
+- **文本与字段隔离**：项目侧按字段读取名称、每个标签、摘要；文件侧只读取文件摘要。各字段分别归一化/compact 后用换行/NUL 分隔（`newSummaryDoc`），避免跨字段拼出子串或二元组。名称/标签命中也会进入该低权重通道。
+- **覆盖语义**：查询全部 token 必须被文本覆盖；空 token 集不命中。拉丁/数字/下划线 token 与 1–3 字 CJK token 要求精确子串；≥4 字 CJK token 在精确子串不成立时允许 CJK 二元 n-gram 覆盖，需同时满足：
+  - 至少 `summaryFuzzyMinMatchedBigrams=2` 个不同二元组命中；
+  - 去重二元组覆盖率 ≥ `summaryFuzzyMinCoverage=0.40`；
+  - 命中同时落在查询前半/后半，且首或尾二元组命中；
+  - token 长度 ≤ `summaryFuzzyMaxRunes=128`；超过 128 rune 的 CJK token 只允许精确匹配。
+  该约束用于抑制只共享常见后缀/中间片段的误召回（如 `客服常见问题` 不因 `常见问题` 命中 `财务报销指南`）。
+- **分档**：全部 token 精确覆盖为 tier 1（沿用既有摘要关键词档位）；出现 n-gram 覆盖为 tier 0（通道内排在精确档之后，不参与最终精确层次并列；命中仍计入 `keyword` 词法信号，`matched_by` 仍为 `keyword`）。
+- **打分**：BM25 词频饱和 + 通道语料内 IDF；`bm25K1=1.2`，**长度归一化 `b=0`**（不做文档长度惩罚），使相同词频的精确命中保持按 `updated_at` 并列。查询词项为 CJK 去重二元组（单字取单字）+ 拉丁/数字整词，按排序后的词项顺序累加，结果可复现。通道语料为当前请求中通过可见性与项目级精确过滤的项目（项目侧），以及这些项目的可见文件（文件侧）。
+- **通道内排序（所有通道统一）**：档位降序 → 通道分降序（摘要关键词为 BM25 分；名称/标签/路径无独立分；向量为 cosine）→ `updated_at` 降序 → 项目 `project_id`（再 `name`）或文件 `project_id`、`path` 升序。每通道只保留前 `candidate_k` 名。
 
 ### 3.3 融合公式、候选深度与下限
 
@@ -98,30 +121,30 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 - **向量准入下限**只作用于对应向量通道的候选（`cosine >= 下限`），**绝不把 cosine 阈值套到 RRF 分上**：
   - `METADATA_MIN_SCORE=0.58`（`metadata_min_score`）：元数据向量通道（项目 `名称+标签`、文件 `路径`）。默认值用于抑制元数据向量噪声（如演示语料中查询 `回款` 的元数据最高 cosine 约 0.458）。
   - `SEMANTIC_MIN_SCORE=0.50`（`semantic_min_score`）：摘要向量通道（项目摘要、文件摘要）。演示集校准值；Ecom 相关文档 6.8% cosine <0.50，dense-only 加 floor 0.50 时 R@100 -0.7pp、R@10 不变，混合 RRF 下基本无损；可下调，真实语料需重标定。
-- **名称/标签/路径词法与摘要关键词命中不受下限影响**，但同样受每通道候选深度 `candidate_k` 限制（按名次取前 `candidate_k`）。
-- **无结果**仅当没有任何名称/标签/路径词法命中、也没有摘要关键词命中（`keyword`/`hybrid`），且所有向量候选为空（低于下限或没有向量）时出现；不设 RRF 绝对分阈值，也不做默认相对截断。
-- 最终项目排序：RRF 分降序 → 精确层次（命中的词法通道最高档位，2 > 1）→ 项目 `updated_at` 降序 → `project_id` 升序，保证确定性。
+- **名称/标签/路径词法与摘要关键词命中不受下限影响**（含摘要关键词精确与模糊命中），但同样受每通道候选深度 `candidate_k` 限制（按名次取前 `candidate_k`）。
+- **无结果**仅当在启用且权重 >0 的通道中，没有任何名称/标签/路径词法命中、也没有摘要关键词命中（`keyword`/`hybrid`，含精确与模糊），且没有达到下限的向量候选时出现；不设 RRF 绝对分阈值，也不做默认相对截断。
+- **最终项目排序**：RRF 分降序 → 精确层次（`exactTier`：项目自身或任一文件在词法通道命中的最高档位，2 > 1；摘要关键词模糊档 0 不抬升）→ 项目 `updated_at` 降序 → `project_id` 升序，保证确定性。
 
 ### 3.4 项目聚合与文件命中
 
 - **项目卡片分数**：每个通道取“项目自身或任一文件”的最佳名次，即 `rank_c(project) = min(rank_c(project), min_files rank_c(file))`，再代入 RRF；避免同一项目的多个文件命中被重复叠加放大。仅有项目自身候选的通道（名称/标签/项目元数据向量/项目摘要向量）只用项目自身名次。
 - **文件级通道**：路径词法、摘要关键词（文件摘要）、文件元数据向量、文件摘要向量。文件只参与这四类通道；文件命中会以其名次参与项目聚合，使项目进入候选。
-- **`matched_files`**：只包含自身通道有命中的可见文件；仅项目侧通道（名称/标签/项目元数据向量/项目摘要向量）命中不会列出文件（文件摘要关键词命中属于文件自身通道）。文件按自身 RRF 分降序 → 精确层次 → `updated_at` 降序 → `path` 升序；`snippet` 为摘要前 200 个 rune（超出加 `…`）。
+- **`matched_files`**：只包含自身通道有命中的可见文件；仅项目侧通道（名称/标签/项目元数据向量/项目摘要向量）命中不会列出文件（文件摘要关键词命中属于文件自身通道）。文件按自身 RRF 分降序 → 精确层次（`exactTier`，2 > 1；摘要关键词模糊档 0 不抬升）→ `updated_at` 降序 → `path` 升序；`snippet` 为摘要前 200 个 rune（超出加 `…`）。
 - **项目级命中即可**：名称/标签命中只命中项目本身，项目卡片出现且 `matched_files` 可为空；不要求匹配项目内文件。
-- **`matched_by`**（仅 `matched_files` 上的字段）：词法命中 → `keyword`；向量命中 → `semantic`；两者都有 → `both`。不新增匹配原因/通道明细字段。
+- **`matched_by`**（仅 `matched_files` 上的字段）：词法命中（含摘要关键词精确/模糊）→ `keyword`；向量命中 → `semantic`；两者都有 → `both`。不新增匹配原因/通道明细字段。
 - 项目候选判定：任一启用通道（权重 >0）中项目自身或文件获得名次，或存在有命中文件，即进入融合；否则不返回。
 
 ### 3.5 过滤、可见性与访问状态
 
 保持既有语义不变（详见 [catalog-search.md](../catalog-search.md)）：
 
-- 先做可见性（`hidden`/`restricted`、无可见文件项目规则、owner/admin 例外）与精确条件 AND 过滤（连接器、标签、密级、项目名、路径、更新时间、`access_status`），再计算 8 个通道；隐藏或不可见项目/文件不参与任何通道。
-- 有 `q` 时 `access_status` 过滤只考虑 `matched_files`：项目级命中且 `matched_files` 为空时，带 `access_status` 过滤会被排除；不带该过滤时 `access_summary` 回退到调用者可见的 present 文件。`classification`/`path` 过滤始终基于可见 present 文件集合。
+- 先做可见性（`hidden`/`restricted`、无可见文件项目规则、owner/admin 例外）与精确条件 AND 过滤（连接器、标签、密级、项目名、路径、更新时间），再计算启用的通道；隐藏或不可见项目/文件不参与任何通道。
+- `access_status` 过滤在匹配后判定：有 `q` 时只考虑 `matched_files`，项目级命中且 `matched_files` 为空时带 `access_status` 过滤会被排除；无 `q` 时考虑可见文件。有 `q` 且不带该过滤、`matched_files` 为空时，`access_summary` 回退到调用者可见的 present 文件。`classification`/`path` 过滤始终基于可见 present 文件集合。
 - 可见性与过滤是硬边界：查询参数只影响召回/排序，不影响可见性、权限与条数上限；`candidate_k` 上限 500、`top_k` 上限 200。
 
 ### 3.6 查询参数
 
-`POST /api/v1/search` 新增以下可选查询参数（全部可缺省；缺省读系统默认/env；仅影响本次请求；不新增响应字段）。参数定义与生成物以 `spec/openapi/center-v1.yaml` 为准：
+`POST /api/v1/search` 提供以下可选查询参数（全部可缺省；缺省读系统默认/env；仅影响本次请求；不新增响应字段）。参数定义与生成物以 `spec/openapi/center-v1.yaml` 为准：
 
 | 参数 | 类型 / 范围 | 默认（env） | 说明 |
 | --- | --- | --- | --- |
@@ -141,7 +164,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 ### 3.7 审计与错误
 
-- 成功写 `search.execute` allow，resource `{type:"catalog"}`；`reason` 为检索模式（`keyword`/`semantic`/`hybrid`）或 `ok`（无 `q`）；**不记录 `q`、查询参数或响应内容**（保持既有安全与测试语义；设计草案 §3.4 曾提议记录生效参数，实现未采用，见 §8）。
+- 成功写 `search.execute` allow，resource `{type:"catalog"}`；`reason` 为检索模式（`keyword`/`semantic`/`hybrid`）或 `ok`（无 `q`）；**不记录 `q`、查询参数或响应内容**（与 [docs/current.md](../current.md) 及既有安全边界一致）。
 - 嵌入失败写 `search.execute` deny（reason `service.unavailable`）并返回 `503 service.unavailable`，不静默降级为关键词、不返回空结果；`keyword` 模式与无 `q` 不调用 embedding。
 - 每次语义检索只嵌入一次查询文本（单条），再加载同模型四类向量；模型/版本/维度不一致的向量不参与比较。
 
@@ -149,7 +172,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 ### 4.1 何时重嵌入
 
-原则：**不无条件重新嵌入**；数据未更新且向量方案/模型未变时继续使用已有向量。
+原则：**不无条件重新嵌入**；数据未更新且向量方案/模型未变时继续使用已有向量。词法匹配、摘要关键词与 BM25 在查询时基于当前可见描述符实时计算，不写入向量表；调整词法规则、BM25 常量或默认排序参数不需要重嵌入或重建索引，重新部署即可生效。
 
 | 触发 | 重算内容 | 落表 / 行为 |
 | --- | --- | --- |
@@ -172,74 +195,64 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 - 当前版本不提供重建、回填或旧数据兼容读取；四张向量表在当前 `0001_init.sql` 中一次建好，新部署直接使用当前 schema。
 - 向量方案、embedding 模型/版本或索引字段变化时：更新 embedding 服务配置并重建/重启，重置数据卷（或清空索引），再按接入流程重新接入全部项目。重接入时由 ingest 按当前模型生成四类向量。
 - 重置期间旧数据不再保留；不提供跨模型并行保留、在线双版本或无缝切换。`scripts/demo.sh` / `scripts/demo-up.sh` 会重置演示数据并重新接入。
+- 仅调整词法规则、摘要关键词算法、BM25 常量或默认排序参数时，无需重置数据卷或重嵌入；重新部署新版本即可。若同时变更向量方案/模型，仍按上条处理。
 
-## 5. 评测
+## 5. 评测与结论
 
-### 5.1 评测体系
+> 查询集、指标定义、运行命令、逐项数据与冻结门禁以 [召回评测](../semantic-recall.md) 为准；查询集构造与使用纪律见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)。本节只保留与设计决策相关的结论与边界。
 
-- **演示集回归**：`tests/semantic-recall/queries-demo.json`（56 正例 + 4 反例，`name` 12 / `short` 22 / `natural` 21 / `tag` 1；12 条文件型查询可选标注 `expected_files`，仅文件级参考、不作门禁）。以项目级召回为主，`expected ∪ acceptable` 计命中，`strict` 只认 `expected`。
-- **指标**：项目 Recall@1/3/5/10、strict Recall@5、MRR、nDCG@10（二值相关性，BEIR 口径）、候选 Recall@100、零结果率、平均返回数、反例命中、分类别指标；文件级 Recall 可选参考、不作门禁。
-- **工具**：`scripts/semantic-recall-eval.py`（纯 live API，经 `./demo.sh eval` 调用）支持 `--search-mode semantic|hybrid|keyword`、`--param key=value`、`--sweep` 单因子扫描（默认扫 `rrf_k`、组权重、`semantic_min_score`、`metadata_min_score`，不扫 `top_k`/`candidate_k`）、`--bootstrap`、`--json-out` 与门禁阈值；指标口径、扫描开关与实测基线以 [docs/semantic-recall.md](../semantic-recall.md) 为准。
-- **设计阶段离线原型（演示集）**：摘要-only + 元数据向量 + 路径向量 + 名称/标签/路径词法（最终权重见 §3.1；k=5、`META_FLOOR=0.58`、`SEMANTIC_FLOOR=0.50`）下，hybrid 项目级 Recall@5 100%、hit@1 98.2%、MRR 0.991；semantic Recall@5 100%、hit@1 98.2%；`k` 在 2–61 无差异。演示集很小，只用于回归与参数方向验证，不据此下强结论。
-- **演示集实测基线（2026-12-16）**：semantic 与 hybrid 均为 Recall@5/10 100%、Recall@1 98.2%、候选 Recall@100 100%、零结果 0%、反例命中 1/4；semantic MRR 0.988/nDCG@10 0.9876，hybrid MRR 0.991/nDCG@10 0.9891；`招聘数据` 首位招聘面试题库、`FAQ` 命中客服常见问题。详见 [docs/semantic-recall.md](../semantic-recall.md) §5。
+### 5.1 评测体系与查询集
 
-### 5.2 公开集：C-MTEB EcomRetrieval（中文主验证）
+- **三套合成演示语料查询集**（`scripts/seed-demo.py` 的 12 个项目 / 29 个文件）：`queries-demo.json`（56 正例 + 4 反例，回归）、`queries-challenge.json`（58 正例 + 10 反例，开发反馈）、`queries-holdout.json`（39 正例 + 10 反例，仅最终判定、不参与调参）；三集查询文本不重复，详见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)。
+- **指标**：项目级 Recall@1/3/5/10、strict Recall@5、MRR、nDCG@10（二值相关性，BEIR 口径）、候选 Recall@100、零结果率、平均返回数、反例命中、分类别指标；文件级 Recall 可选参考、不作门禁。
+- **工具**：`scripts/semantic-recall-eval.py`（纯 live API，可经 `./demo.sh eval` 调用）支持 `--search-mode semantic|hybrid|keyword`、`--queries`、`--param`、`--sweep`、`--no-sweep`、`--bootstrap`、`--json-out` 与门禁阈值；指标口径、扫描开关与实测基线以 [docs/semantic-recall.md](../semantic-recall.md) 为准。
+- **公开集**：EcomRetrieval（中文标题）用于权重/k/floor 校准与默认参数对照；NFCorpus（英文 + 中文模型）仅作背景与权重敏感性；真实业务语料（L5）未完成。
 
-评测脚本：`scripts/public-recall-eval.py`；结果见本文 §5.2 与 [docs/semantic-recall.md](../semantic-recall.md)。
+### 5.2 当前结果与默认值结论
 
-- **数据与协议**：EcomRetrieval 100,902 条商品标题 / 1,000 条查询 / 每条 1 个相关文档；生产同款 `bge-small-zh-v1.5`；BM25 字符 bigram 作为通用词法近似；RRF 各通道 top100、融合 top100；指标 R@1/5/10/100、MRR@10、nDCG@10（BEIR 口径）。
-- **协议对齐**：dense + BGE 查询指令 nDCG@10 **55.72**，与 C-MTEB 排行榜 `bge-small-zh-v1.5` EcomRetrieval **55.71** 一致，说明 embedding 链路与协议可信。
-- **结果**：
+- **当前有效基线**（不传检索参数，`candidate_k=100&page_size=100`；完整表格见评测文档 §5.1）：
+  - demo semantic/hybrid：Recall@5 100%、MRR 0.9881/0.9911、nDCG@10 0.9876/0.9891、反例 1/4（1）；
+  - challenge semantic/hybrid：Recall@5 100%、MRR 0.8411/0.8540、nDCG@10 0.8769/0.8843、反例 8/10（36）；
+  - holdout 两模式：Recall@5 100%、MRR 0.9274、nDCG@10 0.9452、反例 7/10（19）；bootstrap 95% CI：MRR 0.8547–0.9829、nDCG@10 0.8903–0.9872。
+- **词法/摘要关键词改进结论**：纯词法 `keyword` 模式在三集 Recall@5 分别提升 3.6/8.6/5.1pp，且反例命中未增加；`semantic`/`hybrid` 在 demo 与 holdout 与基线持平，challenge hybrid 的 R@1 72.4%→74.1%、R@3 96.6%→98.3%、MRR 0.8440→0.8540、nDCG@10 0.8792→0.8843，反例命中与返回条数不变。逐项对照与 `keyword` 模式数据见评测文档 §5.1、§5.2。
+- **冻结门禁**：demo `--min-recall 1.0 --max-negative-hits 2`；challenge `--min-recall 1.0 --max-negative-hits 8`（R@1/MRR/nDCG@10 不低于当前基线）；holdout `--min-recall 1.0 --max-negative-hits 7 --bootstrap 1000`（R@1/MRR/nDCG@10 不低于当前基线并报告 CI）。公开集门槛：R@5 ≥0.668、R@10 ≥0.767、R@100 ≥0.916、nDCG@10 ≥0.5819。
+- **默认值保持**：`rrf_k=5`、`candidate_k=100`、`semantic_min_score=0.50`、`metadata_min_score=0.58`、三组权重 1.0；`src/core/app/config.go`、`docker/compose.yaml`、`scripts/dev-up.sh` 三处一致。参数扫描依据见评测文档 §5.5：候选改动不依赖默认变更即可在挑战集 hybrid 取得排序收益且反例未恶化；有收益的单因子变体在公开集或其他语料上有取舍（如 `rrf_k=2` 在 Ecom 的 R@10 轻微下降、`metadata_min_score` 在 0.55–0.62 非单调且 Ecom 无元数据通道可验证），避免用合成集单因子最优点替换基于公开集与演示集校准的默认值。
+- **EcomRetrieval**：校准 RRF（BM25 0.5 / dense 1.0，k=5）R@5 0.668、R@10 0.767、R@100 0.916、nDCG@10 0.5819，R@5/R@10/R@100/nDCG@10 均未回退，且仍优于 dense 与 BM25 基线。Ecom 由既有离线脚本评测（自带字符 bigram BM25 与缓存向量），不经过中心新词法/摘要关键词通道，且只有商品标题、无独立名称/标签/路径字段，无法验证元数据通道与多 token 身份匹配；结果只用于确认默认参数与既有融合校准未回退，**新代码对 Ecom 的直接影响未做 live 重测**（列为剩余风险）。
+- **L5 未完成**：以上为合成演示语料与 Ecom 公开标题集上的结论，不构成真实业务语料（L5）领域验收；真实语料到位后需按 §5.4 重新划分、重标定并重跑。
 
-| 方案 | R@5 | R@10 | R@100 | nDCG@10 |
-| --- | --- | --- | --- | --- |
-| dense（无指令） | 0.650 | 0.732 | 0.892 | 0.5686 |
-| dense（BGE 指令） | 0.637 | 0.723 | 0.894 | 0.5572 |
-| BM25 bigram | 0.511 | 0.583 | 0.807 | 0.4402 |
-| FastGPT 默认（equal RRF k=60） | 0.624 | 0.713 | 0.912 | 0.5341 |
-| RAGFlow 权重比（0.7/0.3，k=60） | 0.599 | 0.672 | 0.865 | 0.5101 |
-| **校准 RRF（BM25 0.5 / dense 1.0，k=5）** | **0.668** | **0.767** | **0.916** | **0.5819** |
+### 5.3 公开集 EcomRetrieval 与 NFCorpus
 
-- **结论**：
-  1. 校准 RRF 在 R@5/R@10/R@100/nDCG 上均优于 dense 与 BM25；相比 dense：R@5 +1.8pp、R@10 +3.5pp、R@100 +2.4pp、nDCG +1.3pp；候选召回 R@100 91.6% > dense 89.2% > BM25 80.7%。
-  2. 通用 BM25 权重高于语义有害（2.0/1.0、0.7/0.3 均降低 R@5/R@10/nDCG）；最佳区间为 BM25 0.4–0.6 × 语义 → 默认摘要关键词 0.5，身份元数据通道才高于语义。
-  3. k 需按数据调：每条查询 1 个相关文档时 k=2–5 明显优于 k=60 → 默认 k=5，可查询覆盖。
-  4. floor：0.50 对 dense R@100 略损（-0.7pp），混合 RRF 下基本无损；更低 floor 无损但噪声略增 → 默认 0.50 + 查询覆盖。
-  5. 同类项目默认参数在 Ecom 上分化（FastGPT equal RRF 候选召回高、nDCG 低；RAGFlow 关键词重在本数据差）→ 默认值必须按数据标定并可查询覆盖。
-- **局限**：Ecom 只有标题文本，无独立 name/tags/path，**元数据通道未在公开集验证**（由演示集与真实语料覆盖）；BM25 为 bigram 近似，而生产摘要关键词为空白 token 子串匹配；1 个相关文档/查询；无 rerank。
-
-### 5.3 补充公开集：BEIR/NFCorpus（背景与权重敏感性）
-
-评测脚本：`scripts/public-title-recall-eval.py`；结果见本文 §5.3 与 [docs/semantic-recall.md](../semantic-recall.md)。
-
-- 3,633 docs / 323 test queries / 12,334 qrels，有 title + 正文，约 1–2 分钟跑完。
-- BM25 title+body nDCG@10 **0.3102**（BEIR 公开 BM25 约 **0.325**，协议基本对齐）；生产中文模型 `bge-small-zh` 在英文上 dense nDCG@10 仅 **0.0806**；元数据优先 RRF 在该设置下 nDCG 0.198，低于 BM25；提高 BM25 权重的 RAGFlow 比例（0.7/0.3）为 0.282。
-- 结论：**NFCorpus 是英文语料 + 中文模型，语义通道失真，不是元数据优先设计的公平验证**，只用于验证 BM25 基线与“语义弱/语言不匹配时通用词法权重应更高、语义权重更低”的权重敏感性；公开集验收以 Ecom 为主。MIRACL-zh（约 733MB、10 分片、15–30+ 分钟）与 T2Retrieval（无 title、118k 长文）暂不投入；元数据通道正式验证优先用真实中文业务语料（L5），其次再用匹配语言的 title+body 公开集/子集。
+- **Ecom 协议与结果**：100,902 条商品标题 / 1,000 条查询；生产同款 `bge-small-zh-v1.5`；协议对齐 C-MTEB 榜单（dense + BGE 指令 nDCG@10 55.72）；BM25 字符 bigram 为通用词法近似；校准 RRF 的 R@5/R@10/R@100/nDCG@10 为 0.668/0.767/0.916/0.5819，优于 dense 与 BM25。明细见 [docs/semantic-recall.md](../semantic-recall.md) §6.1。
+- **结论**：描述符身份元数据权重高于摘要语义；通用摘要关键词默认 0.5 低于摘要语义；k=5 与 floor 0.50 按 Ecom 与演示集校准；默认参数可按请求覆盖并需按语料重标定。
+- **边界**：Ecom 只有标题文本，无独立名称/标签/路径，元数据通道未在公开集验证；离线脚本的 BM25（`k1=1.5, b=0.75`）与生产摘要关键词通道（CJK 二元 n-gram 覆盖 + `k1=1.2, b=0`）不等价，不用于验证新词法实现；1 个相关文档/查询、无 rerank。
+- **NFCorpus**：3,633 docs / 323 queries / 12,334 qrels；BM25 title+body nDCG@10 0.3102 与 BEIR 公开 BM25 基本对齐；中文模型在英文上语义很弱（dense 0.0806），元数据优先 RRF 0.198 低于 BM25，RAGFlow 比例 0.282。仅用于验证“语义弱/语言不匹配时通用词法权重应更高、语义权重更低”的权重敏感性，不是元数据优先设计的公平验证，不纳入验收门禁。
 
 ### 5.4 真实业务语料（L5）计划
 
-> 当前未完成；真实业务语料到位前，不能宣称领域检索验收通过。
+> 当前未完成；真实业务语料到位前，不能宣称领域检索验收通过。完整评测方法、命令与门禁见 [docs/semantic-recall.md](../semantic-recall.md) §7。
 
-1. **查询集**：目标 150–300 条，`dev`/`holdout`（如 70/30）；只在 `dev` 调参，在 `holdout` 报告并给出 bootstrap 95% CI。类别：`name`、`tag`、`short`、`natural`、`en_abbrev`（英文缩写/标识符，主要考察词法/精确匹配，不承诺英文语义）、`path/file`（可选）、`multi_project`、`negative`；`acceptable` 允许多项目。
-2. **指标**：项目级 Recall@1/3/5/10（主）、strict@5、MRR、nDCG@10、候选 Recall@100、零结果率、平均返回、反例命中、分类别指标；消融：单路 → RRF（权重/k 网格）→ floor → 候选深度 → 可选相对截断；对比公开集 dense/BM25 基线。
-3. **门禁建议**：holdout 项目 Recall@5 不低于 baseline；分类别不退化；反例不升高；名称/标签类 top1 不降；公开集不劣于 dense/BM25 基线；演示回归 Recall@5 目标 100%（`./demo.sh eval` 默认门禁 95%，发布前可调至 `--min-recall 1.0`，实测后确认）。
-4. **落地步骤**：替换/扩充查询集 → `./demo.sh eval --queries <真实查询集> --bootstrap 1000 --json-out <报告>`（或对应部署的 eval）→ 按结果调整摘要/标签/权重/floors → 改动需同步配置并重跑回归；记录基线、模型版本与日期。
+1. **查询集与划分**：目标 150–300 条；按项目/用户/场景分层划分 `dev`/`holdout`（约 70/30）；只在 `dev` 调参，`holdout` 只做最终报告与门禁。类别覆盖 `name`、`tag`、`short`、`natural`、`en_abbrev`、`path/file`（可选）、`multi_project`、`negative`；`acceptable` 允许多项目。
+2. **指标与消融**：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、零结果、平均返回、反例与分类别；消融单路 → RRF → floor → 候选深度；对比公开集 dense/BM25 基线。
+3. **门禁与重标定**：holdout 项目 Recall@5 不低于基线、分类别不退化、反例不升高、名称/标签类 top1 不降；当前合成集冻结门禁只作参考，L5 需在 dev 阶段重新冻结；真实语料需重标定 `metadata_min_score`、`semantic_min_score`、权重与 `rrf_k`。
+4. **落地步骤**：按 [数据治理规范](../data-governance.md) 准备/复核描述符 → 构建查询集 → 在独立部署运行 `scripts/semantic-recall-eval.py`（或 `./demo.sh eval`）并保存报告 → 按结果调整描述符/标签/摘要与参数 → 重跑回归并记录基线、模型版本与日期。
 
 ## 6. 限制与未做事项
 
-- **语言范围**：仅中文语义（`bge-small-zh-v1.5`）；**不承诺英文语义召回**，不考虑英文/多语言模型；英文仅保留词法/精确匹配的附带能力。NFCorpus 已证明中文模型在英文上语义很弱，英文场景需另行选型、标定权重并重置重新接入。
+- **语言范围**：仅中文语义（`bge-small-zh-v1.5`）；**不承诺英文语义召回**，不考虑英文/多语言模型；英文仅保留词法/精确匹配的附带能力。NFCorpus 显示中文模型在英文上语义很弱，英文场景需另行选型、标定权重并重置重新接入。
 - **不引入 rerank / LLM 重排 / 查询改写 / 多查询扩展**：MVP 先验证多路召回 + 加权 RRF；排序不足时再评估 rerank（Dify/FastGPT 默认关闭；RAGFlow 可选且增加延迟）。
 - **不切正文、不做 chunk 级索引**：与“原文不出域、中心只索引描述符”不变量一致；摘要写作质量直接影响召回。
-- **不做中文分词**：摘要关键词为空白 token 子串全包含；名称/标签/路径以整串/子串/分段规则匹配。公开集用 BM25 bigram 近似，与生产词法通道不完全等价。
-- **无匹配原因字段**：不新增通道明细/分数原因；`matched_by` 只保留 `keyword`/`semantic`/`both`（且仅文件级），调试与参数对比依赖离线评测/响应排序，不靠审计。
-- **元数据向量可能带来噪声**：`META_FLOOR` 需按语料标定；文件元数据只用路径，项目名/标签查询不要求命中文件，`matched_files` 可为空；文件级 Recall 不作门禁。
-- **公开集覆盖有限**：只有 Ecom 验证了中文 dense/BM25/RRF 权重/k/floor；无描述符元数据公开 benchmark，元数据通道与真实语料需 L5 重标定；演示集过小，不据此下强结论。
-- **RRF 不保证优于最佳单路**：需消融与分类别分析（Qdrant 实测 4/5 胜出）；k/权重依赖模型与语料，换模型或语言必须重标定。
+- **不做词典/统计中文分词**：摘要关键词用 CJK 二元 n-gram 覆盖 + BM25，名称/标签/路径用整串/子串/多 token 全包含规则；公开集 Ecom 脚本用字符 bigram BM25 近似，与生产摘要关键词通道（`k1=1.2, b=0`）不完全等价。
+- **摘要模糊匹配为确定性启发式**：覆盖率（≥40%）+ 最少不同二元组（≥2）+ 首尾锚定 + 前后半覆盖用于抑制误召回，但仍可能对共享常见二元组（`数据`/`规范`/`流程`/`项目` 等）的查询产生弱命中；当前三套查询集未观察到反例或命中数恶化，真实业务语料（L5）需复核。
+- **BM25 采用 `b=0`**：不做文档长度归一化，以保持同词频精确命中按 `updated_at` 并列与既有 RRF 精确档位回归预期；若启用长度惩罚需作为独立候选重跑回归。
+- **无匹配原因字段**：不新增通道明细/分数原因；`matched_by` 只保留 `keyword`/`semantic`/`both`（且仅文件级），无法在响应中区分摘要关键词精确档与模糊档；调试与参数对比依赖离线评测/响应排序，不靠审计。
+- **元数据向量可能带来噪声**：`METADATA_MIN_SCORE` 需按语料标定；文件元数据只用路径，项目名/标签查询不要求命中文件，`matched_files` 可为空；文件级 Recall 不作门禁。
+- **公开集覆盖有限**：只有 Ecom 验证了中文 dense/BM25/RRF 权重/k/floor；Ecom 离线脚本不经过中心新词法实现，且无描述符元数据；元数据通道与真实语料需 L5 重标定；演示集与挑战/留出集为小规模合成语料，不据此下强结论。
+- **RRF 不保证优于最佳单路**：需消融与分类别分析；k/权重依赖模型与语料，换模型或语言必须重标定。
 - **候选与总量上限**：`candidate_k` 同时限制每通道、融合池与 `total`；`top_k`/`page_size` ≤200；超出部分无法通过分页翻到；`candidate_k` 调大会提高耗时。
-- **检索实现未下推到 SQL/向量索引**：当前在 Go 内加载可见项目/文件与同模型向量计算余弦；数据规模增大后需评估 SQL/pgvector 索引侧下推（ADR-0002 后续评估项）。
+- **检索实现未下推到 SQL/向量索引**：当前在 Go 内加载可见项目/文件与同模型向量计算余弦，词法/BM25 按可见描述符实时计算；数据规模增大后需评估 SQL/pgvector 索引侧下推（ADR-0002 后续评估项）。
 - **无历史兼容/无回填工具**：当前版本按全新数据/全新 schema 设计，不保留旧版本/旧数据兼容，不提供回填、迁移或原地重建工具；向量方案、模型/版本或索引字段变化时重置数据卷并重新接入（见 [deployment.md](../deployment.md) 第 6.4 节）；不提供在线无缝切换/双版本并行检索。
-- **审计不记录查询参数**：为保持既有安全边界与测试语义，`search.execute` 只记模式/结果；参数复现依赖请求方/评测配置，不依赖审计回放。
-- **真实语料 L5 未完成**：当前结论只覆盖演示集离线原型、Ecom 与 NFCorpus；不能宣称领域检索验收通过。
+- **审计不记录查询参数**：`search.execute` 只记模式/结果；参数复现依赖请求方/评测配置，不依赖审计回放。
+- **真实语料 L5 未完成**：当前结论只覆盖三套合成演示语料查询集与 Ecom/NFCorpus；不能宣称领域检索验收通过。
 
 ## 7. 参考来源
 
@@ -260,6 +273,7 @@ score(project) = Σ_c  w_c / (k + rank_c(project))
 
 **本仓库文档与证据**：
 
+- 实现细节：`src/core/search/{search,retrieval,lexical,summary_keyword}.go`；查询集：`tests/semantic-recall/queries-{demo,challenge,holdout}.json` 与 `tests/semantic-recall/README.md`。
 - 公开集评测脚本：`scripts/public-recall-eval.py`、`scripts/public-title-recall-eval.py`。
-- 评审与决策：[ADR-0002 PostgreSQL 与 pgvector](../adr/0002-postgres-and-vector-search.md)、[ADR-0008 自带 embedding 服务](../adr/0008-feedstock-own-embedding-service.md)、[ADR-0009 描述符多向量与加权 RRF](../adr/0009-descriptor-multivector-rrf-recall.md)。
+- 评审与决策：[ADR-0002 PostgreSQL 与 pgvector](../adr/0002-postgres-and-vector-search.md)、[ADR-0008 自带 embedding 服务](../adr/0008-feedstock-own-embedding-service.md)、[ADR-0009 描述符多向量与加权 RRF](../adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0012 混合检索词法与融合质量](../adr/0012-hybrid-retrieval-quality.md)。
 - 实现与评测：[catalog-search.md](../catalog-search.md)、[semantic-recall.md](../semantic-recall.md)、[embedding-eval.md](../embedding-eval.md)、[deployment.md](../deployment.md)。

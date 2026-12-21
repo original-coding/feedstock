@@ -32,7 +32,7 @@ bash scripts/install-connector.sh
 
 ```bash
 bash scripts/install-connector.sh --non-interactive \
-  --install-dir /opt/feedstock-connector --port 9443 \
+  --install-dir "$HOME/.local/share/feedstock-connector" --port 9443 \
   -- --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \

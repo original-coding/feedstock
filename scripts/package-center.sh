@@ -15,7 +15,7 @@
 # 安装（解压后）：
 #   tar -xzf feedstock-center-<version>.tar.gz && cd feedstock-center-<version>
 #   bash scripts/install-center.sh --help
-#   bash scripts/install-center.sh --non-interactive --install-dir /opt/feedstock-center ...
+#   bash scripts/install-center.sh --non-interactive --install-dir $HOME/.local/share/feedstock-center ...
 #
 # 完整说明：docs/center-install.md
 set -euo pipefail
@@ -139,7 +139,7 @@ for s in scripts/install-center.sh scripts/package-center.sh scripts/gen-certs.s
   bash -n "$TOP/$s" || die "解压后的脚本语法错误: $s"
 done
 HELP_OUT="$(bash "$TOP/scripts/install-center.sh" --help 2>&1)" || die "解压后的安装器 --help 失败: ${HELP_OUT:0:300}"
-for token in --install-dir --non-interactive --tls-mode --issuance /opt/feedstock-center 9043 feedstock-center; do
+for token in --install-dir --non-interactive --tls-mode --issuance .local/share/feedstock-center 9043 feedstock-center; do
   printf '%s' "$HELP_OUT" | grep -q -- "$token" || die "解压后的安装器 --help 缺少 $token"
 done
 if [ -f "$TOP/docs/center-install.md" ]; then

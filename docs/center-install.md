@@ -22,7 +22,7 @@
 | 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`stat`、`chgrp`、`realpath`、`awk`、`sed`、`grep`、`find`、`install` | 缺少时安装器明确退出并给出安装提示；`ss` 可选（用于端口检查，否则读 `/proc/net/tcp`） |
 | 源码 | 仓库当前 HEAD 的已提交快照，或发布包 | 从仓库运行时只复制已提交内容；发布包由 `scripts/package-center.sh` 生成 |
 | 端口 | 默认中心 HTTPS 端口 `9043` | 默认不占用开发栈 `8443` 与人工验收 `8543`；安装前会检查端口占用 |
-| 权限 | 安装目录可写；安装系统信任时需要 root 或 sudo | 安装目录默认 `/opt/feedstock-center`；普通用户可改到 `$HOME/feedstock-center` 或临时目录 |
+| 权限 | 安装目录可写；安装系统信任时需要 root 或 sudo | 安装目录默认 `$HOME/.local/share/feedstock-center`（用户目录，无需 root），可用 `--install-dir` 覆盖 |
 | 网络 | 首次构建/启动需拉取或构建镜像 | 与现有 Compose 栈相同的构建来源（Go/npm/Python/模型镜像源），可通过 env 文件中的构建变量覆盖 |
 
 发布包解压后不需要目标机安装 Go/Node/npm；镜像构建在容器内完成。
@@ -57,7 +57,7 @@ bash scripts/install-center.sh
 
 ```bash
 bash scripts/install-center.sh --non-interactive \
-  --install-dir /opt/feedstock-center \
+  --install-dir "$HOME/.local/share/feedstock-center" \
   --host center.example.internal \
   --port 9043 \
   --project-name feedstock-center \
@@ -95,7 +95,7 @@ bash scripts/install-center.sh --non-interactive \
 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `--install-dir <目录>` | `CENTER_INSTALL_DIR` | `/opt/feedstock-center` | 安装目录；须为空目录、已有安装目录，或仅含失败安装残留的已知条目 |
+| `--install-dir <目录>` | `CENTER_INSTALL_DIR` | `$HOME/.local/share/feedstock-center` | 安装目录；须为空目录、已有安装目录，或仅含失败安装残留的已知条目 |
 | `--host <DNS/IP>` | `CENTER_INSTALL_HOST` | `localhost` | 访问主机（DNS 或 IPv4/IPv6）；写入中心证书 SAN 与 `WEB_ORIGIN`；不接受协议/端口/路径/通配符；`0.0.0.0`、`::` 拒绝 |
 | `--port <端口>` | `CENTER_INSTALL_PORT` | `9043` | 中心 HTTPS 宿主机端口（容器内固定 8443）；默认避开开发 8443 与人工验收 8543 |
 | `--project-name <名称>` | `CENTER_INSTALL_PROJECT` | `feedstock-center` | Compose 项目名（小写字母/数字/`_`/`-`，1..48 位）；禁止 `feedstock`、`feedstock-demo` |
@@ -139,7 +139,7 @@ bash scripts/install-center.sh --non-interactive \
 
 交互模式按以下顺序提问（回车采用方括号中的当前/默认值）：
 
-1. 安装目录（默认 `/opt/feedstock-center`；已有安装会显示当前值）
+1. 安装目录（默认 `$HOME/.local/share/feedstock-center`；已有安装会显示当前值）
 2. Compose 项目名、网络名（默认 `feedstock-center` / 同项目名）
 3. 访问主机（DNS 或 IP，默认 `localhost`）与 HTTPS 端口（默认 `9043`）
 4. TLS 模式：`1) 自签部署 CA`（默认）或 `2) 组织 CA`；选组织 CA 时继续询问 CA 证书、CA 私钥；无 CA 私钥时询问中心 TLS 证书/私钥
@@ -279,7 +279,7 @@ docker compose -p <project> --env-file <安装目录>/center.env \
 
 ## 8. 管理入口 `center.sh`
 
-安装目录内生成 `<安装目录>/center.sh`，自动读取同目录 `install.env`/`center.env`，可在任意目录运行（如 `/opt/feedstock-center/center.sh status`）。
+安装目录内生成 `<安装目录>/center.sh`，自动读取同目录 `install.env`/`center.env`，可在任意目录运行（如 `$HOME/.local/share/feedstock-center/center.sh status`）。
 
 | 命令 | 说明 |
 | --- | --- |
@@ -293,12 +293,12 @@ docker compose -p <project> --env-file <安装目录>/center.env \
 | `help` / `--help` | 命令帮助与当前访问地址/CA 指纹/签发状态 |
 
 ```bash
-/opt/feedstock-center/center.sh --help
-/opt/feedstock-center/center.sh status
-/opt/feedstock-center/center.sh ca
-/opt/feedstock-center/center.sh logs --service center --lines 100
-/opt/feedstock-center/center.sh down            # 停止，保留数据目录
-/opt/feedstock-center/center.sh up              # 重新启动并等待健康
+$HOME/.local/share/feedstock-center/center.sh --help
+$HOME/.local/share/feedstock-center/center.sh status
+$HOME/.local/share/feedstock-center/center.sh ca
+$HOME/.local/share/feedstock-center/center.sh logs --service center --lines 100
+$HOME/.local/share/feedstock-center/center.sh down            # 停止，保留数据目录
+$HOME/.local/share/feedstock-center/center.sh up              # 重新启动并等待健康
 ```
 
 ---

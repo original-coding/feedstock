@@ -15,10 +15,10 @@
 #   默认交互式：依次询问安装目录、项目名、端口；已有安装会询问升级/重新配置/取消，首次安装会确认；
 #   setup 继续交互询问中心地址、CA、账户/PAT、对外取数地址等。自动化请加 --non-interactive。
 #   bash scripts/install-connector.sh --non-interactive \
-#     --install-dir /opt/feedstock-connector --center-url https://center.example:9043 ...
+#     --install-dir $HOME/.local/share/feedstock-connector --center-url https://center.example:9043 ...
 #
 # 安装选项：
-#   --install-dir <目录>    安装目录（默认 /opt/feedstock-connector）
+#   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector）
 #   --project-name <名称>   Compose 项目名（默认 feedstock-connector；禁止 feedstock/feedstock-demo）
 #   --port <端口>           连接器 HTTPS 监听端口（默认 9443；容器使用 host 网络）
 #   --reconfigure           已有安装上停服并重新运行 setup（保留 data/）
@@ -125,7 +125,7 @@ has_setup_arg() {
 # ---------------------------------------------------------------------------
 # 参数解析
 # ---------------------------------------------------------------------------
-DEFAULT_INSTALL_DIR="/opt/feedstock-connector"
+DEFAULT_INSTALL_DIR="${HOME:-/root}/.local/share/feedstock-connector"
 DEFAULT_PROJECT="feedstock-connector"
 DEFAULT_PORT="9443"
 

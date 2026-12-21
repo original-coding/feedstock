@@ -370,7 +370,7 @@ port_owned_by_project() {
 # ---------------------------------------------------------------------------
 # 参数解析（CLI > 环境变量 > 已有安装 > 默认值）
 # ---------------------------------------------------------------------------
-DEFAULT_INSTALL_DIR="/opt/feedstock-center"
+DEFAULT_INSTALL_DIR="${HOME:-/root}/.local/share/feedstock-center"
 DEFAULT_PROJECT="feedstock-center"
 DEFAULT_PORT="9043"
 DEFAULT_HOST="localhost"
@@ -415,7 +415,7 @@ usage_full() {
   - 不默认使用仓库固定测试 CA，不灌演示数据，不调用 E2E；重复运行保留数据目录、CA 与密钥。
 
 主要选项:
-  --install-dir <目录>          安装目录（默认 /opt/feedstock-center）
+  --install-dir <目录>          安装目录（默认 $HOME/.local/share/feedstock-center）
   --host <DNS/IP>               访问主机（用于中心证书 SAN 与 WEB_ORIGIN；默认 localhost）
   --port <端口>                 HTTPS 端口（默认 9043；避免开发 8443 与人工验收 8543）
   --project-name <名称>         Compose 项目名（默认 feedstock-center；禁止 feedstock/feedstock-demo）
@@ -469,7 +469,7 @@ usage_full() {
 
 非交互示例:
   bash scripts/install-center.sh --non-interactive \
-    --install-dir /opt/feedstock-center --host center.example.internal --port 9043 \
+    --install-dir $HOME/.local/share/feedstock-center --host center.example.internal --port 9043 \
     --project-name feedstock-center --admin-user admin \
     --tls-mode self-signed --issuance on \
     --allowed-domains center.example.internal --allowed-cidrs 192.168.1.0/24 \

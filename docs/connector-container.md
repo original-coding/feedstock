@@ -16,6 +16,7 @@ bash scripts/package-connector-container.sh
 - 包内同时包含 `images/manifest.env`、`RELEASE-INFO`、docs 与 `src/connector/config.example.json`；目标机不需要 Node/npm。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - `--reuse-images` 跳过构建，复用本机已有的同名镜像后打包。
+- 跳过构建：若当前 HEAD 版本的 `feedstock-connector-<version>-linux-<arch>.tar.gz` 已存在，直接解压安装即可；需要重新组装包但复用镜像时加 `--reuse-images`。
 - 首次构建需要的来源与 `docs/deployment.md` 一致（Node 基础镜像、npm 源；可用 `NODE_IMAGE`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK` 覆盖）。
 
 ## 2. 安装与升级

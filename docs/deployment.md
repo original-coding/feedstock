@@ -496,6 +496,7 @@ bash scripts/package-mcp.sh             # Linux/Windows 包 + 契约/冒烟 → 
 # 部署与安装：中心 Linux 安装器/发布包 + 连接器包端到端
 bash scripts/e2e-installers.sh          # 独立项目 feedstock-eval-17、端口 9143/9644；约 40s（缓存命中）
 bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：中心 + 连接器容器化；独立临时栈，自清理
+bash scripts/e2e-offline-packages.sh --no-build  # 复用当前 HEAD 已有离线包，跳过打包与镜像构建
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
 bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/

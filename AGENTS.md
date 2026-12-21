@@ -52,6 +52,7 @@ bash tests/mcp/run.sh             # MCP 离线黑盒测试（构建 tmp/feedstoc
 bash scripts/e2e-mcp.sh           # MCP 实栈 E2E（独立临时栈 9243/9343,9344，自清理）
 bash scripts/e2e-installers.sh    # 中心安装器 + 连接器包 Linux 端到端验证（9143/9644，自清理）
 bash scripts/e2e-offline-packages.sh  # Linux 离线安装/更新包端到端验证（独立临时栈，自清理）
+bash scripts/e2e-offline-packages.sh --no-build  # 复用当前 HEAD 已有离线包，跳过打包与镜像构建
 bash scripts/package-center-offline.sh          # 中心离线镜像安装/更新包 → tmp/center-package-offline/
 bash scripts/package-connector-container.sh    # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 ```

@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import shutil
 import ssl
 import subprocess
@@ -88,11 +89,28 @@ def container_mounts(project: str, service: str) -> list[str]:
     return [m for m in proc.stdout.split() if m]
 
 
+def host_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        return "amd64"
+    if machine in ("aarch64", "arm64"):
+        return "arm64"
+    return machine
+
+
 def package_tar(out_dir: Path, pattern: str) -> Path:
     tars = sorted(out_dir.glob(pattern))
     if not tars:
         raise FatalError(f"未找到发布包: {out_dir}/{pattern}")
     return tars[-1]
+
+
+def existing_package(out_dir: Path, prefix: str, version: str) -> Path:
+    name = f"{prefix}-{version}-linux-{host_arch()}.tar.gz"
+    path = out_dir / name
+    if not path.is_file():
+        raise FatalError(f"未找到当前 HEAD 版本 {version} 的已有包: {path}；请先运行对应打包脚本，或去掉 --no-build")
+    return path
 
 
 def extract(tar_path: Path, dest: Path) -> Path:
@@ -129,11 +147,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Linux 离线安装/更新包端到端验证")
     parser.add_argument("--keep-work", action="store_true", help="保留临时安装目录与栈用于排查")
     parser.add_argument("--reuse-images", action="store_true", help="打包时复用本机已有同名镜像")
+    parser.add_argument("--no-build", "--reuse-packages", dest="no_build", action="store_true",
+                        help="跳过打包/镜像构建，复用 tmp 下与当前 HEAD 版本匹配的已有离线包")
+    parser.add_argument("--center-package", type=Path, default=None,
+                        help="配合 --no-build 指定已有中心离线包")
+    parser.add_argument("--connector-package", type=Path, default=None,
+                        help="配合 --no-build 指定已有连接器容器包")
     parser.add_argument("--center-port", type=int, default=9153)
     parser.add_argument("--connector-port", type=int, default=9654)
     parser.add_argument("--work-dir", type=Path, default=None)
     args = parser.parse_args()
 
+    if not args.no_build and (args.center_package is not None or args.connector_package is not None):
+        raise FatalError("--center-package/--connector-package 需要配合 --no-build 使用")
     if args.center_port in RESERVED_PORTS or args.connector_port in RESERVED_PORTS:
         raise FatalError("中心/连接器端口为保留端口，请改用其他端口")
     if args.center_port == args.connector_port:
@@ -156,16 +182,27 @@ def main() -> int:
     project_images: list[str] = []
     canonical_images: list[str] = []
     success = False
+    head_version = run(["git", "rev-parse", "--short=9", "HEAD"]).stdout.strip()
+    expect(bool(head_version), "无法解析当前 HEAD 版本")
     try:
-        log("构建中心与连接器离线发布包（HEAD 已提交快照）")
-        if not args.reuse_images:
-            run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir)])
-            run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir)])
+        if args.no_build:
+            log(f"复用已有离线包（--no-build，HEAD {head_version}）")
+            center_tar = args.center_package.resolve() if args.center_package is not None else existing_package(
+                ROOT / "tmp" / "center-package-offline", "feedstock-center", head_version)
+            connector_tar = args.connector_package.resolve() if args.connector_package is not None else existing_package(
+                ROOT / "tmp" / "connector-container-package", "feedstock-connector", head_version)
+            expect(center_tar.is_file(), f"中心离线包不存在: {center_tar}")
+            expect(connector_tar.is_file(), f"连接器容器包不存在: {connector_tar}")
         else:
-            run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir), "--reuse-images"])
-            run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir), "--reuse-images"])
-        center_tar = package_tar(center_src_dir, "feedstock-center-*-linux-*.tar.gz")
-        connector_tar = package_tar(connector_src_dir, "feedstock-connector-*-linux-*.tar.gz")
+            log("构建中心与连接器离线发布包（HEAD 已提交快照）")
+            if not args.reuse_images:
+                run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir)])
+                run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir)])
+            else:
+                run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir), "--reuse-images"])
+                run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir), "--reuse-images"])
+            center_tar = package_tar(center_src_dir, "feedstock-center-*-linux-*.tar.gz")
+            connector_tar = package_tar(connector_src_dir, "feedstock-connector-*-linux-*.tar.gz")
         center_pkg = extract(center_tar, work / "extract" / "center")
         connector_pkg = extract(connector_tar, work / "extract" / "connector")
         expect((center_pkg / "images" / "manifest.env").is_file(), "中心离线包缺少 images/manifest.env")
@@ -173,6 +210,8 @@ def main() -> int:
         center_version = H.load_env_file(center_pkg / "RELEASE-INFO").get("version", "")
         connector_version = H.load_env_file(connector_pkg / "RELEASE-INFO").get("version", "")
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")
+        expect_eq(center_version, head_version, "中心离线包版本与当前 HEAD 匹配")
+        expect_eq(connector_version, head_version, "连接器容器包版本与当前 HEAD 匹配")
         canonical_images = [
             f"feedstock-center:{center_version}",
             f"feedstock-embedding:{center_version}",
@@ -321,8 +360,9 @@ def main() -> int:
                 run(["bash", str(center_install / "center.sh"), "down", "--volumes"], check=False)
             for image in project_images:
                 run(["docker", "image", "rm", "-f", image], check=False)
-            for image in canonical_images:
-                run(["docker", "image", "rm", image], check=False)
+            if not args.no_build:
+                for image in canonical_images:
+                    run(["docker", "image", "rm", image], check=False)
             shutil.rmtree(work, ignore_errors=True)
             log("临时资源已清理")
         else:

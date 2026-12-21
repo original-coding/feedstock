@@ -23,7 +23,7 @@
 | 语义召回行为、权重、查询参数、数据生命周期 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/catalog-search.md](docs/catalog-search.md) |
 | 召回评测、查询集与冻结门禁 | [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
 | 中心 Linux 安装、部署 CA 与证书签发 | [docs/center-install.md](docs/center-install.md) · [docs/connector-container.md](docs/connector-container.md) · [docs/adr/0011-deployment-ca-and-connector-enrollment.md](docs/adr/0011-deployment-ca-and-connector-enrollment.md) |
-| 连接器配置、打包、Windows 验收与实现 | [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector.md](docs/connector.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
+| 连接器配置、打包、Windows 验收与实现 | [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector.md](docs/connector.md) · [docs/design/windows-connector-tray.md](docs/design/windows-connector-tray.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
 | 本地部署、验收脚本、排障、演示 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
 | Embedding / Web 实现 | [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
 | 验收标准、证据与未完成项 | [docs/design/acceptance.md](docs/design/acceptance.md) · [docs/acceptance-record.md](docs/acceptance-record.md) · [tests/deploy/README.md](tests/deploy/README.md) |
@@ -75,7 +75,7 @@ bash scripts/package-connector-container.sh    # 连接器 Linux 容器离线包
 
 ## 范围边界（不承诺）
 
-当前版本包含：MCP 表面（检索、项目详情、访问申请、直连下载，服务端裁决、不代理原文、不做治理 MCP）、检索/数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书签发、Linux 离线镜像安装/更新包（中心与连接器容器化、安装目录 `data/` 持久化）、连接器终端 `setup` 与 Linux/Windows 自包含包；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+当前版本包含：MCP 表面（检索、项目详情、访问申请、直连下载，服务端裁决、不代理原文、不做治理 MCP）、检索/数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书签发、Linux 离线镜像安装/更新包（中心与连接器容器化、安装目录 `data/` 持久化）、Windows 连接器托盘后台应用与安装/更新脚本、连接器终端 `setup` 与 Linux/Windows 自包含包；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
 
 当前版本不包含/未完成：检索 CLI、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 

@@ -13,7 +13,7 @@
 
 - **契约**：OpenAPI、JSON Schema、快照与协议、错误码、示例、MCP 工具契约和契约测试。
 - **检索中心**：账号与登录、用户组、项目/文件模型、接入处理、索引检索、授权审批、策略裁决、ticket、审计、连接器管理与部署 CA/连接器证书签发。
-- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销和受控取数。
+- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销和受控取数；Windows 另以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md)。
 - **Embedding**：feedstock 自有的语义向量推理服务。
 - **Web**：数据发现、数据管理、审批、账户管理和审计查询界面。
 - **MCP 与 Agent 接入资产**：独立 agent 侧 MCP 进程（检索、项目详情、访问申请、直连下载）与可分发检索/数据治理 SKILL。
@@ -21,7 +21,7 @@
 
 整体解决方案中的数据质量评估、流程编排、模型网关、Agent 资产管理和其他业务系统接入不在本轮范围。
 
-当前版本包含 MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup` 与 Linux/Windows 包；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0010](../adr/0010-mcp-surface.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
+当前版本包含 MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、Linux 离线安装/更新包、Windows 连接器托盘后台应用与 Linux/Windows 自包含包；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0010](../adr/0010-mcp-surface.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
 
 ## 2. 系统划分与依赖
 

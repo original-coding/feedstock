@@ -248,6 +248,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
 - 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
 - 入口：发布包的 Windows `.cmd`/PowerShell 入口把 `setup` 参数转发到 `dist/cli.js`；本仓库提供 `dist/cli.js setup` 等价入口。Windows 实机安装、证书信任与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与命令行行为。
+- Windows 托盘安装/更新包：包内 `install-connector-windows.cmd` 可把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`），保留 `<安装目录>\data` 中的配置与秘密，并以托盘应用后台运行；安装脚本首次可调用 `setup --install-dir <安装目录>\data`。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md)。
 
 ## 10. SAN 与同机部署限制

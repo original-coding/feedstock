@@ -78,6 +78,10 @@ const WINDOWS_REQUIRED = [
   ...COMMON_REQUIRED,
   'feedstock-connector.cmd',
   'feedstock-connector.ps1',
+  'feedstock-connector-tray.cmd',
+  'feedstock-connector-tray.ps1',
+  'install-connector-windows.cmd',
+  'install-connector-windows.ps1',
   'bin/feedstock-connector.cjs',
   'runtime/node.exe',
   'runtime/LICENSE',
@@ -86,6 +90,7 @@ const WINDOWS_REQUIRED = [
 const WINDOWS_SKIPPED_ON_LINUX = [
   'feedstock-connector.cmd execution (requires Windows cmd.exe)',
   'feedstock-connector.ps1 execution (requires Windows PowerShell)',
+  'tray app (WinForms NotifyIcon), installer/update script and startup shortcut (requires Windows PowerShell)',
   'runtime/node.exe execution (Windows PE runtime)',
   'Windows certificate store / system trust installation (certutil)',
   'interactive setup TTY prompts and Windows path/ACL behavior',
@@ -868,6 +873,49 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!ps1.includes(required)) throw new Error(`Windows feedstock-connector.ps1 missing ${required}`);
   }
+  const trayCmd = readFileSync(join(packageDir, 'feedstock-connector-tray.cmd'), 'utf8');
+  for (const required of [
+    '%~dp0',
+    'feedstock-connector-tray.ps1',
+    'powershell.exe',
+    '-ExecutionPolicy Bypass',
+    '-WindowStyle Hidden',
+  ]) {
+    if (!trayCmd.includes(required)) throw new Error(`Windows feedstock-connector-tray.cmd missing ${required}`);
+  }
+  if (!trayCmd.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.cmd should use CRLF line endings');
+  const trayPs1 = readFileSync(join(packageDir, 'feedstock-connector-tray.ps1'), 'utf8');
+  for (const required of [
+    'System.Windows.Forms.NotifyIcon',
+    'Application]::Run',
+    'runtime\\node.exe',
+    'dist\\server.js',
+    'connector.json',
+    'Start-Process',
+    'ShowBalloonTip',
+  ]) {
+    if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
+  }
+  if (!trayPs1.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.ps1 should use CRLF line endings');
+  const installCmd = readFileSync(join(packageDir, 'install-connector-windows.cmd'), 'utf8');
+  for (const required of ['%~dp0', 'install-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+    if (!installCmd.includes(required)) throw new Error(`Windows install-connector-windows.cmd missing ${required}`);
+  }
+  if (!installCmd.includes('\r\n')) throw new Error('Windows install-connector-windows.cmd should use CRLF line endings');
+  const installPs1 = readFileSync(join(packageDir, 'install-connector-windows.ps1'), 'utf8');
+  for (const required of [
+    'LOCALAPPDATA',
+    'BUILD-INFO.json',
+    'install.env',
+    'install-info.txt',
+    '--install-dir',
+    'WScript.Shell',
+    'Startup',
+    'feedstock-connector-tray.ps1',
+  ]) {
+    if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
+  }
+  if (!installPs1.includes('\r\n')) throw new Error('Windows install-connector-windows.ps1 should use CRLF line endings');
   const launcherPath = join(packageDir, 'bin', 'feedstock-connector.cjs');
   const launcherText = readFileSync(launcherPath, 'utf8');
   for (const required of [
@@ -883,7 +931,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   }
   const syntax = execFileSync(process.execPath, ['--check', launcherPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   void syntax;
-  log('[windows] entry scripts ok (.cmd/.ps1 locate runtime and forward raw args; launcher syntax valid)');
+  log('[windows] entry, tray and install scripts ok (runtime dispatch, WinForms tray/install structure, CRLF)');
 
   // --- launcher behavior cross-check with the host Node runtime (the shared dispatch layer only;
   //     this is not a Windows runtime test).

@@ -51,6 +51,13 @@ export const DEFAULT_NODE_MIRRORS = [
   'https://mirrors.tuna.tsinghua.edu.cn/nodejs-release',
 ];
 const RUNTIME_PLATFORMS = new Set(['linux', 'windows']);
+/** Windows-only tray/install/update entries copied into the Windows package (CRLF normalized). */
+export const WINDOWS_EXTRA_ENTRIES = [
+  'feedstock-connector-tray.ps1',
+  'feedstock-connector-tray.cmd',
+  'install-connector-windows.ps1',
+  'install-connector-windows.cmd',
+];
 
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for tests and for scripts/verify-package.ts)
@@ -670,6 +677,13 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
   mkdirSync(join(stagingDir, 'bin'), { recursive: true });
   writeFileSync(join(stagingDir, 'bin', 'feedstock-connector.cjs'), windowsLauncherSource(pkg.version));
   chmodSync(join(stagingDir, 'bin', 'feedstock-connector.cjs'), 0o755);
+  for (const name of WINDOWS_EXTRA_ENTRIES) {
+    const source = join(root, 'windows', name);
+    if (!existsSync(source)) fail(`missing windows/${name}`);
+    const content = readFileSync(source, 'utf8').replace(/\r?\n/g, '\r\n');
+    writeFileSync(join(stagingDir, name), content);
+    chmodSync(join(stagingDir, name), 0o644);
+  }
 
   const { info } = await finalizePackage({
     stagingDir,

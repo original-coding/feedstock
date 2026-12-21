@@ -295,10 +295,10 @@ npm run verify-package
 - 产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 与 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
 - 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会省略 Windows 包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
 - Linux 包内容：`dist/`、`runtime/bin/node`、`runtime/LICENSE`、`bin/feedstock-connector`（POSIX sh wrapper，支持 `setup`/`serve`/`ingest`/`--help`/`--version`）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
-- Windows 包内容：`dist/`、`runtime/node.exe`、`runtime/LICENSE`、根目录 `feedstock-connector.cmd` 与 `feedstock-connector.ps1`（定位 `runtime\node.exe` 并原样转发参数与退出码）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）、`config.example.json`、`README.md`、`docs/*`、`BUILD-INFO.json`。
+- Windows 包内容：`dist/`、`runtime/node.exe`、`runtime/LICENSE`、根目录 `feedstock-connector.cmd` 与 `feedstock-connector.ps1`（定位 `runtime\node.exe` 并原样转发参数与退出码）、`feedstock-connector-tray.cmd`/`.ps1`（托盘后台应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新脚本）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）、`config.example.json`、`README.md`、`docs/*`、`BUILD-INFO.json`。
 - 不打包 `node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径；目标机无需安装 Node/npm。
 - `BUILD-INFO.json` 记录 `package`/`version`/`platform`/`arch`/`entrypoint`、`node_version`/`node_binary`、`runtime{version,source,archive,archive_sha256,binary,binary_sha256}`、`commit`/`commit_short`/`built_at` 与除自身外的全部文件 SHA-256（`files`）。
-- 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup` 并用生成配置启动 `serve`/心跳/`ingest`/停止、对另一 fake 中心完成 `ingest` created+unchanged、ticket 核销与流式取数、优雅退出与日志脱敏）；Windows 包检查归档结构、入口脚本、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
+- 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup` 并用生成配置启动 `serve`/心跳/`ingest`/停止、对另一 fake 中心完成 `ingest` created+unchanged、ticket 核销与流式取数、优雅退出与日志脱敏）；Windows 包检查归档结构、CLI/托盘/安装脚本内容与 CRLF、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/WinForms 托盘/安装更新/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
 - 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 Linux tar.gz 与 Windows zip，两者缺一即失败；可传 `--linux-only`/`--windows-only` 或显式产物路径）。跳过验证：`node scripts/package.mjs --skip-verify`。
 - 打包依赖系统 `tar`、`python3`（创建/检查 Windows zip）、`git`（记录 commit，缺失时记为 `unknown`）；验证阶段另需 `openssl` 生成测试证书与 `python3`。
 
@@ -316,7 +316,7 @@ cd feedstock-connector-0.1.0-linux-x64
 
 - `setup` 生成 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；`config.example.json` 仅用于手工配置（字段与 setup 产物一致，凭据为占位符）。
 - Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。
-- Windows：解压 zip 后运行 `feedstock-connector.cmd setup` / `feedstock-connector.cmd serve --config "..."` / `feedstock-connector.cmd ingest ...`，或使用等价的 `feedstock-connector.ps1`；参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
+- Windows：解压 zip 后可直接运行 `feedstock-connector.cmd setup` / `serve` / `ingest`，或运行 `install-connector-windows.cmd` 安装到 `%LOCALAPPDATA%\feedstock-connector`（可用 `-InstallDir`），由托盘应用后台运行；数据目录为 `<安装目录>\data`，升级时保留。托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 需要系统 glibc 等基础运行库与包内 Node 二进制匹配；不需要 `npm install`。
 - 运行前准备：中心可达、连接器证书与私钥、部署 CA/组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI/MCP）本机信任部署 CA 或组织 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。
@@ -324,9 +324,9 @@ cd feedstock-connector-0.1.0-linux-x64
 ### 7.3 平台与验证范围
 
 - **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。
-- **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口与相同 `dist/`；自动化检查归档结构、运行时/文件哈希、官方校验和链、入口脚本内容，并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
+- **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用与安装/更新脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、CLI/托盘/安装脚本内容与 CRLF，并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、安装/更新、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 服务化（systemd/Windows Service）、安装/升级/签名、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围；Linux 运维场景可使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包（Docker 容器运行、安装目录 `data/` 持久化），它不改变本文的协议、配置与存储语义。
+- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），两者都在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 

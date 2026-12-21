@@ -33,6 +33,10 @@ BUILD-INFO.json                  构建信息与文件哈希
 # Windows：feedstock-connector-<version>-windows-x64/
 feedstock-connector.cmd          入口（cmd.exe；转发全部参数与退出码）
 feedstock-connector.ps1          入口（PowerShell；转发全部参数与退出码）
+feedstock-connector-tray.cmd     托盘应用启动入口
+feedstock-connector-tray.ps1     托盘后台应用（启动/停止/重启/状态）
+install-connector-windows.cmd    安装/更新入口
+install-connector-windows.ps1    安装/更新脚本（复制 app、保留 data、可选 setup/自启）
 bin/feedstock-connector.cjs      .cmd/.ps1 共用的分发脚本（serve → server.js；其余 → cli.js）
 runtime/node.exe                 内置官方 Windows x64 Node 运行时
 runtime/LICENSE                  Node 运行时许可证
@@ -132,6 +136,7 @@ Set-Location "C:\Program Files\feedstock\feedstock-connector-0.1.0-windows-x64"
   使用 `.cmd`，或 `powershell -ExecutionPolicy Bypass -File .\feedstock-connector.ps1 ...`。
 - `--help` 由包入口打印（列出 setup/serve/ingest）；`<command> --help` 转发给对应命令（`serve --help` 显示服务入口用法）。
 - 退出码与 Linux 一致：`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误。按 `Ctrl+C` 停止 `serve` 时由服务完成优雅退出。
+- 托盘后台运行：解压后执行 `install-connector-windows.cmd`（默认安装到 `%LOCALAPPDATA%\feedstock-connector`），安装脚本首次会运行 `setup` 并启动托盘；升级时对原安装目录重跑安装脚本，`<安装目录>\data` 中的配置、PAT、证书与原文存储保留。托盘菜单提供状态、日志、数据目录、重启与退出。设计见仓库 `docs/design/windows-connector-tray.md`，实机验收见 `docs/windows-connector-acceptance.md`。
 
 ## BUILD-INFO.json
 
@@ -172,8 +177,8 @@ npm run verify-package   # 重新校验 dist-package/ 下最新的 Linux/Windows
 ## 平台与验证状态
 
 - **Linux x64**：构建、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数、停止与日志脱敏已由打包验证完整执行。
-- **Windows x64**：交付 zip 包含官方 `node.exe`、`.cmd`/PowerShell 入口与相同 `dist/`；自动化检查归档结构、运行时/文件哈希、
-  官方校验和链、入口脚本内容，并用宿主 Node 验证 launcher 的参数转发与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、
-  证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
-- 服务化：不提供 systemd/Windows Service 注册；程序以前台进程运行，服务化示例见 `docs/deployment.md`。
-- 安装/升级、代码签名、自动续期、macOS 包不在当前交付范围；证书续期通过重新运行 `setup` 完成。
+- **Windows x64**：交付 zip 包含官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用与安装/更新脚本；自动化检查归档结构、运行时/文件哈希、
+  官方校验和链、CLI/托盘/安装脚本结构与 CRLF，并用宿主 Node 验证 launcher 的参数转发与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、
+  WinForms 托盘、安装/更新、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
+- 服务化：不提供 systemd/Windows Service 注册；Windows 通过 per-user 托盘应用后台运行，需用户登录会话；无人登录的服务化由部署方自行托管。
+- 代码签名、自动更新、自动续期、macOS 包不在当前交付范围；证书续期通过重新运行 `setup` 完成。

@@ -1,7 +1,7 @@
 # Windows 连接器人工验收清单
 
-> 状态：**待人工执行**。本文是 Windows 连接器安装与配置的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、入口脚本内容与 launcher 转发。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。
-> 相关文档：[连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [部署与验收手册](deployment.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
+> 状态：**待人工执行**。本文是 Windows 连接器（含托盘应用与安装/更新脚本）的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、入口/托盘/安装脚本内容、CRLF 与 launcher 转发。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。设计见 [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)。
+> 相关文档：[连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md) · [部署与验收手册](deployment.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
 
 ## 1. 验收环境与包
 
@@ -14,7 +14,7 @@
 
 在带空格路径（如 `C:\Users\<user>\feedstock connector\`）解压后逐项确认：
 
-- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
+- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`feedstock-connector-tray.cmd`、`feedstock-connector-tray.ps1`、`install-connector-windows.cmd`、`install-connector-windows.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
 - [ ] 包内无 `node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
 - [ ] `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
 - [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
@@ -62,6 +62,26 @@
 - [ ] 停止后清理测试项目（系统不提供删除入口；可保留或按测试环境重置）、临时请求与测试文件；不留下明文 secret 或后台进程。
 - [ ] 若需要移除已导入的当前用户根证书，记录实际命令与结果（`certutil -user -delstore Root <CA 名称或指纹>`）。
 
+## 5.1 托盘应用与安装/更新验收
+
+在带空格路径（如 `C:\Users\<user>\Downloads\feedstock connector\`）解压新包后执行：
+
+```powershell
+.\install-connector-windows.cmd -InstallDir "%LOCALAPPDATA%\feedstock connector"
+```
+
+- [ ] 安装脚本无需管理员权限；默认安装目录为 `%LOCALAPPDATA%\feedstock-connector`，可通过 `-InstallDir` 指定；带空格路径正常。
+- [ ] 首次安装且 `data\connector.json` 不存在时，脚本在控制台运行 `setup`（交互提示中文、密码/PAT 不回显）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`install.env`、`install-info.txt`。
+- [ ] 开始菜单出现托盘快捷方式；默认启动托盘后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
+- [ ] 托盘菜单 `Status` 显示运行状态；`Open log` 能打开 `logs\connector.out.log`；`Open data directory` 打开 `data\`；`Restart connector` 重启子进程且中心连接器仍 online；`Exit` 停止子进程、托盘退出并清理 PID 文件；任务管理器无残留 `node.exe`。
+- [ ] 刷新中心连接器详情，状态为 online；`ingest` 使用 `app\feedstock-connector.cmd ingest --config <InstallDir>\data\connector.json ...` 成功；ticket 下载与 SHA-256 校验通过。
+- [ ] 升级：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新，`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；中心连接器 ID/凭据不变并恢复 online。
+- [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置），旧服务停止后新配置可启动。
+- [ ] `-AutoStart` 创建当前用户启动文件夹快捷方式；注销/重新登录后托盘自动启动、连接器 online；`-NoAutoStart` 移除启动项。
+- [ ] `-NoStart` 只安装不启动托盘；手动运行 `app\feedstock-connector-tray.cmd` 可启动。
+- [ ] 秘密保护：`data\secrets\`、`connector.json` 不被其他普通用户读取（记录实际 ACL/继承设置）；日志、安装输出、`install-info.txt` 无 PAT/凭据/私钥/密码/原文。
+- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9443 的清理结果符合预期；记录卸载/清理方式（脚本不自动删除 `data\`）。
+
 ## 6. 结果记录模板
 
 将以下内容写入交付记录（不含秘密）：
@@ -78,6 +98,10 @@
 | `.cmd` 入口结果（含带空格路径） | |
 | `.ps1` 入口结果 | |
 | `Ctrl+C` 停止表现与残留进程 | |
+| 托盘安装/首次 setup/菜单/退出 | |
+| 安装/更新保留 `data\`（连接器 ID/PAT/证书） | |
+| 登录自启（`-AutoStart`）与 `-NoStart` | |
+| 托盘/安装脚本 ACL 与日志脱敏 | |
 | 日志/输出脱敏结论 | |
 | 未通过项与处理 | |
 
@@ -85,6 +109,6 @@
 
 - 自动化在 Linux 上只验证包结构、运行时/文件哈希、入口脚本内容、PE 头与 launcher 转发，**不等同于 Windows 实机通过**。
 - Windows 不提供 POSIX 权限位；秘密文件保护依赖目录 ACL 与运行账户隔离；`certutil -user` 只影响当前用户根存储，管理员可用 `certutil -addstore Root` 写入本机存储。
-- 当前 Windows 交付为自带 Node 运行时的前台 CLI 包；托盘/后台应用托管与安装/更新器尚未实现，不在本次验收清单范围。
-- 不提供 Windows Service 注册、自动续期、CRL/OCSP；`serve` 为前台进程，服务化由部署方自行托管。
+- 当前 Windows 交付包含自带 Node 运行时的 CLI 包、托盘后台应用与安装/更新脚本；托盘/安装脚本已在 Linux 自动化中检查结构与 CRLF，但 WinForms 托盘、PowerShell 入口、安装/更新、启动项与 ACL 必须在真实 Windows 上按本清单验收。
+- 不提供 Windows Service 注册、自动续期、CRL/OCSP；托盘应用需要用户登录会话运行，无人登录的服务器场景的服务化仍由部署方自行托管。
 - Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

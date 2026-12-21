@@ -6,8 +6,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeTempDir, removeDir } from './helpers/tmp';
 import {
   linuxWrapperSource,
@@ -15,6 +16,7 @@ import {
   windowsCmdSource,
   windowsLauncherSource,
   windowsPs1Source,
+  WINDOWS_EXTRA_ENTRIES,
 } from '../scripts/package.mjs';
 
 const VERSION = '9.8.7';
@@ -197,4 +199,33 @@ test('Windows cmd and PowerShell entries locate the bundled runtime and forward 
   assert.ok(launcher.includes('dist/cli.js'));
   assert.ok(launcher.includes("argv[0] === 'serve'"));
   assert.ok(launcher.includes('process.execPath'));
+});
+
+test('Windows tray and install/update entries are present and ASCII-safe', () => {
+  const dir = fileURLToPath(new URL('../windows/', import.meta.url));
+  assert.deepEqual(
+    WINDOWS_EXTRA_ENTRIES.slice().sort(),
+    [
+      'feedstock-connector-tray.cmd',
+      'feedstock-connector-tray.ps1',
+      'install-connector-windows.cmd',
+      'install-connector-windows.ps1',
+    ],
+  );
+  for (const name of WINDOWS_EXTRA_ENTRIES) {
+    const text = readFileSync(join(dir, name), 'utf8');
+    assert.ok(!/[^\x00-\x7F]/.test(text), `${name} should be ASCII-only for Windows PowerShell 5.1`);
+  }
+  const tray = readFileSync(join(dir, 'feedstock-connector-tray.ps1'), 'utf8');
+  for (const needle of ['NotifyIcon', 'Application]::Run', 'runtime\\node.exe', 'connector.json', 'ShowBalloonTip']) {
+    assert.ok(tray.includes(needle), `tray script should contain ${needle}`);
+  }
+  const install = readFileSync(join(dir, 'install-connector-windows.ps1'), 'utf8');
+  for (const needle of ['LOCALAPPDATA', 'install.env', 'install-info.txt', '--install-dir', 'WScript.Shell', 'Startup', 'feedstock-connector-tray.ps1']) {
+    assert.ok(install.includes(needle), `installer should contain ${needle}`);
+  }
+  const trayCmd = readFileSync(join(dir, 'feedstock-connector-tray.cmd'), 'utf8');
+  assert.ok(trayCmd.includes('powershell.exe') && trayCmd.includes('-WindowStyle Hidden'));
+  const installCmd = readFileSync(join(dir, 'install-connector-windows.cmd'), 'utf8');
+  assert.ok(installCmd.includes('install-connector-windows.ps1'));
 });

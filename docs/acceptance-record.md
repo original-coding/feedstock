@@ -5,7 +5,7 @@
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443，项目 `feedstock`）；本轮已重建验收数据。MCP 实栈、部署安装器与检索评测使用独立临时 Compose 项目/端口/数据卷并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；本次未创建或更新
 > 人工初步验收：**通过（初步）**（2026-12-18，版本 `main@e4b5eea`，Git tag `manual-acceptance-2026-12-18`）；覆盖核心 API 主链路，详见第 5 节
-> 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本、MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器与离线镜像包、Linux 连接器容器离线包、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 包
+> 验收对象：检索中心、连接器、Embedding、Web、平台与验收脚本、MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器与离线镜像包、Linux 连接器容器离线包、Windows 连接器托盘安装/更新脚本、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 包
 > 验收命令：`bash scripts/e2e.sh --with-gates`（全量）与第 1 节列出的分项专项命令
 > 结论：**Linux 范围自动化验收通过**。Windows 连接器实机验收待人工执行、系统信任安装成功路径未在无 root 环境实测、L5 真实业务语料检索验收未完成；真实多机/NAT、CRL/OCSP、systemd/Windows Service 未完成（见第 3 节）。
 
@@ -89,18 +89,18 @@
 - MCP 表面：stdio/HTTP、四工具、服务端裁决、最小披露、直连下载与 hash 校验；不提供治理 MCP。
 - 检索与数据治理 SKILL：包结构、frontmatter、工作流引用与辅助校验脚本。
 - 中心 Linux 安装器与发布包、自签部署 CA/组织 CA、连接器证书自动签发、CA 指纹与系统信任提示、禁用签发拒绝、重跑保留数据。
-- 连接器终端 `setup`（交互/非交互、所有权、CA 指纹核对、自动签发/已有证书、PAT 文件）与 Linux/Windows 自包含包、`serve`/`ingest`/ticket 取数。
+- 连接器终端 `setup`（交互/非交互、所有权、CA 指纹核对、自动签发/已有证书、PAT 文件）与 Linux/Windows 自包含包、`serve`/`ingest`/ticket 取数；Windows 托盘/安装更新脚本的归档结构、CLI/托盘/安装脚本内容与 CRLF（原生 WinForms/PowerShell 执行待人工验收）。
 - Docker Compose 本地栈、独立演示部署和本地验收脚本。
 
 ## 3. 当前未完成项
 
-- **Windows 连接器实机验收**：Windows 包已完成结构/哈希/入口脚本检查与宿主 Node 交叉验证，但未在真实 Windows 上执行 `.cmd`/`.ps1`、`node.exe`、`setup`（含系统信任）、`serve`/`ingest`/取数与 `Ctrl+C` 停止；按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收完成前不写“Windows 已验证”。
+- **Windows 连接器实机验收**：Windows 包已完成结构/哈希/入口脚本、托盘/安装更新脚本内容与 CRLF 检查及宿主 Node 交叉验证，但未在真实 Windows 上执行 `.cmd`/`.ps1`、WinForms 托盘、安装/更新/启动项、`node.exe`、`setup`（含系统信任）、`serve`/`ingest`/取数与 `Ctrl+C` 停止；按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收完成前不写“Windows 已验证”。
 - **系统信任安装成功路径**：`--install-system-ca` 与中心安装器的 `--trust-system-ca` 在非 root/无免密 sudo 环境只验证了失败/提示路径；成功写入系统信任需在具备权限的主机补测。组织 CA 仅提供 CA 证书时的预签中心证书路径由安装器验证覆盖。
 - **L5 真实业务语料检索验收**：尚未使用真实业务语料完成检索质量验收；合成演示/挑战/留出集与 Ecom 公开集不能冒充领域验收通过；真实语料到位后需按 [docs/semantic-recall.md](semantic-recall.md) 重新划分 dev/holdout 并标定默认参数。
 - **新代码在 Ecom 公开集的直接验证缺口**：EcomRetrieval 复跑使用既有离线脚本（自带字符 bigram BM25 与缓存向量），不经过中心 Go 新词法/摘要关键词实现，且 Ecom 仅商品标题、无描述符摘要/元数据通道；“未回退”只证明默认参数与既有离线校准一致，**新代码对 Ecom 的直接影响未做 live 重测**，列为剩余风险。新词法收益证据来自三套演示语料查询集的 `keyword`/`hybrid` 对照；真实语料到位后按 L5 重新评测。
 - **首次接入归属的服务端校验缺口**：`setup` 复用已有连接器时强制校验 owner 与登录账户一致，但中心 `POST /api/v1/connector/ingest` 只校验连接器凭据与有效用户身份，不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的项目 owner 归属由流程与 `setup` 约束保证（既有业务规则不改），需按 [docs/data-governance.md](data-governance.md) 第 7.1 节核对项目 `owner`。
 - **真实环境与生产事项**：跨设备真实多机/NAT 取数、浏览器/Edge 人工证书信任、反向代理/TLS 终止、CRL/OCSP、部署 CA 轮换、systemd/Windows Service 未完成。
-- **Windows 连接器托盘/后台应用**：当前 Windows 交付仍是自带 Node 运行时的前台 CLI 包；托盘后台运行、登录自启/服务托管与安装/更新器尚未实现。Linux 侧已完成容器化离线安装/更新包，Windows 形态为后续交付项。
+- **Windows 连接器托盘/后台应用**：托盘后台应用、安装/更新脚本与可选登录自启已随 Windows 包提供，Linux 自动化仅检查结构与 CRLF；真实 Windows 的托盘生命周期、安装/更新保留 `data\`、启动项与 ACL 待按人工验收清单执行。Windows Service/无人登录服务化仍不提供。
 - **MCP 边界**：Windows 上的 MCP 实机运行/证书/ACL 未验证；共享 HTTP 下载目录不做多租户隔离；仅支持初始化握手时代修订（`2025-11-25`/`2025-06-18`），不支持 `2026-07-28`。
 - **当前版本不包含**：数据检索 CLI、数据治理 MCP、L3/L4 密级、SSO/MFA、字段级脱敏、项目 ZIP、断点续传、HTTP Range、取数回执、备份恢复、登录失败锁定、连接器 IP 白名单、数据删除、默认 LLM 重排/查询改写/新 embedding 模型、系统配置 API/界面。
 

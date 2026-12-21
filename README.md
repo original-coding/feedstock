@@ -58,7 +58,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 | 系统设计、技术基线、ADR | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | MCP 接入与实现 | [docs/mcp.md](docs/mcp.md) · [src/mcp/README.md](src/mcp/README.md) · [tests/mcp/README.md](tests/mcp/README.md) |
 | 数据治理与 Agent SKILL | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/) |
-| 中心安装、连接器配置与 Windows 验收 | [docs/center-install.md](docs/center-install.md) · [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector-container.md](docs/connector-container.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
+| 中心安装、连接器配置与 Windows 验收 | [docs/center-install.md](docs/center-install.md) · [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector-container.md](docs/connector-container.md) · [docs/design/windows-connector-tray.md](docs/design/windows-connector-tray.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
 | 语义召回设计、评测与基线 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
 | 部署、演示、运维与排障 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
 | 连接器 / Embedding / Web 实现 | [docs/connector.md](docs/connector.md) · [docs/embedding.md](docs/embedding.md) · [docs/web.md](docs/web.md) |
@@ -69,7 +69,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 当前已交付：检索中心与 Web 管理台、连接器、embedding 服务、MCP 表面（检索/详情/申请/直连下载；服务端裁决、不代理原文、不提供治理 MCP）、检索与数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup` 与 Linux/Windows 自包含包、中心与连接器的 Linux 离线镜像安装/更新包（容器运行、安装目录 `data/` 持久化）。
+- 当前已交付：检索中心与 Web 管理台、连接器、embedding 服务、MCP 表面（检索/详情/申请/直连下载；服务端裁决、不代理原文、不提供治理 MCP）、检索与数据治理 SKILL、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup` 与 Linux/Windows 自包含包、中心与连接器的 Linux 离线镜像安装/更新包（容器运行、安装目录 `data/` 持久化）、Windows 连接器托盘后台应用与安装/更新脚本（Windows 实机验收待执行）。
 - 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
 - 尚未完成/未验证：Windows 连接器实机验收待人工执行；系统信任安装成功路径需 root/免密 sudo 环境补测；真实业务语料检索验收（L5）未完成；不提供检索 CLI、数据治理 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

@@ -1,7 +1,7 @@
 # feedstock MVP 部署与验收手册
 
 > 适用版本：当前版本 · 2026-12-18
-> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包、MCP 与 SKILL 打包、TLS 证书、验收脚本与运维注意事项。
+> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup` 与 Linux/Windows 自包含包、MCP 与 SKILL 打包、TLS 证书、验收脚本与运维注意事项。
 > 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)。
 
 本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows 连接器实机验收、系统信任安装成功路径与真实多机/NAT 验收未完成（见第 13 节）。
@@ -26,7 +26,7 @@
 
 ## 2. 快速开始（干净部署）
 
-- **独立部署中心（Linux，推荐用于真实/人工环境）**：使用安装器 `bash scripts/install-center.sh`，生成独立目录/Compose 项目/网络/数据卷、部署 CA（或组织 CA）与证书、管理员初始密码与发布包；交互/非交互参数、证书签发开关、升级与清理见 [docs/center-install.md](center-install.md)。
+- **独立部署中心（Linux，推荐用于真实/人工环境）**：使用安装器 `bash scripts/install-center.sh`，生成独立目录/Compose 项目/网络、`<安装目录>/data` 持久化数据目录、部署 CA（或组织 CA）与证书、管理员初始密码与发布包；离线镜像安装/更新包（`scripts/package-center-offline.sh`）见 [center-install.md](center-install.md) 第 11.1 节；交互/非交互参数、证书签发开关、升级与清理见 [docs/center-install.md](center-install.md)。
 - **开发/自动化验收栈**（本节与第 4 节）：使用 `scripts/dev-up.sh`，默认使用仓库固定测试 CA、Compose 项目 `feedstock`、端口 8443。**固定测试 CA 只用于开发/自动化验收，不得用于生产或人工验收信任根。**
 
 在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
@@ -392,6 +392,24 @@ WantedBy=multi-user.target
 
 ---
 
+### 7.5 连接器 Linux 容器化安装/更新
+
+Linux 运维交付也可以使用连接器容器离线包：
+
+```bash
+bash scripts/package-connector-container.sh   # → tmp/connector-container-package/
+tar -xzf feedstock-connector-<version>-linux-<arch>.tar.gz
+cd feedstock-connector-<version>
+bash scripts/install-connector.sh
+```
+
+- 包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
+- 容器使用 host 网络，直接监听宿主 `9443`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`。
+- 管理入口为 `<安装目录>/connector.sh`（`status|up|down|logs|info|setup|ingest`）。
+- 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest` 行为；完整步骤、目录布局与限制见 [connector-container.md](connector-container.md)。
+
+---
+
 ## 8. 验收脚本
 
 所有脚本在仓库根运行，自动加载工具链与 `tmp/compose.env`；**不打印秘密**，失败诊断只输出状态码/code/request_id 或脱敏类别。产物在 `tmp/`（已 gitignore）。
@@ -477,9 +495,12 @@ bash scripts/package-mcp.sh             # Linux/Windows 包 + 契约/冒烟 → 
 
 # 部署与安装：中心 Linux 安装器/发布包 + 连接器包端到端
 bash scripts/e2e-installers.sh          # 独立项目 feedstock-eval-17、端口 9143/9644；约 40s（缓存命中）
+bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：中心 + 连接器容器化；独立临时栈，自清理
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
-bash scripts/package-center.sh          # 中心发布包 → tmp/center-package/
-bash scripts/package-connector.sh       # 连接器 Linux/Windows 包 → tmp/connector-package/
+bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/
+bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/
+bash scripts/package-connector.sh       # 连接器 Linux/Windows 独立包 → tmp/connector-package/
+bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 cd src/connector && npm run verify-package   # 校验最近构建的 Linux/Windows 包
 
 # Agent SKILL 资源包
@@ -593,11 +614,14 @@ bash scripts/e2e.sh                        # 全量验收（会重置开发数�
 bash scripts/e2e.sh --with-gates           # 全量验收 + 代码/文档门禁
 bash scripts/e2e-backend.sh --fresh        # 单独跑后端（先重置）
 bash scripts/install-center.sh             # 中心 Linux 安装器（独立目录/项目/端口；详见 docs/center-install.md）
-bash scripts/package-center.sh             # 中心发布包 → tmp/center-package/
-bash scripts/package-connector.sh          # 连接器 Linux/Windows 包 → tmp/connector-package/
+bash scripts/package-center.sh             # 中心源码发布包 → tmp/center-package/
+bash scripts/package-center-offline.sh     # 中心离线镜像安装/更新包 → tmp/center-package-offline/
+bash scripts/package-connector.sh          # 连接器 Linux/Windows 独立包 → tmp/connector-package/
+bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 bash scripts/package-mcp.sh                # MCP 二进制包 → tmp/mcp-package/
 bash scripts/package-skills.sh             # 数据治理/检索 SKILL 包 → tmp/skill-packages/
 bash scripts/e2e-installers.sh             # 中心安装器 + 连接器包 Linux 端到端验证（独立栈，自清理）
+bash scripts/e2e-offline-packages.sh       # Linux 离线安装/更新包端到端验证（独立栈，自清理）
 bash tests/mcp/run.sh                      # MCP 离线黑盒测试
 bash scripts/e2e-mcp.sh                    # MCP 实栈 E2E（独立栈，自清理）
 bash scripts/gen-certs.sh                  # 开发/验收证书：同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）

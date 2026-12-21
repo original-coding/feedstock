@@ -19,7 +19,7 @@ node dist/cli.js setup [选项...]          # 源码构建产物等价入口
 - 交互模式：`--non-interactive` 未设置且 stdin 是 TTY。提示为中文，密码/PAT/连接器凭据提示不回显。
 - 非交互模式：`--non-interactive` 或 stdin 不是 TTY。缺少必需输入直接失败（退出码 2），不会等待输入。
 - 前置条件：中心已启动且可从连接器主机通过 HTTPS 访问；已有中心安装器输出的部署 CA 指纹或 CA 文件（或部署 CA 已安装到系统信任）；连接器所属数据源账户的 PAT 或用户名/密码。
-- 平台：Linux 为当前验证平台；Windows 使用 `node:path` 路径逻辑并支持 `certutil` 系统信任，实机验收由人工清单覆盖（见第 9 节）。macOS 不在交付范围。
+- 平台：Linux 为当前验证平台；Windows 使用 `node:path` 路径逻辑并支持 `certutil` 系统信任，实机验收由人工清单覆盖（见第 9 节）。macOS 不在交付范围。Linux 运维场景也可使用容器离线包（`scripts/package-connector-container.sh`）：`setup` 在一次性容器内执行、数据目录挂载到 `/data`，见 [connector-container.md](connector-container.md)。
 
 ## 2. 产物、目录与权限
 

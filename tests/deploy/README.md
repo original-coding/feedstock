@@ -1,6 +1,6 @@
 # 部署验证与回归（Linux 自动化）
 
-本目录承载中心 Linux 安装器与连接器 Linux 安装包的端到端真实部署验证，由 [`scripts/e2e-installers.sh`](../../scripts/e2e-installers.sh) 统一驱动。验证在临时目录、独立 Compose 项目/网络/端口/数据卷中从发布包真实安装，不触碰开发栈（`feedstock`）与人工验收环境（`tmp/acceptance/feedstock-demo`），结束后默认清理全部临时资源。
+本目录承载中心 Linux 安装器与连接器 Linux 安装包的端到端真实部署验证，由 [`scripts/e2e-installers.sh`](../../scripts/e2e-installers.sh) 统一驱动；Linux 离线镜像安装/更新包（中心容器 + 连接器容器）由 [`scripts/e2e-offline-packages.sh`](../../scripts/e2e-offline-packages.sh) 驱动，脚本为 `run_offline_package_verification.py`。验证在临时目录、独立 Compose 项目/网络/端口与安装目录 `data/` 持久化目录中从发布包真实安装，不触碰开发栈（`feedstock`）与人工验收环境（`tmp/acceptance/feedstock-demo`），结束后默认清理全部临时资源。
 
 相关文档：[中心安装器与发布包](../../docs/center-install.md) · [连接器终端配置](../../docs/connector-setup.md) · [部署与验收手册](../../docs/deployment.md) · [部署 CA 与连接器证书签发 ADR](../../docs/adr/0011-deployment-ca-and-connector-enrollment.md) · [连接器包说明](../../src/connector/README.md)
 
@@ -8,8 +8,10 @@
 
 ```bash
 source tmp/toolchain/env.sh          # 如尚未加载工具链（连接器包构建会用到 Node）
-bash scripts/e2e-installers.sh       # 完整验证（默认清理）
+bash scripts/e2e-installers.sh       # 安装器/独立连接器包验证（默认清理）
 bash scripts/e2e-installers.sh --help
+bash scripts/e2e-offline-packages.sh # 离线安装/更新包验证（默认清理）
+bash scripts/e2e-offline-packages.sh --help
 ```
 
 - 退出码：`0` 全部通过且清理完成；`1` 验证失败或清理/残留/保持校验失败；`2` 前置、参数或发布包构建失败。
@@ -36,7 +38,7 @@ bash scripts/e2e-installers.sh --help
 | 0.1 预检 | 中心发布包、Linux/Windows 连接器包存在；Windows zip 完整性/必需条目；连接器包基于当前 `src/connector`；端口空闲、无本项目残留 |
 | 1.1 端口占用错误路径 | 安装端口被占用时安装器非零退出、诊断说明端口占用、不创建项目资源、无敏感模式命中 |
 | 1.2 发布包安装 | 从 `scripts/package-center.sh` 产物非交互安装：独立目录、`--build`、自签部署 CA、启用签发、健康检查 |
-| 1.3 布局/隔离/权限 | `center.env` 0600、`install.env` 0644、`install-info.txt` 0644、`center.sh` 0755；证书目录 0750、证书 0644、私钥 0640 且属组 `HOST_GID`；独立项目/网络/数据卷/镜像，不使用保留栈名/端口 |
+| 1.3 布局/隔离/权限 | `center.env` 0600、`install.env` 0644、`install-info.txt` 0644、`center.sh` 0755；证书目录 0750、证书 0644、私钥 0640 且属组 `HOST_GID`；独立项目/网络/数据目录/镜像，不使用保留栈名/端口 |
 | 1.4 健康与证书 | 健康检查经访问主机（`127.0.0.2`）且校验 CA；中心证书 SAN 含 `localhost`、`127.0.0.1`、访问主机；`openssl verify` 通过；CA 为部署独占 CA（非测试 CA）且指纹本地独立重算并与 `install.env`/`install-info.txt` 一致 |
 | 1.5 `/api/v1/ca` | 无认证 200、`application/pem-certificate-chain`、`Cache-Control: no-store`、`X-Feedstock-CA-SHA256` 与响应体首张证书指纹一致、无 `PRIVATE KEY`；`center.sh ca/info/status` 与安装日志/容器日志采集 |
 | 1.6 初始密码 | `/data/admin-initial-password` 权限 600；`center.sh read-password` 与容器内文件一致；安装输出/日志/`install-info.txt`/`install.env`/`center.sh` 输出无明文 |
@@ -49,9 +51,9 @@ bash scripts/e2e-installers.sh --help
 | 2.5 ingest 与检索 | 生成 L1 夹具（含唯一原文标记）并通过包内 `ingest --pat-file` 提交；`created`；中心 keyword 检索命中；项目详情 owner=alice、L1、文件 hash/密级/归属正确 |
 | 2.6 ticket 与下载 | `fetch-ticket` 返回 `fst_` 票据；直连连接器下载字节与夹具一致、SHA-256 与 `X-Feedstock-Content-Hash` 一致、响应头/CORS 正确 |
 | 2.7 停止 serve | 优雅停止、进程退出、连接器端口释放、serve 日志已采集 |
-| 3.1 同目录重跑（禁用签发 + `--no-build`） | 数据卷 CreatedAt 不变；初始密码文件内容不变；admin/alice 新密码、PAT、连接器、项目与文件保留；CA 不变；不要求 center 容器 ID 不变（单文件 bind mount 会重建 center 加载证书） |
+| 3.1 同目录重跑（禁用签发 + `--no-build`） | 持久化数据目录标记（文件权限/内容）不变；初始密码文件内容不变；admin/alice 新密码、PAT、连接器、项目与文件保留；CA 不变；不要求 center 容器 ID 不变（单文件 bind mount 会重建 center 加载证书） |
 | 3.2 禁用签发行为 | `/api/v1/ca` 仍 200；`compose.ca-only.generated.yaml` 生成；宿主机 `ca.key` 0600；容器内无 `/certs/deploy-ca.key` 与 `/certs/ca.key`；`CONNECTOR_CA_KEY_FILE` 为空；签发接口返回 `503 connector.certificate_unavailable`；`install-info.txt`/`center.sh info` 反映未启用 |
-| 4.1 组织 CA 切换（`org-ca`） | 独立生成组织 CA；用 `--tls-mode org-ca --ca-cert --ca-key --issuance off --no-build` 切换；CA 指纹/内容切换为组织 CA；中心证书由组织 CA 签发且 SAN 正确；`/api/v1/ca` 返回组织 CA；数据卷/初始密码/管理员/alice/项目/连接器保留；CA 私钥不挂载；签发仍 503 |
+| 4.1 组织 CA 切换（`org-ca`） | 独立生成组织 CA；用 `--tls-mode org-ca --ca-cert --ca-key --issuance off --no-build` 切换；CA 指纹/内容切换为组织 CA；中心证书由组织 CA 签发且 SAN 正确；`/api/v1/ca` 返回组织 CA；数据目录/初始密码/管理员/alice/项目/连接器保留；CA 私钥不挂载；签发仍 503 |
 | 5.1 敏感扫描 | 先运行扫描器自检（合成探针，确认已知秘密与全部兜底模式都能被检出，且 `connector.json` 例外模式不把自身 `fsc_` 判为命中）；再扫描安装器/setup/serve/ingest 输出与失败诊断、安装日志、容器日志、`install-info.txt`、`install.env`、`center.sh` 输出与 `connector.json`（例外：允许其自身的 `fsc_` 连接器凭据）；已知秘密（JWT、DB 口令、管理员/用户初始与当前密码、PAT、连接器凭据、ticket、原文标记）与兜底模式（`fspat_`/`fsc_`/`fst_`、JWT 三段、私钥 PEM 标记）均须 0 命中；命中时非零退出且只输出类别/数量 |
 
 敏感扫描**不**扫描按设计必须包含秘密的文件：`center.env`（JWT/DB 口令）、`app/tmp/certs/*.key`（部署 CA/中心私钥）、连接器 `secrets/*`（PAT、CA、TLS 私钥）、`connector.json` 中的 `credential` 字段（连接器凭据写入配置是设计行为；已单独断言其不含 PAT/密码/私钥/原文标记）。`connector.json` 以外的输出/日志/信息文件不得出现任何连接器凭据。
@@ -59,7 +61,7 @@ bash scripts/e2e-installers.sh --help
 ## 隔离、清理与残留校验
 
 - 全部临时状态位于工作目录（默认 `tmp/deploy-e2e/run-<UTC>-<pid>`，已 gitignore）；安装目录、发布包、连接器包解压、夹具、秘密文件与捕获日志均在其中。
-- 清理：停止连接器进程 → `center.sh down --volumes`（删除临时数据卷）→ 删除本项目容器/网络/卷/镜像 → 校验无残留、临时端口空闲 → 删除工作目录。不使用 `scripts/e2e.sh`/`dev-up.sh`/`demo*.sh`，不触碰 `feedstock`、`feedstock-demo` 与 `tmp/acceptance/feedstock-demo`。
+- 清理：停止连接器进程 → `center.sh down --volumes`（删除临时安装目录的 `data/`）→ 删除本项目容器/网络/卷/镜像 → 校验无残留、临时端口空闲 → 删除工作目录。不使用 `scripts/e2e.sh`/`dev-up.sh`/`demo*.sh`，不触碰 `feedstock`、`feedstock-demo` 与 `tmp/acceptance/feedstock-demo`。
 - 开发栈/人工验收栈：脚本在开始前记录 `feedstock-*`、`feedstock-demo-*` 容器状态，结束时要求验证前运行的容器仍运行且健康状态不降级；若本来未运行则跳过。
 - `--keep-work` 保留工作目录与临时栈（便于排查），此时不执行清理与残留校验；按输出提示手动清理。
 - 中途失败或中断也通过退出钩子执行清理（`--keep-work` 除外）。

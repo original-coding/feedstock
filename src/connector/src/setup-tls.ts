@@ -311,10 +311,24 @@ function parseX509Sans(cert: X509Certificate): ParsedX509Sans {
   return { sans, unknown };
 }
 
+// Node 20 的 X509Certificate 只提供 validFrom/validTo 字符串；Node 22 才提供
+// validFromDate/validToDate。连接器包声明 Node >=20，这里做兼容回退。
+function certValidFromDate(cert: X509Certificate): Date {
+  const value = (cert as X509Certificate & { validFromDate?: Date }).validFromDate;
+  return value ?? new Date(cert.validFrom);
+}
+
+function certValidToDate(cert: X509Certificate): Date {
+  const value = (cert as X509Certificate & { validToDate?: Date }).validToDate;
+  return value ?? new Date(cert.validTo);
+}
+
 function leafValidityError(cert: X509Certificate, now: Date, label: string): string | undefined {
-  if (cert.validToDate.getTime() <= now.getTime()) return `${label}已过期（notAfter ${cert.validToDate.toISOString()}）`;
-  if (cert.validFromDate.getTime() > now.getTime() + CLOCK_SKEW_MS) {
-    return `${label}尚未生效（notBefore ${cert.validFromDate.toISOString()}）`;
+  const validTo = certValidToDate(cert);
+  const validFrom = certValidFromDate(cert);
+  if (validTo.getTime() <= now.getTime()) return `${label}已过期（notAfter ${validTo.toISOString()}）`;
+  if (validFrom.getTime() > now.getTime() + CLOCK_SKEW_MS) {
+    return `${label}尚未生效（notBefore ${validFrom.toISOString()}）`;
   }
   return undefined;
 }
@@ -322,8 +336,8 @@ function leafValidityError(cert: X509Certificate, now: Date, label: string): str
 function verifyChainAgainstCa(leaf: X509Certificate, caChain: CaChain, now: Date): void {
   if (caChain.certs.length === 0) throw new TlsValidationError('CA 信任链为空');
   for (const ca of caChain.certs) {
-    if (ca.validToDate.getTime() <= now.getTime()) throw new TlsValidationError('CA 证书已过期');
-    if (ca.validFromDate.getTime() > now.getTime() + CLOCK_SKEW_MS) throw new TlsValidationError('CA 证书尚未生效');
+    if (certValidToDate(ca).getTime() <= now.getTime()) throw new TlsValidationError('CA 证书已过期');
+    if (certValidFromDate(ca).getTime() > now.getTime() + CLOCK_SKEW_MS) throw new TlsValidationError('CA 证书尚未生效');
   }
   const issuer = caChain.certs[0];
   let issued = false;
@@ -456,7 +470,7 @@ export function validateIssuedCertificate(input: ValidateIssuedInput): Validated
   }
 
   const expiresMs = Date.parse(raw.expires_at);
-  if (!Number.isFinite(expiresMs) || expiresMs !== leaf.validToDate.getTime()) {
+  if (!Number.isFinite(expiresMs) || expiresMs !== certValidToDate(leaf).getTime()) {
     throw new TlsValidationError('签发响应的 expires_at 与叶子证书 notAfter 不一致');
   }
 
@@ -505,8 +519,8 @@ export function validateIssuedCertificate(input: ValidateIssuedInput): Validated
     caPem: normalizePem(responseChain.blocks),
     leafFingerprint,
     caFingerprint: responseChain.fingerprint,
-    notBefore: leaf.validFromDate.toISOString(),
-    notAfter: leaf.validToDate.toISOString(),
+    notBefore: certValidFromDate(leaf).toISOString(),
+    notAfter: certValidToDate(leaf).toISOString(),
     expiresAt: raw.expires_at,
     sans: [...parsed.sans].sort(),
   };
@@ -589,8 +603,8 @@ export function validateExistingCertificate(input: ValidateExistingInput): Valid
     caPem: normalizePem(caChain.blocks),
     leafFingerprint: sha256Hex(leaf.raw),
     caFingerprint: caChain.fingerprint,
-    notBefore: leaf.validFromDate.toISOString(),
-    notAfter: leaf.validToDate.toISOString(),
+    notBefore: certValidFromDate(leaf).toISOString(),
+    notAfter: certValidToDate(leaf).toISOString(),
     sans: [...parsed.sans].sort(),
   };
 }

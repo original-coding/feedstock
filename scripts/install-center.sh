@@ -6,11 +6,11 @@
 #   - 交互式提问（中文；秘密不回显），也支持全套非交互参数/环境变量（供自动化）。
 #   - 从当前仓库的已提交快照或发布包复制自包含源码到 <安装目录>/app；不打包/复制 tmp、构建产物与秘密。
 #   - 生成部署独占 CA（自签模式）或使用组织 CA；用 scripts/gen-certs.sh 签发含访问主机的中心证书。
-#   - 生成独立 center.env（0600，随机 JWT/DB 密钥）、Compose 项目/网络/端口与数据卷；不灌演示数据、不调用 E2E。
+#   - 生成独立 center.env（0600，随机 JWT/DB 密钥）、Compose 项目/网络/端口与安装目录下 data/ 数据目录；不灌演示数据、不调用 E2E。
 #   - 启用连接器证书签发时叠加 docker/compose.connector-ca.yaml 并把 CA 私钥只读挂载进中心；
 #     不启用时使用仅提供部署 CA 证书的最小覆盖，使 GET /api/v1/ca 可用且不挂载 CA 私钥。
 #   - 启动 db/embedding/center，等待健康检查并校验 /api/v1/ca、CA 指纹、容器内 CA 材料与初始密码文件。
-#   - 重复运行用于升级/重建镜像/重启：保留数据卷、部署 CA、随机密钥与初始密码文件。
+#   - 重复运行用于升级/重建镜像/重启：保留数据目录、部署 CA、随机密钥与初始密码文件。
 #
 # 完整说明：docs/center-install.md
 # 安装后在 <安装目录>/center.sh 提供 status|up|down|logs|info|ca|read-password 管理入口。
@@ -412,7 +412,7 @@ usage_full() {
   - 仅支持 Linux；交互式安装/升级 feedstock 中心（Docker Compose）。
   - 从当前仓库的已提交快照或发布包安装到 <安装目录>/app；不打包 tmp、构建产物与秘密。
   - 自签部署 CA 模式默认生成部署独占 CA 与中心证书；组织 CA 模式可使用组织 CA/预签中心证书。
-  - 不默认使用仓库固定测试 CA，不灌演示数据，不调用 E2E；重复运行保留数据卷、CA 与密钥。
+  - 不默认使用仓库固定测试 CA，不灌演示数据，不调用 E2E；重复运行保留数据目录、CA 与密钥。
 
 主要选项:
   --install-dir <目录>          安装目录（默认 /opt/feedstock-center）
@@ -435,8 +435,8 @@ usage_full() {
   --max-sans <1..8>             单次签发最大 SAN 数（默认 8）
   --trust-system-ca             将部署 CA 安装到 Linux 系统信任（默认不安装；非交互模式需 sudo -n 或 root）
   --no-trust-system-ca          不安装系统信任（显式关闭）
-  --build                       构建/重建镜像（默认）
-  --no-build                    复用已有镜像（不构建）
+  --build                       从源码构建/重建镜像（有包内离线镜像时默认不构建）
+  --no-build                    不构建；有包内离线镜像时加载它，否则复用已有镜像
   --force-certs                 强制重签中心证书（CA 不变；用于精确收缩旧 SAN）
   --health-timeout <秒>         健康检查等待时间（默认 300；1..3600）
   --non-interactive             非交互模式：不提示，使用参数/环境变量/已有安装值/默认值
@@ -463,7 +463,7 @@ usage_full() {
   CENTER_INSTALL_CERT_TTL                 连接器证书有效期（默认 720h）
   CENTER_INSTALL_MAX_SANS                 最大 SAN 数（默认 8）
   CENTER_INSTALL_TRUST_CA=1|0             是否安装系统信任
-  CENTER_INSTALL_BUILD=1|0                是否构建镜像（默认 1）
+  CENTER_INSTALL_BUILD=1|0                是否构建镜像（默认：有包内离线镜像时 0，否则 1）
   CENTER_INSTALL_FORCE_CERTS=1|0          是否强制重签中心证书
   CENTER_INSTALL_HEALTH_TIMEOUT           健康检查等待秒数（默认 300）
 
@@ -549,12 +549,45 @@ else
   die "无法识别源码来源：请从 feedstock git 仓库或 scripts/package-center.sh 生成的发布包运行安装器"
 fi
 
-for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json go.mod .dockerignore README.md AGENTS.md; do
+for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json go.mod .dockerignore README.md AGENTS.md; do
   [ -e "$SOURCE_ROOT/$required" ] || die "源码不完整，缺少 $required；请从发布包或含完整提交的 git 仓库运行"
 done
 case "$SOURCE_VERSION" in
   *[!A-Za-z0-9_.-]*) die "源码版本号包含不适合 Docker 镜像标签的字符: $SOURCE_VERSION" ;;
 esac
+
+# 离线安装包：images/manifest.env 存在时，默认直接 docker load 包内镜像，不访问构建网络。
+OFFLINE_IMAGES=0
+OFFLINE_IMAGE_ARCH=""
+OFFLINE_CENTER_IMAGE=""
+OFFLINE_EMBEDDING_IMAGE=""
+OFFLINE_CENTER_FILE=""
+OFFLINE_EMBEDDING_FILE=""
+if [ -f "$SOURCE_ROOT/images/manifest.env" ]; then
+  OFFLINE_IMAGES=1
+  OFFLINE_IMAGE_ARCH="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_ARCH)"
+  OFFLINE_CENTER_IMAGE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_CENTER_NAME)"
+  OFFLINE_EMBEDDING_IMAGE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_EMBEDDING_NAME)"
+  OFFLINE_CENTER_FILE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_CENTER_FILE)"
+  OFFLINE_EMBEDDING_FILE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_EMBEDDING_FILE)"
+  for pair in "IMAGE_ARCH:$OFFLINE_IMAGE_ARCH" "IMAGE_CENTER_NAME:$OFFLINE_CENTER_IMAGE" "IMAGE_EMBEDDING_NAME:$OFFLINE_EMBEDDING_IMAGE" "IMAGE_CENTER_FILE:$OFFLINE_CENTER_FILE" "IMAGE_EMBEDDING_FILE:$OFFLINE_EMBEDDING_FILE"; do
+    [ -n "${pair#*:}" ] || die "离线镜像清单损坏（缺少 ${pair%%:*}）: $SOURCE_ROOT/images/manifest.env"
+  done
+  for rel in "$OFFLINE_CENTER_FILE" "$OFFLINE_EMBEDDING_FILE"; do
+    case "$rel" in
+      /*|*..*) die "离线镜像清单包含不安全路径: $rel" ;;
+    esac
+    [ -f "$SOURCE_ROOT/$rel" ] || die "离线镜像文件缺失: $SOURCE_ROOT/$rel"
+  done
+  case "$(uname -m)" in
+    x86_64) HOST_ARCH=amd64 ;;
+    aarch64|arm64) HOST_ARCH=arm64 ;;
+    *) HOST_ARCH="$(uname -m)" ;;
+  esac
+  [ "$OFFLINE_IMAGE_ARCH" = "linux/$HOST_ARCH" ] || die "离线镜像架构 $OFFLINE_IMAGE_ARCH 与主机 linux/$HOST_ARCH 不一致；请在目标架构上重新打包"
+fi
+DEFAULT_BUILD="1"
+[ "$OFFLINE_IMAGES" = "1" ] && DEFAULT_BUILD="0"
 
 # 默认值（后续由已有安装/环境变量/命令行覆盖）。
 INSTALL_DIR_RAW="${CENTER_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
@@ -580,7 +613,7 @@ SET_ALLOWED_CIDRS_ENV=0
 CERT_TTL_RAW="${CENTER_INSTALL_CERT_TTL:-$DEFAULT_CERT_TTL}"
 MAX_SANS_RAW="${CENTER_INSTALL_MAX_SANS:-$DEFAULT_MAX_SANS}"
 TRUST_CA_RAW="${CENTER_INSTALL_TRUST_CA:-0}"
-BUILD_RAW="${CENTER_INSTALL_BUILD:-1}"
+BUILD_RAW="${CENTER_INSTALL_BUILD:-$DEFAULT_BUILD}"
 FORCE_CERTS_RAW="${CENTER_INSTALL_FORCE_CERTS:-0}"
 HEALTH_TIMEOUT_RAW="${CENTER_INSTALL_HEALTH_TIMEOUT:-$DEFAULT_HEALTH_TIMEOUT}"
 
@@ -1121,7 +1154,7 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
   prompt_value "单次签发最大 SAN 数（1..8）[$EFFECTIVE_MAX_SANS]: " "$EFFECTIVE_MAX_SANS" EFFECTIVE_MAX_SANS
   prompt_value "管理员用户名 [$EFFECTIVE_ADMIN_USER]: " "$EFFECTIVE_ADMIN_USER" EFFECTIVE_ADMIN_USER
   if [ -z "$ADMIN_PASSWORD_SOURCE" ] && [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EFFECTIVE_ADMIN_PASSWORD" ] && [ -z "$PASSWORD_FILE_INPUT" ]; then
-    printf '管理员初始密码：已有安装，默认保留现有初始密码（如需更新可在重跑时传 --admin-password/--admin-password-file；已有数据卷不会重置已存在管理员）\n' >&2
+    printf '管理员初始密码：已有安装，默认保留现有初始密码（如需更新可在重跑时传 --admin-password/--admin-password-file；已有数据不会重置已存在管理员）\n' >&2
     prompt_value "管理员初始密码（留空保留现有；输入不回显）: " "" pw_interactive 1
     if [ -n "$pw_interactive" ]; then
       EFFECTIVE_ADMIN_PASSWORD="$pw_interactive"
@@ -1131,7 +1164,11 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
     prompt_value "管理员初始密码（留空 = 首次启动随机生成并写入密码文件；输入不回显）: " "$EFFECTIVE_ADMIN_PASSWORD" EFFECTIVE_ADMIN_PASSWORD 1
     [ -n "$EFFECTIVE_ADMIN_PASSWORD" ] && ADMIN_PASSWORD_SOURCE="interactive"
   fi
-  prompt_yesno "是否构建/重建镜像（首次或升级建议是）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
+  if [ "$OFFLINE_IMAGES" = "1" ]; then
+    prompt_yesno "是否从源码构建/重建镜像（默认否 = 使用安装包内离线镜像）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
+  else
+    prompt_yesno "是否构建/重建镜像（首次或升级建议是）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
+  fi
   prompt_yesno "是否将部署 CA 安装到 Linux 系统信任（需要 root/sudo）" "$([ "$EFFECTIVE_TRUST_CA" = "1" ] && printf 1 || printf 0)" EFFECTIVE_TRUST_CA
   if [ "$HAD_EXISTING" -eq 1 ] && [ "$EFFECTIVE_TLS_MODE" = "self-signed" ]; then
     printf '提示：已有安装将保留部署 CA 与随机密钥；如更改访问主机/端口，中心证书将按新 SAN 重签（CA 不变）。\n' >&2
@@ -1156,6 +1193,13 @@ validate_ttl "$EFFECTIVE_CERT_TTL"
 validate_max_sans "$EFFECTIVE_MAX_SANS"
 EFFECTIVE_TRUST_CA="$(validate_bool CENTER_INSTALL_TRUST_CA "$EFFECTIVE_TRUST_CA")"
 EFFECTIVE_BUILD="$(validate_bool CENTER_INSTALL_BUILD "$EFFECTIVE_BUILD")"
+if [ "$EFFECTIVE_BUILD" = "1" ]; then
+  IMAGE_SOURCE="build"
+elif [ "$OFFLINE_IMAGES" = "1" ]; then
+  IMAGE_SOURCE="package"
+else
+  IMAGE_SOURCE="existing"
+fi
 EFFECTIVE_FORCE_CERTS="$(validate_bool CENTER_INSTALL_FORCE_CERTS "$EFFECTIVE_FORCE_CERTS")"
 
 if [ -n "$EFFECTIVE_ADMIN_PASSWORD" ]; then
@@ -1215,10 +1259,10 @@ else
   validate_allowed_cidrs ""
 fi
 
-# 项目/网络在已有安装上不可变更（会切换数据卷/网络）。
+# 项目/网络在已有安装上不可变更（会切换数据目录/网络）。
 if [ "$HAD_EXISTING" -eq 1 ]; then
   if [ -n "$EX_PROJECT_NAME" ] && [ "$EX_PROJECT_NAME" != "$EFFECTIVE_PROJECT" ]; then
-    die "已有安装使用 Compose 项目 $EX_PROJECT_NAME；更改项目名会切换数据卷/容器，请先停止清理旧安装或继续使用原项目名"
+    die "已有安装使用 Compose 项目 $EX_PROJECT_NAME；更改项目名会切换数据目录/容器，请先停止清理旧安装或继续使用原项目名"
   fi
   if [ -n "$EX_NETWORK_NAME" ] && [ "$EX_NETWORK_NAME" != "$NETWORK_NAME" ]; then
     die "已有安装使用 Compose 网络 $EX_NETWORK_NAME；更改网络名需先清理旧安装或继续使用原网络名"
@@ -1271,6 +1315,26 @@ fi
 WEB_ORIGIN="https://$(host_url "$ACCESS_HOST"):${CENTER_PORT}"
 HOST_GID="$(id -g)" || die "无法获取当前用户主组（id -g）"
 [[ "$HOST_GID" =~ ^[0-9]+$ ]] || die "无法获取有效的主组 GID"
+HOST_UID="$(id -u)" || die "无法获取当前用户 UID（id -u）"
+[[ "$HOST_UID" =~ ^[0-9]+$ ]] || die "无法获取有效的用户 UID"
+
+# 持久化工作目录固定在安装目录下 data/（升级只替换 app/，不触碰 data/）。
+DATA_DIR="$TARGET/data"
+CENTER_DATA_DIR="$DATA_DIR/center"
+CENTER_POSTGRES_DATA_DIR="$DATA_DIR/postgres"
+
+# 容器用户：非 root 安装时与安装用户一致，数据文件归安装用户所有，便于直接备份；
+# root 安装时沿用镜像内非 root 用户（中心 10001，PostgreSQL 镜像的 postgres 999）。
+if [ "$HOST_UID" -eq 0 ]; then
+  CENTER_APP_UID=10001
+  CENTER_DB_UID=999
+  CENTER_DB_GID=999
+else
+  CENTER_APP_UID="$HOST_UID"
+  CENTER_DB_UID="$HOST_UID"
+  CENTER_DB_GID="$HOST_GID"
+fi
+
 IMAGE_TAG="$SOURCE_VERSION"
 CENTER_IMAGE="${EFFECTIVE_PROJECT}-center:${IMAGE_TAG}"
 EMBEDDING_IMAGE="${EFFECTIVE_PROJECT}-embedding:${IMAGE_TAG}"
@@ -1284,7 +1348,7 @@ if [ "$HAD_EXISTING" -eq 1 ]; then
     warn "已有安装的管理员用户名为 $EX_ADMIN_USERNAME；修改 ADMIN_USERNAME 不会重命名/重建已存在管理员"
   fi
   if [ -n "$ADMIN_PASSWORD_SOURCE" ] && [ "$EFFECTIVE_ADMIN_PASSWORD" != "$EX_ADMIN_PASSWORD" ]; then
-    warn "已有数据卷时，修改初始密码不会重置已存在管理员的密码；新初始密码仅在全新数据卷首次初始化时生效"
+    warn "已有数据时，修改初始密码不会重置已存在管理员的密码；新初始密码仅在全新数据首次初始化时生效"
   fi
 else
   JWT_SECRET_VALUE=""
@@ -1614,11 +1678,29 @@ fi
 rm -f "$CERTS_DIR/connector.crt" "$CERTS_DIR/connector.key"
 ok "证书就绪：CA 指纹 ${CA_FINGERPRINT}（DER SHA-256 小写 hex）"
 
+# 持久化工作目录（升级保留；仅 center.sh down --volumes 会删除）。
+prepare_data_dirs() {
+  mkdir -p "$DATA_DIR" "$CENTER_DATA_DIR" "$CENTER_POSTGRES_DATA_DIR" || die "无法创建数据目录: $DATA_DIR"
+  chmod 0700 "$DATA_DIR" || die "无法设置数据目录权限: $DATA_DIR"
+  if [ "$HOST_UID" -eq 0 ]; then
+    chown "$CENTER_DB_UID:$CENTER_DB_GID" "$CENTER_POSTGRES_DATA_DIR" || die "无法设置数据库目录属主: $CENTER_POSTGRES_DATA_DIR"
+    chmod 0700 "$CENTER_POSTGRES_DATA_DIR"
+    chown 0:0 "$CENTER_DATA_DIR" || die "无法设置中心数据目录属主: $CENTER_DATA_DIR"
+    chmod 0770 "$CENTER_DATA_DIR"
+  else
+    chown "$HOST_UID:$HOST_GID" "$CENTER_POSTGRES_DATA_DIR" "$CENTER_DATA_DIR" 2>/dev/null || true
+    chmod 0700 "$CENTER_POSTGRES_DATA_DIR"
+    chmod 0700 "$CENTER_DATA_DIR"
+  fi
+  [ -w "$CENTER_DATA_DIR" ] || die "数据目录不可写: $CENTER_DATA_DIR（请检查权限）"
+}
+prepare_data_dirs
+
 # ---------------------------------------------------------------------------
 # 3. 运行期 env、状态与 Compose 覆盖文件
 # ---------------------------------------------------------------------------
 # 保留已有 center.env 中非受管键（例如用户自定义的构建镜像源）。
-MANAGED_KEYS_RE='^(COMPOSE_PROJECT_NAME|COMPOSE_NETWORK|CENTER_PORT|WEB_ORIGIN|HOST_GID|CENTER_IMAGE|EMBEDDING_IMAGE|JWT_SECRET|ADMIN_USERNAME|ADMIN_INITIAL_PASSWORD|ADMIN_PASSWORD_FILE|POSTGRES_USER|POSTGRES_PASSWORD|POSTGRES_DB|DATABASE_URL|EMBEDDING_URL|CONNECTOR_CA_CERT_FILE|CONNECTOR_CA_KEY_FILE|CONNECTOR_CA_CERT_HOST_FILE|CONNECTOR_CA_KEY_HOST_FILE|CONNECTOR_CERT_TTL|CONNECTOR_CERT_ALLOWED_DOMAINS|CONNECTOR_CERT_ALLOWED_CIDRS|CONNECTOR_CERT_MAX_SANS)='
+MANAGED_KEYS_RE='^(COMPOSE_PROJECT_NAME|COMPOSE_NETWORK|CENTER_PORT|WEB_ORIGIN|HOST_UID|HOST_GID|CENTER_APP_UID|CENTER_DB_UID|CENTER_DB_GID|CENTER_DATA_DIR|CENTER_POSTGRES_DATA_DIR|CENTER_IMAGE|EMBEDDING_IMAGE|JWT_SECRET|ADMIN_USERNAME|ADMIN_INITIAL_PASSWORD|ADMIN_PASSWORD_FILE|POSTGRES_USER|POSTGRES_PASSWORD|POSTGRES_DB|DATABASE_URL|EMBEDDING_URL|CONNECTOR_CA_CERT_FILE|CONNECTOR_CA_KEY_FILE|CONNECTOR_CA_CERT_HOST_FILE|CONNECTOR_CA_KEY_HOST_FILE|CONNECTOR_CERT_TTL|CONNECTOR_CERT_ALLOWED_DOMAINS|CONNECTOR_CERT_ALLOWED_CIDRS|CONNECTOR_CERT_MAX_SANS)='
 UNKNOWN_ENV_LINES=""
 if [ -f "$TARGET/center.env" ]; then
   UNKNOWN_ENV_LINES="$(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$TARGET/center.env" 2>/dev/null | grep -Ev "$MANAGED_KEYS_RE" || true)"
@@ -1632,7 +1714,13 @@ write_center_env() {
     printf 'COMPOSE_NETWORK=%s\n' "$(env_quote "$NETWORK_NAME")"
     printf 'CENTER_PORT=%s\n' "$(env_quote "$CENTER_PORT")"
     printf 'WEB_ORIGIN=%s\n' "$(env_quote "$WEB_ORIGIN")"
+    printf 'HOST_UID=%s\n' "$(env_quote "$HOST_UID")"
     printf 'HOST_GID=%s\n' "$(env_quote "$HOST_GID")"
+    printf 'CENTER_APP_UID=%s\n' "$(env_quote "$CENTER_APP_UID")"
+    printf 'CENTER_DB_UID=%s\n' "$(env_quote "$CENTER_DB_UID")"
+    printf 'CENTER_DB_GID=%s\n' "$(env_quote "$CENTER_DB_GID")"
+    printf 'CENTER_DATA_DIR=%s\n' "$(env_quote "$CENTER_DATA_DIR")"
+    printf 'CENTER_POSTGRES_DATA_DIR=%s\n' "$(env_quote "$CENTER_POSTGRES_DATA_DIR")"
     printf 'CENTER_IMAGE=%s\n' "$(env_quote "$CENTER_IMAGE")"
     printf 'EMBEDDING_IMAGE=%s\n' "$(env_quote "$EMBEDDING_IMAGE")"
     printf 'JWT_SECRET=%s\n' "$(env_quote "$JWT_SECRET_VALUE")"
@@ -1675,6 +1763,11 @@ write_install_state() {
     printf 'ACCESS_HOST=%s\n' "$(env_quote "$ACCESS_HOST")"
     printf 'ACCESS_HOST_KIND=%s\n' "$(env_quote "$HOST_KIND")"
     printf 'WEB_ORIGIN=%s\n' "$(env_quote "$WEB_ORIGIN")"
+    printf 'DATA_DIR=%s\n' "$(env_quote "$DATA_DIR")"
+    printf 'CENTER_DATA_DIR=%s\n' "$(env_quote "$CENTER_DATA_DIR")"
+    printf 'CENTER_POSTGRES_DATA_DIR=%s\n' "$(env_quote "$CENTER_POSTGRES_DATA_DIR")"
+    printf 'HOST_UID=%s\n' "$(env_quote "$HOST_UID")"
+    printf 'HOST_GID=%s\n' "$(env_quote "$HOST_GID")"
     printf 'TLS_MODE=%s\n' "$(env_quote "$EFFECTIVE_TLS_MODE")"
     printf 'ISSUANCE_ENABLED=%s\n' "$(env_quote "$EFFECTIVE_ISSUANCE")"
     printf 'ALLOWED_DOMAINS=%s\n' "$(env_quote "$ALLOWED_DOMAINS")"
@@ -1684,6 +1777,7 @@ write_install_state() {
     printf 'CA_FINGERPRINT=%s\n' "$(env_quote "${CA_FINGERPRINT:-${EX_CA_FINGERPRINT:-}}")"
     printf 'CA_TRUST_INSTALLED=%s\n' "$(env_quote "$TRUST_STATE")"
     printf 'CA_TRUST_FILE=%s\n' "$(env_quote "$TRUST_FILE_STATE")"
+    printf 'IMAGE_SOURCE=%s\n' "$(env_quote "$IMAGE_SOURCE")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$INSTALLED_AT_VALUE")"
@@ -1768,6 +1862,12 @@ CENTER_PORT="$(env_file_get "$STATE_FILE" CENTER_PORT)"
 ACCESS_HOST="$(env_file_get "$STATE_FILE" ACCESS_HOST)"
 ACCESS_HOST_KIND="$(env_file_get "$STATE_FILE" ACCESS_HOST_KIND)"
 WEB_ORIGIN="$(env_file_get "$STATE_FILE" WEB_ORIGIN)"
+DATA_DIR="$(env_file_get "$STATE_FILE" DATA_DIR)"
+CENTER_DATA_DIR="$(env_file_get "$STATE_FILE" CENTER_DATA_DIR)"
+CENTER_POSTGRES_DATA_DIR="$(env_file_get "$STATE_FILE" CENTER_POSTGRES_DATA_DIR)"
+if [ -z "$DATA_DIR" ]; then DATA_DIR="$INSTALL_DIR/data"; fi
+CENTER_DATA_DIR="${CENTER_DATA_DIR:-$DATA_DIR/center}"
+CENTER_POSTGRES_DATA_DIR="${CENTER_POSTGRES_DATA_DIR:-$DATA_DIR/postgres}"
 TLS_MODE="$(env_file_get "$STATE_FILE" TLS_MODE)"
 ISSUANCE_ENABLED="$(env_file_get "$STATE_FILE" ISSUANCE_ENABLED)"
 CA_FINGERPRINT="$(env_file_get "$STATE_FILE" CA_FINGERPRINT)"
@@ -1789,20 +1889,22 @@ host_url() { if [[ "$1" == *:* ]]; then printf '[%s]' "$1"; else printf '%s' "$1
 HOST_URL="$(host_url "$ACCESS_HOST")"
 
 COMPOSE_BASE="$APP_DIR/docker/compose.yaml"
+COMPOSE_HOST_DATA="$APP_DIR/docker/compose.host-data.yaml"
 COMPOSE_CA_ONLY="$APP_DIR/docker/compose.ca-only.generated.yaml"
 COMPOSE_CONNECTOR_CA="$APP_DIR/docker/compose.connector-ca.yaml"
 [ -f "$COMPOSE_BASE" ] || die "缺少 Compose 基础文件: $COMPOSE_BASE"
+[ -f "$COMPOSE_HOST_DATA" ] || die "缺少 Compose 数据目录覆盖文件: $COMPOSE_HOST_DATA（请重跑安装器）"
 if [ "$ISSUANCE_ENABLED" = "1" ]; then
   [ -f "$COMPOSE_CONNECTOR_CA" ] || die "缺少 Compose 覆盖文件: $COMPOSE_CONNECTOR_CA"
-  COMPOSE_ARGS=(-f "$COMPOSE_BASE" -f "$COMPOSE_CONNECTOR_CA")
+  COMPOSE_ARGS=(-f "$COMPOSE_BASE" -f "$COMPOSE_CONNECTOR_CA" -f "$COMPOSE_HOST_DATA")
 else
   [ -f "$COMPOSE_CA_ONLY" ] || die "缺少生成的 CA 覆盖文件: $COMPOSE_CA_ONLY（请重跑安装器）"
-  COMPOSE_ARGS=(-f "$COMPOSE_BASE" -f "$COMPOSE_CA_ONLY")
+  COMPOSE_ARGS=(-f "$COMPOSE_BASE" -f "$COMPOSE_CA_ONLY" -f "$COMPOSE_HOST_DATA")
 fi
 
 MANAGED_UNSET=(
   COMPOSE_PROJECT_NAME COMPOSE_NETWORK COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
-  CENTER_PORT WEB_ORIGIN HOST_GID CENTER_IMAGE EMBEDDING_IMAGE JWT_SECRET ADMIN_USERNAME
+  CENTER_PORT WEB_ORIGIN HOST_UID HOST_GID CENTER_APP_UID CENTER_DB_UID CENTER_DB_GID CENTER_DATA_DIR CENTER_POSTGRES_DATA_DIR CENTER_IMAGE EMBEDDING_IMAGE JWT_SECRET ADMIN_USERNAME
   ADMIN_INITIAL_PASSWORD ADMIN_PASSWORD_FILE POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL
   EMBEDDING_URL CONNECTOR_CA_CERT_FILE CONNECTOR_CA_KEY_FILE CONNECTOR_CA_CERT_HOST_FILE
   CONNECTOR_CA_KEY_HOST_FILE CONNECTOR_CERT_TTL CONNECTOR_CERT_ALLOWED_DOMAINS
@@ -1860,6 +1962,9 @@ print_info() {
   printf '  访问地址   %s/\n' "$WEB_ORIGIN"
   printf '  访问主机   %s（%s）\n' "$ACCESS_HOST" "$ACCESS_HOST_KIND"
   printf '  Compose    project=%s network=%s port=%s\n' "$PROJECT_NAME" "$NETWORK_NAME" "$CENTER_PORT"
+  printf '  数据目录   %s（升级保留；down --volumes 删除）\n' "$DATA_DIR"
+  printf '  数据库目录 %s\n' "$CENTER_POSTGRES_DATA_DIR"
+  printf '  中心数据   %s\n' "$CENTER_DATA_DIR"
   printf '  TLS 模式   %s\n' "$TLS_MODE"
   printf '  CA 证书    %s\n' "$CA_CERT_FILE"
   printf '  CA 指纹    %s（DER SHA-256 小写 hex）\n' "$CA_FINGERPRINT"
@@ -1871,8 +1976,8 @@ print_info() {
     printf '  系统信任   未由安装器安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
   fi
   printf '  管理员账号 %s\n' "${ADMIN_USERNAME:-admin}"
-  printf '  初始密码   不在此打印；位置：容器 /data/admin-initial-password（卷 %s_center-data，0600）\n' "$PROJECT_NAME"
-  printf '             读取：%s read-password（显式调用；首次初始化有效；已有数据卷时以改密后密码为准）\n' "$INSTALL_DIR/center.sh"
+  printf '  初始密码   不在此打印；位置：%s/admin-initial-password（容器内 /data，0600）\n' "$CENTER_DATA_DIR"
+  printf '             读取：%s read-password（显式调用；首次初始化有效；已有数据时以改密后密码为准）\n' "$INSTALL_DIR/center.sh"
   printf '  env 文件   %s（0600，含秘密，请勿外传）\n' "$ENV_FILE"
   printf '  管理命令   %s/center.sh status | up | down [--volumes] | logs | info | ca | read-password | --help\n' "$INSTALL_DIR"
   printf '  连接器提示 运行连接器 setup 时核对 CA 指纹 %s（或直接使用上面的 CA 文件）；不要仅凭下载成功就信任\n' "$CA_FINGERPRINT"
@@ -1896,20 +2001,20 @@ feedstock 中心部署管理入口（读取 $INSTALL_DIR 下的 install.env / ce
   ./center.sh <命令> [选项]
 
 命令:
-  status                         显示安装信息、健康检查、容器与数据卷状态（不健康时非零退出）
+  status                         显示安装信息、健康检查、容器与数据目录状态（不健康时非零退出）
   info                           显示访问地址、CA 路径/指纹、公开 CA 地址、初始密码读取方式与管理命令
   ca                             输出 CA 证书路径、CA 指纹（DER SHA-256 小写 hex）与公开 CA 下载地址
   up [--build|--no-build] [--timeout <秒>]   启动/重启；重建 center 容器以加载最新证书/配置；等待健康检查（--build 重建镜像）
-  down [--volumes]               停止并移除容器/网络；--volumes 同时删除数据卷（数据永久丢失）
+  down [--volumes]               停止并移除容器/网络；--volumes 同时删除数据目录（数据永久丢失）
   logs [--service center|db|embedding] [--lines <n>] [-f|--follow]   查看容器日志
   read-password                  显式读取初始密码（打印到 stdout；仅首次初始化有效；请勿记录/外传）
   help, --help                   显示本帮助
 
 说明:
   - 升级/重建镜像：从仓库或新发布包重新运行 scripts/install-center.sh（同一安装目录）；
-    默认重建镜像并保留数据卷、部署 CA、随机密钥与初始密码文件。
-  - center 证书以单文件 bind mount 挂载，up/安装会重建 center 容器以加载最新证书（数据卷保留）。
-  - down 默认保留数据卷；down --volumes 才会删除数据库与 /data（不可恢复）。
+    默认重建镜像并保留数据目录、部署 CA、随机密钥与初始密码文件。
+  - center 证书以单文件 bind mount 挂载，up/安装会重建 center 容器以加载最新证书（数据目录保留）。
+  - down 默认保留数据目录 $DATA_DIR；down --volumes 才会删除数据库与 /data（不可恢复）。
   - 系统信任未安装时，可手动导入 $CA_CERT_FILE，或重跑安装器加 --trust-system-ca。
   - 连接器 setup 应核对 CA 指纹 $CA_FINGERPRINT（或使用 $CA_CERT_FILE）；不要仅凭下载成功就信任。
   - 完整文档：$APP_DIR/docs/center-install.md
@@ -1943,8 +2048,11 @@ cmd_status() {
   fi
   printf '\n--- 容器（project=%s）---\n' "$PROJECT_NAME"
   docker ps --filter "label=com.docker.compose.project=${PROJECT_NAME}" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}" 2>/dev/null || true
-  printf '\n--- 数据卷（project=%s）---\n' "$PROJECT_NAME"
-  docker volume ls --filter "label=com.docker.compose.project=${PROJECT_NAME}" --format "table {{.Name}}\t{{.Driver}}" 2>/dev/null || true
+  printf '\n--- 数据目录（project=%s）---\n' "$PROJECT_NAME"
+  printf '  数据目录   %s\n' "$DATA_DIR"
+  printf '  数据库目录 %s\n' "$CENTER_POSTGRES_DATA_DIR"
+  printf '  中心数据   %s\n' "$CENTER_DATA_DIR"
+  ls -ld "$DATA_DIR" "$CENTER_POSTGRES_DATA_DIR" "$CENTER_DATA_DIR" 2>/dev/null || true
   if [ "$healthy" -ne 1 ]; then
     printf '\n诊断：%s logs --service center --lines 100；或查看 %s/install-*.log\n' "$INSTALL_DIR/center.sh" "$LOG_DIR" >&2
     return 1
@@ -1974,7 +2082,7 @@ cmd_up() {
     compose ps 2>&1 || true
     die "启动失败；请检查 $logf 与 $INSTALL_DIR/center.sh logs --service center"
   fi
-  # 单文件 bind mount 不会随宿主机文件替换自动更新；重建 center 以加载最新证书/配置（数据卷保留）。
+  # 单文件 bind mount 不会随宿主机文件替换自动更新；重建 center 以加载最新证书/配置（数据目录保留）。
   if ! compose up -d --no-build --force-recreate --no-deps center 2>&1 | tee -a "$logf" >&2; then
     warn "重建 center 容器失败；最近日志已保存: $logf"
     compose ps 2>&1 || true
@@ -2007,12 +2115,21 @@ cmd_down() {
     esac
   done
   if [ "$volumes" -eq 1 ]; then
-    warn "将删除数据卷（${PROJECT_NAME}_pgdata、${PROJECT_NAME}_center-data）：数据库、管理员与授权/审计数据永久丢失，不可恢复"
+    warn "将删除数据目录（${CENTER_POSTGRES_DATA_DIR}、${CENTER_DATA_DIR}）：数据库、管理员与授权/审计数据永久丢失，不可恢复"
     compose down --remove-orphans -v
+    local d
+    for d in "$CENTER_POSTGRES_DATA_DIR" "$CENTER_DATA_DIR"; do
+      case "$d" in
+        "$INSTALL_DIR"/data/*) ;;
+        *) die "拒绝删除不在安装目录 data/ 下的路径: $d" ;;
+      esac
+    done
+    rm -rf -- "$CENTER_POSTGRES_DATA_DIR" "$CENTER_DATA_DIR"
+    rmdir "$DATA_DIR" 2>/dev/null || true
   else
     compose down --remove-orphans
   fi
-  ok "已停止；$([ "$volumes" -eq 1 ] && printf '数据卷已删除' || printf '数据卷保留')"
+  ok "已停止；$([ "$volumes" -eq 1 ] && printf '数据目录已删除' || printf '数据目录保留')"
 }
 
 cmd_logs() {
@@ -2042,7 +2159,7 @@ cmd_read_password() {
   if [ -z "$pw" ]; then
     pw="$(env_file_get "$ENV_FILE" ADMIN_INITIAL_PASSWORD)"
   fi
-  [ -n "$pw" ] || die "未找到初始密码：初始密码只在首次初始化时写入 /data/admin-initial-password；已有数据卷时请使用已改密的管理员密码，或确认容器在运行"
+  [ -n "$pw" ] || die "未找到初始密码：初始密码只在首次初始化时写入 /data/admin-initial-password；已有数据时请使用已改密的管理员密码，或确认容器在运行"
   printf '以下为初始密码（仅首次初始化有效；请勿记录/外传）：\n' >&2
   printf '%s\n' "$pw"
 }
@@ -2126,13 +2243,13 @@ write_install_state
 # 5. 构建并启动 Compose
 # ---------------------------------------------------------------------------
 if [ "$EFFECTIVE_ISSUANCE" = "1" ]; then
-  COMPOSE_ARGS=(-f "$APP_DIR/docker/compose.yaml" -f "$APP_DIR/docker/compose.connector-ca.yaml")
+  COMPOSE_ARGS=(-f "$APP_DIR/docker/compose.yaml" -f "$APP_DIR/docker/compose.connector-ca.yaml" -f "$APP_DIR/docker/compose.host-data.yaml")
 else
-  COMPOSE_ARGS=(-f "$APP_DIR/docker/compose.yaml" -f "$GENERATED_CA_ONLY")
+  COMPOSE_ARGS=(-f "$APP_DIR/docker/compose.yaml" -f "$GENERATED_CA_ONLY" -f "$APP_DIR/docker/compose.host-data.yaml")
 fi
 COMPOSE_MANAGED_UNSET=(
   COMPOSE_PROJECT_NAME COMPOSE_NETWORK COMPOSE_FILE COMPOSE_PROFILES COMPOSE_ENV_FILES
-  CENTER_PORT WEB_ORIGIN HOST_GID CENTER_IMAGE EMBEDDING_IMAGE JWT_SECRET ADMIN_USERNAME
+  CENTER_PORT WEB_ORIGIN HOST_UID HOST_GID CENTER_APP_UID CENTER_DB_UID CENTER_DB_GID CENTER_DATA_DIR CENTER_POSTGRES_DATA_DIR CENTER_IMAGE EMBEDDING_IMAGE JWT_SECRET ADMIN_USERNAME
   ADMIN_INITIAL_PASSWORD ADMIN_PASSWORD_FILE POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DATABASE_URL
   EMBEDDING_URL CONNECTOR_CA_CERT_FILE CONNECTOR_CA_KEY_FILE CONNECTOR_CA_CERT_HOST_FILE
   CONNECTOR_CA_KEY_HOST_FILE CONNECTOR_CERT_TTL CONNECTOR_CERT_ALLOWED_DOMAINS
@@ -2145,6 +2262,29 @@ run_compose() {
   env "${unsets[@]}" docker compose -p "$EFFECTIVE_PROJECT" --env-file "$TARGET/center.env" "${COMPOSE_ARGS[@]}" "$@"
 }
 
+load_offline_images() {
+  [ "$OFFLINE_IMAGES" = "1" ] || return 0
+  [ "$EFFECTIVE_BUILD" = "0" ] || return 0
+  ensure_docker_config
+  local role file actual expected
+  for role in center embedding; do
+    if [ "$role" = "center" ]; then
+      file="$OFFLINE_CENTER_FILE"; actual="$OFFLINE_CENTER_IMAGE"; expected="$CENTER_IMAGE"
+    else
+      file="$OFFLINE_EMBEDDING_FILE"; actual="$OFFLINE_EMBEDDING_IMAGE"; expected="$EMBEDDING_IMAGE"
+    fi
+    log "加载离线镜像（$role）: $file"
+    if ! docker load -i "$SOURCE_ROOT/$file" >"$TMP_WORK/docker-load-$role.log" 2>&1; then
+      tail -n 20 "$TMP_WORK/docker-load-$role.log" 2>/dev/null | redact_stream >&2 || true
+      die "加载离线镜像失败: $SOURCE_ROOT/$file"
+    fi
+    docker image inspect "$actual" >/dev/null 2>&1 || die "离线镜像加载后未找到清单中的镜像: $actual"
+    docker tag "$actual" "$expected" || die "无法将离线镜像标记为部署镜像: $actual -> $expected"
+  done
+  ok "离线镜像已加载: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}"
+}
+load_offline_images
+
 BUILD_LOG="$APP_DIR/tmp/logs/install-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$APP_DIR/tmp/logs"
 log "构建并启动 Compose（project=${EFFECTIVE_PROJECT} network=${NETWORK_NAME} port=${CENTER_PORT}；日志: ${BUILD_LOG#$TARGET/}）"
@@ -2154,7 +2294,11 @@ if [ "$EFFECTIVE_BUILD" = "1" ]; then
   log "首次/升级构建镜像可能需要数分钟（CENTER_IMAGE=${CENTER_IMAGE}）..."
 else
   UP_ARGS+=(--no-build)
-  log "跳过构建（--no-build），复用已有镜像: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}"
+  if [ "$OFFLINE_IMAGES" = "1" ]; then
+    log "使用安装包内离线镜像（不构建）: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}"
+  else
+    log "跳过构建（--no-build），复用已有镜像: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}"
+  fi
 fi
 set +e
 run_compose "${UP_ARGS[@]}" 2>&1 | redact_stream | tee "$BUILD_LOG" >&2
@@ -2166,11 +2310,11 @@ if [ "$up_rc" -ne 0 ]; then
   run_compose ps 2>&1 || true
   warn "脱敏后的日志末尾（完整日志: ${BUILD_LOG}）："
   tail -n 40 "$BUILD_LOG" 2>/dev/null | redact_stream >&2 || true
-  die "Compose 启动/构建失败；请检查上述日志，或修复后重跑安装器（数据卷/CA 保留）；构建失败常见原因：网络/镜像源不可达、磁盘不足、源码不完整"
+  die "Compose 启动/构建失败；请检查上述日志，或修复后重跑安装器（数据目录/CA 保留）；构建失败常见原因：网络/镜像源不可达、磁盘不足、源码不完整"
 fi
 # 证书以单文件 bind mount 进入容器：重新签发/替换后必须重建 center 容器才能加载新文件
 # （即使 Compose 配置未变化，up -d 也不会自动重建容器）。只重建 center，不影响 db/embedding。
-log "重建 center 容器以加载最新证书/配置（数据卷保留）..."
+log "重建 center 容器以加载最新证书/配置（数据目录保留）..."
 set +e
 run_compose up -d --no-build --force-recreate --no-deps center 2>&1 | redact_stream | tee -a "$BUILD_LOG" >&2
 recreate_rc=${PIPESTATUS[0]}
@@ -2329,7 +2473,8 @@ feedstock 中心部署信息（非秘密；由安装器生成）
 访问地址:       $WEB_ORIGIN/
 访问主机:       $ACCESS_HOST（$HOST_KIND）
 Compose:        project=$EFFECTIVE_PROJECT network=$NETWORK_NAME port=$CENTER_PORT
-数据卷:         ${EFFECTIVE_PROJECT}_pgdata、${EFFECTIVE_PROJECT}_center-data
+镜像来源:       $IMAGE_SOURCE（package=安装包离线镜像，build=目标机构建，existing=复用已有镜像）
+数据目录:       $DATA_DIR（数据库 $CENTER_POSTGRES_DATA_DIR、中心 $CENTER_DATA_DIR）
 TLS 模式:       $EFFECTIVE_TLS_MODE
 部署 CA 证书:   $CA_CERT_FILE
 部署 CA 指纹:   $CA_FINGERPRINT（DER SHA-256 小写 hex）
@@ -2337,14 +2482,14 @@ TLS 模式:       $EFFECTIVE_TLS_MODE
 连接器签发:     $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf '已启用（CA 私钥只读挂载；允许域名: %s；允许 CIDR: %s）' "${ALLOWED_DOMAINS:-（空）}" "${ALLOWED_CIDRS:-（空）}" || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')
 系统信任:       $([ "$TRUST_STATE" = "1" ] && printf '已安装: %s' "$TRUST_FILE_STATE" || printf '未由安装器安装') 
 管理员账号:     $ADMIN_USERNAME
-初始密码:       不在此文件与安装输出中打印；容器内 /data/admin-initial-password（卷 ${EFFECTIVE_PROJECT}_center-data，0600）
+初始密码:       不在此文件与安装输出中打印；容器内 /data/admin-initial-password（${CENTER_DATA_DIR}/admin-initial-password，0600）
                 读取方式: $ADMIN_PW_READ_HINT（显式调用）或 center.sh info 中的 docker compose 命令
-                仅首次初始化有效；已有数据卷时以改密后的密码为准
+                仅首次初始化有效；已有数据时以改密后的密码为准
 env 文件:       $TARGET/center.env（0600，含秘密，请勿提交/外传）
 管理入口:       $TARGET/center.sh（status|up|down|logs|info|ca|read-password|--help）
 文档:           $TARGET/app/docs/center-install.md
 连接器提示:     运行连接器 setup 时核对 CA 指纹 $CA_FINGERPRINT（或使用 $CA_CERT_FILE）；不要仅凭下载成功就信任
-注意:           本部署不使用仓库固定测试 CA、不灌演示数据；升级请重跑安装器（保留数据卷/CA/密钥）
+注意:           本部署不使用仓库固定测试 CA、不灌演示数据；升级请重跑安装器（保留数据目录/CA/密钥）
 EOF
 chmod 0644 "$TARGET/install-info.txt"
 
@@ -2355,13 +2500,14 @@ feedstock 中心安装完成：
   访问地址   ${WEB_ORIGIN}/
   健康检查   curl --cacert ${CA_CERT_FILE} ${WEB_ORIGIN}/api/v1/health
   Compose    project=${EFFECTIVE_PROJECT} network=${NETWORK_NAME} port=${CENTER_PORT}
+  数据目录   ${DATA_DIR}
   CA 证书    ${CA_CERT_FILE}
   CA 指纹    ${CA_FINGERPRINT}（DER SHA-256 小写 hex）
   公开 CA    ${WEB_ORIGIN}/api/v1/ca
   管理员     ${ADMIN_USERNAME}
   初始密码   不在此输出；读取方式（首次初始化有效）：
              ${TARGET}/center.sh read-password
-             （或 docker compose -p ${EFFECTIVE_PROJECT} --env-file ${TARGET}/center.env -f ${APP_DIR}/docker/compose.yaml $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf -- '-f %s' "${APP_DIR}/docker/compose.connector-ca.yaml" || printf -- '-f %s' "${GENERATED_CA_ONLY}") exec center cat /data/admin-initial-password）
+             （或 docker compose -p ${EFFECTIVE_PROJECT} --env-file ${TARGET}/center.env -f ${APP_DIR}/docker/compose.yaml -f ${APP_DIR}/docker/compose.host-data.yaml $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf -- '-f %s' "${APP_DIR}/docker/compose.connector-ca.yaml" || printf -- '-f %s' "${GENERATED_CA_ONLY}") exec center cat /data/admin-initial-password）
   证书签发   $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf '已启用（CA 私钥只读挂载；允许域名: %s；允许 CIDR: %s）' "${ALLOWED_DOMAINS:-（空）}" "${ALLOWED_CIDRS:-（空）}" || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')
   系统信任   $([ "$TRUST_STATE" = "1" ] && printf '已安装: %s' "$TRUST_FILE_STATE" || printf '未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）')
   连接器提示 运行连接器 setup 时核对 CA 指纹 ${CA_FINGERPRINT}（或直接使用 ${CA_CERT_FILE}）；不要仅凭下载成功就信任

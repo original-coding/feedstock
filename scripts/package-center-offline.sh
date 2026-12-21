@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# 构建中心离线安装/更新包：源码快照 + 预构建的 center/embedding 镜像（docker save）。
+#
+# 用法：
+#   bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--skip-build]
+#
+# 行为：
+#   - 先用 scripts/package-center.sh 从 git 已提交快照生成源码包（含安装器、Compose、文档）。
+#   - 在解压后的同一份源码上构建 center/embedding 镜像（标签 feedstock-center:<version>、
+#     feedstock-embedding:<version>），并 docker save 到包内 images/。
+#   - 写入 images/manifest.env（架构、镜像名、文件路径）与更新后的 RELEASE-INFO。
+#   - 目标机安装时 install-center.sh 默认 docker load 这些镜像，不访问构建网络。
+  - --reuse-images/--skip-build 跳过构建，直接保存本机已有同名镜像（用于重复打包）。
+#   - 产物：tmp/center-package-offline/feedstock-center-<version>-<platform>.tar.gz。
+#
+# 说明：只支持从已提交 git 快照打包；默认按当前主机架构构建（linux/amd64 或 linux/arm64）。
+# 首次构建需要可用的 Docker 及与 docs/deployment.md 一致的构建来源（Go/npm/PyPI/模型镜像）。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
+# shellcheck source=scripts/lib.sh
+source "$SCRIPT_DIR/lib.sh"
+
+REF="HEAD"
+OUT_DIR="$ROOT/tmp/center-package-offline"
+SKIP_BUILD=0
+WORK=""
+
+usage() {
+  awk 'NR == 1 { next } /^# ?/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
+}
+
+cleanup() {
+  if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
+  return 0
+}
+trap cleanup EXIT
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ref) REF="${2:?--ref 需要 git 引用}"; shift 2 ;;
+    --ref=*) REF="${1#--ref=}"; shift ;;
+    --out-dir) OUT_DIR="${2:?--out-dir 需要目录}"; shift 2 ;;
+    --out-dir=*) OUT_DIR="${1#--out-dir=}"; shift ;;
+    --skip-build|--reuse-images) SKIP_BUILD=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "package-center-offline: 未知参数: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+require_cmd git tar sha256sum stat bash
+ensure_docker_config
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  require_cmd docker
+fi
+
+COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
+[ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
+VERSION="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+[[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "版本号包含不适合文件名的字符: $VERSION"
+
+case "$(uname -m)" in
+  x86_64) ARCH=amd64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
+  *) die "不支持的构建主机架构: $(uname -m)（当前支持 x86_64/arm64）" ;;
+esac
+PLATFORM="linux/${ARCH}"
+
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
+SRC_PKG_DIR="$WORK/source-package"
+mkdir -p "$SRC_PKG_DIR" "$WORK/src"
+
+log "生成中心源码包（${REF}@${VERSION}）..."
+bash "$ROOT/scripts/package-center.sh" --ref "$REF" --out-dir "$SRC_PKG_DIR" >/dev/null
+SRC_TAR="$(ls "$SRC_PKG_DIR"/feedstock-center-"$VERSION".tar.gz 2>/dev/null | head -n1 || true)"
+[ -f "$SRC_TAR" ] || die "未找到中心源码包: $SRC_PKG_DIR/feedstock-center-${VERSION}.tar.gz"
+tar -xzf "$SRC_TAR" -C "$WORK/src"
+PKG="$WORK/src/feedstock-center-${VERSION}"
+[ -d "$PKG" ] || die "源码包顶层目录不是 feedstock-center-${VERSION}"
+[ -f "$PKG/scripts/install-center.sh" ] || die "源码包缺少 scripts/install-center.sh"
+
+CENTER_REF="feedstock-center:${VERSION}"
+EMBEDDING_REF="feedstock-embedding:${VERSION}"
+
+if [ "$SKIP_BUILD" -eq 0 ]; then
+  log "构建中心镜像 ${CENTER_REF}（${PLATFORM}）..."
+  GO_VERSION="1.23.6"
+  GO_DEFAULT="https://golang.google.cn/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
+  docker build \
+    -f "$PKG/docker/center.Dockerfile" \
+    -t "$CENTER_REF" \
+    --build-arg "NODE_IMAGE=${NODE_IMAGE:-node:20-slim}" \
+    --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE:-node:20-slim}" \
+    --build-arg "GO_DOWNLOAD_URL=${GO_DOWNLOAD_URL:-$GO_DEFAULT}" \
+    --build-arg "GOPROXY=${GOPROXY:-https://goproxy.cn,direct}" \
+    --build-arg "GOSUMDB=${GOSUMDB:-off}" \
+    --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmjs.org}" \
+    --build-arg "NPM_REGISTRY_FALLBACK=${NPM_REGISTRY_FALLBACK:-https://registry.npmmirror.com}" \
+    "$PKG" >"$WORK/center-build.log" 2>&1 || {
+      tail -n 40 "$WORK/center-build.log" >&2 || true
+      die "中心镜像构建失败（完整日志在临时目录，已清理；请重跑或设置 NODE_IMAGE/GOPROXY/NPM_REGISTRY 等构建参数）"
+    }
+  ok "中心镜像构建完成: $CENTER_REF"
+
+  log "构建 embedding 镜像 ${EMBEDDING_REF}（${PLATFORM}）..."
+  docker build \
+    -f "$PKG/src/embedding/Dockerfile" \
+    -t "$EMBEDDING_REF" \
+    --build-arg "HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}" \
+    --build-arg "PIP_INDEX_URL=${PIP_INDEX_URL:-https://pypi.org/simple}" \
+    --build-arg "UV_INDEX_URL=${UV_INDEX_URL:-https://pypi.org/simple}" \
+    --build-arg "EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-zh-v1.5}" \
+    "$PKG" >"$WORK/embedding-build.log" 2>&1 || {
+      tail -n 40 "$WORK/embedding-build.log" >&2 || true
+      die "embedding 镜像构建失败（请检查 HF_ENDPOINT/PIP_INDEX_URL/UV_INDEX_URL 等构建参数与网络）"
+    }
+  ok "embedding 镜像构建完成: $EMBEDDING_REF"
+else
+  log "跳过构建，复用本机已有镜像: ${CENTER_REF} / ${EMBEDDING_REF}"
+  for img in "$CENTER_REF" "$EMBEDDING_REF"; do
+    docker image inspect "$img" >/dev/null 2>&1 || die "缺少已有镜像 $img；去掉 --reuse-images 可先构建"
+  done
+fi
+
+for img in "$CENTER_REF" "$EMBEDDING_REF"; do
+  img_arch="$(docker image inspect -f '{{.Architecture}}' "$img" 2>/dev/null || true)"
+  [ "$img_arch" = "$ARCH" ] || die "镜像 $img 架构为 ${img_arch:-未知}，与目标 ${ARCH} 不一致"
+done
+
+mkdir -p "$PKG/images"
+log "保存镜像到安装包（center/embedding）..."
+docker save -o "$PKG/images/center.tar" "$CENTER_REF" || die "docker save 中心镜像失败"
+docker save -o "$PKG/images/embedding.tar" "$EMBEDDING_REF" || die "docker save embedding 镜像失败"
+
+cat >"$PKG/images/manifest.env" <<EOF
+IMAGE_FORMAT=1
+IMAGE_ARCH=${PLATFORM}
+IMAGE_CENTER_NAME=${CENTER_REF}
+IMAGE_CENTER_FILE=images/center.tar
+IMAGE_EMBEDDING_NAME=${EMBEDDING_REF}
+IMAGE_EMBEDDING_FILE=images/embedding.tar
+EOF
+chmod 0644 "$PKG/images/manifest.env"
+
+{
+  printf 'images=1\n'
+  printf 'image_arch=%s\n' "$PLATFORM"
+  printf 'image_center=%s\n' "$CENTER_REF"
+  printf 'image_embedding=%s\n' "$EMBEDDING_REF"
+} >>"$PKG/RELEASE-INFO"
+
+# 重新打包（顶层目录保持不变）。
+ARCHIVE="$OUT_DIR/feedstock-center-${VERSION}-${PLATFORM}.tar.gz"
+ARCHIVE_TMP="$OUT_DIR/.feedstock-center-${VERSION}-${PLATFORM}.tar.gz.tmp.$$"
+( cd "$WORK/src" && tar -czf "$ARCHIVE_TMP" "feedstock-center-${VERSION}" ) || die "创建离线发布包失败"
+mv -f "$ARCHIVE_TMP" "$ARCHIVE"
+
+# 基本校验：重新解压检查安装器可运行、镜像文件与清单存在。
+VERIFY="$WORK/verify"
+mkdir -p "$VERIFY"
+tar -xzf "$ARCHIVE" -C "$VERIFY" || die "离线发布包解压失败"
+VTOP="$VERIFY/feedstock-center-${VERSION}"
+bash -n "$VTOP/scripts/install-center.sh" || die "离线发布包内安装器语法错误"
+bash "$VTOP/scripts/install-center.sh" --help >/dev/null 2>&1 || die "离线发布包内安装器 --help 失败"
+for f in images/manifest.env images/center.tar images/embedding.tar; do
+  [ -f "$VTOP/$f" ] || die "离线发布包缺少 $f"
+done
+
+SIZE="$(stat -c %s "$ARCHIVE" 2>/dev/null || wc -c <"$ARCHIVE")"
+SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+INFO="$OUT_DIR/package-info.txt"
+{
+  printf 'package: %s\n' "$ARCHIVE"
+  printf 'name: feedstock-center-%s\n' "$VERSION"
+  printf 'version: %s\n' "$VERSION"
+  printf 'commit: %s\n' "$COMMIT"
+  printf 'arch: %s\n' "$PLATFORM"
+  printf 'mode: offline-images\n'
+  printf 'size_bytes: %s\n' "$SIZE"
+  printf 'sha256: %s\n' "$SHA"
+  printf 'center_image: %s\n' "$CENTER_REF"
+  printf 'embedding_image: %s\n' "$EMBEDDING_REF"
+  printf 'center_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/center.tar" | awk '{print $1}')"
+  printf 'embedding_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/embedding.tar" | awk '{print $1}')"
+  printf 'install_hint: tar -xzf %s && cd feedstock-center-%s && bash scripts/install-center.sh --help\n' "$(basename "$ARCHIVE")" "$VERSION"
+} >"$INFO"
+chmod 0644 "$INFO"
+
+printf '\n中心离线安装/更新包已生成：\n' >&2
+printf '  文件    %s\n' "$ARCHIVE"
+printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
+printf '  架构    %s\n' "$PLATFORM"
+printf '  sha256  %s\n' "$SHA"
+printf '  安装    tar -xzf %s && cd feedstock-center-%s && bash scripts/install-center.sh --non-interactive --install-dir <目录> ...\n' "$(basename "$ARCHIVE")" "$VERSION" >&2
+printf '  说明    默认加载包内镜像（不构建）；需要从源码构建时加 --build。\n' >&2

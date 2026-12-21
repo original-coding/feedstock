@@ -5,7 +5,7 @@
 #   bash scripts/e2e-installers.sh [选项]
 #
 #   （默认）          从 HEAD 构建中心发布包；复用/构建连接器 Linux+Windows 包；在临时目录、
-#                     独立 Compose 项目/网络/端口/数据卷中真实安装中心，执行连接器 setup →
+#                     独立 Compose 项目/网络/端口/持久化数据目录中真实安装中心，执行连接器 setup →
 #                     serve → ingest → 检索 → ticket 下载 → 停服 → 同目录重跑（禁用签发）→
 #                     组织 CA 切换 → 错误路径 → 敏感扫描；结束后默认清理全部临时资源。
 #   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*。
@@ -20,7 +20,7 @@
 #
 # 隔离与安全：
 #   - 不触碰开发栈（feedstock，8443/9443）与人工验收环境（tmp/acceptance/feedstock-demo，8543/9543）；
-#     不调用 scripts/e2e.sh / dev-up.sh / demo*.sh，不重置任何已有数据卷。
+#     不调用 scripts/e2e.sh / dev-up.sh / demo*.sh，不重置任何已有数据卷或数据目录。
 #   - 不使用仓库固定测试 CA；部署 CA/证书由中心安装器在临时安装目录内生成。
 #   - 默认清理临时容器/卷/网络/项目镜像/安装目录；结束时校验无残留与本项目端口空闲。
 #   - 不打印密码、PAT、连接器凭据、ticket、JWT、私钥或原文；敏感扫描只输出类别与数量。
@@ -197,7 +197,7 @@ cleanup_stack() {
       kill -0 "$pid" 2>/dev/null && { kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; } || true
     fi
   fi
-  # 停止并移除临时中心栈（数据卷由 --volumes 删除；只处理本工作目录下的安装目录）。
+  # 停止并移除临时中心栈（数据目录由 center.sh down --volumes 删除；只处理本工作目录下的安装目录）。
   if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
     local cs
     for cs in "$WORK_DIR"/install*/center.sh; do

@@ -39,6 +39,7 @@
 - [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
 - [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
 - [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、SAN 限制与 Windows 说明。
+- [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包、安装/升级脚本、host 网络、持久化数据目录与 `connector.sh` 管理入口。
 - [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤与记录模板；未完成前不宣称 Windows 已验证。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。

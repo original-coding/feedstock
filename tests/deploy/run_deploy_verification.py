@@ -2,12 +2,12 @@
 """部署验证与回归（Linux 自动化）。
 
 由 `scripts/e2e-installers.sh` 调用。流程：
-  1. 从发布包（scripts/package-center.sh 产物）在独立目录/Compose 项目/端口/数据卷安装中心；
+  1. 从发布包（scripts/package-center.sh 产物）在独立目录/Compose 项目/端口/持久化工作目录安装中心；
      验证健康、权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
   2. 用 Linux 连接器包对中心执行非交互 setup（下载 CA 核对指纹、数据源账户
      alice 登录/强制改密、创建 PAT 与连接器、自动申请证书）→ serve → ingest L1 夹具 →
      中心检索/详情 → fetch-ticket → 直连连接器下载并校验 SHA-256 → 停止 serve。
-  3. 同目录重跑安装器（禁用签发 + --no-build）：验证数据卷/数据保留、/ca 仍可用、
+  3. 同目录重跑安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
   4. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
   5. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
@@ -61,6 +61,15 @@ ROOT = HERE.parent.parent
 def must(cond: bool, msg: str) -> None:
     if not cond:
         raise FatalError(msg)
+
+
+def host_data_marker(install_dir: Path) -> dict[str, tuple[int, str]]:
+    """持久化工作目录的稳定标记：文件权限与内容摘要（升级后应保持不变）。"""
+    marker: dict[str, tuple[int, str]] = {}
+    for rel in ("data/postgres/PG_VERSION", "data/center/admin-initial-password"):
+        path = install_dir / rel
+        marker[rel] = (H.mode_of(path), H.sha256_file(path))
+    return marker
 
 
 def parse_kv(text: str) -> dict[str, str]:
@@ -178,7 +187,7 @@ class DeployCtx:
         self.ticket = ""
         self.ca_fp_main = ""
         self.ca_cert_sha_main = ""
-        self.volumes_before: dict[str, str] = {}
+        self.data_before: dict[str, tuple[int, str]] = {}
         self.cid_main = ""
         self.scan_result: dict = {}
         self.scan_targets_count = 0
@@ -259,6 +268,7 @@ class DeployCtx:
             "docker", "compose", "-p", project,
             "--env-file", str(install_dir / "center.env"),
             "-f", str(base), "-f", str(override),
+            "-f", str(install_dir / "app" / "docker" / "compose.host-data.yaml"),
             *args,
         ]
 
@@ -305,10 +315,6 @@ class DeployCtx:
         if proc.returncode != 0:
             raise FatalError("docker inspect 失败")
         return proc.stdout
-
-    def volume_created_at(self, name: str) -> str:
-        proc = subprocess.run(["docker", "volume", "inspect", "-f", "{{.CreatedAt}}", name], env=self.docker_env(), capture_output=True, text=True, timeout=30)
-        return (proc.stdout or "").strip() if proc.returncode == 0 else ""
 
     def stale_resources(self) -> list[str]:
         env = self.docker_env()
@@ -724,8 +730,11 @@ def phase_install(ctx: DeployCtx) -> None:
         )
         expect_eq(net_owner.returncode, 0, "独立 Compose 网络不存在")
         expect_eq((net_owner.stdout or "").strip(), ctx.project, "Compose 网络标签 project")
-        for vol in (f"{ctx.project}_pgdata", f"{ctx.project}_center-data"):
-            expect(bool(ctx.volume_created_at(vol)), f"缺少数据卷 {vol}")
+        for rel in ("data/postgres", "data/center"):
+            expect((ctx.install_dir / rel).is_dir(), f"缺少持久化数据目录 {rel}")
+        env_data = H.load_env_file(ctx.install_dir / "center.env")
+        expect_eq(env_data.get("CENTER_DATA_DIR"), str(ctx.install_dir / "data" / "center"), "center.env CENTER_DATA_DIR")
+        expect_eq(env_data.get("CENTER_POSTGRES_DATA_DIR"), str(ctx.install_dir / "data" / "postgres"), "center.env CENTER_POSTGRES_DATA_DIR")
         for img in (f"{ctx.project}-center:{state.get('SOURCE_VERSION')}", f"{ctx.project}-embedding:{state.get('SOURCE_VERSION')}"):
             r = subprocess.run(["docker", "image", "inspect", img], env=ctx.docker_env(), capture_output=True, text=True, timeout=30)
             expect_eq(r.returncode, 0, f"缺少项目镜像 {img}")
@@ -747,9 +756,8 @@ def phase_install(ctx: DeployCtx) -> None:
         expect_eq(H.load_env_file(ctx.install_dir / "install.env").get("CA_FINGERPRINT"), ca_fp, "install.env CA_FINGERPRINT 与独立指纹不一致")
         info = (ctx.install_dir / "install-info.txt").read_text(encoding="utf-8", errors="replace")
         expect(ca_fp in info, "install-info.txt 未包含 CA 指纹")
-        # 记录数据卷 CreatedAt（重跑保留校验基线）。
-        for vol in (f"{ctx.project}_pgdata", f"{ctx.project}_center-data"):
-            ctx.volumes_before[vol] = ctx.volume_created_at(vol)
+        # 记录持久化工作目录标记（重跑保留校验基线）。
+        ctx.data_before = host_data_marker(ctx.install_dir)
 
     with ctx.suite.case("1.5", "公开 CA 下载接口 /api/v1/ca 与安装信息/管理入口输出"):
         collect = collect_stage(ctx, "main", ctx.install_dir)
@@ -1190,11 +1198,10 @@ def phase_rerun(ctx: DeployCtx) -> None:
     ca_path = ctx.ca_path
     ca_fp = ctx.ca_fp_main
 
-    with ctx.suite.case("3.1", "同目录重跑安装器（--issuance off --no-build）：数据卷/管理员/项目/连接器保留、CA 不变"):
+    with ctx.suite.case("3.1", "同目录重跑安装器（--issuance off --no-build）：数据目录/管理员/项目/连接器保留、CA 不变"):
         expect(ctx.admin_client is not None, "管理员会话未建立")
         # 基线确认（重跑前）
-        for vol, created in ctx.volumes_before.items():
-            expect_eq(ctx.volume_created_at(vol), created, f"重跑前数据卷 {vol} CreatedAt")
+        expect_eq(host_data_marker(ctx.install_dir), ctx.data_before, "重跑前数据目录标记")
         before_sha = H.sha256_file(ca_path)
         proc = run_installer(
             ctx,
@@ -1211,9 +1218,8 @@ def phase_rerun(ctx: DeployCtx) -> None:
         expect_eq(state.get("CA_FINGERPRINT"), ca_fp, "重跑后 CA 指纹应不变")
         expect_eq(H.sha256_file(ca_path), before_sha, "重跑后 CA 证书内容应不变")
         expect((ctx.install_dir / "app" / "docker" / "compose.ca-only.generated.yaml").is_file(), "未启用签发时应生成 CA-only 覆盖文件")
-        # 数据卷保留（CreatedAt 不变）
-        for vol, created in ctx.volumes_before.items():
-            expect_eq(ctx.volume_created_at(vol), created, f"重跑后数据卷 {vol} CreatedAt 应不变")
+        # 持久化工作目录保留
+        expect_eq(host_data_marker(ctx.install_dir), ctx.data_before, "重跑后数据目录标记应不变")
         # 初始密码文件保留
         pw_after = ctx.read_initial_password(ctx.install_dir)
         expect_eq(H.sha256_bytes(pw_after.encode("utf-8")), ctx.initial_pw_hash, "重跑后初始密码文件内容应不变")
@@ -1329,9 +1335,8 @@ def phase_org(ctx: DeployCtx) -> None:
         ca_key = ctx.install_dir / "app" / "tmp" / "certs" / "ca.key"
         if ca_key.is_file():
             expect_eq(H.mode_of(ca_key), 0o600, "org-ca 禁用签发时宿主机 ca.key 权限应为 0600")
-        # 数据保留（卷/初始密码/管理员/alice/项目/连接器）
-        for vol, created in ctx.volumes_before.items():
-            expect_eq(ctx.volume_created_at(vol), created, f"org-ca 后数据卷 {vol} CreatedAt 应不变")
+        # 数据保留（工作目录/初始密码/管理员/alice/项目/连接器）
+        expect_eq(host_data_marker(ctx.install_dir), ctx.data_before, "org-ca 后数据目录标记应不变")
         pw_after = ctx.read_initial_password(ctx.install_dir)
         expect_eq(H.sha256_bytes(pw_after.encode("utf-8")), ctx.initial_pw_hash, "org-ca 后初始密码文件内容应不变")
         admin = Client(ctx.web_origin, ctx.web_origin, ca=str(ctx.ca_path), name="admin-org")

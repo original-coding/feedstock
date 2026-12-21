@@ -102,7 +102,7 @@ chmod 0644 "$PKG_DIR/RELEASE-INFO"
 
 # 必需文件检查（安装/构建/文档）。
 for req in scripts/install-center.sh scripts/gen-certs.sh scripts/package-center.sh docker/compose.yaml \
-  docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json web/package-lock.json \
+  docker/compose.connector-ca.yaml docker/compose.host-data.yaml docker/center.Dockerfile src/cmd/center web/package.json web/package-lock.json \
   go.mod go.sum .dockerignore docs/center-install.md RELEASE-INFO; do
   [ -e "$PKG_DIR/$req" ] || die "发布包缺少必需文件: $req（请确认提交 ${VERSION} 包含该文件）"
 done

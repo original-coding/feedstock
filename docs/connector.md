@@ -3,7 +3,7 @@
 > 状态：MVP v1 实现文档 · 2026-12-18
 > 代码：`src/connector/`（TypeScript/Node，零运行时 npm 依赖）· 测试：`src/connector/test/`
 > 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`、`docs/adr/0011`。
-> 相关文档：[连接器终端配置](connector-setup.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md)。
+> 相关文档：[连接器终端配置](connector-setup.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md)。
 
 ## 1. 职责与边界
 
@@ -326,7 +326,7 @@ cd feedstock-connector-0.1.0-linux-x64
 - **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。
 - **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口与相同 `dist/`；自动化检查归档结构、运行时/文件哈希、官方校验和链、入口脚本内容，并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 服务化（systemd/Windows Service）、安装/升级/签名、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围。
+- 服务化（systemd/Windows Service）、安装/升级/签名、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围；Linux 运维场景可使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包（Docker 容器运行、安装目录 `data/` 持久化），它不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 

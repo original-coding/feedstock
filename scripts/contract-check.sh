@@ -14,11 +14,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# 工具链环境脚本：显式 FEEDSTOCK_ENV_SH 优先；否则使用当前仓库 tmp/toolchain/env.sh。
+# 工具链环境脚本：显式 FEEDSTOCK_ENV_SH 优先；否则使用当前仓库 tmp/.toolchain/env.sh。
 if [[ -n "${FEEDSTOCK_ENV_SH:-}" ]]; then
   ENV_SH="$FEEDSTOCK_ENV_SH"
 else
-  ENV_SH="$ROOT/tmp/toolchain/env.sh"
+  ENV_SH="$ROOT/tmp/.toolchain/env.sh"
 fi
 if [[ -f "$ENV_SH" ]]; then
   # shellcheck disable=SC1090

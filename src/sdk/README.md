@@ -42,22 +42,19 @@ TypeScript 侧不需要打包，`openapi-typescript` 直接读取 OpenAPI 3.1 �
 ## 3. 生成与无漂移检查
 
 ```bash
-# 1) 准备环境（本机工具链；合并后的仓库同样适用）
-source tmp/toolchain/env.sh
-
-# 2) 安装生成依赖（node_modules 不入库）
+# 1) 安装生成依赖（node_modules 不入库）
 cd src/sdk
-npm ci
+bash ../../scripts/run.sh npm ci
 
-# 3) 重新生成全部产物
-npm run gen
+# 2) 重新生成全部产物
+bash ../../scripts/run.sh npm run gen
 
-# 4) 校验生成物与 spec/ 无漂移（生成到 tmp/ 后逐字节比较，不修改工作区）
-npm run check
+# 3) 校验生成物与 spec/ 无漂移（生成到 tmp/ 后逐字节比较，不修改工作区）
+bash ../../scripts/run.sh npm run check
 
-# 5) 编译检查
-npm run typecheck
-(cd go && go build ./...)
+# 4) 编译检查
+bash ../../scripts/run.sh npm run typecheck
+(cd go && bash ../../../scripts/run.sh go build ./...)
 ```
 
 - `npm run gen`：调用 `scripts/gen.mjs`，写入 `ts/*.d.ts` 与 `go/*/types.gen.go`。

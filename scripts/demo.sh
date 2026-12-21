@@ -13,7 +13,7 @@
 # 完整文档：docs/demo-deploy.md
 set -euo pipefail
 
-# 部署脚本自身不依赖开发工具链；目标目录内脚本也不会加载开发工作区 tmp/toolchain。
+# 部署脚本自身不依赖开发工具链；目标目录内脚本也不会加载开发工作区 tmp/.toolchain。
 export FEEDSTOCK_SKIP_TOOLCHAIN=1
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
@@ -213,7 +213,7 @@ $(print_accounts)
   ./demo.sh windows
 
   # 3) 开发迭代并提交后，更新演示（会重置演示数据；短暂中断）
-  bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/acceptance
+  bash scripts/demo.sh deploy --dir tmp/acceptance
 
   # 4) 也可以从任意目录用 --dir 管理
   bash tmp/acceptance/feedstock-demo/demo.sh status
@@ -455,7 +455,7 @@ cd ${TARGET}
 在开发仓库提交后重新执行（默认部署 \`main\` 已提交快照，不含未提交改动）：
 
 \`\`\`bash
-bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir ${TARGET}
+bash scripts/demo.sh deploy --dir ${TARGET}
 \`\`\`
 
 重部署会先停旧演示并重置演示数据（短暂中断）；需要零中断时部署到新目录并改用其他空闲端口/项目名，再切流。

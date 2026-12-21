@@ -60,8 +60,7 @@ Get-FileHash C:\ProgramData\feedstock-mcp\feedstock-mcp.exe -Algorithm SHA256
 在仓库根目录执行：
 
 ```bash
-source tmp/toolchain/env.sh   # 若本机尚未加载 Go 工具链
-go build -trimpath -buildvcs=false -ldflags="-s -w" -o tmp/feedstock-mcp ./src/cmd/feedstock-mcp
+bash scripts/run.sh go build -trimpath -buildvcs=false -ldflags="-s -w" -o tmp/feedstock-mcp ./src/cmd/feedstock-mcp
 tmp/feedstock-mcp --version
 
 # 交叉构建并生成发布包（Linux tar.gz、Windows zip），同时执行结构与冒烟校验

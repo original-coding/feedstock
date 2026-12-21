@@ -27,9 +27,9 @@ ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
 
 # 复用当前仓库的工具链环境（Go 1.23.6 / GOPROXY / GOMODCACHE 等）。
-if [ -f "$ROOT/tmp/toolchain/env.sh" ]; then
+if [ -f "$ROOT/tmp/.toolchain/env.sh" ]; then
         # shellcheck disable=SC1091
-  source "$ROOT/tmp/toolchain/env.sh"
+  source "$ROOT/tmp/.toolchain/env.sh"
 fi
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}"
 

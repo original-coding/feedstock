@@ -587,7 +587,7 @@ class ConnectorProc:
         self.stop()
         node = shutil.which("node")
         if not node:
-            raise FatalError("未找到 node 可执行文件（请先 source tmp/toolchain/env.sh）")
+            raise FatalError("未找到 node 可执行文件（请先运行 bash scripts/setup-env.sh）")
         server = os.path.join(ROOT, "src", "connector", "dist", "server.js")
         if not os.path.isfile(server):
             raise FatalError("未找到 src/connector/dist/server.js；请先构建连接器（scripts/e2e-backend.sh 会自动构建）")

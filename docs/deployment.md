@@ -13,14 +13,18 @@
 | 依赖 | 要求 | 说明 |
 | --- | --- | --- |
 | 操作系统 | Linux（WSL2 可用）；当前在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
-| Docker | Docker 29+，Compose v5（`docker compose` 插件） | 本机已有镜像：`pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| Docker | Docker 29+ 与 `docker compose` 插件 | 开发栈、离线包与 Go 集成测试需要；`--full` 会安装 Ubuntu 22.04 的 `docker.io`、`docker-compose-v2`；如本机已有 Docker 可跳过 |
 | 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
-| 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`python3`、`node`（≥20）、`npm` | `scripts/*.sh` 会自动加载仓库 `tmp/toolchain/env.sh`（若存在） |
+| 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 | 项目工具由 `bash scripts/setup-env.sh` 安装到 `tmp/.toolchain`（已 gitignore）；`--full` 可将缺失的系统依赖安装到系统 |
 | 网络 | 首次构建需访问：`golang.google.cn`（Go 工具链）、`goproxy.cn`（Go 模块）、`registry.npmjs.org` 或 `registry.npmmirror.com`（npm）、`pypi.org`（Python 依赖）、`hf-mirror.com`（embedding 模型） | 全部可通过构建参数/环境变量覆盖；Docker Hub 直连不可达时使用本机已有基础镜像 |
 | 端口 | 宿主机仅需 `8443`（center）与 `9443`（连接器）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口（连接器仍为 9443） |
 | 浏览器（Web 验收） | Chrome/Edge + 信任组织 CA（见第 3 节） | 自动化用 Playwright + `ignoreHTTPSErrors`（仅测试） |
 
-> 说明：本仓库开发环境中工具链位于 `/home/lightning/work/feedstock/tmp/toolchain/env.sh`；在仓库根执行 `source tmp/toolchain/env.sh` 后即可使用 `go`/`node`/`npm`/`uv` 等。若系统已自带这些工具，可跳过。
+### 1.1 项目工具链与干净 Ubuntu 22.04
+
+> 工具链由 `bash scripts/setup-env.sh` 统一准备：默认下载 Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 到仓库 `tmp/.toolchain`，不写入系统；`--full`（需要 root 或 sudo）额外用 apt 把缺失的 `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`xz-utils`、`docker.io`、`docker-compose-v2` 安装到系统。Docker/curl/git 等系统依赖默认假定存在，缺省只提示，不会自动修改系统。项目脚本通过 `scripts/lib.sh` 自动加载工具链；交互式直接执行命令时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`。
+>
+> 已在干净 `ubuntu:22.04` 容器验证：`bash scripts/setup-env.sh --full` 后，Go/Node/uv/Python 项目工具链安装到 `tmp/.toolchain`；`go build ./...`、连接器 `npm ci && npm test`（172/172）、Web `npm ci && npm run check`（74/74 + build）、`scripts/package-connector.sh`、`scripts/package-connector-container.sh`、`scripts/package-center-offline.sh` 均通过。详见 [acceptance-record.md](acceptance-record.md) 第 1.4 节。
 
 ---
 
@@ -32,7 +36,7 @@
 在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
 
 ```bash
-source tmp/toolchain/env.sh           # 如尚未加载工具链
+bash scripts/setup-env.sh             # 准备项目内工具链；新机器可加 --full 安装系统依赖
 bash scripts/dev-up.sh                # 生成 env/证书 → 构建镜像 → 启动 → 等健康
 ```
 
@@ -513,7 +517,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
   --search-mode hybrid --min-recall 1.0 --max-negative-hits 2
 ```
 
-> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source `FEEDSTOCK_ENV_SH`，否则使用当前仓库 `tmp/toolchain/env.sh`；`scripts/e2e.sh --with-gates` 固定先 docs check、Go 后 contract-check 的顺序，并在 contract-check 后清理 `tmp/.sdk-gen`。
+> 顺序提示：`scripts/contract-check.sh` 的生成物临时目录为 `tmp/.sdk-gen/`（已 gitignore，点目录不被 `go test ./...` 扫描）。`scripts/contract-check.sh` 优先 source `FEEDSTOCK_ENV_SH`，否则使用当前仓库 `tmp/.toolchain/env.sh`；`scripts/e2e.sh --with-gates` 固定先 docs check、Go 后 contract-check 的顺序，并在 contract-check 后清理 `tmp/.sdk-gen`。
 
 > `scripts/test-db.sh` 默认端口 `55432` 与 `tests/center/run.sh` 一致；并行运行多个测试时请显式指定不同 `--port`/`--name`（如 `--port 55433`）。
 
@@ -604,7 +608,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 ## 14. 常见运维命令速查
 
 ```bash
-source tmp/toolchain/env.sh
+bash scripts/setup-env.sh
 DC="docker compose --env-file tmp/compose.env -f docker/compose.yaml"
 
 bash scripts/dev-up.sh                     # 开发/验收栈：构建+启动+健康

@@ -21,7 +21,8 @@
 前置环境（Linux/WSL2、Docker Compose、Go/Node/Python 工具链）见 [docs/deployment.md](docs/deployment.md) 第 1–2 节；独立部署中心见 [docs/center-install.md](docs/center-install.md)，连接器配置见 [docs/connector-setup.md](docs/connector-setup.md)，MCP 接入见 [docs/mcp.md](docs/mcp.md)。
 
 ```bash
-source tmp/toolchain/env.sh      # 若本机尚未加载工具链
+bash scripts/setup-env.sh         # 准备项目内 Go/Node/uv/Python → tmp/.toolchain
+# 新机器缺少 Docker/curl/git 等系统依赖时可选：bash scripts/setup-env.sh --full
 bash scripts/dev-up.sh           # 构建并启动开发栈 → https://localhost:8443
 bash scripts/e2e.sh --with-gates # 全量自动化验收（会重置开发数据卷）
 bash scripts/install-center.sh   # 中心 Linux 交互式安装器（独立目录/项目/端口）
@@ -32,6 +33,7 @@ bash scripts/package-mcp.sh      # MCP 二进制包 → tmp/mcp-package/
 bash scripts/package-skills.sh   # 数据治理/检索 SKILL 包 → tmp/skill-packages/
 ```
 
+- 项目脚本会自动加载 `tmp/.toolchain/env.sh`；交互式直接执行 `npm`/`go`/`uv` 时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`（如 `bash scripts/run.sh go version`）。
 - 人工验收环境（独立部署、与开发栈隔离，默认 `tmp/acceptance/feedstock-demo`，访问 <https://localhost:8543/>；仅在明确要求时创建或更新）：`bash scripts/demo.sh deploy`，账号与管理命令见 `./demo.sh --help` 或 [docs/demo-deploy.md](docs/demo-deploy.md)。
 - 完整部署、脚本、故障排查与 Windows 访问：[docs/deployment.md](docs/deployment.md)、[docs/demo.md](docs/demo.md)、[docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md)。
 - 开发约定、不变量、改动流程、测试分项与 issue tracker：[AGENTS.md](AGENTS.md)。

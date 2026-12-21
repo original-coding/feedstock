@@ -1,6 +1,6 @@
 # feedstock 当前验收记录
 
-> 验收日期：2026-12-18（主体验收）；2026-12-21（Linux 离线安装/更新包补充验证）（Asia/Shanghai）
+> 验收日期：2026-12-18（主体验收）；2026-12-21（Linux 离线安装/更新包与项目工具链补充验证）（Asia/Shanghai）
 > 验收基线：主体验收 `03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、集成收口与评审修复 `3413eda`；Linux 离线安装/更新包与 Windows 托盘交付补充验证 `75141bcf5`
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443，项目 `feedstock`）；本轮已重建验收数据。MCP 实栈、部署安装器与检索评测使用独立临时 Compose 项目/端口/数据卷并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；本次未创建或更新
@@ -57,6 +57,24 @@
 | Ubuntu 22.04 基础容器全流程 | `ubuntu:22.04` 容器（共享宿主 Docker socket、`--network host`）内运行 `bash scripts/e2e-offline-packages.sh` | 通过：容器内构建离线包 → 安装中心 → 创建 alice → 容器化连接器 setup/online/ingest/检索/ticket/下载 hash → 同目录升级并验证 `data/` 保留；临时栈、镜像与目录已清理 |
 
 **产物**：构建的临时包由验证脚本清理，不在仓库保留；复跑以 `scripts/e2e-offline-packages.sh` 与 `tmp/connector-container-package/package-info.txt`、`tmp/center-package-offline/package-info.txt` 为准。
+
+### 1.4 项目工具链与干净 Ubuntu 22.04 验证（2026-12-21）
+
+> 目的：验证跨设备迁移到干净的 Ubuntu 22.04 后，用统一脚本准备项目内工具链，并把 Docker/curl/git 等系统依赖安装到系统，随后可以直接开发、构建和打包。
+> 环境：`ubuntu:22.04` 容器；宿主 Docker socket 挂载；系统依赖由 `--full` 通过 apt 安装；连接器/Web 测试与打包用非 root 用户执行（root 会绕过文件权限类测试）。完整 Compose 开发栈/Web E2E 未在该容器内运行：Compose 的 bind mount 路径属于宿主而不是容器，需在真实 Ubuntu 22.04 主机执行。
+
+| 验证项 | 命令 | 结果 |
+| --- | --- | --- |
+| 系统依赖（全量列表） | `bash scripts/setup-env.sh --full` | 通过 apt 安装 `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`xz-utils`、`docker.io`（29.1.3）、`docker-compose-v2`（2.40.3）；Docker CLI 可访问宿主 daemon |
+| 项目工具链（默认列表，随 `--full` 一并验证） | `bash scripts/setup-env.sh --full`；`bash scripts/setup-env.sh --check` | Go 1.23.6、Node 22.22.2、npm 10.9.7、uv 0.11.15、Python 3.12.13 位于 `tmp/.toolchain`；`--check` 通过；项目工具不写入系统目录 |
+| Go 构建 | `bash scripts/run.sh go build ./...` | 通过 |
+| 连接器 | `npm ci`；`bash scripts/run.sh npm test` | 172 passed / 0 failed；权限相关用例在非 root 用户下通过 |
+| Web | `npm ci`；`bash scripts/run.sh npm run check` | 74 passed；Vite build 通过 |
+| 连接器自包含包 | `bash scripts/package-connector.sh` | Linux 完整冒烟、Windows 结构/哈希/入口/CRLF 检查通过；Windows 原生执行跳过 |
+| 连接器容器离线包 | `bash scripts/package-connector-container.sh` | 镜像与离线包生成成功 |
+| 中心离线包 | `bash scripts/package-center-offline.sh` | center/embedding 镜像构建、镜像保存与离线包生成成功 |
+
+**说明**：`setup-env.sh` 默认只准备项目内 Go/Node/uv/Python；`--full` 才把缺失的系统依赖安装到系统（Ubuntu `apt`），不会把系统依赖放进项目目录。Docker/curl/git 等默认假定存在；非 root 使用 Docker 时需按主机方式加入 Docker 组。容器验证中的非 root 用户与 Docker socket 组属于验证环境适配，不代表另一个项目内安装步骤。
 
 ### 1.2 检索质量专项
 

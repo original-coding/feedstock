@@ -127,15 +127,15 @@
 ## 8. 复现
 
 ```bash
-source /home/lightning/work/feedstock/tmp/toolchain/env.sh
+bash scripts/setup-env.sh
 cd src/embedding
-uv sync
+bash ../../scripts/run.sh uv sync
 
 # 首次需要下载两个模型（经 HF_ENDPOINT，本机为 https://hf-mirror.com）：
-uv run python eval/run_eval.py
+bash ../../scripts/run.sh uv run python eval/run_eval.py
 
 # 缓存已存在时离线复跑（推荐，结果稳定且不触网）：
-uv run python eval/run_eval.py --offline --json-out ../../tmp/embedding-eval.json
+bash ../../scripts/run.sh uv run python eval/run_eval.py --offline --json-out ../../tmp/embedding-eval.json
 
 # 只跑一个模型或调整测量次数：
 uv run python eval/run_eval.py --offline --model BAAI/bge-small-zh-v1.5 --runs 20 --single-runs 50

@@ -129,11 +129,11 @@ embedding 服务是 feedstock 自有的无状态推理组件，只做一件事�
 ### 5.1 本地运行
 
 ```bash
-source /home/lightning/work/feedstock/tmp/toolchain/env.sh
+bash scripts/setup-env.sh
 cd src/embedding
-uv sync
-uv run python -m feedstock_embedding.predownload   # 首次下载默认模型到缓存
-uv run python -m feedstock_embedding
+bash ../../scripts/run.sh uv sync
+bash ../../scripts/run.sh uv run python -m feedstock_embedding.predownload   # 首次下载默认模型到缓存
+bash ../../scripts/run.sh uv run python -m feedstock_embedding
 ```
 
 启动时在后台线程加载模型，加载完成前 `/healthz` 返回 503；就绪后返回 200。加载失败时记录 `model_load_failed`（只含异常类型），`/healthz` 与 `/v1/embed` 保持 503，不静默降级。
@@ -142,7 +142,7 @@ uv run python -m feedstock_embedding
 
 ```bash
 cd src/embedding
-uv run pytest
+bash ../../scripts/run.sh uv run pytest
 ```
 
 - 覆盖：`/healthz` 就绪/未就绪/加载失败；`/v1/embed` 批量、维度、单位范数、顺序、确定性；`texts` 数量/长度/类型边界、空列表、缺失字段、未知字段、错误 `schema_version`、非法 JSON、超大批量、超长文本、请求体过大、可配置上限；problem 结构与不回显文本；错误日志不回显；`X-Request-Id` 回显/生成/非法替换；确定性后端与归一化单元；评测指标与数据集完整性；真实模型中文相似度、同义/简称、英文标识符/中英混合、批量顺序与模型身份。

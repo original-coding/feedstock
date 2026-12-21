@@ -7,7 +7,7 @@
 ## 运行
 
 ```bash
-source tmp/toolchain/env.sh          # 如尚未加载工具链（连接器包构建会用到 Node）
+bash scripts/setup-env.sh             # 准备项目内工具链
 bash scripts/e2e-installers.sh       # 安装器/独立连接器包验证（默认清理）
 bash scripts/e2e-installers.sh --help
 bash scripts/e2e-offline-packages.sh # 离线安装/更新包验证（默认清理）

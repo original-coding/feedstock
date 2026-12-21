@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
 
-ENV_SH="${FEEDSTOCK_ENV_SH:-$ROOT/tmp/toolchain/env.sh}"
+ENV_SH="${FEEDSTOCK_ENV_SH:-$ROOT/tmp/.toolchain/env.sh}"
 if [ -f "$ENV_SH" ]; then
   # shellcheck disable=SC1090
   source "$ENV_SH"
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
 done
 
 require_cmd() {
-  command -v "$1" >/dev/null 2>&1 || { echo "tests/mcp: 缺少命令 $1；请先 source tmp/toolchain/env.sh 或安装对应工具链。" >&2; exit 2; }
+  command -v "$1" >/dev/null 2>&1 || { echo "tests/mcp: 缺少命令 $1；请先运行 bash scripts/setup-env.sh 或安装对应工具链。" >&2; exit 2; }
 }
 
 require_cmd python3

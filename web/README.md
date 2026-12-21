@@ -4,13 +4,15 @@ React 18 + TypeScript + Vite 单页应用；构建产物 `dist/` 由中心同源
 
 ## 快速命令
 
+首次在仓库根执行 `bash scripts/setup-env.sh`；以下直接命令通过 `scripts/run.sh` 使用项目 Node：
+
 ```bash
 cd web
-npm install            # 首次安装依赖（WSL：先 source tmp/toolchain/env.sh 设置 npm_config_cache）
-npm run typecheck      # tsc --noEmit
-npm run test           # 单元测试（PKCE / 令牌与 API 客户端 / 下载校验 / 表单与权限逻辑）
-npm run build          # 产出 dist/
-npm run check          # typecheck + test + build
+bash ../scripts/run.sh npm install      # 首次安装依赖
+bash ../scripts/run.sh npm run typecheck # tsc --noEmit
+bash ../scripts/run.sh npm run test      # 单元测试（PKCE / 令牌与 API 客户端 / 下载校验 / 表单与权限逻辑）
+bash ../scripts/run.sh npm run build     # 产出 dist/
+bash ../scripts/run.sh npm run check     # typecheck + test + build
 ```
 
 ## 关键约束

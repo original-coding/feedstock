@@ -119,13 +119,15 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 ### 5.2 命令
 
+首次在仓库根执行 `bash scripts/setup-env.sh`；以下直接命令通过 `scripts/run.sh` 使用项目 Node：
+
 ```bash
 cd web
-npm install            # 首次安装依赖（npm_config_cache 已在 tmp/toolchain/env.sh 配置）
-npm run typecheck      # tsc --noEmit
-npm run test           # 单元测试：PKCE / 令牌与 API 客户端 / 下载校验 / 表单校验 / 权限逻辑（node:test + tsx）
-npm run build          # 产出 web/dist（index.html + assets/*.js|css + favicon.svg）
-npm run check          # typecheck + test + build
+bash ../scripts/run.sh npm install            # 首次安装依赖
+bash ../scripts/run.sh npm run typecheck      # tsc --noEmit
+bash ../scripts/run.sh npm run test           # 单元测试：PKCE / 令牌与 API 客户端 / 下载校验 / 表单校验 / 权限逻辑（node:test + tsx）
+bash ../scripts/run.sh npm run build          # 产出 web/dist（index.html + assets/*.js|css + favicon.svg）
+bash ../scripts/run.sh npm run check          # typecheck + test + build
 ```
 
 - 构建产物 `web/dist` 由中心同源静态服务（`base: '/'`）。`web/dist/` 与 `web/node_modules/` 不提交（`web/.gitignore`）。
@@ -176,7 +178,7 @@ tests/web/
 ### 6.3 运行
 
 ```bash
-# 在仓库根执行；建议先 source tmp/toolchain/env.sh
+# 在仓库根执行；首次先运行 bash scripts/setup-env.sh
 bash tests/web/run.sh                    # 全量 Web 规格
 bash tests/web/run.sh -g "发现"           # 仅跑匹配用例（参数透传给 Playwright）
 bash tests/web/run.sh -g "申请-审批-下载"

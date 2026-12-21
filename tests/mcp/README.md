@@ -8,7 +8,7 @@
 ## 一条命令运行
 
 ```bash
-source tmp/toolchain/env.sh      # 加载本机 Go/Python 工具链（系统已具备可跳过）
+bash scripts/setup-env.sh        # 准备项目内工具链
 bash tests/mcp/run.sh            # 构建 tmp/feedstock-mcp 并运行全部测试
 bash tests/mcp/run.sh --no-build # 复用已有 tmp/feedstock-mcp
 bash tests/mcp/run.sh --binary /path/to/feedstock-mcp

@@ -134,7 +134,7 @@ cd tmp/acceptance/feedstock-demo
 开发继续迭代后，把新提交合入 `main`（或指定其他 ref），然后重新部署：
 
 ```bash
-bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/acceptance
+bash scripts/demo.sh deploy --dir tmp/acceptance
 ```
 
 - 新部署会先停止旧演示栈（连接器 + Compose + 卷）并**重置演示数据**，再替换 `app/` 快照、重建镜像（新标签 `<project>-center:<sha>`）、重新灌数据；期间演示有短暂中断。
@@ -165,8 +165,7 @@ bash /home/lightning/work/feedstock/scripts/demo.sh deploy --dir tmp/acceptance
 
 ```bash
 # 开发：默认端口 8443/9443,9444，Compose 项目 feedstock
-cd /home/lightning/work/feedstock
-source tmp/toolchain/env.sh
+cd <仓库根目录>
 bash scripts/demo-up.sh          # 开发内置演示（8443/9443,9444，连接器 feedstock-dev-demo-connector-*）
 bash scripts/e2e.sh              # 全量验收（重置 feedstock 项目数据；不影响独立演示）
 bash scripts/dev-up.sh           # 开发栈

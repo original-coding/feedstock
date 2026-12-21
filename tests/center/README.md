@@ -24,7 +24,7 @@ TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55433/feedstock_test
   tests/center/run.sh ./tests/center/
 ```
 
-- `run.sh` 自动 source 当前仓库的 `tmp/toolchain/env.sh`（Go 1.23.6、GOPROXY、
+- `run.sh` 自动 source 当前仓库的 `tmp/.toolchain/env.sh`（Go 1.23.6、GOPROXY、
   GOMODCACHE），并设置 `GOTOOLCHAIN=local`。
 - 未设置 `TEST_DATABASE_URL` 时，`run.sh` 启动唯一命名的临时容器
   `feedstock-pg-<PG_PORT>-<pid>`（默认 `PG_PORT=55432`，镜像 `pgvector/pgvector:pg16`），

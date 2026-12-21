@@ -11,9 +11,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # 自动加载工具链环境（Go/Node/uv/镜像源）；可用 FEEDSTOCK_SKIP_TOOLCHAIN=1 跳过。
-if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/toolchain/env.sh" ]; then
+if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/.toolchain/env.sh" ]; then
       # shellcheck disable=SC1090
-  source "$ROOT/tmp/toolchain/env.sh"
+  source "$ROOT/tmp/.toolchain/env.sh"
 fi
 
 COMPOSE_FILE="$ROOT/docker/compose.yaml"
@@ -30,7 +30,12 @@ die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 require_cmd() {
   local c
   for c in "$@"; do
-    command -v "$c" >/dev/null 2>&1 || die "缺少命令: $c"
+    if ! command -v "$c" >/dev/null 2>&1; then
+      if [ ! -f "$ROOT/tmp/.toolchain/env.sh" ]; then
+        die "缺少命令: $c；请先运行 bash scripts/setup-env.sh 准备项目工具链；系统依赖可用 bash scripts/setup-env.sh --full 安装，或见 docs/deployment.md 第 1 节"
+      fi
+      die "缺少命令: $c；运行 bash scripts/setup-env.sh --full 可安装系统依赖，或见 docs/deployment.md 第 1 节"
+    fi
   done
 }
 

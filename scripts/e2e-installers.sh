@@ -34,9 +34,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # 与仓库脚本一致：自动加载工具链（Go/Node/uv/镜像源）。
-if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/toolchain/env.sh" ]; then
+if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/.toolchain/env.sh" ]; then
   # shellcheck disable=SC1091
-  source "$ROOT/tmp/toolchain/env.sh"
+  source "$ROOT/tmp/.toolchain/env.sh"
 fi
 
 PROJECT="feedstock-eval-17"

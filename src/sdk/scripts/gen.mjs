@@ -58,7 +58,7 @@ function runOapiCodegen(args) {
   if (result.error) {
     throw new Error(
       `无法运行 oapi-codegen (${OAPI_CODEGEN}): ${result.error.message}\n` +
-        '请先 source tmp/toolchain/env.sh（或仓库根 tmp/toolchain/env.sh）并确认 go 与网络可用。',
+        '请先运行 bash scripts/setup-env.sh 并确认 go 与网络可用。',
     );
   }
   if (result.status !== 0) {

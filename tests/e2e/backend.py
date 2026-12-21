@@ -10,7 +10,7 @@
 
 前置：
   - 已执行 `scripts/dev-up.sh` 启动栈（推荐 `scripts/e2e.sh` 或 `scripts/e2e-backend.sh --fresh` 保证干净状态）；
-  - 已 `source tmp/toolchain/env.sh`（node 可用）；连接器构建产物在 `src/connector/dist/`，缺失时自动构建。
+  - 已运行 `bash scripts/setup-env.sh`（node 可用）；连接器构建产物在 `src/connector/dist/`，缺失时自动构建。
 
 约束：
   - 不打印密码、PAT、连接器凭据、ticket、access/refresh token、原文内容；失败诊断只打印状态码/code/request_id。
@@ -405,7 +405,7 @@ def cli_ingest(ctx: Ctx, name: str, body: dict, pat: str, timeout: float = 180):
     env["FEEDSTOCK_PAT"] = pat
     node = shutil.which("node")
     if not node:
-        raise FatalError("未找到 node（请先 source tmp/toolchain/env.sh）")
+        raise FatalError("未找到 node（请先运行 bash scripts/setup-env.sh）")
     proc = subprocess.run(
         [node, cli, "ingest", "--config", ctx.connector_config, "--request", req_path],
         cwd=ROOT,

@@ -12,8 +12,7 @@ Web 管理台与后端就是当前已验收的版本，本页只说明如何拉�
 ## 1. 一键准备
 
 ```bash
-cd /home/lightning/work/feedstock        # 仓库根目录（main 已包含演示脚本）
-source /home/lightning/work/feedstock/tmp/toolchain/env.sh   # 本机工具链（按实际环境）
+cd <仓库根目录>
 bash scripts/demo-up.sh
 ```
 

@@ -32,11 +32,11 @@ tests/embedding/              pytest（含真实模型用例；无模型缓存�
 ## 本地运行
 
 ```bash
-source /home/lightning/work/feedstock/tmp/toolchain/env.sh   # 本仓库工具链环境
+bash scripts/setup-env.sh
 cd src/embedding
-uv sync                                                      # 创建 .venv 并安装依赖
-uv run python -m feedstock_embedding.predownload             # 下载默认模型到缓存（首次需要）
-uv run python -m feedstock_embedding                         # 监听 0.0.0.0:8080
+bash ../../scripts/run.sh uv sync                                                      # 创建 .venv 并安装依赖
+bash ../../scripts/run.sh uv run python -m feedstock_embedding.predownload             # 下载默认模型到缓存（首次需要）
+bash ../../scripts/run.sh uv run python -m feedstock_embedding                         # 监听 0.0.0.0:8080
 ```
 
 默认模型缓存目录是 `${HF_HOME:-/models}/fastembed`；本机开发时 `HF_HOME` 指向共享工具链缓存。下载通过 `HF_ENDPOINT`（本机为 `https://hf-mirror.com`）。

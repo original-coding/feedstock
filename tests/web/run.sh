@@ -25,8 +25,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # 环境脚本（工具链 PATH/npm cache 等）：显式 FEEDSTOCK_ENV_SH 优先；否则使用当前仓库工具链。
 if [ -n "${FEEDSTOCK_ENV_SH:-}" ]; then
   ENV_SH="$FEEDSTOCK_ENV_SH"
-elif [ -f "$REPO_ROOT/tmp/toolchain/env.sh" ]; then
-  ENV_SH="$REPO_ROOT/tmp/toolchain/env.sh"
+elif [ -f "$REPO_ROOT/tmp/.toolchain/env.sh" ]; then
+  ENV_SH="$REPO_ROOT/tmp/.toolchain/env.sh"
 else
   ENV_SH=""
 fi

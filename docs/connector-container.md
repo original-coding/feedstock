@@ -26,7 +26,7 @@ cd feedstock-connector-<version>
 bash scripts/install-connector.sh
 ```
 
-安装器默认安装到 `/opt/feedstock-connector`，交互询问安装目录、Compose 项目名与端口（默认 9443），随后加载镜像，并通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户与 PAT 等）。首次安装后才启动常驻服务。
+安装器默认是交互式：不加 `--non-interactive` 时依次询问安装目录、Compose 项目名与端口（默认 9443）；首次安装会再次确认，已有安装会询问“1) 升级并保留配置、2) 升级并重新配置（重新运行 setup）、3) 取消”。确认后加载镜像，并通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等）。首次安装后才启动常驻服务。
 
 非交互安装（自动化）：
 
@@ -42,7 +42,7 @@ bash scripts/install-connector.sh --non-interactive \
 
 - 安装选项（`--install-dir`、`--project-name`、`--port`、`--reconfigure`、`--non-interactive`）由安装器处理；`--` 之后的参数原样传给连接器 `setup`。
 - 数据目录固定挂载到容器 `/data`，安装器会拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数。
-- 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或重新配置时加 `--reconfigure`（安装器会先停服，再重跑 setup）。
+- 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或重新配置时，可在交互菜单中选择“升级并重新配置”，或非交互加 `--reconfigure`（安装器会先停服，再重跑 setup）。
 - 升级：解压新版本安装包，对原 `--install-dir` 重跑 `scripts/install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。
 - `--install-system-ca` 在容器内不可用；请使用 `--ca-fingerprint`/`--ca-file`，并在调用方/浏览器另行信任部署 CA。
 

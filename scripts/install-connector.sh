@@ -12,6 +12,8 @@
 #
 # 用法：
 #   bash scripts/install-connector.sh [安装选项] [-- <setup 参数...>]
+#   默认交互式：依次询问安装目录、项目名、端口；已有安装会询问升级/重新配置/取消，首次安装会确认；
+#   setup 继续交互询问中心地址、CA、账户/PAT、对外取数地址等。自动化请加 --non-interactive。
 #   bash scripts/install-connector.sh --non-interactive \
 #     --install-dir /opt/feedstock-connector --center-url https://center.example:9043 ...
 #
@@ -250,6 +252,10 @@ load_existing_state() {
 resolve_install_dir "$INSTALL_DIR_RAW"
 load_existing_state
 
+if [ "$NON_INTERACTIVE" -eq 0 ] && [ ! -t 0 ]; then
+  die "交互模式需要终端（stdin 不是 TTY）；自动化请加 --non-interactive，详见 --help"
+fi
+
 # 交互式安装目录/项目名/端口确认。
 if [ "$NON_INTERACTIVE" -eq 0 ]; then
   printf 'feedstock 连接器容器安装器（Linux / Docker）\n' >&2
@@ -301,6 +307,40 @@ if [ "${#SETUP_ARGS[@]}" -gt 0 ]; then
         warn "容器内不支持安装系统信任；请使用 --ca-fingerprint/--ca-file，并在调用方/浏览器另行信任 CA" ;;
     esac
   done
+fi
+
+# 交互式选择升级/重新配置或确认首次安装。
+if [ "$NON_INTERACTIVE" -eq 0 ]; then
+  if [ "$HAD_EXISTING" -eq 1 ]; then
+    if [ "$RECONFIGURE" -eq 1 ]; then
+      printf '已有安装将停服后重新运行 setup（--reconfigure）；数据目录保留。\n' >&2
+    else
+      printf '\n检测到已有安装: %s\n' "$TARGET" >&2
+      printf '  1) 升级（保留 data/，不重新运行 setup；默认）\n' >&2
+      printf '  2) 升级并重新配置（停服后重新运行 setup，用于证书续期/换 CA/改配置）\n' >&2
+      printf '  3) 取消\n' >&2
+      printf '请选择 [1]: ' >&2
+      IFS= read -r ans || die "读取输入失败"
+      case "${ans:-1}" in
+        1) ;;
+        2) RECONFIGURE=1 ;;
+        3) die "已取消，未做任何更改" ;;
+        *) die "无效选择: $ans" ;;
+      esac
+    fi
+  else
+    printf '\n将首次安装 feedstock 连接器：\n' >&2
+    printf '  安装目录  %s\n' "$TARGET" >&2
+    printf '  Compose   project=%s port=%s\n' "$EFFECTIVE_PROJECT" "$EFFECTIVE_PORT" >&2
+    printf '  首次安装会运行 setup；setup 将询问中心地址、CA 指纹/文件、数据源账户/PAT 与对外取数地址。\n' >&2
+    printf '确认开始？[Y/n]: ' >&2
+    IFS= read -r ans || die "读取输入失败"
+    case "${ans:-y}" in
+      y|Y|yes|YES) ;;
+      n|N|no|NO) die "已取消，未做任何更改" ;;
+      *) die "无效选择: $ans" ;;
+    esac
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -706,7 +746,8 @@ fi
 
 run_setup() {
   local -a args=(setup --install-dir /data --listen-port "$EFFECTIVE_PORT")
-  if ! has_setup_arg '--public-fetch-url'; then
+  # 交互模式让 setup 询问对外取数地址；非交互模式提供 loopback 默认值，跨设备时显式传 --public-fetch-url。
+  if [ "$NON_INTERACTIVE" -eq 1 ] && ! has_setup_arg '--public-fetch-url'; then
     args+=(--public-fetch-url "https://localhost:${EFFECTIVE_PORT}/v1/files/content")
   fi
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! has_setup_arg '--non-interactive'; then

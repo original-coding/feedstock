@@ -176,7 +176,7 @@ bash scripts/install-center.sh --non-interactive \
   .docker-config/              # 仅当 ~/.docker 不可写时自动创建
 ```
 
-- **自包含**：运行期只使用 `<安装目录>/app` 内的源码/证书与 `<安装目录>/data` 数据目录，不挂载/引用开发工作区；升级时替换 `app/` 但保留 `app/tmp`（证书、日志）与 `data/`。
+- **自包含**：运行期容器只挂载 `<安装目录>/data/postgres`、`<安装目录>/data/center` 与证书；应用二进制、Web 静态资源、Go/Python 运行时均在镜像内，`app/` 不挂载进容器（只作为 Compose/脚本/证书/文档与源码构建回退）。不挂载/引用开发工作区；升级时替换 `app/` 但保留 `app/tmp`（证书、日志）与 `data/`。
 - **隔离**：`COMPOSE_PROJECT_NAME`、`COMPOSE_NETWORK`、`CENTER_PORT`、镜像标签（`<project>-center:<version>`、`<project>-embedding:<version>`）与数据目录（`CENTER_DATA_DIR`、`CENTER_POSTGRES_DATA_DIR`）均由安装器写入 `center.env`；执行 Compose 时会清除同名环境变量，避免被当前 shell 的开发栈变量覆盖。
 - **路径约定**：`app/docker/compose.yaml` 的 `../tmp/certs` 相对路径与构建上下文 `..` 保持仓库布局，因此证书位于 `app/tmp/certs`、构建上下文为 `app/`。
 - **不打包/复制**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`）、仓库固定测试 CA、秘密文件与日志不进入安装快照（发布包同样排除）。

@@ -76,6 +76,18 @@ def data_marker(base: Path, rels: list[str]) -> dict[str, tuple[int, str]]:
     return out
 
 
+def container_mounts(project: str, service: str) -> list[str]:
+    proc = run([
+        "docker", "ps", "-q",
+        "--filter", f"label=com.docker.compose.project={project}",
+        "--filter", f"label=com.docker.compose.service={service}",
+    ])
+    cid = last_line(proc.stdout)
+    expect(bool(cid), f"未找到容器 {project}/{service}")
+    proc = run(["docker", "inspect", "-f", "{{range .Mounts}}{{.Destination}} {{end}}", cid])
+    return [m for m in proc.stdout.split() if m]
+
+
 def package_tar(out_dir: Path, pattern: str) -> Path:
     tars = sorted(out_dir.glob(pattern))
     if not tars:
@@ -178,6 +190,9 @@ def main() -> int:
              "--install-dir", str(center_install), "--host", "127.0.0.1", "--port", str(args.center_port),
              "--project-name", center_project, "--tls-mode", "self-signed", "--issuance", "on"])
         run(["bash", str(center_install / "center.sh"), "status"])
+        center_mounts = container_mounts(center_project, "center")
+        expect("/data" in center_mounts, "中心容器未挂载运行时数据目录 /data")
+        expect("/app" not in center_mounts, "中心容器不应挂载 app/（应用代码与静态资源应在镜像内）")
         ca_path = center_install / "app" / "tmp" / "certs" / "ca.crt"
         ca_fp = H.cert_fingerprint(ca_path)
         center_url = f"https://127.0.0.1:{args.center_port}"
@@ -219,6 +234,7 @@ def main() -> int:
              "--new-password-file", "/data/alice-new.pw",
              "--public-fetch-url", f"{conn_url}/v1/files/content"])
         run(["bash", str(connector_install / "connector.sh"), "status"])
+        expect_eq(container_mounts(connector_project, "connector"), ["/data"], "连接器容器只应挂载运行时数据目录 /data")
         connector_cfg = json.loads((connector_install / "data" / "connector.json").read_text(encoding="utf-8"))
         connector_id = connector_cfg["connector_id"]
         pat = (connector_install / "data" / "secrets" / "pat.txt").read_text(encoding="utf-8").strip()

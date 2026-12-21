@@ -72,7 +72,7 @@ bash scripts/install-connector.sh --non-interactive \
   install-info.txt              # 非秘密安装摘要
 ```
 
-- 数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时为中心镜像内非 root 用户运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
+- 运行时容器只把 `<安装目录>/data` 挂载到 `/data`；Node 运行时与 `dist/` 在镜像内，`app/` 不挂载进容器。数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时为中心镜像内非 root 用户运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
 - 连接器不自动清理历史原文 blob/清单；磁盘容量由部署方规划。
 - 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9443），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心和本机 API。该端口需在宿主防火墙放行。
 - 容器只运行服务；`setup`/`ingest` 由安装器或管理入口启动一次性容器执行，共用同一数据目录。

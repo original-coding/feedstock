@@ -1,12 +1,14 @@
 # feedstock connector Windows install/update script (per-user, no administrator required).
 # Installs the package under %LOCALAPPDATA%\feedstock-connector by default, keeps the
-# persistent data directory, optionally runs setup, and starts the tray app.
+# persistent data directory, optionally runs setup, and creates a Start Menu shortcut.
+# The tray app is started by the user; use -Start to launch it immediately after install.
+# Auto-start at login is optional (-AutoStart or the tray menu).
 [CmdletBinding()]
 param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'feedstock-connector'),
   [switch]$AutoStart,
   [switch]$NoAutoStart,
-  [switch]$NoStart,
+  [switch]$Start,
   [switch]$Reconfigure,
   [string[]]$SetupArgs = @()
 )
@@ -135,7 +137,7 @@ try {
     Remove-Item -LiteralPath (Join-Path $startup 'feedstock-connector-tray.lnk') -Force -ErrorAction SilentlyContinue
   }
 
-  if (-not $NoStart) {
+  if ($Start) {
     Start-Process -FilePath $powershell -ArgumentList $trayArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
     Start-Sleep -Milliseconds 500
   }
@@ -161,7 +163,8 @@ try {
     "Tray:        $TrayScript",
     "Version:     $($buildInfo.version)",
     "Commit:      $($buildInfo.commit)",
-    'Tray start:  powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "app\feedstock-connector-tray.ps1"',
+    'Tray start:  Start Menu shortcut, or app\feedstock-connector-tray.cmd (user-started)',
+    'Auto-start:  optional: install -AutoStart, or tray menu "Start with Windows"',
     'CLI:         app\feedstock-connector.cmd setup|serve|ingest ...'
   )
   Set-Content -LiteralPath (Join-Path $InstallDir 'install-info.txt') -Value $infoLines -Encoding UTF8
@@ -172,7 +175,12 @@ try {
   Write-Host "  Data dir:    $DataDir"
   Write-Host "  Tray:        $TrayScript"
   if ($needSetup) { Write-Host '  Setup:       completed' } else { Write-Host '  Setup:       existing configuration kept' }
-  if ($NoStart) { Write-Host '  Tray:        not started (-NoStart)' }
+  if ($Start) {
+    Write-Host '  Tray:        started'
+  } else {
+    Write-Host '  Tray:        not started; launch the Start Menu shortcut or app\feedstock-connector-tray.cmd'
+  }
+  Write-Host '  Auto-start:  optional; use -AutoStart or the tray menu "Start with Windows"'
 } catch {
   Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red
   exit 1

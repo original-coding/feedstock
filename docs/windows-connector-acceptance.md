@@ -72,13 +72,14 @@
 
 - [ ] 安装脚本无需管理员权限；默认安装目录为 `%LOCALAPPDATA%\feedstock-connector`，可通过 `-InstallDir` 指定；带空格路径正常。
 - [ ] 首次安装且 `data\connector.json` 不存在时，脚本在控制台运行 `setup`（交互提示中文、密码/PAT 不回显）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`install.env`、`install-info.txt`。
-- [ ] 开始菜单出现托盘快捷方式；默认启动托盘后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
+- [ ] 开始菜单出现托盘快捷方式；安装脚本默认不自动启动托盘，用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
 - [ ] 托盘菜单 `Status` 显示运行状态；`Open log` 能打开 `logs\connector.out.log`；`Open data directory` 打开 `data\`；`Restart connector` 重启子进程且中心连接器仍 online；`Exit` 停止子进程、托盘退出并清理 PID 文件；任务管理器无残留 `node.exe`。
 - [ ] 刷新中心连接器详情，状态为 online；`ingest` 使用 `app\feedstock-connector.cmd ingest --config <InstallDir>\data\connector.json ...` 成功；ticket 下载与 SHA-256 校验通过。
 - [ ] 升级：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新，`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；中心连接器 ID/凭据不变并恢复 online。
 - [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置），旧服务停止后新配置可启动。
 - [ ] `-AutoStart` 创建当前用户启动文件夹快捷方式；注销/重新登录后托盘自动启动、连接器 online；`-NoAutoStart` 移除启动项。
-- [ ] `-NoStart` 只安装不启动托盘；手动运行 `app\feedstock-connector-tray.cmd` 可启动。
+- [ ] 托盘菜单 `Start with Windows` 可切换启动文件夹快捷方式：勾选后注销/登录自动启动，取消勾选后重启不再自启；重新打开托盘时菜单勾选状态与实际快捷方式一致。
+- [ ] 不传 `-Start` 时安装后不启动托盘，手动运行开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 可启动；传 `-Start` 时安装后立即启动托盘。
 - [ ] 秘密保护：`data\secrets\`、`connector.json` 不被其他普通用户读取（记录实际 ACL/继承设置）；日志、安装输出、`install-info.txt` 无 PAT/凭据/私钥/密码/原文。
 - [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9443 的清理结果符合预期；记录卸载/清理方式（脚本不自动删除 `data\`）。
 
@@ -100,7 +101,7 @@
 | `Ctrl+C` 停止表现与残留进程 | |
 | 托盘安装/首次 setup/菜单/退出 | |
 | 安装/更新保留 `data\`（连接器 ID/PAT/证书） | |
-| 登录自启（`-AutoStart`）与 `-NoStart` | |
+| 启动方式（用户启动/`-Start`）与开机自启（`-AutoStart`/托盘菜单） | |
 | 托盘/安装脚本 ACL 与日志脱敏 | |
 | 日志/输出脱敏结论 | |
 | 未通过项与处理 | |

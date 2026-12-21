@@ -893,6 +893,8 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'connector.json',
     'Start-Process',
     'ShowBalloonTip',
+    'Start with Windows',
+    'WScript.Shell',
   ]) {
     if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
   }
@@ -912,6 +914,8 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'WScript.Shell',
     'Startup',
     'feedstock-connector-tray.ps1',
+    '[switch]$Start',
+    'Start with Windows',
   ]) {
     if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
   }

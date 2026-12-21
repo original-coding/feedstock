@@ -221,7 +221,7 @@ test('Windows tray and install/update entries are present and ASCII-safe', () =>
     assert.ok(tray.includes(needle), `tray script should contain ${needle}`);
   }
   const install = readFileSync(join(dir, 'install-connector-windows.ps1'), 'utf8');
-  for (const needle of ['LOCALAPPDATA', 'install.env', 'install-info.txt', '--install-dir', 'WScript.Shell', 'Startup', 'feedstock-connector-tray.ps1']) {
+  for (const needle of ['LOCALAPPDATA', 'install.env', 'install-info.txt', '--install-dir', 'WScript.Shell', 'Startup', 'feedstock-connector-tray.ps1', '[switch]$Start']) {
     assert.ok(install.includes(needle), `installer should contain ${needle}`);
   }
   const trayCmd = readFileSync(join(dir, 'feedstock-connector-tray.cmd'), 'utf8');

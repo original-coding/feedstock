@@ -36,6 +36,12 @@ $StdoutLog = Join-Path $LogDir 'connector.out.log'
 $StderrLog = Join-Path $LogDir 'connector.err.log'
 $ConnectorPid = Join-Path $LogDir 'connector.pid'
 $TrayPid = Join-Path $LogDir 'tray.pid'
+$script:powershellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$script:trayScriptPath = $PSCommandPath
+if (-not $script:trayScriptPath) { $script:trayScriptPath = Join-Path $AppDir 'feedstock-connector-tray.ps1' }
+$script:startupShortcut = $null
+$startupDir = [Environment]::GetFolderPath('Startup')
+if ($startupDir) { $script:startupShortcut = Join-Path $startupDir 'feedstock-connector-tray.lnk' }
 
 if (-not (Test-Path -LiteralPath $NodeExe)) {
   [System.Windows.Forms.MessageBox]::Show("Bundled Node runtime not found: $NodeExe", 'feedstock connector') | Out-Null
@@ -93,6 +99,27 @@ function Open-DataDirectory {
   Start-Process -FilePath 'explorer.exe' -ArgumentList ('"' + $DataDir + '"')
 }
 
+function Set-TrayAutoStart {
+  param([bool]$Enabled)
+  if (-not $script:startupShortcut) { return $false }
+  if ($Enabled) {
+    $parent = Split-Path -Parent $script:startupShortcut
+    if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script:trayScriptPath + '"'
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($script:startupShortcut)
+    $shortcut.TargetPath = $script:powershellExe
+    $shortcut.Arguments = $arguments
+    $shortcut.WorkingDirectory = $InstallDir
+    $shortcut.WindowStyle = 7
+    $shortcut.Description = 'feedstock connector tray (autostart)'
+    $shortcut.Save()
+    return $true
+  }
+  Remove-Item -LiteralPath $script:startupShortcut -Force -ErrorAction SilentlyContinue
+  return $false
+}
+
 try {
   $sha = [System.Security.Cryptography.SHA256]::Create()
   $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($InstallDir.ToLowerInvariant()))
@@ -121,6 +148,19 @@ try {
   $itemData.Add_Click({ Open-DataDirectory })
   $itemRestart = New-Object -TypeName System.Windows.Forms.ToolStripMenuItem -ArgumentList 'Restart connector'
   $itemRestart.Add_Click({ Stop-Connector; Start-Connector })
+  $itemAutoStart = New-Object -TypeName System.Windows.Forms.ToolStripMenuItem -ArgumentList 'Start with Windows'
+  if ($script:startupShortcut) { $itemAutoStart.Checked = Test-Path -LiteralPath $script:startupShortcut }
+  $itemAutoStart.Add_Click({
+    if (-not $script:startupShortcut) { return }
+    $newState = -not $script:autoStartItem.Checked
+    try {
+      [void](Set-TrayAutoStart -Enabled $newState)
+      $script:autoStartItem.Checked = $newState
+    } catch {
+      [System.Windows.Forms.MessageBox]::Show("Unable to update auto-start: $($_.Exception.Message)", 'feedstock connector') | Out-Null
+    }
+  })
+  $script:autoStartItem = $itemAutoStart
   $itemExit = New-Object -TypeName System.Windows.Forms.ToolStripMenuItem -ArgumentList 'Exit'
   $itemExit.Add_Click({
     $script:exiting = $true
@@ -133,6 +173,7 @@ try {
   [void]$menu.Items.Add($itemLog)
   [void]$menu.Items.Add($itemData)
   [void]$menu.Items.Add($itemRestart)
+  [void]$menu.Items.Add($itemAutoStart)
   [void]$menu.Items.Add((New-Object -TypeName System.Windows.Forms.ToolStripSeparator))
   [void]$menu.Items.Add($itemExit)
   $script:notify.ContextMenuStrip = $menu

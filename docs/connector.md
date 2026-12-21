@@ -316,7 +316,7 @@ cd feedstock-connector-0.1.0-linux-x64
 
 - `setup` 生成 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；`config.example.json` 仅用于手工配置（字段与 setup 产物一致，凭据为占位符）。
 - Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。
-- Windows：解压 zip 后可直接运行 `feedstock-connector.cmd setup` / `serve` / `ingest`，或运行 `install-connector-windows.cmd` 安装到 `%LOCALAPPDATA%\feedstock-connector`（可用 `-InstallDir`），由托盘应用后台运行；数据目录为 `<安装目录>\data`，升级时保留。托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
+- Windows：解压 zip 后可直接运行 `feedstock-connector.cmd setup` / `serve` / `ingest`，或运行 `install-connector-windows.cmd` 安装到 `%LOCALAPPDATA%\feedstock-connector`（可用 `-InstallDir`）；托盘应用由用户从开始菜单快捷方式自行启动（`-Start` 可安装后立即启动），开机自启动可选（`-AutoStart` 或托盘菜单 `Start with Windows`）；数据目录为 `<安装目录>\data`，升级时保留。托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 需要系统 glibc 等基础运行库与包内 Node 二进制匹配；不需要 `npm install`。
 - 运行前准备：中心可达、连接器证书与私钥、部署 CA/组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI/MCP）本机信任部署 CA 或组织 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。

@@ -136,7 +136,7 @@ Set-Location "C:\Program Files\feedstock\feedstock-connector-0.1.0-windows-x64"
   使用 `.cmd`，或 `powershell -ExecutionPolicy Bypass -File .\feedstock-connector.ps1 ...`。
 - `--help` 由包入口打印（列出 setup/serve/ingest）；`<command> --help` 转发给对应命令（`serve --help` 显示服务入口用法）。
 - 退出码与 Linux 一致：`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误。按 `Ctrl+C` 停止 `serve` 时由服务完成优雅退出。
-- 托盘后台运行：解压后执行 `install-connector-windows.cmd`（默认安装到 `%LOCALAPPDATA%\feedstock-connector`），安装脚本首次会运行 `setup` 并启动托盘；升级时对原安装目录重跑安装脚本，`<安装目录>\data` 中的配置、PAT、证书与原文存储保留。托盘菜单提供状态、日志、数据目录、重启与退出。设计见仓库 `docs/design/windows-connector-tray.md`，实机验收见 `docs/windows-connector-acceptance.md`。
+- 托盘后台运行：解压后执行 `install-connector-windows.cmd`（默认安装到 `%LOCALAPPDATA%\feedstock-connector`），安装脚本首次会运行 `setup`，默认不自动启动托盘，用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动（`-Start` 可安装后立即启动）；升级时对原安装目录重跑安装脚本，`<安装目录>\data` 中的配置、PAT、证书与原文存储保留。托盘菜单提供状态、日志、数据目录、重启、开机自启动开关与退出。设计见仓库 `docs/design/windows-connector-tray.md`，实机验收见 `docs/windows-connector-acceptance.md`。
 
 ## BUILD-INFO.json
 

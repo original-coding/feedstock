@@ -180,7 +180,7 @@ def main() -> int:
         run(["bash", str(center_install / "center.sh"), "status"])
         ca_path = center_install / "app" / "tmp" / "certs" / "ca.crt"
         ca_fp = H.cert_fingerprint(ca_path)
-        center_url = f"https://localhost:{args.center_port}"
+        center_url = f"https://127.0.0.1:{args.center_port}"
         initial_admin_pw = last_line(run(["bash", str(center_install / "center.sh"), "read-password"]).stdout)
         expect(bool(initial_admin_pw), "未读到中心初始密码")
 
@@ -210,7 +210,7 @@ def main() -> int:
         alice_new_file.write_text(alice_new_pw + "\n", encoding="utf-8")
         os.chmod(alice_pw_file, 0o600)
         os.chmod(alice_new_file, 0o600)
-        conn_url = f"https://localhost:{args.connector_port}"
+        conn_url = f"https://127.0.0.1:{args.connector_port}"
         run(["bash", str(connector_pkg / "scripts" / "install-connector.sh"), "--non-interactive",
              "--install-dir", str(connector_install), "--port", str(args.connector_port),
              "--project-name", connector_project, "--", "--non-interactive",

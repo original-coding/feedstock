@@ -191,7 +191,7 @@ def main() -> int:
         expect_eq((r.data or {}).get("password_change_required"), True, "admin password_change_required")
         admin_new_pw = "AdminNew-" + uuid.uuid4().hex[:12] + "9"
         r = admin.call("POST", "/auth/password", json_body={"current_password": initial_admin_pw, "new_password": admin_new_pw}, origin=True)
-        expect_status(r, 200, label="admin change password")
+        expect_status(r, 204, label="admin change password")
         r = admin.call("POST", "/auth/login", json_body={"username": "admin", "password": admin_new_pw}, origin=True)
         expect_status(r, 200, label="admin login after change")
         r = admin.call("POST", "/users/create", json_body={"username": "alice", "display_name": "资源所有者 Alice"})

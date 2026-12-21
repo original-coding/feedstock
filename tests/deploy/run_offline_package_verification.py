@@ -109,7 +109,7 @@ def existing_package(out_dir: Path, prefix: str, version: str) -> Path:
     name = f"{prefix}-{version}-linux-{host_arch()}.tar.gz"
     path = out_dir / name
     if not path.is_file():
-        raise FatalError(f"未找到当前 HEAD 版本 {version} 的已有包: {path}；请先运行对应打包脚本，或去掉 --no-build")
+        raise FatalError(f"未找到当前 HEAD 版本 {version} 的已有包: {path}；请先运行对应打包脚本并检查构建日志")
     return path
 
 
@@ -146,20 +146,13 @@ def search_project(client: Client, name: str) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Linux 离线安装/更新包端到端验证")
     parser.add_argument("--keep-work", action="store_true", help="保留临时安装目录与栈用于排查")
-    parser.add_argument("--reuse-images", action="store_true", help="打包时复用本机已有同名镜像")
-    parser.add_argument("--no-build", "--reuse-packages", dest="no_build", action="store_true",
-                        help="跳过打包/镜像构建，复用 tmp 下与当前 HEAD 版本匹配的已有离线包")
-    parser.add_argument("--center-package", type=Path, default=None,
-                        help="配合 --no-build 指定已有中心离线包")
-    parser.add_argument("--connector-package", type=Path, default=None,
-                        help="配合 --no-build 指定已有连接器容器包")
+    parser.add_argument("--rebuild", action="store_true",
+                        help="强制重新构建镜像与离线包（默认自动复用当前 HEAD 已有包/镜像）")
     parser.add_argument("--center-port", type=int, default=9153)
     parser.add_argument("--connector-port", type=int, default=9654)
     parser.add_argument("--work-dir", type=Path, default=None)
     args = parser.parse_args()
 
-    if not args.no_build and (args.center_package is not None or args.connector_package is not None):
-        raise FatalError("--center-package/--connector-package 需要配合 --no-build 使用")
     if args.center_port in RESERVED_PORTS or args.connector_port in RESERVED_PORTS:
         raise FatalError("中心/连接器端口为保留端口，请改用其他端口")
     if args.center_port == args.connector_port:
@@ -172,37 +165,24 @@ def main() -> int:
     if work.exists() and any(work.iterdir()):
         raise FatalError(f"工作目录非空: {work}")
     work.mkdir(parents=True, exist_ok=True)
-    center_src_dir = work / "center-package"
-    connector_src_dir = work / "connector-package"
     center_install = work / "install" / "center"
     connector_install = work / "install" / "connector"
     center_project = "feedstock-offline-eval-center"
     connector_project = "feedstock-offline-eval-connector"
 
     project_images: list[str] = []
-    canonical_images: list[str] = []
     success = False
     head_version = run(["git", "rev-parse", "--short=9", "HEAD"]).stdout.strip()
     expect(bool(head_version), "无法解析当前 HEAD 版本")
     try:
-        if args.no_build:
-            log(f"复用已有离线包（--no-build，HEAD {head_version}）")
-            center_tar = args.center_package.resolve() if args.center_package is not None else existing_package(
-                ROOT / "tmp" / "center-package-offline", "feedstock-center", head_version)
-            connector_tar = args.connector_package.resolve() if args.connector_package is not None else existing_package(
-                ROOT / "tmp" / "connector-container-package", "feedstock-connector", head_version)
-            expect(center_tar.is_file(), f"中心离线包不存在: {center_tar}")
-            expect(connector_tar.is_file(), f"连接器容器包不存在: {connector_tar}")
-        else:
-            log("构建中心与连接器离线发布包（HEAD 已提交快照）")
-            if not args.reuse_images:
-                run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir)])
-                run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir)])
-            else:
-                run(["bash", "scripts/package-center-offline.sh", "--out-dir", str(center_src_dir), "--reuse-images"])
-                run(["bash", "scripts/package-connector-container.sh", "--out-dir", str(connector_src_dir), "--reuse-images"])
-            center_tar = package_tar(center_src_dir, "feedstock-center-*-linux-*.tar.gz")
-            connector_tar = package_tar(connector_src_dir, "feedstock-connector-*-linux-*.tar.gz")
+        log(f"检查离线包（HEAD {head_version}；当前版本已有包/镜像则复用）")
+        build_args = ["--rebuild"] if args.rebuild else []
+        run(["bash", "scripts/package-center-offline.sh", *build_args])
+        run(["bash", "scripts/package-connector-container.sh", *build_args])
+        center_tar = existing_package(ROOT / "tmp" / "center-package-offline", "feedstock-center", head_version)
+        connector_tar = existing_package(ROOT / "tmp" / "connector-container-package", "feedstock-connector", head_version)
+        expect(center_tar.is_file(), f"中心离线包不存在: {center_tar}")
+        expect(connector_tar.is_file(), f"连接器容器包不存在: {connector_tar}")
         center_pkg = extract(center_tar, work / "extract" / "center")
         connector_pkg = extract(connector_tar, work / "extract" / "connector")
         expect((center_pkg / "images" / "manifest.env").is_file(), "中心离线包缺少 images/manifest.env")
@@ -212,11 +192,6 @@ def main() -> int:
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")
         expect_eq(center_version, head_version, "中心离线包版本与当前 HEAD 匹配")
         expect_eq(connector_version, head_version, "连接器容器包版本与当前 HEAD 匹配")
-        canonical_images = [
-            f"feedstock-center:{center_version}",
-            f"feedstock-embedding:{center_version}",
-            f"feedstock-connector:{connector_version}",
-        ]
         project_images = [
             f"{center_project}-center:{center_version}",
             f"{center_project}-embedding:{center_version}",
@@ -360,9 +335,6 @@ def main() -> int:
                 run(["bash", str(center_install / "center.sh"), "down", "--volumes"], check=False)
             for image in project_images:
                 run(["docker", "image", "rm", "-f", image], check=False)
-            if not args.no_build:
-                for image in canonical_images:
-                    run(["docker", "image", "rm", image], check=False)
             shutil.rmtree(work, ignore_errors=True)
             log("临时资源已清理")
         else:

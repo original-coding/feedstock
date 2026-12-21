@@ -365,14 +365,14 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 源码包不包含镜像，目标机安装时需要构建。运维交付使用离线镜像包：
 
 ```bash
-bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--reuse-images]
+bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 ```
 
 - 脚本先调用 `scripts/package-center.sh` 生成源码快照，再在同一份源码上构建 `feedstock-center:<version>` 与 `feedstock-embedding:<version>`，`docker save` 到包内 `images/center.tar`、`images/embedding.tar`，并写入 `images/manifest.env`。
 - 产物：`tmp/center-package-offline/feedstock-center-<version>-linux-<arch>.tar.gz`；包体包含源码、安装器、文档与两份镜像，明显大于源码包。
 - 安装器检测到 `images/manifest.env` 后默认执行 `docker load`，**不再访问构建网络**；`--build` 仍可强制从源码构建。镜像架构必须与目标主机一致（构建时按当前主机架构）。
 - 安装/升级命令不变：解压新包，对原 `--install-dir` 重跑 `scripts/install-center.sh`；`data/`、证书、随机密钥与初始密码文件保留。`--no-build` 在离线包中表示加载包内镜像。
-- 跳过构建：若当前 HEAD 版本的 `feedstock-center-<version>-linux-<arch>.tar.gz` 已存在，直接解压安装即可，无需重跑打包脚本；镜像已存在但需要重新组装包时，用 `--reuse-images` 跳过 Docker 构建。
+- 自动复用：脚本按当前 HEAD 版本检查已有镜像与最终离线包；当前版本的镜像已存在时跳过 Docker 构建，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
 - 目标机只需 Docker/Compose 与基础工具（`openssl`、`curl`、`tar` 等），不需要 Go/Node/npm；在线源码构建回退才需要镜像源与模型源。
 - 离线包不含固定测试 CA、PAT、密钥、数据库或原文；仍由安装器在目标机生成部署 CA 与管理员初始密码。
 

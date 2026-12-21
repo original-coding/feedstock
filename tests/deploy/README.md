@@ -18,7 +18,7 @@ bash scripts/e2e-offline-packages.sh --help
 - 失败时只输出脱敏诊断（类别/数量或已替换秘密的日志末尾）；加 `--keep-work` 可保留工作目录与临时中心栈用于排查（不自动清理）。
 - 默认参数：Compose 项目/网络 `feedstock-eval-17`、中心 `https://127.0.0.2:9143`、连接器 `127.0.0.1:9644`。端口 `8443/8543/9043/9243/9443/9543/9643` 为保留/其他栈常用端口，脚本会拒绝使用；启动前检查目标端口与项目资源是否空闲，有残留时需显式 `--reset-stale` 清理（仅清理本项目资源）或换参数。
 - 选项：`--no-build`（复用已有 `tmp/center-package/*.tar.gz` 与 `tmp/connector-package/*`）、`--rebuild-connector`、`--keep-work`、`--reset-stale`、`--project`、`--center-port`、`--connector-port`、`--work-dir`。
-- 离线包脚本选项：`--no-build`/`--reuse-packages` 跳过打包与镜像构建，复用 `tmp/center-package-offline/feedstock-center-<HEAD>-linux-<arch>.tar.gz` 与 `tmp/connector-container-package/feedstock-connector-<HEAD>-linux-<arch>.tar.gz`；`--center-package`/`--connector-package` 可指定已有包路径；`--reuse-images` 仅在重新打包时跳过 Docker 镜像构建。`e2e-installers.sh --no-build` 只复用源码/独立连接器包，中心首次安装仍从源码包构建镜像；需要跳过镜像构建时使用离线包流程。
+- 离线包验证自动检查 `tmp/center-package-offline/feedstock-center-<HEAD>-linux-<arch>.tar.gz` 与 `tmp/connector-container-package/feedstock-connector-<HEAD>-linux-<arch>.tar.gz`：当前 HEAD 的包/镜像已存在则复用并跳过对应构建，`--rebuild` 强制重建。`e2e-installers.sh --no-build` 只复用源码/独立连接器包，中心首次安装仍从源码包构建镜像；需要跳过镜像构建时使用离线包流程。
 - 默认行为：中心发布包每次从当前 `HEAD` 构建到本次工作目录；连接器包在 `tmp/connector-package/` 缺失，或包内 `BUILD-INFO.json` 的 commit 与当前 `HEAD` 的 `src/connector` 不一致时重新构建（`scripts/package-connector.sh`），否则复用并校验一致性。验证要求连接器包基于当前集成代码；`--no-build` 要求现有包已存在且 `src/connector` 与其 commit 一致。
 - 首次运行需要构建中心/embedding 镜像（依赖 Docker 构建缓存/网络）；连接器包缺失时的构建依赖 Node 运行时缓存或网络，失败会非零退出，不会省略 Windows 包。
 

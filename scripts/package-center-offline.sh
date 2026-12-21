@@ -2,7 +2,7 @@
 # 构建中心离线安装/更新包：源码快照 + 预构建的 center/embedding 镜像（docker save）。
 #
 # 用法：
-#   bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--skip-build]
+#   bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
 #   - 先用 scripts/package-center.sh 从 git 已提交快照生成源码包（含安装器、Compose、文档）。
@@ -10,7 +10,7 @@
 #     feedstock-embedding:<version>），并 docker save 到包内 images/。
 #   - 写入 images/manifest.env（架构、镜像名、文件路径）与更新后的 RELEASE-INFO。
 #   - 目标机安装时 install-center.sh 默认 docker load 这些镜像，不访问构建网络。
-#   - --reuse-images/--skip-build 跳过构建，直接保存本机已有同名镜像（用于重复打包）。
+#   - 自动检查当前版本（HEAD）的最终离线包/镜像：已存在则复用并跳过对应构建；--rebuild 强制重新构建镜像与离线包。
 #   - 产物：tmp/center-package-offline/feedstock-center-<version>-<platform>.tar.gz。
 #
 # 说明：只支持从已提交 git 快照打包；默认按当前主机架构构建（linux/amd64 或 linux/arm64）。
@@ -23,7 +23,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 REF="HEAD"
 OUT_DIR="$ROOT/tmp/center-package-offline"
-SKIP_BUILD=0
+REBUILD=0
 WORK=""
 
 usage() {
@@ -32,6 +32,7 @@ usage() {
 
 cleanup() {
   if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
+  if [ -n "${archive_tmp:-}" ] && [ -f "$archive_tmp" ]; then rm -f "$archive_tmp"; fi
   return 0
 }
 trap cleanup EXIT
@@ -42,17 +43,13 @@ while [ $# -gt 0 ]; do
     --ref=*) REF="${1#--ref=}"; shift ;;
     --out-dir) OUT_DIR="${2:?--out-dir 需要目录}"; shift 2 ;;
     --out-dir=*) OUT_DIR="${1#--out-dir=}"; shift ;;
-    --skip-build|--reuse-images) SKIP_BUILD=1; shift ;;
+    --rebuild) REBUILD=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "package-center-offline: 未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
 require_cmd git tar sha256sum stat bash
-ensure_docker_config
-if [ "$SKIP_BUILD" -eq 0 ]; then
-  require_cmd docker
-fi
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
@@ -69,6 +66,17 @@ PLATFORM_TAG="linux-${ARCH}"
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+ARCHIVE="$OUT_DIR/feedstock-center-${VERSION}-${PLATFORM_TAG}.tar.gz"
+archive_tmp=""
+
+if [ "$REBUILD" -eq 0 ] && [ -f "$ARCHIVE" ]; then
+  log "已存在当前版本（${VERSION}）离线包，跳过镜像构建与打包: $ARCHIVE"
+  [ -f "$OUT_DIR/package-info.txt" ] && printf '  package-info: %s\n' "$OUT_DIR/package-info.txt" >&2
+  exit 0
+fi
+
+ensure_docker_config
+require_cmd docker
 WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
 SRC_PKG_DIR="$WORK/source-package"
 mkdir -p "$SRC_PKG_DIR" "$WORK/src"
@@ -85,7 +93,20 @@ PKG="$WORK/src/feedstock-center-${VERSION}"
 CENTER_REF="feedstock-center:${VERSION}"
 EMBEDDING_REF="feedstock-embedding:${VERSION}"
 
-if [ "$SKIP_BUILD" -eq 0 ]; then
+need_center=1
+need_embedding=1
+if [ "$REBUILD" -eq 0 ]; then
+  if docker image inspect "$CENTER_REF" >/dev/null 2>&1 \
+    && [ "$(docker image inspect -f '{{.Architecture}}' "$CENTER_REF" 2>/dev/null || true)" = "$ARCH" ]; then
+    need_center=0
+  fi
+  if docker image inspect "$EMBEDDING_REF" >/dev/null 2>&1 \
+    && [ "$(docker image inspect -f '{{.Architecture}}' "$EMBEDDING_REF" 2>/dev/null || true)" = "$ARCH" ]; then
+    need_embedding=0
+  fi
+fi
+
+if [ "$need_center" -eq 1 ]; then
   log "构建中心镜像 ${CENTER_REF}（${PLATFORM}）..."
   GO_VERSION="1.23.6"
   GO_DEFAULT="https://golang.google.cn/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz"
@@ -104,7 +125,11 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
       die "中心镜像构建失败（完整日志在临时目录，已清理；请重跑或设置 NODE_IMAGE/GOPROXY/NPM_REGISTRY 等构建参数）"
     }
   ok "中心镜像构建完成: $CENTER_REF"
+else
+  log "复用已有中心镜像: ${CENTER_REF}（架构 ${ARCH}）"
+fi
 
+if [ "$need_embedding" -eq 1 ]; then
   log "构建 embedding 镜像 ${EMBEDDING_REF}（${PLATFORM}）..."
   docker build \
     -f "$PKG/src/embedding/Dockerfile" \
@@ -119,10 +144,7 @@ if [ "$SKIP_BUILD" -eq 0 ]; then
     }
   ok "embedding 镜像构建完成: $EMBEDDING_REF"
 else
-  log "跳过构建，复用本机已有镜像: ${CENTER_REF} / ${EMBEDDING_REF}"
-  for img in "$CENTER_REF" "$EMBEDDING_REF"; do
-    docker image inspect "$img" >/dev/null 2>&1 || die "缺少已有镜像 $img；去掉 --reuse-images 可先构建"
-  done
+  log "复用已有 embedding 镜像: ${EMBEDDING_REF}（架构 ${ARCH}）"
 fi
 
 for img in "$CENTER_REF" "$EMBEDDING_REF"; do
@@ -153,10 +175,11 @@ chmod 0644 "$PKG/images/manifest.env"
 } >>"$PKG/RELEASE-INFO"
 
 # 重新打包（顶层目录保持不变）。
-ARCHIVE="$OUT_DIR/feedstock-center-${VERSION}-${PLATFORM_TAG}.tar.gz"
 ARCHIVE_TMP="$OUT_DIR/.feedstock-center-${VERSION}-${PLATFORM_TAG}.tar.gz.tmp.$$"
+archive_tmp="$ARCHIVE_TMP"
 ( cd "$WORK/src" && tar -czf "$ARCHIVE_TMP" "feedstock-center-${VERSION}" ) || die "创建离线发布包失败"
 mv -f "$ARCHIVE_TMP" "$ARCHIVE"
+archive_tmp=""
 
 # 基本校验：重新解压检查安装器可运行、镜像文件与清单存在。
 VERIFY="$WORK/verify"

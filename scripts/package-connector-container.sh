@@ -2,7 +2,7 @@
 # 构建连接器 Linux 容器离线安装/更新包：安装脚本 + Compose + 预构建连接器镜像。
 #
 # 用法：
-#   bash scripts/package-connector-container.sh [--ref <git-ref>] [--out-dir <目录>] [--reuse-images]
+#   bash scripts/package-connector-container.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
 #   - 从已提交 git 快照取安装脚本、connector Compose 与连接器源码构建镜像；
@@ -12,7 +12,7 @@
 #   - 目标机解压后执行 scripts/install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
 # 产物：tmp/connector-container-package/feedstock-connector-<version>-<platform>.tar.gz
-# --reuse-images 跳过构建，保存本机已有同名镜像（用于重复打包）。
+# 自动检查当前版本（HEAD）的最终离线包/镜像：已存在则复用并跳过对应构建；--rebuild 强制重新构建镜像与离线包。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
@@ -21,7 +21,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 REF="HEAD"
 OUT_DIR="$ROOT/tmp/connector-container-package"
-REUSE_IMAGES=0
+REBUILD=0
 WORK=""
 
 usage() {
@@ -30,6 +30,7 @@ usage() {
 
 cleanup() {
   if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then rm -rf "$WORK"; fi
+  if [ -n "${archive_tmp:-}" ] && [ -f "$archive_tmp" ]; then rm -f "$archive_tmp"; fi
   return 0
 }
 trap cleanup EXIT
@@ -40,15 +41,13 @@ while [ $# -gt 0 ]; do
     --ref=*) REF="${1#--ref=}"; shift ;;
     --out-dir) OUT_DIR="${2:?--out-dir 需要目录}"; shift 2 ;;
     --out-dir=*) OUT_DIR="${1#--out-dir=}"; shift ;;
-    --reuse-images|--skip-build) REUSE_IMAGES=1; shift ;;
+    --rebuild) REBUILD=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "package-connector-container: 未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
 require_cmd git tar sha256sum stat bash
-ensure_docker_config
-if [ "$REUSE_IMAGES" -eq 0 ]; then require_cmd docker; fi
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
@@ -66,15 +65,33 @@ IMAGE_REF="feedstock-connector:${VERSION}"
 
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+ARCHIVE="$OUT_DIR/feedstock-connector-${VERSION}-${PLATFORM_TAG}.tar.gz"
+archive_tmp=""
+
+if [ "$REBUILD" -eq 0 ] && [ -f "$ARCHIVE" ]; then
+  log "已存在当前版本（${VERSION}）离线包，跳过镜像构建与打包: $ARCHIVE"
+  [ -f "$OUT_DIR/package-info.txt" ] && printf '  package-info: %s\n' "$OUT_DIR/package-info.txt" >&2
+  exit 0
+fi
+
+ensure_docker_config
+require_cmd docker
 WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
 BUILD_SRC="$WORK/build-src"
 PKG="$WORK/package/feedstock-connector-${VERSION}"
-mkdir -p "$BUILD_SRC" "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$WORK/package"
+mkdir -p "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$WORK/package"
 
-# 用已提交快照构建，保证镜像与 RECORD 中的 commit 一致。
-git -C "$ROOT" archive --format=tar "$COMMIT" -- src/connector docker/connector.Dockerfile docker/connector-entrypoint.sh | tar -xf - -C "$BUILD_SRC"
-[ -f "$BUILD_SRC/src/connector/package.json" ] || die "提交 ${VERSION} 缺少 src/connector"
-if [ "$REUSE_IMAGES" -eq 0 ]; then
+need_build=1
+if [ "$REBUILD" -eq 0 ] && docker image inspect "$IMAGE_REF" >/dev/null 2>&1 \
+  && [ "$(docker image inspect -f '{{.Architecture}}' "$IMAGE_REF" 2>/dev/null || true)" = "$ARCH" ]; then
+  need_build=0
+fi
+
+if [ "$need_build" -eq 1 ]; then
+  # 用已提交快照构建，保证镜像与 commit 一致。
+  mkdir -p "$BUILD_SRC"
+  git -C "$ROOT" archive --format=tar "$COMMIT" -- src/connector docker/connector.Dockerfile docker/connector-entrypoint.sh | tar -xf - -C "$BUILD_SRC"
+  [ -f "$BUILD_SRC/src/connector/package.json" ] || die "提交 ${VERSION} 缺少 src/connector"
   log "构建连接器镜像 ${IMAGE_REF}（${PLATFORM}）..."
   docker build \
     -f "$BUILD_SRC/docker/connector.Dockerfile" \
@@ -88,8 +105,7 @@ if [ "$REUSE_IMAGES" -eq 0 ]; then
     }
   ok "连接器镜像构建完成: $IMAGE_REF"
 else
-  log "跳过构建，复用本机已有镜像: $IMAGE_REF"
-  docker image inspect "$IMAGE_REF" >/dev/null 2>&1 || die "缺少已有镜像 $IMAGE_REF；去掉 --reuse-images 可先构建"
+  log "复用已有连接器镜像: ${IMAGE_REF}（架构 ${ARCH}）"
 fi
 
 img_arch="$(docker image inspect -f '{{.Architecture}}' "$IMAGE_REF" 2>/dev/null || true)"
@@ -128,10 +144,11 @@ IMAGE_CONNECTOR_FILE=images/connector.tar
 EOF
 chmod 0644 "$PKG/images/manifest.env"
 
-ARCHIVE="$OUT_DIR/feedstock-connector-${VERSION}-${PLATFORM_TAG}.tar.gz"
 ARCHIVE_TMP="$OUT_DIR/.feedstock-connector-${VERSION}-${PLATFORM_TAG}.tar.gz.tmp.$$"
+archive_tmp="$ARCHIVE_TMP"
 ( cd "$WORK/package" && tar -czf "$ARCHIVE_TMP" "feedstock-connector-${VERSION}" ) || die "创建连接器容器发布包失败"
 mv -f "$ARCHIVE_TMP" "$ARCHIVE"
+archive_tmp=""
 
 VERIFY="$WORK/verify"
 mkdir -p "$VERIFY"

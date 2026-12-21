@@ -1,7 +1,7 @@
 # feedstock 当前验收记录
 
 > 验收日期：2026-12-18（主体验收）；2026-12-21（Linux 离线安装/更新包补充验证）（Asia/Shanghai）
-> 验收基线：主体验收 `03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、集成收口与评审修复 `3413eda`；Linux 离线安装/更新包补充验证 `48dd6bcec`
+> 验收基线：主体验收 `03e143a`（含 MCP 表面、检索词法/评测、部署安装与连接器 `setup` 全部实现）、集成收口与评审修复 `3413eda`；Linux 离线安装/更新包与 Windows 托盘交付补充验证 `6f4514333`
 > 自动化验收环境：本地 Compose 栈（https://localhost:8443，项目 `feedstock`）；本轮已重建验收数据。MCP 实栈、部署安装器与检索评测使用独立临时 Compose 项目/端口/数据卷并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），与自动化验收栈隔离；本次未创建或更新
 > 人工初步验收：**通过（初步）**（2026-12-18，版本 `main@e4b5eea`，Git tag `manual-acceptance-2026-12-18`）；覆盖核心 API 主链路，详见第 5 节
@@ -42,17 +42,18 @@
 
 > 连接器、中心与 MCP 包哈希随归档时间戳和构建 commit 变化，复跑后以 `tmp/connector-package/package-info.txt`、`tmp/center-package/package-info.txt`、`tmp/mcp-package/package-info.txt` 与各包 `BUILD-INFO.json` 为准。
 
-### 1.3 Linux 离线安装/更新包专项（2026-12-21）
+### 1.3 Linux 离线安装/更新包与 Windows 托盘交付专项（2026-12-21）
 
-> 基线：`48dd6bcec`（Linux 离线镜像中心包、连接器 Linux 容器包、中心 `data/` 持久化目录、连接器容器 setup/ingest 与管理入口）。
+> 基线：`6f4514333`（Linux 离线镜像中心包、连接器 Linux 容器包、中心 `data/` 持久化目录、连接器容器 setup/ingest、Windows 托盘后台应用与安装/更新脚本）。
 > 环境：Ubuntu 22.04（WSL2），Docker 29.7.2 / Compose v5.5.0；使用独立临时项目/端口/目录，结束后清理；不触碰开发栈与人工验收环境。
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
 | 离线安装/更新包全流程 | `bash scripts/e2e-offline-packages.sh` | 通过：构建中心离线包与连接器容器包 → 安装中心（离线镜像、自签 CA、启用签发）→ 创建 alice → 容器化连接器 setup（自动签发、host 网络）→ online、ingest、检索、ticket、下载 hash → 同目录升级并验证中心/连接器 `data/` 保留；约 2 分钟；临时栈/镜像/目录已清理 |
-| 现有安装器回归 | `bash scripts/e2e-installers.sh` | 20/20 通过，36.7s；中心 `data/postgres`、`data/center` 持久化目录、中心重跑/组织 CA 切换数据保留、连接器包 setup/serve/ingest/ticket、敏感扫描 49 目标 0 命中；开发栈/人工验收栈保持运行健康 |
-| 连接器单元测试/类型 | `cd src/connector && npm test`；`npm run typecheck` | 171 passed / 0 failed；typecheck 通过；含 Node 20 证书日期字段兼容回退 |
-| 文档检查 | `bash scripts/check-docs.sh` | OK（84 个 Markdown，772 条相对链接；README 75/120 行，AGENTS 92/180 行） |
+| 现有安装器回归 | `bash scripts/e2e-installers.sh` | 20/20 通过，42.0s；中心 `data/postgres`、`data/center` 持久化目录、中心重跑/组织 CA 切换数据保留、连接器包 setup/serve/ingest/ticket、敏感扫描 49 目标 0 命中；开发栈/人工验收栈保持运行健康 |
+| 连接器单元测试/类型 | `cd src/connector && npm test`；`npm run typecheck` | 172 passed / 0 failed；typecheck 通过；含 Node 20 证书日期字段兼容回退与 Windows 托盘/安装脚本结构测试 |
+| 连接器包与 Windows 托盘结构 | `bash scripts/package-connector.sh` | Linux 包完整冒烟 PASS；Windows 包 34 文件归档结构/哈希/PE 运行时/入口、托盘与安装/更新脚本内容及 CRLF 检查 PASS；原生 Windows 执行与 WinForms 托盘标记 SKIPPED，待人工验收 |
+| 文档检查 | `bash scripts/check-docs.sh` | OK（85 个 Markdown，792 条相对链接；README 75/120 行，AGENTS 92/180 行） |
 | Ubuntu 22.04 基础容器验证 | `ubuntu:22.04` 容器（共享宿主 Docker socket、`--network host`）内执行中心安装器 | 中心发布包安装、健康、`/api/v1/ca`、CA 私钥只读挂载、初始密码文件 `0600` 通过；临时栈与镜像已清理。该次为安装包基础验证，离线镜像包与连接器容器包的全流程由上一行脚本在 Ubuntu 22.04 主机执行 |
 
 **产物**：构建的临时包由验证脚本清理，不在仓库保留；复跑以 `scripts/e2e-offline-packages.sh` 与 `tmp/connector-container-package/package-info.txt`、`tmp/center-package-offline/package-info.txt` 为准。

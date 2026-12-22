@@ -54,7 +54,7 @@ const MAX_PAT_LENGTH = 1024;
 const PASSWORD_POLICY = /^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$/;
 const DEFAULT_CENTER_URL = 'https://localhost:9043';
 const DEFAULT_LISTEN_HOST = '0.0.0.0';
-const DEFAULT_LISTEN_PORT = 9443;
+const DEFAULT_LISTEN_PORT = 9044;
 const DEFAULT_HEARTBEAT_MS = 15_000;
 const MAX_HEARTBEAT_MS = 3_600_000;
 

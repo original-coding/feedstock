@@ -33,6 +33,14 @@
 - **独立部署中心（Linux，推荐用于真实/人工环境）**：使用安装器 `bash scripts/install-center.sh`，生成独立目录/Compose 项目/网络、`<安装目录>/data` 持久化数据目录、部署 CA（或组织 CA）与证书、管理员初始密码与发布包；离线镜像安装/更新包（`scripts/package-center-offline.sh`）见 [center-install.md](center-install.md) 第 11.1 节；交互/非交互参数、证书签发开关、升级与清理见 [docs/center-install.md](center-install.md)。
 - **开发/自动化验收栈**（本节与第 4 节）：使用 `scripts/dev-up.sh`，默认使用仓库固定测试 CA、Compose 项目 `feedstock`、端口 8443。**固定测试 CA 只用于开发/自动化验收，不得用于生产或人工验收信任根。**
 
+默认端口按环境隔离，互不重叠：
+
+| 环境 | Compose 项目 | 中心端口 | 连接器端口 |
+| --- | --- | --- | --- |
+| 开发/自动化验收 | `feedstock` | 8443 | 9443,9444 |
+| 人工验收 | `feedstock-demo` | 8543 | 9543,9544 |
+| 生产安装（中心/连接器容器包） | `feedstock-center` / `feedstock-connector` | 9043 | 9044 |
+
 在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
 
 ```bash
@@ -294,7 +302,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 ## 7. 连接器：打包、安装、配置与运行
 
-连接器在数据源机器上运行，单端口 HTTPS（默认 9443）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。**Linux 包已完整验证；Windows 包已完成结构/哈希/入口检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
+连接器在数据源机器上运行，单端口 HTTPS（默认 9044）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。**Linux 包已完整验证；Windows 包已完成结构/哈希/入口检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
 
 ### 7.1 构建与打包
 
@@ -408,7 +416,7 @@ bash scripts/install-connector.sh
 ```
 
 - 安装器默认交互式（询问安装目录、项目、端口；已有安装询问升级/重新配置/取消；`--non-interactive` 用于自动化）。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
-- 容器使用 host 网络，直接监听宿主 `9443`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`。
+- 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`。
 - 管理入口为 `<安装目录>/connector.sh`（`status|up|down|logs|info|setup|ingest`）。
 - 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest` 行为；完整步骤、目录布局与限制见 [connector-container.md](connector-container.md)。
 

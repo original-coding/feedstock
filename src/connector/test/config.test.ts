@@ -54,10 +54,10 @@ test('valid config parses and keeps all fields', () => {
 test('config.example.json is valid', () => {
   const raw = JSON.parse(readFileSync(join(__dirname, '../config.example.json'), 'utf8'));
   const config = parseConfig(raw);
-  assert.equal(config.listen_port, 9443);
+  assert.equal(config.listen_port, 9044);
   assert.equal(config.heartbeat_interval_ms, 15000);
-  assert.equal(config.local_api_url, 'https://127.0.0.1:9443');
-  assert.deepEqual(config.allowed_origins, ['https://localhost:8443']);
+  assert.equal(config.local_api_url, 'https://127.0.0.1:9044');
+  assert.deepEqual(config.allowed_origins, ['https://localhost:9043']);
 });
 
 test('optional fields get documented defaults', () => {

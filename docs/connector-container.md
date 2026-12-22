@@ -26,18 +26,18 @@ cd feedstock-connector-<version>
 bash scripts/install-connector.sh
 ```
 
-安装器默认是交互式：不加 `--non-interactive` 时依次询问安装目录、Compose 项目名与端口（默认 9443）；首次安装会再次确认，已有安装会询问“1) 升级并保留配置、2) 升级并重新配置（重新运行 setup）、3) 取消”。确认后加载镜像，并通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等）。首次安装后才启动常驻服务。
+安装器默认是交互式：不加 `--non-interactive` 时依次询问安装目录、Compose 项目名与端口（默认 9044）；首次安装会再次确认，已有安装会询问“1) 升级并保留配置、2) 升级并重新配置（重新运行 setup）、3) 取消”。确认后加载镜像，并通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等）。首次安装后才启动常驻服务。
 
 非交互安装（自动化）：
 
 ```bash
 bash scripts/install-connector.sh --non-interactive \
-  --install-dir "$HOME/.local/share/feedstock-connector" --port 9443 \
+  --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 \
   -- --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --username alice --password-file /data/password \
-  --public-fetch-url https://connector.example.internal:9443/v1/files/content
+  --public-fetch-url https://connector.example.internal:9044/v1/files/content
 ```
 
 - 安装选项（`--install-dir`、`--project-name`、`--port`、`--reconfigure`、`--non-interactive`）由安装器处理；`--` 之后的参数原样传给连接器 `setup`。
@@ -74,7 +74,7 @@ bash scripts/install-connector.sh --non-interactive \
 
 - 运行时容器只把 `<安装目录>/data` 挂载到 `/data`；Node 运行时与 `dist/` 在镜像内，`app/` 不挂载进容器。数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时为中心镜像内非 root 用户运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
 - 连接器不自动清理历史原文 blob/清单；磁盘容量由部署方规划。
-- 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9443），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心和本机 API。该端口需在宿主防火墙放行。
+- 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9044），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心和本机 API。该端口需在宿主防火墙放行。
 - 容器只运行服务；`setup`/`ingest` 由安装器或管理入口启动一次性容器执行，共用同一数据目录。
 
 ## 4. 管理入口 `connector.sh`

@@ -76,8 +76,8 @@ BUILD-INFO.json
      --center-url https://center.example.internal:9043 \
      --ca-fingerprint <64位小写hex> \
      --username alice --password-file /run/secrets/center-password \
-     --listen-host 0.0.0.0 --listen-port 9443 \
-     --public-fetch-url https://connector.example.internal:9443/v1/files/content
+     --listen-host 0.0.0.0 --listen-port 9044 \
+     --public-fetch-url https://connector.example.internal:9044/v1/files/content
    ```
 
    setup 写入 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；

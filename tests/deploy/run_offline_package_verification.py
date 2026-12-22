@@ -38,7 +38,7 @@ sys.path.insert(0, str(HERE.parent / "e2e"))
 import deploy_helpers as H  # noqa: E402
 from e2e_common import Client, FatalError, expect, expect_eq, expect_status  # noqa: E402
 
-RESERVED_PORTS = {8443, 8543, 9043, 9143, 9243, 9443, 9543, 9643, 9943}
+RESERVED_PORTS = {8443, 8543, 9043, 9044, 9143, 9243, 9443, 9543, 9643, 9943}
 
 
 def log(msg: str) -> None:

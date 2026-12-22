@@ -54,7 +54,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 
 1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
 2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
-3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（默认 `9443`）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
+3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（默认 `9044`）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
 4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，监听端口未被占用。预检失败不会访问中心、不会创建中心资源。
 5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后交互式询问是否尝试安装到系统信任库（默认否）。
 6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。
@@ -87,8 +87,8 @@ feedstock-connector setup --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --pat-file /run/secrets/feedstock-pat \
-  --listen-host 0.0.0.0 --listen-port 9443 \
-  --public-fetch-url https://connector.example.internal:9443/v1/files/content \
+  --listen-host 0.0.0.0 --listen-port 9044 \
+  --public-fetch-url https://connector.example.internal:9044/v1/files/content \
   --storage-dir /var/lib/feedstock-connector
 
 # 2) 使用数据源账户登录，创建 PAT 与连接器（密码从文件读取；被要求改密时额外传 --new-password-file）
@@ -97,7 +97,7 @@ feedstock-connector setup --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-file /etc/feedstock/installer/ca.crt \
   --username alice --password-file /run/secrets/center-password \
-  --listen-host 0.0.0.0 --listen-port 9443
+  --listen-host 0.0.0.0 --listen-port 9044
 
 # 3) 复用已有连接器（owner 必须是当前账户）+ 已有 PAT + 已有 TLS 证书
 feedstock-connector setup --non-interactive \
@@ -107,14 +107,14 @@ feedstock-connector setup --non-interactive \
   --pat-file /run/secrets/feedstock-pat \
   --connector-id <uuid> --connector-credential-file /run/secrets/connector-credential \
   --tls-cert-file /etc/feedstock/certs/connector.crt --tls-key-file /etc/feedstock/certs/connector.key \
-  --listen-host 0.0.0.0 --listen-port 9443
+  --listen-host 0.0.0.0 --listen-port 9044
 
 # 4) 使用系统信任库（部署 CA 已安装到操作系统受信任根）
 feedstock-connector setup --non-interactive \
   --install-dir /etc/feedstock/connector \
   --center-url https://center.example.internal:9043 \
   --ca-source system --pat-file /run/secrets/feedstock-pat \
-  --listen-host 0.0.0.0 --listen-port 9443
+  --listen-host 0.0.0.0 --listen-port 9044
 ```
 
 密码输入示例：`--password-file` 读取单行密码（去掉行尾换行，保留其余字符）；`--password-stdin` 从 stdin 读取单行密码，适合 `... --password-stdin < /run/secrets/pw` 或管道。`--pat` 与 `--connector-credential` 会出现在进程参数/命令历史中，自动化应优先使用文件或环境变量。

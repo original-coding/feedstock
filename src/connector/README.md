@@ -82,6 +82,7 @@ BUILD-INFO.json
      --public-fetch-url https://connector.example.internal:9044/v1/files/content
    ```
 
+   Windows 生产默认监听端口为 `9045`，Linux 容器默认 `9044`（以上示例为 Linux 路径与端口）；其余 `setup` 行为相同。
    setup 写入 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`，并把包内 `skills/` 安装到 `<install-dir>/skills/`（配置跟随安装目录）；
    CA 指纹核对、系统信任、已有证书/组织 CA、所有权约束与续期见 `docs/connector-setup.md`。
 

@@ -314,6 +314,7 @@ cd feedstock-connector-0.1.0-linux-x64
   --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
 ```
 
+- `config.example.json` 使用 Linux 生产默认端口 `9044`；Windows `setup` 默认监听 `9045`（与 Linux 生产/开发/验收端口隔离），手工配置 Windows 时请按 `9045` 调整示例。
 - `setup` 生成 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；`config.example.json` 仅用于手工配置（字段与 setup 产物一致，凭据为占位符）。
 - `setup` 会把包内 `skills/` 安装/更新到 `<安装目录>/skills/`（Windows 安装脚本也执行同样布局）；外部 agent 通过技能目录符号链接使用，技能配置跟随 `<安装目录>` 中的 `connector.json` 与 `secrets/pat.txt`。技能目录不在 `data/` 内，升级 `data/` 时保留。
 - Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。

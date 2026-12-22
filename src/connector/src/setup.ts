@@ -56,8 +56,14 @@ const MAX_PAT_LENGTH = 1024;
 const PASSWORD_POLICY = /^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$/;
 const DEFAULT_CENTER_URL = 'https://localhost:9043';
 const DEFAULT_LISTEN_HOST = '0.0.0.0';
-const DEFAULT_LISTEN_PORT = 9044;
 const DEFAULT_HEARTBEAT_MS = 15_000;
+// Linux 容器生产端口；Windows 独立包使用 9045，避免与 Linux 生产/各环境端口冲突。
+const DEFAULT_LISTEN_PORT_LINUX = 9044;
+const DEFAULT_LISTEN_PORT_WINDOWS = 9045;
+
+export function defaultListenPortFor(platform: NodeJS.Platform): number {
+  return platform === 'win32' ? DEFAULT_LISTEN_PORT_WINDOWS : DEFAULT_LISTEN_PORT_LINUX;
+}
 const MAX_HEARTBEAT_MS = 3_600_000;
 
 // ---------------------------------------------------------------------------
@@ -456,7 +462,7 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --config <path>                       输出 connector.json 路径（默认 <install-dir>/connector.json）
   --secrets-dir <dir>                   CA/证书/私钥目录（默认 <install-dir>/secrets）
   --listen-host <host>                  监听地址（默认 ${DEFAULT_LISTEN_HOST}）
-  --listen-port <port>                  监听端口（默认 ${DEFAULT_LISTEN_PORT}）
+  --listen-port <port>                  监听端口（默认 Linux 9044 / Windows 9045）
   --public-fetch-url <url>              对外取数地址（默认 https://localhost:<port>/v1/files/content）
   --local-api-url <url>                 本机 API 地址（默认 https://127.0.0.1:<port> 或监听地址）
   --storage-dir <dir>                   本地存储目录（默认 <install-dir>/storage）
@@ -1624,14 +1630,15 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   const listenHost = normalizeListenHost(
     args.listenHost ?? (await promptWithDefault(io, canPrompt, '监听地址（listen_host）', DEFAULT_LISTEN_HOST)),
   );
+  const defaultListenPort = defaultListenPortFor(io.platform);
   let listenPort: number;
   if (args.listenPort !== undefined) {
     listenPort = args.listenPort;
   } else if (canPrompt) {
-    const answer = await promptWithDefault(io, canPrompt, '监听端口（listen_port）', String(DEFAULT_LISTEN_PORT));
+    const answer = await promptWithDefault(io, canPrompt, '监听端口（listen_port）', String(defaultListenPort));
     listenPort = parseIntOption(answer, '监听端口', 1, 65535);
   } else {
-    listenPort = DEFAULT_LISTEN_PORT;
+    listenPort = defaultListenPort;
   }
 
   const publicFetchInput =

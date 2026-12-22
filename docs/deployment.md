@@ -35,11 +35,12 @@
 
 默认端口按环境隔离，互不重叠：
 
-| 环境 | Compose 项目 | 中心端口 | 连接器端口 |
+| 环境 / 形态 | Compose 项目 | 中心端口 | 连接器端口 |
 | --- | --- | --- | --- |
 | 开发/自动化验收 | `feedstock` | 8443 | 9443,9444 |
 | 人工验收 | `feedstock-demo` | 8543 | 9543,9544 |
 | 生产安装（中心/连接器容器包） | `feedstock-center` / `feedstock-connector` | 9043 | 9044 |
+| Windows 生产连接器（托盘/独立包） | — | — | 9045 |
 
 在仓库根目录执行（所有状态都在仓库内 `tmp/`，不依赖系统 `/tmp`）：
 
@@ -302,7 +303,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 ## 7. 连接器：打包、安装、配置与运行
 
-连接器在数据源机器上运行，单端口 HTTPS（默认 9044）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。**Linux 包已完整验证；Windows 包已完成结构/哈希/入口检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
+连接器在数据源机器上运行，单端口 HTTPS（Linux 容器默认 9044，Windows 托盘/独立包默认 9045）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。**Linux 包已完整验证；Windows 包已完成结构/哈希/入口检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
 
 ### 7.1 构建与打包
 

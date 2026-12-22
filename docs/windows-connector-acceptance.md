@@ -22,7 +22,7 @@
 
 ## 3. 交互式 `setup`
 
-使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行：
+Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/验收端口另见部署文档）；可用 `--listen-port` 显式覆盖。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行：
 
 ```powershell
 .\feedstock-connector.cmd setup --install-dir "C:\ProgramData\feedstock connector"
@@ -82,7 +82,7 @@
 - [ ] 托盘菜单 `Start with Windows` 可切换启动文件夹快捷方式：勾选后注销/登录自动启动，取消勾选后重启不再自启；重新打开托盘时菜单勾选状态与实际快捷方式一致。
 - [ ] 不传 `-Start` 时安装后不启动托盘，手动运行开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 可启动；传 `-Start` 时安装后立即启动托盘。
 - [ ] 秘密保护：`data\secrets\`、`connector.json` 不被其他普通用户读取（记录实际 ACL/继承设置）；日志、安装输出、`install-info.txt` 无 PAT/凭据/私钥/密码/原文。
-- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9044 的清理结果符合预期；记录卸载/清理方式（脚本不自动删除 `data\`）。
+- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9045 的清理结果符合预期；记录卸载/清理方式（脚本不自动删除 `data\`）。
 
 ## 6. 结果记录模板
 

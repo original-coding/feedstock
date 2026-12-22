@@ -9,9 +9,15 @@ import {
   installSystemTrust,
   type SystemTrustEnv,
 } from '../src/setup-tls';
-import { resolveSetupLayout } from '../src/setup';
+import { defaultListenPortFor, resolveSetupLayout } from '../src/setup';
 
 const LOOPBACK = ['dns:localhost', 'ip:127.0.0.1'];
+
+test('生产默认端口按平台隔离：Linux 9044、Windows 9045', () => {
+  assert.equal(defaultListenPortFor('linux'), 9044);
+  assert.equal(defaultListenPortFor('win32'), 9045);
+  assert.notEqual(defaultListenPortFor('linux'), defaultListenPortFor('win32'));
+});
 
 test('SAN derivation: loopback defaults and public/listen/local API hosts', () => {
   assert.deepEqual(

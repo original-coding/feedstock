@@ -68,7 +68,7 @@
 
 同一 CA 既签中心证书又签连接器证书。如果连接器证书可以携带中心自身访问主机名/IP，被攻陷的连接器就可能以中心身份对客户端冒充中心；因此**非 loopback 的中心访问主机名/IP 一律不得作为连接器 SAN**，即使它等于部署域名或请求来源 IP。取舍如下：
 
-- **同机默认可用**：中心与连接器同机时，连接器 `public_fetch_url` 默认使用 `https://localhost:9044/v1/files/content`（或 `127.0.0.1`/`::1`）。loopback 属于 4.1 的例外，不受中心访问身份限制，因此即使中心 `WEB_ORIGIN` 为 `https://localhost:8443` 也能正常签发并访问。
+- **同机默认可用**：中心与连接器同机时，Linux 容器连接器的 `public_fetch_url` 默认使用 `https://localhost:9044/v1/files/content`，Windows 独立包连接器默认使用 `9045`（或 `127.0.0.1`/`::1`）。loopback 属于 4.1 的例外，不受中心访问身份限制，因此即使中心 `WEB_ORIGIN` 为 `https://localhost:8443` 也能正常签发并访问。
 - **中心访问主机名与部署域名相同**（例如中心 `https://feedstock.example.internal:8443`，部署域名为 `feedstock.example.internal`）：该裸主机名是中心访问身份，**不能**作为连接器 SAN。跨设备访问连接器应使用部署域名下独立的连接器主机名（如 `connector.feedstock.example.internal`，需 DNS/主机记录指向连接器主机；域名后缀配置 `feedstock.example.internal` 即允许其子域），或使用不属于中心访问身份、且在允许 CIDR 内的主机 IP。`setup` 必须按实际 `public_fetch_url` 派生 SAN；中心拒绝时返回 `connector.certificate_san_not_allowed` 并给出可操作提示（改用独立主机名/loopback 或已有证书）。
 - **中心按 IP 访问**（如 `https://192.168.1.10:8443`）：同机连接器使用 loopback 仍可用；跨设备若连接器也必须使用 `192.168.1.10`，该 IP 属中心访问身份，不能签发，应改用独立连接器主机名、另一个 IP，或组织 CA 预签证书。
 - **安装器配置**：安装器应把部署域名写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`（供连接器子域使用），把连接器所在网段/主机 IP 写入 `CONNECTOR_CERT_ALLOWED_CIDRS`（不包含中心身份 IP 的冲突仍会被中心自身身份规则拒绝）；仅需同机 loopback 时可留空。`WEB_ORIGIN` 与中心证书 SAN 应包含中心实际访问主机名，中心据此计算禁止集合。

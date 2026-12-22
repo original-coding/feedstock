@@ -724,7 +724,7 @@ def phase_install(ctx: DeployCtx) -> None:
         expect(env.get("ADMIN_INITIAL_PASSWORD", "") == "", "未显式提供时应由中心首次启动生成初始密码（center.env 不应写入明文）")
         # 隔离检查：独立项目/网络/卷/镜像；不得与开发栈/人工验收栈冲突。
         expect(ctx.project not in ("feedstock", "feedstock-demo"), "项目名不得为保留栈")
-        expect(ctx.center_port not in (8443, 8543, 9043, 9044, 9243, 9443, 9543, 9643), "端口不得为保留/开发/验收端口")
+        expect(ctx.center_port not in (8443, 8543, 9043, 9044, 9045, 9243, 9443, 9543, 9643), "端口不得为保留/开发/验收端口")
         net_owner = subprocess.run(
             ["docker", "network", "inspect", "-f", '{{index .Labels "com.docker.compose.project"}}', ctx.project],
             env=ctx.docker_env(), capture_output=True, text=True, timeout=30,

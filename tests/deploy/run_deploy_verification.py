@@ -4,18 +4,24 @@
 由 `scripts/e2e-installers.sh` 调用。流程：
   1. 从发布包（scripts/package-center.sh 产物）在独立目录/Compose 项目/端口/持久化工作目录安装中心；
      验证健康、权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
-  2. 用 Linux 连接器包对中心执行非交互 setup（下载 CA 核对指纹、数据源账户
-     alice 登录/强制改密、创建 PAT 与连接器、自动申请证书）→ serve → ingest L1 夹具 →
-     中心检索/详情 → fetch-ticket → 直连连接器下载并校验 SHA-256 → 停止 serve。
-  3. 同目录重跑安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
+  2. 从 Linux 独立连接器包顶层 install-connector.sh 非交互安装到隔离安装目录（独立 HOME/XDG/CLI
+     目录）：验证 app/data/connector.sh/install.env 布局、全局 CLI 与当前指针；经 PATH 在任意目录
+     调用全局 CLI 验证帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）。
+  3. 经全局 CLI ingest L1 夹具（含宿主绝对 local_disk_path）→ 中心检索/详情 → fetch-ticket →
+     直连连接器下载并校验 SHA-256。
+  4. 同目录重跑独立安装器升级：验证 data/ 与连接器身份保留、旧 skills 目录清理、服务恢复；再安装
+     第二个实例验证实例选择顺序（--home > 环境变量 > 当前指针）、use、卸载默认保留 data/、
+     --purge-data --yes 与“不误删其他实例 CLI/指针”。
+  5. 同目录重跑中心安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
-  4. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
-  5. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
-  6. 敏感扫描：安装器/setup/serve/ingest 输出与日志、install-info/install.env、center.sh 输出、
+  6. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
+  7. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
+  8. 敏感扫描：安装器/setup/CLI/ingest/卸载输出与日志、install-info/install.env、center.sh 输出、
      容器日志、connector.json（允许自身连接器凭据）不含密码/PAT/凭据/ticket/私钥/原文标记。
 
 本脚本不修改产品实现、不触碰开发栈（feedstock）与人工验收栈（feedstock-demo）；
-清理与残留校验由 scripts/e2e-installers.sh 负责。
+清理与残留校验由 scripts/e2e-installers.sh 负责。连接器验证使用工作目录内的隔离 HOME/XDG/CLI
+目录，不写入真实用户目录或系统路径。
 """
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -53,6 +60,20 @@ from e2e_common import (  # noqa: E402
 )
 
 ROOT = HERE.parent.parent
+
+# status --json / info --json 固定字段（按序）；任何字段变化都应视为契约破坏。
+STATUS_JSON_FIELDS = [
+    "install_kind", "install_dir", "config_path", "pat_file",
+    "center_url", "process_state", "online", "control_entry",
+]
+INFO_JSON_FIELDS = [
+    "install_format", "install_kind", "install_dir", "config_path",
+    "pat_file", "center_url", "control_entry", "source_version",
+]
+# 验收栈将中心离线阈值缩短为 8s（连接器心跳 2s），以便在合理时间内验证 online=false；
+# 默认值 60s 仍由产品配置决定，测试只覆盖该配置项生效后的状态转换。
+CONNECTOR_OFFLINE_AFTER = "8s"
+CONNECTOR_HEARTBEAT_MS = "2000"
 
 
 # ---------------------------------------------------------------------------
@@ -134,17 +155,24 @@ class DeployCtx:
         self.secrets_dir = self.work / "secrets"
         self.logs_dir = self.work / "logs"
         self.run_dir = self.work / "run"
-        for d in (self.captures_dir, self.secrets_dir, self.logs_dir, self.run_dir):
+        # 连接器安装/升级/卸载全程使用工作目录内的隔离 HOME/XDG/CLI 目录与临时 cwd。
+        self.connector_home = self.work / "home"
+        self.connector_xdg_config = self.work / "xdg-config"
+        self.connector_xdg_data = self.work / "xdg-data"
+        self.connector_xdg_cache = self.work / "xdg-cache"
+        self.connector_cli_dir = self.work / "cli-bin"
+        self.connector_cwd = self.work / "cwd-elsewhere"
+        for d in (
+            self.captures_dir, self.secrets_dir, self.logs_dir, self.run_dir,
+            self.connector_home, self.connector_xdg_config, self.connector_xdg_data,
+            self.connector_xdg_cache, self.connector_cli_dir, self.connector_cwd,
+        ):
             d.mkdir(parents=True, exist_ok=True)
         os.chmod(self.secrets_dir, 0o700)
 
         self.suite = Suite()
         self.secret_cats: dict[str, set[str]] = {}
         self.captures: list[tuple[str, str, str]] = []
-        self.connector_proc: subprocess.Popen | None = None
-        self.connector_log_path = self.logs_dir / "connector-serve.log"
-        self.connector_pid_path = self.run_dir / "connector.pid"
-        self.connector_logf = None
 
         self.run_id = secrets.token_hex(4)
         self.raw_marker = f"FEEDSTOCK-DEPLOY-RAW-{self.run_id.upper()}"
@@ -160,14 +188,23 @@ class DeployCtx:
         self.release_info: dict[str, str] = {}
         self.connector_build: dict = {}
         self.windows_info: dict = {}
+        self.connector_pkg_dir: Path | None = None
         self.wrapper: Path | None = None
         self.state_main: dict[str, str] = {}
+        self.connector_state: dict[str, str] = {}
         self.ca_path: Path = self.install_dir / "app" / "tmp" / "certs" / "ca.crt"
-        self.connector_dir = self.work / "connector"
-        self.connector_config = self.connector_dir / "connector.json"
-        self.connector_secrets = self.connector_dir / "secrets"
+        self.connector_install = self.work / "connector-install"
+        self.connector_install_b = self.work / "connector-install-b"
+        self.connector_data = self.connector_install / "data"
+        self.connector_config = self.connector_data / "connector.json"
+        self.connector_secrets = self.connector_data / "secrets"
+        self.connector_storage = self.connector_data / "storage"
         self.connector_ca = self.connector_secrets / "ca.crt"
         self.connector_pat = self.connector_secrets / "pat.txt"
+        self.connector_logs = self.connector_install / "logs"
+        self.connector_pid_path = self.connector_install / ".run" / "connector.pid"
+        self.connector_pointer = self.connector_xdg_config / "feedstock-connector" / "current"
+        self.cli_path = self.connector_cli_dir / "feedstock-connector"
         self.connector_id = ""
         self.connector_credential = ""
         self.alice_pat = ""
@@ -234,14 +271,36 @@ class DeployCtx:
                 env["DOCKER_CONFIG"] = str(cfg)
         for k in ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROFILES"):
             env.pop(k, None)
+        # 验收用中心离线阈值：compose 以 shell 环境覆盖 env 文件中的默认值。
+        env["CONNECTOR_OFFLINE_AFTER"] = CONNECTOR_OFFLINE_AFTER
+        return env
+
+    def connector_env(self, overrides: dict[str, str] | None = None) -> dict:
+        """连接器安装/CLI 的隔离环境：独立 HOME/XDG/CLI 目录，且不继承外部实例/凭据变量。"""
+        env = self.docker_env()
+        for k in (
+            "FEEDSTOCK_CONNECTOR_HOME", "FEEDSTOCK_PAT", "FEEDSTOCK_PAT_FILE", "FEEDSTOCK_USERNAME",
+            "CONNECTOR_INSTALL_DIR", "CONNECTOR_INSTALL_PROJECT", "CONNECTOR_INSTALL_PORT",
+            "CONNECTOR_INSTALL_NON_INTERACTIVE", "CONNECTOR_INSTALL_CLI_DIR", "CONNECTOR_INSTALL_FORCE_CLI",
+            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+        ):
+            env.pop(k, None)
+        env["HOME"] = str(self.connector_home)
+        env["XDG_CONFIG_HOME"] = str(self.connector_xdg_config)
+        env["XDG_DATA_HOME"] = str(self.connector_xdg_data)
+        env["XDG_CACHE_HOME"] = str(self.connector_xdg_cache)
+        env["PATH"] = f"{self.connector_cli_dir}:{env.get('PATH', '')}"
+        if overrides:
+            env.update(overrides)
         return env
 
     def run(self, label: str, args: list[str], *, cwd: Path | str | None = None, timeout: float = 180,
-            scan: bool = True, mode: str = "default") -> subprocess.CompletedProcess:
+            scan: bool = True, mode: str = "default", env: dict | None = None) -> subprocess.CompletedProcess:
         proc = subprocess.run(
             args,
             cwd=str(cwd) if cwd is not None else None,
-            env=self.docker_env(),
+            env=self.docker_env() if env is None else env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -250,6 +309,21 @@ class DeployCtx:
             combined = f"$ {' '.join(args)}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
             self.capture(label, combined, mode)
         return proc
+
+    def run_connector(self, label: str, args: list[str], *, cwd: Path | str | None = None,
+                      timeout: float = 180, scan: bool = True, overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        """在隔离环境中运行连接器安装器/控制入口/全局 CLI；默认在任意目录（临时 cwd）执行。"""
+        return self.run(
+            label, args,
+            cwd=self.connector_cwd if cwd is None else cwd,
+            timeout=timeout, scan=scan, env=self.connector_env(overrides),
+        )
+
+    def scan_text_secrets(self, label: str, text: str) -> None:
+        """校验单段 CLI/安装器输出不含任何已知秘密或兜底敏感模式。"""
+        sm = {cat: sorted(vals) for cat, vals in self.secret_cats.items() if vals}
+        hits = H.scan_text(text, sm, H.PATTERNS_DEFAULT)
+        expect(not hits, f"{label} 输出命中敏感内容（仅类别）: {sorted(hits)}")
 
     def fail_tail(self, label: str, proc: subprocess.CompletedProcess, n: int = 30) -> str:
         tail = last_lines((proc.stdout or "") + "\n" + (proc.stderr or ""), n)
@@ -334,50 +408,71 @@ class DeployCtx:
         return out
 
     # -- 清理（仅连接器进程；中心栈由 shell 清理） ---------------------------
-    def stop_connector(self, *, capture_log: bool = True) -> None:
-        proc = self.connector_proc
-        if proc is not None:
-            if proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:  # noqa: BLE001
-                    try:
-                        proc.terminate()
-                    except Exception:  # noqa: BLE001
-                        pass
-                deadline = time.time() + 10
-                while time.time() < deadline and proc.poll() is None:
-                    time.sleep(0.2)
-                if proc.poll() is None:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except Exception:  # noqa: BLE001
-                        try:
-                            proc.kill()
-                        except Exception:  # noqa: BLE001
-                            pass
-                    try:
-                        proc.wait(timeout=5)
-                    except Exception:  # noqa: BLE001
-                        pass
-        self.connector_proc = None
-        if self.connector_logf is not None:
-            try:
-                self.connector_logf.close()
-            except Exception:  # noqa: BLE001
-                pass
-            self.connector_logf = None
+    def _kill_connector_pid(self, pid_file: Path) -> None:
+        """兜底停止后台连接器：校验 /proc/<pid>/cmdline 含 server.js 后再终止，避免误杀。"""
         try:
-            self.connector_pid_path.unlink()
+            pid = int(pid_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0].strip())
+        except Exception:  # noqa: BLE001
+            return
+        if pid <= 1:
+            return
+        cmdline = ""
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+        except OSError:
+            return
+        if "server.js" not in cmdline:
+            return
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return
+            time.sleep(0.2)
+        try:
+            os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
-        if capture_log and self.connector_log_path.is_file():
-            try:
-                os.chmod(self.connector_log_path, 0o600)
-                text = self.connector_log_path.read_text(encoding="utf-8", errors="replace")
-                self.capture("connector:serve-log", text)
-            except OSError:
-                pass
+
+    def stop_connector(self, *, capture_log: bool = True) -> None:
+        """停止两个连接器实例（若仍存在），并采集其日志；不删除 data/。"""
+        for tag, inst in (("a", self.connector_install), ("b", self.connector_install_b)):
+            ctl = inst / "connector.sh"
+            if ctl.is_file():
+                try:
+                    subprocess.run(
+                        ["bash", str(ctl), "stop"],
+                        env=self.connector_env(), stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=90,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            pid_file = inst / ".run" / "connector.pid"
+            if pid_file.is_file():
+                self._kill_connector_pid(pid_file)
+                try:
+                    pid_file.unlink()
+                except OSError:
+                    pass
+            if capture_log:
+                existing = {lbl for lbl, _, _ in self.captures}
+                for filename in ("connector.out.log", "connector.err.log"):
+                    p = inst / "logs" / filename
+                    if not p.is_file():
+                        continue
+                    lbl = f"connector:{tag}:{filename}"
+                    if lbl in existing:
+                        continue
+                    try:
+                        os.chmod(p, 0o600)
+                        self.capture(lbl, p.read_text(encoding="utf-8", errors="replace"))
+                    except OSError:
+                        pass
 
     def artifact_summary(self) -> dict:
         return {
@@ -426,45 +521,89 @@ def preflight(ctx: DeployCtx) -> None:
         must(bool(re.match(r"^[0-9a-f]{40}$", commit)), "RELEASE-INFO commit 非 40 位 SHA-1")
         expect_eq(ctx.release_info.get("version"), commit[:9], "RELEASE-INFO version 与 commit 不一致")
 
-        # 解压 Linux 连接器包
+        # 解压 Linux 连接器包：顶层安装器/控制入口/CLI 模板 + 运行时入口；不含 skills/源码/测试。
         ldst = ctx.work / "connector-pkg"
         if ldst.exists():
             shutil.rmtree(ldst)
         ldst.mkdir(parents=True)
         proc = ctx.run("preflight:untar-connector-linux", ["tar", "-xzf", str(ctx.connector_linux), "-C", str(ldst)], timeout=120)
         must(proc.returncode == 0, "解压 Linux 连接器包失败")
+        ltops = [p for p in ldst.iterdir() if p.is_dir()]
+        must(len(ltops) == 1, "Linux 连接器包顶层目录不唯一")
+        ctx.connector_pkg_dir = ltops[0]
+        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh"):
+            must((ctx.connector_pkg_dir / name).is_file(), f"Linux 连接器包缺少顶层 {name}")
+        must(os.access(ctx.connector_pkg_dir / "install-connector.sh", os.X_OK), "Linux 连接器包 install-connector.sh 不可执行")
+        for name in ("skills", "scripts", "src", "tests", "test"):
+            must(not (ctx.connector_pkg_dir / name).exists(), f"Linux 连接器包不应包含 {name}/")
         wrappers = sorted(ldst.glob("*/bin/feedstock-connector"))
         must(len(wrappers) == 1, "Linux 连接器包中未找到唯一入口 bin/feedstock-connector")
         ctx.wrapper = wrappers[0]
         must(os.access(ctx.wrapper, os.X_OK), "连接器包入口不可执行")
+        for rel in ("dist/instance.js", "dist/server.js", "dist/cli.js", "runtime/bin/node"):
+            must((ctx.connector_pkg_dir / rel).is_file(), f"Linux 连接器包缺少 {rel}")
         build_info = sorted(ldst.glob("*/BUILD-INFO.json"))
         must(len(build_info) == 1, "Linux 连接器包缺少 BUILD-INFO.json")
         ctx.connector_build = json.loads(build_info[0].read_text(encoding="utf-8"))
 
-        # Windows 产物：只做结构/完整性检查，不在 Linux 上执行。
+        # Windows 产物：只做结构/完整性/编码与模板检查，不在 Linux 上执行；原生行为保留人工验收。
         ctx.windows_info = H.inspect_zip(
             ctx.connector_windows,
             [
                 "feedstock-connector.cmd",
                 "feedstock-connector.ps1",
+                "connector.cmd",
+                "connector.ps1",
+                "feedstock-connector-cli.cmd",
+                "feedstock-connector-cli.ps1",
+                "feedstock-connector-tray.cmd",
+                "feedstock-connector-tray.ps1",
+                "install-connector-windows.cmd",
+                "install-connector-windows.ps1",
+                "uninstall-connector-windows.cmd",
+                "uninstall-connector-windows.ps1",
                 "runtime/node.exe",
+                "runtime/LICENSE",
+                "bin/feedstock-connector.cjs",
                 "dist/cli.js",
                 "dist/server.js",
+                "dist/instance.js",
                 "config.example.json",
+                "README.md",
+                "docs/connector.md",
+                "docs/connector-setup.md",
                 "BUILD-INFO.json",
             ],
         )
-        expect(ctx.windows_info["entries"] >= 20, "Windows 包条目数量异常")
+        expect(ctx.windows_info["entries"] >= 41, f"Windows 包条目数量异常: {ctx.windows_info['entries']}")
         expect(ctx.windows_info["sha256"] and len(ctx.windows_info["sha256"]) == 64, "Windows 包 sha256 非法")
+        expect(not any("/skills/" in f"/{n}" for n in ctx.windows_info["names"]), "Windows 包不应包含 skills/")
+        wroot = ctx.windows_info["root"]
+        with zipfile.ZipFile(ctx.connector_windows) as zf:
+            win_build = json.loads(zf.read(f"{wroot}/BUILD-INFO.json"))
+        expect_eq(win_build.get("commit"), ctx.connector_build.get("commit"), "Windows/Linux 包构建 commit 应一致")
+        expect_eq(win_build.get("package"), "feedstock-connector", "Windows BUILD-INFO package")
+        win_files = set((win_build.get("files") or {}).keys())
+        for name in ("connector.cmd", "connector.ps1", "feedstock-connector-cli.cmd", "feedstock-connector-cli.ps1"):
+            expect(name in win_files, f"Windows BUILD-INFO.files 缺少 {name}")
 
-        # 连接器包构建 commit 与当前 HEAD 的关系（不阻断，只记录并在明显过期时失败）。
+        # 连接器包构建 commit 与当前 HEAD 的关系：安装相关源码任一变化都视为旧包。
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
         pkg_commit = ctx.connector_build.get("commit", "")
         ctx.artifact_summary()  # 填充/验证哈希读取
         if head.returncode == 0 and pkg_commit:
-            diff = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", pkg_commit, "HEAD", "--", "src/connector"], capture_output=True, timeout=30)
-            dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "src/connector"], capture_output=True, text=True, timeout=30)
-            expect(diff.returncode == 0 and not dirty.stdout.strip(), "连接器包基于旧实现（src/connector 与包内 commit 不一致）；请重建连接器包")
+            diff = subprocess.run(
+                ["git", "-C", str(ROOT), "diff", "--quiet", pkg_commit, "HEAD", "--", *H.CONNECTOR_PACKAGE_INPUT_PATHS],
+                capture_output=True, timeout=30,
+            )
+            dirty = subprocess.run(
+                ["git", "-C", str(ROOT), "status", "--porcelain", "--", *H.CONNECTOR_PACKAGE_INPUT_PATHS],
+                capture_output=True, text=True, timeout=30,
+            )
+            expect(
+                diff.returncode == 0 and not dirty.stdout.strip(),
+                "连接器包基于旧实现（安装相关源码/文档与包内 commit 不一致）；请重建连接器包",
+            )
 
         # 记录预检摘要（非秘密；不写日志文件内容）。
         summary = {
@@ -473,6 +612,7 @@ def preflight(ctx: DeployCtx) -> None:
             "connector_build_commit": ctx.connector_build.get("commit"),
             "connector_node_version": ctx.connector_build.get("node_version"),
             "connector_linux_sha256": H.sha256_file(ctx.connector_linux),
+            "connector_linux_files": sum(1 for _ in ctx.connector_pkg_dir.rglob("*") if _.is_file()),
             "connector_windows_sha256": ctx.windows_info.get("sha256"),
             "windows_entries": ctx.windows_info.get("entries"),
             "center_port": ctx.center_port,
@@ -792,6 +932,8 @@ def phase_install(ctx: DeployCtx) -> None:
         ctx.cid_main = cid
         expect_eq(env.get("CONNECTOR_CERT_ALLOWED_DOMAINS", ""), "", "loopback 主机默认允许域名应为空")
         expect_eq(env.get("CONNECTOR_CERT_MAX_SANS", "8"), "8", "默认 max-sans")
+        expect_eq(env.get("CONNECTOR_OFFLINE_AFTER", ""), CONNECTOR_OFFLINE_AFTER,
+                  "验收栈中心 CONNECTOR_OFFLINE_AFTER 应生效（用于验证 online=false）")
 
     # 管理员登录/改密、创建数据源账户 alice
     with ctx.suite.case("1.8", "管理员初始密码登录→强制改密→重新登录；创建普通数据源账户 alice"):
@@ -837,55 +979,152 @@ def phase_install(ctx: DeployCtx) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 阶段 2：连接器包 setup / serve / ingest / 检索 / ticket / 下载 / 停止
+# 阶段 2：独立包安装 / 全局 CLI / 启停 / ingest / 检索 / 下载 / 升级 / 实例选择 / 卸载
 # ---------------------------------------------------------------------------
 def run_wrapper(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180) -> subprocess.CompletedProcess:
+    """直接运行解压包内的包级 wrapper（用于包入口检查与 setup 错误路径）。"""
     must(ctx.wrapper is not None, "连接器入口未初始化")
-    return ctx.run(label, [str(ctx.wrapper), *args], cwd=ctx.work, timeout=timeout)
+    return ctx.run_connector(label, [str(ctx.wrapper), *args], cwd=ctx.work, timeout=timeout)
 
 
-def start_connector(ctx: DeployCtx, timeout: float = 60) -> None:
-    must(ctx.wrapper is not None, "连接器入口未初始化")
-    must(H.port_is_free(ctx.connector_port), f"连接器端口 {ctx.connector_port} 已被占用，无法启动 serve")
-    ctx.connector_log_path.parent.mkdir(parents=True, exist_ok=True)
-    ctx.connector_logf = open(ctx.connector_log_path, "wb")
-    ctx.connector_proc = subprocess.Popen(
-        [str(ctx.wrapper), "serve", "--config", str(ctx.connector_config)],
-        cwd=str(ctx.work),
-        env=ctx.docker_env(),
-        stdout=ctx.connector_logf,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,
+def install_connector(ctx: DeployCtx, label: str, install_dir: Path, *, port: int,
+                      cli_dir: Path | None, setup_args: list[str] | None = None,
+                      timeout: float = 300) -> subprocess.CompletedProcess:
+    """调用包顶层 install-connector.sh 非交互安装/升级到隔离安装目录。"""
+    must(ctx.connector_pkg_dir is not None, "连接器包未解压")
+    args = [
+        "bash", str(ctx.connector_pkg_dir / "install-connector.sh"),
+        "--non-interactive",
+        "--install-dir", str(install_dir),
+        "--port", str(port),
+    ]
+    if cli_dir is not None:
+        args += ["--cli-dir", str(cli_dir)]
+    if setup_args:
+        args += ["--", *setup_args]
+    return ctx.run_connector(label, args, cwd=ctx.connector_pkg_dir, timeout=timeout)
+
+
+def setup_args_for_instance(ctx: DeployCtx, *, pat_file: Path | None = None,
+                            password_file: Path | None = None, new_password_file: Path | None = None,
+                            port: int | None = None, pat_name: str | None = None) -> list[str]:
+    """构造独立包 setup 参数（installer 管理 --install-dir/--listen-port/--storage-dir）。"""
+    args = [
+        "--center-url", ctx.web_origin,
+        "--ca-fingerprint", ctx.ca_fp_main,
+        "--listen-host", "127.0.0.1",
+        "--heartbeat-interval-ms", CONNECTOR_HEARTBEAT_MS,
+    ]
+    if password_file is not None:
+        args += ["--username", "alice", "--password-file", str(password_file)]
+    if new_password_file is not None:
+        args += ["--new-password-file", str(new_password_file)]
+    if pat_file is not None:
+        args += ["--pat-file", str(pat_file)]
+    if pat_name:
+        args += ["--pat-name", pat_name]
+    if port is not None:
+        args += ["--public-fetch-url", f"https://localhost:{port}/v1/files/content"]
+    return args
+
+
+def free_port_near(start: int) -> int:
+    for port in range(start, start + 50):
+        if H.port_is_free(port):
+            return port
+    raise FatalError("未找到空闲端口")
+
+
+def parse_json_stdout(proc: subprocess.CompletedProcess, label: str) -> dict:
+    text = (proc.stdout or "").strip()
+    expect(text != "", f"{label} 未输出 JSON")
+    try:
+        data = json.loads(text)
+    except Exception as exc:  # noqa: BLE001
+        raise AssertionError(f"{label} 输出不是合法 JSON（{type(exc).__name__}）")
+    expect(isinstance(data, dict), f"{label} 输出不是 JSON 对象")
+    return data
+
+
+def connector_cli(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180,
+                  scan: bool = True, overrides: dict[str, str] | None = None,
+                  cwd: Path | str | None = None) -> subprocess.CompletedProcess:
+    """通过 PATH 调用全局 CLI（默认在任意目录 cwd 执行）。"""
+    return ctx.run_connector(
+        label, ["feedstock-connector", *args],
+        cwd=ctx.connector_cwd if cwd is None else cwd,
+        timeout=timeout, scan=scan, overrides=overrides,
     )
-    ctx.connector_pid_path.write_text(str(ctx.connector_proc.pid), encoding="utf-8")
+
+
+def assert_status_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str = "standalone",
+                       process_state: str, online, overrides: dict[str, str] | None = None,
+                       prefix: list[str] | None = None,
+                       expect_exit: int = 0) -> tuple[subprocess.CompletedProcess, dict]:
+    proc = connector_cli(ctx, label, [*(prefix or []), "status", "--json"], overrides=overrides)
+    expect_eq(proc.returncode, expect_exit, f"{label} 退出码")
+    expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
+    data = parse_json_stdout(proc, label)
+    expect_eq(list(data.keys()), STATUS_JSON_FIELDS, f"{label} 固定字段/顺序")
+    expect_eq(data.get("install_kind"), kind, f"{label} install_kind")
+    expect_eq(data.get("install_dir"), str(install_dir), f"{label} install_dir")
+    expect_eq(data.get("config_path"), str(install_dir / "data" / "connector.json"), f"{label} config_path")
+    expect_eq(data.get("pat_file"), str(install_dir / "data" / "secrets" / "pat.txt"), f"{label} pat_file")
+    expect_eq(data.get("control_entry"), str(install_dir / "connector.sh"), f"{label} control_entry")
+    expect_eq(data.get("center_url"), ctx.web_origin, f"{label} center_url")
+    expect_eq(data.get("process_state"), process_state, f"{label} process_state")
+    if online == "any":
+        expect(data.get("online") in (True, False, "unknown"), f"{label} online 三态取值非法")
+    elif online == "bool":
+        expect(isinstance(data.get("online"), bool), f"{label} online 应为布尔")
+    else:
+        expect_eq(data.get("online"), online, f"{label} online")
+    ctx.scan_text_secrets(label, (proc.stdout or "") + (proc.stderr or ""))
+    return proc, data
+
+
+def assert_info_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str = "standalone",
+                     version: str = "", overrides: dict[str, str] | None = None,
+                     prefix: list[str] | None = None,
+                     expect_exit: int = 0) -> tuple[subprocess.CompletedProcess, dict]:
+    proc = connector_cli(ctx, label, [*(prefix or []), "info", "--json"], overrides=overrides)
+    expect_eq(proc.returncode, expect_exit, f"{label} 退出码")
+    expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
+    data = parse_json_stdout(proc, label)
+    expect_eq(list(data.keys()), INFO_JSON_FIELDS, f"{label} 固定字段/顺序")
+    expect_eq(data.get("install_format"), 1, f"{label} install_format")
+    expect_eq(data.get("install_kind"), kind, f"{label} install_kind")
+    expect_eq(data.get("install_dir"), str(install_dir), f"{label} install_dir")
+    expect_eq(data.get("config_path"), str(install_dir / "data" / "connector.json"), f"{label} config_path")
+    expect_eq(data.get("pat_file"), str(install_dir / "data" / "secrets" / "pat.txt"), f"{label} pat_file")
+    expect_eq(data.get("control_entry"), str(install_dir / "connector.sh"), f"{label} control_entry")
+    expect_eq(data.get("center_url"), ctx.web_origin, f"{label} center_url")
+    if version:
+        expect_eq(data.get("source_version"), version, f"{label} source_version")
+    ctx.scan_text_secrets(label, (proc.stdout or "") + (proc.stderr or ""))
+    return proc, data
+
+
+def wait_connector_state(ctx: DeployCtx, *, install_dir: Path, want_state: str, want_online,
+                         timeout: float = 45, overrides: dict[str, str] | None = None) -> dict:
+    """轮询 status --json 直到进程/在线状态满足期望（轮询不写入扫描目标）。"""
     deadline = time.time() + timeout
     last = "未开始"
     while time.time() < deadline:
-        if ctx.connector_proc.poll() is not None:
-            raise FatalError(f"连接器 serve 提前退出（rc={ctx.connector_proc.returncode}）：{redact_log_tail(ctx)}")
-        if not H.port_is_free(ctx.connector_port):
-            # 端口开始监听后，再等中心记录 online。
-            while time.time() < deadline:
-                if ctx.connector_proc.poll() is not None:
-                    raise FatalError(f"连接器 serve 提前退出（rc={ctx.connector_proc.returncode}）：{redact_log_tail(ctx)}")
-                detail = connector_detail(ctx)
-                if detail is not None and detail.get("online") is True:
-                    return
-                last = f"online={detail.get('online') if detail else 'N/A'}"
-                time.sleep(0.5)
-            break
-        time.sleep(0.3)
-    raise FatalError(f"连接器未在 {timeout}s 内上线（{last}）：{redact_log_tail(ctx)}")
-
-
-def redact_log_tail(ctx: DeployCtx, n: int = 20) -> str:
-    try:
-        if ctx.connector_logf is not None:
-            ctx.connector_logf.flush()
-        text = ctx.connector_log_path.read_text(encoding="utf-8", errors="replace")
-        return ctx.redact(last_lines(text, n))
-    except Exception:  # noqa: BLE001
-        return "<无日志>"
+        proc = connector_cli(ctx, "connector:status-poll", ["status", "--json"], scan=False, overrides=overrides)
+        if proc.returncode == 0:
+            try:
+                data = json.loads((proc.stdout or "").strip())
+            except Exception:  # noqa: BLE001
+                data = None
+            if isinstance(data, dict):
+                last = f"state={data.get('process_state')} online={data.get('online')}"
+                if data.get("process_state") == want_state and (
+                    want_online is None or data.get("online") == want_online
+                ):
+                    return data
+        time.sleep(0.5)
+    raise FatalError(f"连接器未在 {timeout}s 内达到 state={want_state} online={want_online}（{last}）")
 
 
 def connector_detail(ctx: DeployCtx) -> dict | None:
@@ -896,29 +1135,71 @@ def connector_detail(ctx: DeployCtx) -> dict | None:
     return None
 
 
+def path_marker(base: Path, rels: list[str]) -> dict[str, tuple[int, str]]:
+    out: dict[str, tuple[int, str]] = {}
+    for rel in rels:
+        p = base / rel
+        out[rel] = (H.mode_of(p), H.sha256_file(p))
+    return out
+
+
+def capture_instance_logs(ctx: DeployCtx, tag: str, inst: Path) -> None:
+    existing = {lbl for lbl, _, _ in ctx.captures}
+    for filename in ("connector.out.log", "connector.err.log"):
+        p = inst / "logs" / filename
+        if not p.is_file():
+            continue
+        lbl = f"connector:{tag}:{filename}"
+        if lbl in existing:
+            continue
+        try:
+            os.chmod(p, 0o600)
+            ctx.capture(lbl, p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+
+
 def phase_connector(ctx: DeployCtx) -> None:
     ca_path = ctx.ca_path
     ca_fp = ctx.ca_fp_main
-    with ctx.suite.case("2.1", "连接器 Linux 包入口与 Windows 构建产物检查（不把 Windows 包当 Linux 包运行）"):
-        must(ctx.wrapper is not None, "连接器入口未初始化")
-        hp = run_wrapper(ctx, "connector:help", ["--help"])
-        expect_eq(hp.returncode, 0, "连接器 --help 退出码")
+    pkg = ctx.connector_pkg_dir
+    must(pkg is not None, "连接器包未解压")
+
+    with ctx.suite.case("2.1", "连接器包入口/模板与 Windows 产物结构检查（不把 Windows 包当 Linux 包运行）"):
+        ih = ctx.run_connector("connector:installer-help", ["bash", str(pkg / "install-connector.sh"), "--help"], cwd=pkg)
+        expect_eq(ih.returncode, 0, "install-connector.sh --help 退出码")
+        ihelp = (ih.stdout or "") + (ih.stderr or "")
+        for token in ("--install-dir", "--cli-dir", "--force-cli", "--non-interactive", "feedstock-connector", "uninstall", "--reconfigure"):
+            expect(token in ihelp, f"install-connector.sh --help 缺少 {token}")
+        expect("skills" not in ihelp and "技能" not in ihelp, "install-connector.sh --help 不应提及技能目录")
+        ctx.scan_text_secrets("connector:installer-help", ihelp)
+        hp = run_wrapper(ctx, "connector:package-help", ["--help"])
+        expect_eq(hp.returncode, 0, "连接器包 --help 退出码")
         for word in ("setup", "serve", "ingest"):
-            expect(word in (hp.stdout + hp.stderr), f"连接器 --help 未列出 {word}")
-        vp = run_wrapper(ctx, "connector:version", ["--version"])
-        expect_eq(vp.returncode, 0, "连接器 --version 退出码")
-        expect((vp.stdout + vp.stderr).strip() != "", "连接器 --version 输出为空")
+            expect(word in (hp.stdout + hp.stderr), f"连接器包 --help 未列出 {word}")
+        vp = run_wrapper(ctx, "connector:package-version", ["--version"])
+        expect_eq(vp.returncode, 0, "连接器包 --version 退出码")
+        expect((vp.stdout + vp.stderr).strip() != "", "连接器包 --version 输出为空")
         sh = run_wrapper(ctx, "connector:setup-help", ["setup", "--help"])
         expect_eq(sh.returncode, 0, "连接器 setup --help 退出码")
-        for token in ("--non-interactive", "--ca-fingerprint", "--new-password-file", "--pat-file", "serve --config"):
-            expect(token in (sh.stdout + sh.stderr), f"setup --help 缺少 {token}")
+        for token in ("--non-interactive", "--ca-fingerprint", "--new-password-file", "--pat-file"):
+            expect(token in (sh.stdout + sh.stderr), f"连接器 setup --help 缺少 {token}")
         ctx.capture("connector:package-info", json.dumps({
             "linux_build": ctx.connector_build.get("commit"),
             "node": ctx.connector_build.get("node_version"),
-            "windows": ctx.windows_info,
+            "linux_files": sum(1 for p in pkg.rglob("*") if p.is_file()),
+            "windows": {k: v for k, v in ctx.windows_info.items() if k != "names"},
+            "windows_manual_acceptance": [
+                "Windows 原生安装/升级/托盘启停与 -Start/-AutoStart/-NoAutoStart",
+                "全局 CLI 目标选择（WindowsApps/用户 PATH）、HKCU Path 更新、-CliDir/-ForceCli 冲突交互",
+                "当前实例指针 ACL（icacls）与重解析点校验",
+                "卸载确认/-Yes/-PurgeData、PATH/CLI/指针/快捷方式/注册表归属清理与自删除",
+                "Windows 证书存储/系统信任与 PowerShell 5.1 中文输出",
+            ],
         }, ensure_ascii=False, indent=2))
         print(f"  Linux 包: {mask_path(ctx.connector_linux)}（{H.sha256_file(ctx.connector_linux)[:12]}…）", flush=True)
-        print(f"  Windows 包: {mask_path(ctx.connector_windows)}（{ctx.windows_info['sha256'][:12]}…，仅结构检查，不在 Linux 运行）", flush=True)
+        print(f"  Windows 包: {mask_path(ctx.connector_windows)}（{ctx.windows_info['sha256'][:12]}…，"
+              f"{ctx.windows_info['entries']} 条目/仅结构检查；原生行为人工验收）", flush=True)
 
     with ctx.suite.case("2.2", "错误路径：setup 使用错误 CA 指纹时拒绝、无副作用、诊断脱敏"):
         neg_dir = ctx.work / "connector-neg"
@@ -947,42 +1228,105 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("不匹配" in out or "不一致" in out or "mismatch" in out.lower(), "CA 指纹不符诊断应说明不匹配")
         expect(not (neg_dir / "connector.json").exists(), "CA 指纹失败后不应写入 connector.json")
         expect(not (neg_dir / "secrets" / "pat.txt").exists(), "CA 指纹失败后不应写入 PAT 文件")
-        # 禁止输出任何秘密/token/私钥
         hits = H.scan_text(out, {"passwords": [ctx.alice_initial_pw, ctx.alice_new_pw, ctx.admin_new_pw]}, H.PATTERNS_DEFAULT)
         expect(not hits, f"setup 失败诊断命中敏感内容: {sorted(hits)}")
-        # 确认未创建连接器（alice 账户无连接器）
         rl = ctx.admin_client.call("POST", "/connectors/list")
         expect_status(rl, 200, label="admin connectors/list")
         expect_eq(rl.data, [], "CA 指纹失败不应在中心创建连接器")
 
-    with ctx.suite.case("2.3", "Linux 包非交互 setup：从中心下载 CA 并核对指纹、alice 登录/强制改密、创建 PAT 与连接器、自动申请证书"):
-        must(H.port_is_free(ctx.connector_port), "连接器端口在 setup 前被占用")
-        proc = run_wrapper(
-            ctx,
-            "connector:setup",
-            [
-                "setup", "--non-interactive",
-                "--install-dir", str(ctx.connector_dir),
-                "--center-url", ctx.web_origin,
-                "--ca-fingerprint", ca_fp,
-                "--username", "alice",
-                "--password-file", str(ctx.secrets_dir / "alice-initial-password"),
-                "--new-password-file", str(ctx.secrets_dir / "alice-new-password"),
-                "--pat-name", "deploy-e2e-alice",
-                "--listen-host", "127.0.0.1", "--listen-port", str(ctx.connector_port),
-                "--public-fetch-url", f"https://localhost:{ctx.connector_port}/v1/files/content",
-                "--storage-dir", str(ctx.connector_dir / "storage"),
-                "--heartbeat-interval-ms", "2000",
-            ],
-            timeout=240,
+    with ctx.suite.case("2.3", "独立包非交互安装：setup、账户/所有权/证书、布局/install.env/全局 CLI/当前指针/PATH"):
+        must(H.port_is_free(ctx.connector_port), "连接器端口在安装前被占用")
+        proc = install_connector(
+            ctx, "connector:install", ctx.connector_install,
+            port=ctx.connector_port, cli_dir=ctx.connector_cli_dir,
+            setup_args=setup_args_for_instance(
+                ctx,
+                password_file=ctx.secrets_dir / "alice-initial-password",
+                new_password_file=ctx.secrets_dir / "alice-new-password",
+                port=ctx.connector_port,
+                pat_name="deploy-e2e-alice",
+            ),
+            timeout=300,
         )
         if proc.returncode != 0:
-            raise FatalError(f"连接器 setup 失败: {ctx.fail_tail('connector:setup', proc, 30)}")
+            raise FatalError(f"独立包安装失败: {ctx.fail_tail('connector:install', proc, 40)}")
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        expect("connector.json" in out, "setup 输出未给出 connector.json 位置")
-        expect("serve" in out, "setup 输出未给出下一步 serve 提示")
-        expect("pat.txt" in out, "setup 输出未给出 PAT 文件位置")
-        # 配置与秘密文件权限
+        ctx.scan_text_secrets("connector:install", out)
+        expect("Setup 完成" in out, "安装输出未显示 Setup 完成")
+        expect("connector.json" in out, "安装输出未给出 connector.json 位置")
+        expect("pat.txt" in out, "安装输出未给出 PAT 文件位置")
+        for rel, want_mode in (
+            ("app/dist/server.js", None),
+            ("app/dist/cli.js", None),
+            ("app/dist/instance.js", None),
+            ("app/runtime/bin/node", None),
+            ("app/bin/feedstock-connector", None),
+            ("connector.sh", 0o755),
+            ("install.env", 0o644),
+            ("install-info.txt", 0o644),
+        ):
+            p = ctx.connector_install / rel
+            expect(p.is_file(), f"安装布局缺少 {rel}")
+            if want_mode is not None:
+                expect_eq(H.mode_of(p), want_mode, f"{rel} 权限")
+        expect(os.access(ctx.connector_install / "connector.sh", os.X_OK), "connector.sh 不可执行")
+        for rel in ("skills", "data/skills"):
+            expect(not (ctx.connector_install / rel).exists(), f"安装目录不应包含 {rel}")
+        state = H.load_env_file(ctx.connector_install / "install.env")
+        ctx.connector_state = state
+        expect_eq(state.get("INSTALL_FORMAT"), "1", "install.env INSTALL_FORMAT")
+        expect_eq(state.get("INSTALL_KIND"), "standalone", "install.env INSTALL_KIND")
+        expect_eq(state.get("INSTALL_DIR"), str(ctx.connector_install), "install.env INSTALL_DIR")
+        expect_eq(state.get("DATA_DIR"), str(ctx.connector_data), "install.env DATA_DIR")
+        expect_eq(state.get("CONNECTOR_DATA_DIR"), str(ctx.connector_data), "install.env CONNECTOR_DATA_DIR")
+        expect_eq(state.get("CONNECTOR_PORT"), str(ctx.connector_port), "install.env CONNECTOR_PORT")
+        expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
+        expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
+        expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "install.env GLOBAL_CLI_PATH")
+        info_txt = (ctx.connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace")
+        ctx.capture("connector:install-info.txt", info_txt)
+        expect("standalone" in info_txt, "install-info.txt 未说明安装类型")
+        expect(str(ctx.connector_install) in info_txt and str(ctx.cli_path) in info_txt,
+               "install-info.txt 缺少安装目录/全局 CLI")
+        expect("skills" not in info_txt and "技能" not in info_txt, "install-info.txt 不应提及技能目录")
+        ctx.scan_text_secrets("connector:install-info.txt", info_txt)
+        expect(ctx.cli_path.is_file(), "未安装全局 CLI")
+        expect(os.access(ctx.cli_path, os.X_OK), "全局 CLI 不可执行")
+        cli_text = ctx.cli_path.read_text(encoding="utf-8", errors="replace")
+        expect("# feedstock-connector-managed: v1" in cli_text.splitlines(), "全局 CLI 缺少所有权 marker")
+        expect("@FEEDSTOCK_CONNECTOR_VERSION@" not in cli_text, "全局 CLI 仍含未替换版本占位符")
+        expect(ctx.connector_pointer.is_file() and not ctx.connector_pointer.is_symlink(), "当前实例指针未生成")
+        expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "当前实例指针文件权限")
+        expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "当前实例指针目录权限")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install), "当前实例指针内容")
+        env = ctx.connector_env()
+        expect_eq(shutil.which("feedstock-connector", path=env["PATH"]), str(ctx.cli_path), "PATH 应解析到隔离全局 CLI")
+        ctx.capture("connector:pointer", (
+            f"path={ctx.connector_pointer}\nmode={oct(H.mode_of(ctx.connector_pointer))}\n"
+            f"dir_mode={oct(H.mode_of(ctx.connector_pointer.parent))}\n"
+            f"content={ctx.connector_pointer.read_text(encoding='utf-8').strip()}\n"
+        ))
+        # 全局 CLI 帮助/版本/退出码：任意 cwd 通过 PATH 调用。
+        for cli_args in (["--help"], ["-h"], ["help"], ["help", "status"], ["status", "--help"], ["uninstall", "--help"], ["--version"]):
+            p = connector_cli(ctx, "connector:cli-" + "-".join(cli_args).replace("--", ""), cli_args)
+            expect_eq(p.returncode, 0, f"feedstock-connector {' '.join(cli_args)} 退出码")
+        hp = connector_cli(ctx, "connector:cli-help", ["--help"])
+        hout = (hp.stdout or "") + (hp.stderr or "")
+        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例"):
+            expect(token in hout, f"全局 CLI 帮助缺少 {token}")
+        vp = connector_cli(ctx, "connector:cli-version", ["--version"])
+        expect_eq(vp.returncode, 0, "全局 CLI --version 退出码")
+        vtxt = (vp.stdout or "").strip()
+        expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
+        expect(ctx.connector_build.get("version", "") in vtxt, "全局 CLI --version 未包含版本")
+        for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
+            bp = connector_cli(ctx, "connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad), bad)
+            expect_eq(bp.returncode, 2, f"全局 CLI 非法命令/参数应退出 2: {' '.join(bad)}")
+            bout = (bp.stdout or "") + (bp.stderr or "")
+            expect("下一步" in bout or "feedstock-connector" in bout, "非法命令提示应给出下一步或命令")
+            ctx.scan_text_secrets("connector:cli-bad", bout)
+        # setup 产物、权限与秘密边界
         for path, want in (
             (ctx.connector_config, 0o600),
             (ctx.connector_secrets, 0o700),
@@ -990,7 +1334,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             (ctx.connector_secrets / "ca.crt", 0o600),
             (ctx.connector_secrets / "tls.crt", 0o600),
             (ctx.connector_secrets / "tls.key", 0o600),
-            (ctx.connector_dir / "storage", 0o700),
+            (ctx.connector_storage, 0o700),
         ):
             expect(path.exists(), f"setup 未生成 {mask_path(path)}")
             expect_eq(H.mode_of(path), want, f"{mask_path(path)} 权限")
@@ -1003,21 +1347,21 @@ def phase_connector(ctx: DeployCtx) -> None:
         ctx.connector_id = cid
         ctx.connector_credential = cred
         ctx.add_secret("connector_credentials", cred)
-        pat_text = (ctx.connector_secrets / "pat.txt").read_text(encoding="utf-8").strip()
+        pat_text = ctx.connector_pat.read_text(encoding="utf-8").strip()
         expect(pat_text.startswith("fspat_") and len(pat_text) >= 20, "secrets/pat.txt PAT 格式异常")
         expect("\n" not in pat_text and " " not in pat_text, "PAT 文件应为单行单 token")
         ctx.alice_pat = pat_text
         ctx.add_secret("pats", pat_text)
-        # connector.json 字段与秘密边界
         expect_eq(cfg.get("center_url"), ctx.web_origin, "connector.json center_url")
-        expect_eq(cfg.get("ca_cert_file"), str(ctx.connector_secrets / "ca.crt"), "connector.json ca_cert_file")
+        expect_eq(cfg.get("ca_cert_file"), str(ctx.connector_ca), "connector.json ca_cert_file")
         expect_eq(cfg.get("listen_host"), "127.0.0.1", "connector.json listen_host")
         expect_eq(cfg.get("listen_port"), ctx.connector_port, "connector.json listen_port")
-        expect_eq(cfg.get("public_fetch_url"), f"https://localhost:{ctx.connector_port}/v1/files/content", "connector.json public_fetch_url")
+        expect_eq(cfg.get("public_fetch_url"), f"https://localhost:{ctx.connector_port}/v1/files/content",
+                  "connector.json public_fetch_url")
         expect_eq(cfg.get("local_api_url"), f"https://127.0.0.1:{ctx.connector_port}", "connector.json local_api_url")
-        expect_eq(cfg.get("storage_dir"), str(ctx.connector_dir / "storage"), "connector.json storage_dir")
+        expect_eq(cfg.get("storage_dir"), str(ctx.connector_storage), "connector.json storage_dir")
         expect_eq(cfg.get("allowed_origins"), [ctx.web_origin], "connector.json allowed_origins")
-        expect_eq(cfg.get("heartbeat_interval_ms"), 2000, "connector.json heartbeat_interval_ms")
+        expect_eq(cfg.get("heartbeat_interval_ms"), int(CONNECTOR_HEARTBEAT_MS), "connector.json heartbeat_interval_ms")
         expect(ctx.alice_initial_pw not in cfg_text and ctx.alice_new_pw not in cfg_text, "connector.json 不得包含密码")
         expect("fspat_" not in cfg_text, "connector.json 不得包含 PAT")
         expect("PRIVATE KEY" not in cfg_text, "connector.json 不得包含私钥")
@@ -1025,7 +1369,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         # CA / TLS 证书校验
         expect_eq(H.cert_fingerprint(ctx.connector_ca), ca_fp, "setup 保存的 CA 指纹应与中心一致")
         expect(H.cert_valid_now(ctx.connector_secrets / "tls.crt"), "连接器 TLS 证书不在有效期内")
-        expect(H.key_matches_cert(ctx.connector_secrets / "tls.crt", ctx.connector_secrets / "tls.key"), "连接器 TLS 证书与私钥不匹配")
+        expect(H.key_matches_cert(ctx.connector_secrets / "tls.crt", ctx.connector_secrets / "tls.key"),
+               "连接器 TLS 证书与私钥不匹配")
         expect(not H.cert_is_ca(ctx.connector_secrets / "tls.crt"), "连接器 TLS 证书不应为 CA 证书")
         expect(H.cert_has_eku(ctx.connector_secrets / "tls.crt", "serverAuth"), "连接器 TLS 证书缺少 serverAuth EKU")
         ok, vout = H.verify_cert_chain(ctx.connector_ca, ctx.connector_secrets / "tls.crt", hostname="localhost", ip="127.0.0.1")
@@ -1041,7 +1386,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(detail.get("connector_id"), cid, "连接器详情 connector_id")
         rq = ctx.admin_client.call(
             "POST", "/audit/query",
-            query={"action": "connector.certificate_issue", "decision": "allow", "resource_type": "connector", "resource_id": cid, "page": 1, "page_size": 20},
+            query={"action": "connector.certificate_issue", "decision": "allow", "resource_type": "connector",
+                   "resource_id": cid, "page": 1, "page_size": 20},
         )
         expect_status(rq, 200, label="audit query connector.certificate_issue")
         expect((rq.data or {}).get("total", 0) >= 1, "未找到 connector.certificate_issue allow 审计（自动签发未生效）")
@@ -1061,16 +1407,69 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq((r_me.data or {}).get("username"), "alice", "alice PAT 账户")
         ctx.alice_pat_client = patc
 
-    with ctx.suite.case("2.4", "serve 启动（包内入口）→ 中心显示 connector online，心跳字段一致"):
-        start_connector(ctx, timeout=60)
-        detail = connector_detail(ctx)
-        expect(detail is not None, "连接器详情不可用")
-        expect_eq(detail.get("online"), True, "连接器中心状态 online")
-        expect_eq(detail.get("fetch_url"), f"https://localhost:{ctx.connector_port}/v1/files/content", "心跳 fetch_url")
-        expect_eq(detail.get("software_version"), ctx.connector_build.get("version", "0.1.0"), "心跳 software_version")
-        expect(bool(detail.get("last_seen_at")), "心跳 last_seen_at 缺失")
+    with ctx.suite.case("2.4", "全局 CLI status/info 固定字段与无秘密；online true/false/unknown；start/stop/restart/logs"):
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        assert_status_json(ctx, "connector:status-running", install_dir=ctx.connector_install,
+                           process_state="running", online=True)
+        assert_info_json(ctx, "connector:info", install_dir=ctx.connector_install,
+                         version=ctx.connector_build.get("version", ""))
+        hum = connector_cli(ctx, "connector:status-human", ["status"])
+        expect_eq(hum.returncode, 0, "status 人类输出退出码")
+        htext = (hum.stdout or "") + (hum.stderr or "")
+        expect("安装" in htext and str(ctx.connector_install) in htext, "status 人类输出缺少安装信息")
+        expect("在线" in htext or "online" in htext, "status 人类输出缺少在线状态")
+        ctx.scan_text_secrets("connector:status-human", htext)
+        capture_instance_logs(ctx, "a", ctx.connector_install)
+        data_rels = [
+            "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt",
+            "data/secrets/tls.crt", "data/secrets/tls.key",
+        ]
+        data_before = path_marker(ctx.connector_install, data_rels)
+        pid_before = int(ctx.connector_pid_path.read_text(encoding="utf-8").strip())
+        # restart：替换后台进程、保留 data/
+        rp = connector_cli(ctx, "connector:cli-restart", ["restart"], timeout=120)
+        expect_eq(rp.returncode, 0, "全局 CLI restart 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        pid_after = int(ctx.connector_pid_path.read_text(encoding="utf-8").strip())
+        expect(pid_after != pid_before and pid_after > 1, "restart 应替换后台进程")
+        expect_eq(path_marker(ctx.connector_install, data_rels), data_before, "restart 后 data/ 应保留")
+        # logs
+        lp = connector_cli(ctx, "connector:cli-logs", ["logs", "--lines", "40"])
+        expect_eq(lp.returncode, 0, "全局 CLI logs 退出码")
+        lout = (lp.stdout or "") + (lp.stderr or "")
+        expect(lout.strip() != "", "logs 输出为空")
+        expect("connector.err.log" in lout or "connector.out.log" in lout or "heartbeat" in lout or "{" in lout,
+               "logs 未显示连接器日志内容")
+        ctx.scan_text_secrets("connector:cli-logs", lout)
+        # stop：进程 stopped、online 最终 false、data/ 保留
+        sp = connector_cli(ctx, "connector:cli-stop", ["stop"], timeout=120)
+        expect_eq(sp.returncode, 0, "全局 CLI stop 退出码")
+        expect(not ctx.connector_pid_path.exists(), "stop 后 pid 文件应清理")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
+        assert_status_json(ctx, "connector:status-stopped", install_dir=ctx.connector_install,
+                           process_state="stopped", online=False)
+        expect_eq(path_marker(ctx.connector_install, data_rels), data_before, "stop 后 data/ 应保留")
+        # start：running、online true
+        ap = connector_cli(ctx, "connector:cli-start", ["start"], timeout=120)
+        expect_eq(ap.returncode, 0, "全局 CLI start 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        assert_status_json(ctx, "connector:status-restarted", install_dir=ctx.connector_install,
+                           process_state="running", online=True)
+        expect_eq(path_marker(ctx.connector_install, data_rels), data_before, "start 后 data/ 应保留")
+        # online unknown：临时移走 PAT 文件（只读探测失败 → unknown），随后恢复原文件
+        pat_bytes = ctx.connector_pat.read_bytes()
+        pat_mode = H.mode_of(ctx.connector_pat)
+        hidden = ctx.connector_secrets / "pat.txt.hidden"
+        os.replace(ctx.connector_pat, hidden)
+        try:
+            assert_status_json(ctx, "connector:status-unknown", install_dir=ctx.connector_install,
+                               process_state="running", online="unknown")
+        finally:
+            os.replace(hidden, ctx.connector_pat)
+            os.chmod(ctx.connector_pat, pat_mode)
+        expect_eq(ctx.connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
 
-    with ctx.suite.case("2.5", "ingest 一个 L1 夹具：created；中心检索命中、详情可见且 owner=alice"):
+    with ctx.suite.case("2.5", "全局 CLI ingest（宿主绝对 local_disk_path）：created；检索、详情、ticket 与直连下载"):
         fixture_dir = ctx.work / "fixtures" / "ingest"
         fixture_dir.mkdir(parents=True, exist_ok=True)
         fixture_text = (
@@ -1087,7 +1486,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             "schema_version": "1",
             "project": {
                 "name": ctx.project_name,
-                "summary": "部署验证 L1 夹具项目：用于验证中心安装器、连接器 setup、接入、检索与取数闭环。",
+                "summary": "部署验证 L1 夹具项目：用于验证中心安装器、连接器安装、接入、检索与取数闭环。",
                 "tags": ["部署验证", "夹具"],
             },
             "files": [
@@ -1103,15 +1502,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         req_path = ctx.work / "fixtures" / "ingest-request.json"
         req_path.write_text(json.dumps(request, ensure_ascii=False, indent=2), encoding="utf-8")
         os.chmod(req_path, 0o600)
-        proc = run_wrapper(
-            ctx,
-            "connector:ingest",
-            ["ingest", "--config", str(ctx.connector_config), "--request", str(req_path),
-             "--pat-file", str(ctx.connector_secrets / "pat.txt")],
-            timeout=180,
-        )
+        proc = connector_cli(ctx, "connector:cli-ingest", ["ingest", "--request", str(req_path)], timeout=180)
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        expect_eq(proc.returncode, 0, f"ingest 退出码（code={out[:120]}）")
+        expect_eq(proc.returncode, 0, f"ingest 退出码（{out[:160]}）")
+        ctx.scan_text_secrets("connector:cli-ingest", out)
         result = parse_json_object(proc.stdout) or parse_json_object(out)
         expect(result is not None, "ingest 输出不是 JSON 对象")
         expect_eq(result.get("status"), "created", "ingest status")
@@ -1182,14 +1576,151 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("filename*" in (hdr.get("content-disposition") or "").lower(), "下载 Content-Disposition 应含 filename*")
         expect_eq(hdr.get("access-control-allow-origin"), ctx.web_origin, "下载 CORS ACAO")
 
-    with ctx.suite.case("2.7", "停止 serve：进程退出、端口释放、日志已采集"):
-        expect(ctx.connector_proc is not None, "serve 未启动")
-        ctx.stop_connector(capture_log=True)
-        deadline = time.time() + 8
-        while time.time() < deadline and not H.port_is_free(ctx.connector_port):
-            time.sleep(0.3)
-        expect(H.port_is_free(ctx.connector_port), f"停止 serve 后端口 {ctx.connector_port} 仍被占用")
-        expect(not ctx.connector_pid_path.exists(), "connector pid 文件未清理")
+    with ctx.suite.case("2.7", "同目录升级：data/ 与连接器身份保留、旧 skills 目录清理、服务与检索仍可用"):
+        for rel in ("skills/legacy", "data/skills/legacy"):
+            d = ctx.connector_install / rel
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "SKILL.md").write_text("legacy skill\n", encoding="utf-8")
+        upgrade_rels = [
+            "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt",
+            "data/secrets/tls.crt", "data/secrets/tls.key",
+            f"data/storage/blobs/sha256/{ctx.file_hash}",
+        ]
+        before = path_marker(ctx.connector_install, upgrade_rels)
+        installed_at = H.env_get(ctx.connector_install / "install.env", "INSTALLED_AT")
+        pid_before = int(ctx.connector_pid_path.read_text(encoding="utf-8").strip())
+        proc = install_connector(ctx, "connector:upgrade", ctx.connector_install,
+                                 port=ctx.connector_port, cli_dir=None, setup_args=None, timeout=300)
+        if proc.returncode != 0:
+            raise FatalError(f"独立包升级失败: {ctx.fail_tail('connector:upgrade', proc, 40)}")
+        uout = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        ctx.scan_text_secrets("connector:upgrade", uout)
+        expect("升级" in uout, "升级输出未说明升级结果")
+        expect_eq(path_marker(ctx.connector_install, upgrade_rels), before, "升级后 data/ 与存储应保留")
+        expect(not (ctx.connector_install / "skills").exists(), "升级后旧 skills/ 应清理")
+        expect(not (ctx.connector_install / "data" / "skills").exists(), "升级后 data/skills 应清理")
+        state = H.load_env_file(ctx.connector_install / "install.env")
+        expect_eq(state.get("INSTALLED_AT"), installed_at, "升级应保留 INSTALLED_AT")
+        expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "升级未显式 --cli-dir 时应保留全局 CLI 位置")
+        expect(ctx.cli_path.is_file() and os.access(ctx.cli_path, os.X_OK), "升级后全局 CLI 应仍在原位置且可执行")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install),
+                  "升级后当前指针仍指向本实例")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        pid_after = int(ctx.connector_pid_path.read_text(encoding="utf-8").strip())
+        expect(pid_after != pid_before and pid_after > 1, "升级应重启后台进程")
+        cfg = json.loads(ctx.connector_config.read_text(encoding="utf-8"))
+        expect_eq(cfg.get("connector_id"), ctx.connector_id, "升级后 connector_id 应保留")
+        expect_eq(cfg.get("credential"), ctx.connector_credential, "升级后连接器凭据应保留")
+        sr = ctx.alice_pat_client.call("POST", "/search", query={"q": ctx.project_name, "search_mode": "keyword"})
+        expect_status(sr, 200, label="升级后检索")
+        card = next((it for it in ((sr.data or {}).get("items") or []) if it.get("project_id") == ctx.project_id), None)
+        expect(card is not None, "升级后检索丢失已接入项目")
+        expect_eq(card.get("connector_online"), True, "升级后检索卡片 connector_online")
+        expect_eq(card.get("project_max_classification"), "L1", "升级后项目密级")
+        info_txt = (ctx.connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace")
+        ctx.capture("connector:install-info.txt", info_txt)
+        ctx.capture("connector:install.env", (ctx.connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
+
+    with ctx.suite.case("2.8", "第二实例与实例选择：--home > 环境变量 > 当前指针；use 校验/更新且不误改指针"):
+        b_port = free_port_near(ctx.connector_port + 1)
+        must(b_port != ctx.connector_port and H.port_is_free(b_port), "第二实例端口不可用")
+        proc = install_connector(
+            ctx, "connector:install-b", ctx.connector_install_b,
+            port=b_port, cli_dir=ctx.connector_cli_dir,
+            setup_args=setup_args_for_instance(ctx, pat_file=ctx.connector_pat, port=b_port),
+            timeout=300,
+        )
+        if proc.returncode != 0:
+            raise FatalError(f"第二实例安装失败: {ctx.fail_tail('connector:install-b', proc, 40)}")
+        bout = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        ctx.scan_text_secrets("connector:install-b", bout)
+        wait_connector_state(ctx, install_dir=ctx.connector_install_b, want_state="running", want_online=True, timeout=45)
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "第二实例安装后当前指针应指向 B")
+        assert_status_json(ctx, "connector:status-b", install_dir=ctx.connector_install_b,
+                           process_state="running", online=True)
+        state_b = H.load_env_file(ctx.connector_install_b / "install.env")
+        expect_eq(state_b.get("INSTALL_KIND"), "standalone", "第二实例 INSTALL_KIND")
+        expect_eq(state_b.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "第二实例应复用同一全局 CLI")
+        cfg_b = json.loads((ctx.connector_install_b / "data" / "connector.json").read_text(encoding="utf-8"))
+        expect(cfg_b.get("connector_id") and cfg_b.get("connector_id") != ctx.connector_id,
+               "第二实例应使用独立连接器")
+        capture_instance_logs(ctx, "b", ctx.connector_install_b)
+        # 当前指针 = B；环境变量只临时选择 A，不改指针
+        assert_status_json(ctx, "connector:status-env-a", install_dir=ctx.connector_install,
+                           process_state="running", online=True,
+                           overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)})
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "环境变量选择实例不应修改当前指针")
+        # --home 优先于环境变量：env=A 且 --home B → B
+        assert_status_json(ctx, "connector:status-home-b", install_dir=ctx.connector_install_b,
+                           process_state="running", online=True,
+                           prefix=["--home", str(ctx.connector_install_b)],
+                           overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)})
+        # --home A（指针为 B）→ A，指针不变
+        assert_status_json(ctx, "connector:status-home-a", install_dir=ctx.connector_install,
+                           process_state="running", online=True,
+                           prefix=["--home", str(ctx.connector_install)])
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "--home 选择实例不应修改当前指针")
+        # use 校验与更新：A → 指针 A；非法目录退出 2 且不改指针；再 use B
+        up = connector_cli(ctx, "connector:use-a", ["use", str(ctx.connector_install)])
+        expect_eq(up.returncode, 0, "use A 退出码")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install),
+                  "use A 后指针应指向 A")
+        assert_status_json(ctx, "connector:status-after-use-a", install_dir=ctx.connector_install,
+                           process_state="running", online=True)
+        bad = connector_cli(ctx, "connector:use-invalid", ["use", str(ctx.work / "no-such-install")])
+        expect_eq(bad.returncode, 2, "use 非法目录应退出 2")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install),
+                  "use 失败不应修改当前指针")
+        upb = connector_cli(ctx, "connector:use-b", ["use", str(ctx.connector_install_b)])
+        expect_eq(upb.returncode, 0, "use B 退出码")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "use B 后指针应指向 B")
+        expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "use 后指针文件权限")
+        expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "use 后指针目录权限")
+
+    with ctx.suite.case("2.9", "卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理"):
+        # 当前指针 = B。
+        p = connector_cli(ctx, "connector:uninstall-no-yes", ["--home", str(ctx.connector_install), "uninstall"])
+        expect_eq(p.returncode, 2, "非交互卸载未 --yes 应退出 2")
+        nout = (p.stdout or "") + (p.stderr or "")
+        expect("--yes" in nout, "拒绝卸载提示应说明 --yes")
+        ctx.scan_text_secrets("connector:uninstall-no-yes", nout)
+        for rel in ("app", "connector.sh", "install.env", "data/connector.json"):
+            expect((ctx.connector_install / rel).exists(), f"拒绝卸载后不应删除 {rel}")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "拒绝卸载不应修改当前指针")
+        # 卸载 A（默认保留 data）：指针指向 B → 保留全局 CLI 与指针
+        p = connector_cli(ctx, "connector:uninstall-a", ["--home", str(ctx.connector_install), "uninstall", "--yes"], timeout=120)
+        expect_eq(p.returncode, 0, "卸载 A 退出码")
+        aout = (p.stdout or "") + (p.stderr or "")
+        ctx.scan_text_secrets("connector:uninstall-a", aout)
+        expect("数据目录已保留" in aout, "卸载 A 输出应说明数据保留")
+        expect("保留全局 CLI" in aout, "指针指向其他实例时应说明保留全局 CLI/指针")
+        for rel in ("app", "connector.sh", "install.env", "install-info.txt", "logs", ".run", "skills"):
+            expect(not (ctx.connector_install / rel).exists(), f"卸载 A 后应移除 {rel}")
+        for rel in (
+            "data/connector.json", "data/secrets/pat.txt", "data/secrets/tls.key",
+            f"data/storage/blobs/sha256/{ctx.file_hash}",
+        ):
+            expect((ctx.connector_install / rel).exists(), f"卸载 A 默认应保留 {rel}")
+        expect(ctx.cli_path.is_file(), "指针指向 B 时卸载 A 不应删除全局 CLI")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "指针指向 B 时卸载 A 不应删除当前指针")
+        assert_status_json(ctx, "connector:status-b-after-a-uninstall", install_dir=ctx.connector_install_b,
+                           process_state="running", online=True)
+        # 卸载 B（--purge-data --yes，指针指向自身）：删除数据/CLI/指针
+        p = connector_cli(ctx, "connector:uninstall-b", ["--home", str(ctx.connector_install_b), "uninstall", "--purge-data", "--yes"], timeout=120)
+        expect_eq(p.returncode, 0, "卸载 B 退出码")
+        bout = (p.stdout or "") + (p.stderr or "")
+        ctx.scan_text_secrets("connector:uninstall-b", bout)
+        expect("数据目录已删除" in bout, "卸载 B 输出应说明数据删除")
+        expect(not ctx.connector_install_b.exists(), "卸载 B 后安装目录应移除")
+        expect(not ctx.cli_path.exists(), "卸载 B（指针指向自身）应移除全局 CLI")
+        expect(not ctx.connector_pointer.exists(), "卸载 B（指针指向自身）应移除当前指针")
+        expect((ctx.connector_install / "data" / "connector.json").is_file(), "卸载 B 不应删除其他实例保留的数据")
 
 
 # ---------------------------------------------------------------------------
@@ -1417,8 +1948,15 @@ def phase_scan(ctx: DeployCtx) -> None:
                             ctx.capture(lbl, p.read_text(encoding="utf-8", errors="replace"))
                         except OSError:
                             pass
+        # 连接器日志若仍在则补采；卸载后已移除的日志已由阶段 2 采集。
+        for inst_tag, inst in (("a", ctx.connector_install), ("b", ctx.connector_install_b)):
+            capture_instance_logs(ctx, inst_tag, inst)
         if ctx.connector_config.is_file():
             ctx.capture("final:connector.json", ctx.connector_config.read_text(encoding="utf-8", errors="replace"), mode="connector_json")
+        for rel in ("install-info.txt", "install.env"):
+            p = ctx.connector_install / rel
+            if p.is_file():
+                ctx.capture(f"final:connector:{rel}", p.read_text(encoding="utf-8", errors="replace"))
 
         secrets_map = {cat: sorted(vals) for cat, vals in ctx.secret_cats.items() if vals}
         # 兜底：若尚未登记某些秘密（例如失败前），从 center.env 补登。
@@ -1488,6 +2026,24 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
             "PROJECT_NAME", "COMPOSE_NETWORK", "CENTER_PORT", "ACCESS_HOST", "WEB_ORIGIN",
             "TLS_MODE", "ISSUANCE_ENABLED", "CA_FINGERPRINT", "SOURCE_VERSION", "SOURCE_COMMIT",
         )},
+        "connector_install_state": {k: v for k, v in ctx.connector_state.items() if k in (
+            "INSTALL_FORMAT", "INSTALL_KIND", "INSTALL_DIR", "DATA_DIR", "CONNECTOR_DATA_DIR",
+            "CONNECTOR_PORT", "SOURCE_VERSION", "SOURCE_COMMIT", "INSTALLED_AT", "GLOBAL_CLI_PATH",
+        )},
+        "connector_observed": {
+            "install_kind": ctx.connector_state.get("INSTALL_KIND", ""),
+            "pointer_path": str(ctx.connector_pointer),
+            "pointer_mode": oct(H.mode_of(ctx.connector_pointer)) if ctx.connector_pointer.exists() else "removed",
+            "cli_path": str(ctx.cli_path),
+            "cli_removed_after_purge": not ctx.cli_path.exists(),
+            "a_data_retained_after_default_uninstall": (ctx.connector_install / "data" / "connector.json").is_file(),
+        },
+        "uncovered_manual_items": [
+            "Windows 原生安装/升级/托盘/全局 CLI PATH 与冲突交互/指针 ACL/卸载归属清理（仅静态结构检查）",
+            "系统信任安装成功路径（需要 root 或免密 sudo）",
+            "真实业务语料检索验收（L5）",
+            "人工验收环境 tmp/acceptance/feedstock-demo 不随本验证自动更新",
+        ],
         "scan": ctx.scan_result,
         "cases": ctx.suite.cases,
     }
@@ -1508,6 +2064,11 @@ def summary(ctx: DeployCtx) -> None:
     print(f"连接器包: linux_sha256={art['connector_linux_sha256']} windows_sha256={art['connector_windows_sha256']} "
           f"build_commit={art['connector_build_commit']} node={art['connector_node_version']}", flush=True)
     print(f"中心发布包 sha256={art['center_sha256']}", flush=True)
+    if ctx.connector_state:
+        print(f"连接器独立包: kind={ctx.connector_state.get('INSTALL_KIND')} "
+              f"cli={ctx.connector_state.get('GLOBAL_CLI_PATH')} "
+              f"pointer_mode={oct(H.mode_of(ctx.connector_pointer.parent)) if ctx.connector_pointer.parent.exists() else 'n/a'}",
+              flush=True)
     if ctx.scan_result:
         print(f"敏感扫描: targets={ctx.scan_result.get('targets')} hits={ctx.scan_result.get('hits')}", flush=True)
     if s.failed:

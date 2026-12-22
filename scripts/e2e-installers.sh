@@ -4,12 +4,18 @@
 # 用法：
 #   bash scripts/e2e-installers.sh [选项]
 #
-#   （默认）          从 HEAD 构建中心发布包；复用/构建连接器 Linux+Windows 包；在临时目录、
-#                     独立 Compose 项目/网络/端口/持久化数据目录中真实安装中心，执行连接器 setup →
-#                     serve → ingest → 检索 → ticket 下载 → 停服 → 同目录重跑（禁用签发）→
-#                     组织 CA 切换 → 错误路径 → 敏感扫描；结束后默认清理全部临时资源。
-#   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*。
-#   --rebuild-connector  强制重新构建连接器 Linux/Windows 包（默认在包缺失或基于旧 src/connector 时构建）。
+#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：控制入口/全局 CLI/容器安装器/
+#                     独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心发布包；复用/构建连接器
+#                     Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中真实
+#                     安装中心；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录）→ 全局 CLI
+#                     驱动 status/start/stop/restart/logs/ingest → 检索/ticket/下载 → 升级与旧 skills
+#                     清理 → 第二实例/实例选择/use → 卸载（保留数据、--purge-data、其他实例保护）→
+#                     中心同目录重跑（禁用签发）→ 组织 CA 切换 → 错误路径 → 敏感扫描；结束后默认清理
+#                     全部临时资源。
+#   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*；
+#                     要求连接器包与当前 HEAD 的安装相关源码一致。
+#   --rebuild-connector  强制重新构建连接器 Linux/Windows 包（默认在包缺失或与当前 HEAD 的安装相关
+#                     源码/文档不一致时构建）。
 #   --keep-work       保留工作目录与临时中心栈（容器/卷/网络/镜像）用于排查；默认不保留。
 #   --reset-stale     启动前清理本项目（--project）遗留的容器/网络/卷/镜像（仅本项目资源）。
 #   --project <名>    Compose 项目/网络名，默认 feedstock-eval-17（禁止 feedstock/feedstock-demo）。
@@ -22,10 +28,13 @@
 #   - 不触碰开发栈（feedstock，8443/9443）与人工验收环境（tmp/acceptance/feedstock-demo，8543/9543）；
 #     不调用 scripts/e2e.sh / dev-up.sh / demo*.sh，不重置任何已有数据卷或数据目录。
 #   - 不使用仓库固定测试 CA；部署 CA/证书由中心安装器在临时安装目录内生成。
-#   - 默认清理临时容器/卷/网络/项目镜像/安装目录；结束时校验无残留与本项目端口空闲。
+#   - 连接器安装/升级/卸载与全局 CLI 使用工作目录内的隔离 HOME/XDG/CLI 目录（--cli-dir），不写入真实
+#     ~/.local/bin、~/.config/feedstock-connector/current、/usr/local/bin；指针与 CLI 随工作目录清理。
+#   - 默认清理临时容器/卷/网络/项目镜像/安装目录与连接器进程；结束时校验无残留与本项目端口空闲。
 #   - 不打印密码、PAT、连接器凭据、ticket、JWT、私钥或原文；敏感扫描只输出类别与数量。
 #
-# 退出码：0 全部通过且清理完成；1 验证失败或清理/残留/栈保持校验失败；2 前置/参数/构建失败。
+# 退出码：0 全部通过且清理完成；1 验证失败（含连接器测试失败）或清理/残留/栈保持校验失败；
+#         2 前置/参数/构建失败。
 # 说明：首次安装需构建中心/embedding 镜像（依赖 Docker 构建缓存/网络）；连接器包缺失时需可用
 #       Node 运行时缓存或网络（scripts/package-connector.sh 会明确报错）。完整说明见 tests/deploy/README.md。
 set -euo pipefail
@@ -52,6 +61,27 @@ WORK_CREATED=0
 CLEANUP_DONE=0
 PY_RC=0
 RESERVED_PORTS="8443 8543 9043 9044 9045 9243 9443 9543 9643"
+# 决定连接器 Linux/Windows 包内容的路径：任一变化都视为旧包，需重新构建。
+# 与 tests/deploy/deploy_helpers.py 的 CONNECTOR_PACKAGE_INPUT_PATHS 保持一致。
+CONNECTOR_PKG_PATHS=(
+  src/connector
+  scripts/install-connector.sh
+  scripts/install-connector-standalone.sh
+  scripts/connector-control.sh
+  scripts/connector-cli.sh
+  scripts/connector-cli-install.sh
+  scripts/package-connector.sh
+  docs/connector.md
+  docs/connector-setup.md
+)
+CONNECTOR_TEST_SCRIPTS=(
+  tests/connector/test-control-entry.sh
+  tests/connector/test-global-cli.sh
+  tests/connector/test-container-install.sh
+  tests/connector/test-standalone-install.sh
+  tests/connector/test-windows-files.sh
+  tests/connector/test-skill-package.sh
+)
 STACK_PRE=""
 CENTER_PACKAGE=""
 CONNECTOR_LINUX=""
@@ -187,15 +217,25 @@ stack_snapshot() {
 }
 
 cleanup_stack() {
-  # 停止连接器进程（若 Python 因异常未停）；仅处理本工作目录 pid 文件。
-  if [ -n "$WORK_DIR" ] && [ -f "$WORK_DIR/run/connector.pid" ]; then
-    local pid
-    pid="$(cat "$WORK_DIR/run/connector.pid" 2>/dev/null || true)"
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
-      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
-      kill -0 "$pid" 2>/dev/null && { kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; } || true
-    fi
+  # 停止连接器进程（若 Python 因异常未停）；仅处理本工作目录下的独立安装目录与 pid 文件。
+  if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+    local cs pidf pid
+    for cs in "$WORK_DIR"/*/connector.sh; do
+      [ -f "$cs" ] || continue
+      HOME="$WORK_DIR/home" XDG_CONFIG_HOME="$WORK_DIR/xdg-config" XDG_DATA_HOME="$WORK_DIR/xdg-data" \
+        bash "$cs" stop >>"$WORK_DIR/logs/cleanup.log" 2>&1 || true
+    done
+    for pidf in "$WORK_DIR"/*/.run/connector.pid; do
+      [ -f "$pidf" ] || continue
+      pid="$(head -n1 "$pidf" 2>/dev/null | tr -d '[:space:]' || true)"
+      case "$pid" in ''|*[!0-9]*) continue ;; esac
+      [ "$pid" -gt 1 ] || continue
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+        kill -0 "$pid" 2>/dev/null && { kill -KILL "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; } || true
+      fi
+    done
   fi
   # 停止并移除临时中心栈（数据目录由 center.sh down --volumes 删除；只处理本工作目录下的安装目录）。
   if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
@@ -267,6 +307,9 @@ mkdir -p "$WORK_DIR/logs" "$WORK_DIR/packages/center"
 STACK_PRE="$(stack_snapshot)"
 printf '%s\n' "$STACK_PRE" >"$WORK_DIR/pre-stacks.txt"
 
+# 仓库根连接器测试作为分项门禁的一部分先运行；失败时不启动临时栈。
+run_connector_tests
+
 # ---------------------------------------------------------------------------
 # 发布包解析/构建
 # ---------------------------------------------------------------------------
@@ -290,9 +333,37 @@ connector_pkg_compatible() {
   commit="$(connector_pkg_commit "$1")"
   [ -n "$commit" ] || return 1
   git -C "$ROOT" cat-file -e "${commit}^{commit}" 2>/dev/null || return 1
-  git -C "$ROOT" diff --quiet "$commit" HEAD -- src/connector 2>/dev/null || return 1
-  [ -z "$(git -C "$ROOT" status --porcelain -- src/connector 2>/dev/null || true)" ] || return 1
+  git -C "$ROOT" diff --quiet "$commit" HEAD -- "${CONNECTOR_PKG_PATHS[@]}" 2>/dev/null || return 1
+  [ -z "$(git -C "$ROOT" status --porcelain -- "${CONNECTOR_PKG_PATHS[@]}" 2>/dev/null || true)" ] || return 1
   return 0
+}
+
+redact_test_tail() {
+  sed -E \
+    -e 's/fspat_[A-Za-z0-9_-]+/<redacted>/g' \
+    -e 's/fsc_[A-Za-z0-9_-]+/<redacted>/g' \
+    -e 's/fst_[A-Za-z0-9_-]+/<redacted>/g' \
+    -e 's/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/-----BEGIN <redacted> PRIVATE KEY-----/g'
+}
+
+run_connector_tests() {
+  local t name out rc=0 logdir="$WORK_DIR/logs/connector-tests"
+  mkdir -p "$logdir"
+  log "运行仓库根连接器测试（${#CONNECTOR_TEST_SCRIPTS[@]} 个脚本）..."
+  for t in "${CONNECTOR_TEST_SCRIPTS[@]}"; do
+    name="$(basename "$t" .sh)"
+    if ( cd "$ROOT" && bash "$ROOT/$t" ) >"$logdir/$name.log" 2>&1; then
+      ok "$name 通过"
+    else
+      rc=1
+      warn "$name 失败"
+      tail -n 25 "$logdir/$name.log" 2>/dev/null | redact_test_tail >&2 || true
+    fi
+  done
+  if [ "$rc" -ne 0 ]; then
+    printf 'ERROR: 连接器测试失败；请单独运行对应 tests/connector/test-*.sh 排查\n' >&2
+    exit 1
+  fi
 }
 
 build_center_package() {
@@ -320,7 +391,8 @@ build_connector_package() {
   CONNECTOR_WINDOWS="$win"
   if [ "$NO_BUILD" -eq 1 ]; then
     [ -s "$linux" ] && [ -s "$win" ] || die "--no-build 需要已有 tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz 与 feedstock-connector-windows-x64.zip；请先运行 scripts/package-connector.sh"
-    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}"
+    connector_pkg_compatible "$linux" || die "--no-build 复用的连接器包与当前 HEAD 的安装相关源码/文档不一致；请先运行 scripts/package-connector.sh 重新构建（或去掉 --no-build）"
+    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（与当前 HEAD 安装相关源码一致）"
     return 0
   fi
   local need_build=0
@@ -338,7 +410,7 @@ build_connector_package() {
     fi
     ok "连接器包已构建"
   else
-    log "复用与当前 HEAD 的 src/connector 一致的连接器包（BUILD-INFO commit=$(connector_pkg_commit "$linux")）"
+    log "复用与当前 HEAD 安装相关源码/文档一致的连接器包（BUILD-INFO commit=$(connector_pkg_commit "$linux")）"
   fi
   [ -s "$linux" ] || die "缺少 Linux 连接器包: ${linux#$ROOT/}"
   [ -s "$win" ] || die "缺少 Windows 连接器包: ${win#$ROOT/}（不会静默省略）"

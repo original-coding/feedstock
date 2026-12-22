@@ -44,6 +44,7 @@ import { certificateFingerprint } from '../src/setup-tls';
 import {
   expectedArchiveSha256,
   forbiddenPackageViolations,
+  LINUX_INSTALLER_FILES,
   normalizeNodeVersion,
   parseShasums,
   runtimeArchiveName,
@@ -73,7 +74,14 @@ const COMMON_REQUIRED = [
   'docs/connector-setup.md',
   'BUILD-INFO.json',
 ];
-const LINUX_REQUIRED = [...COMMON_REQUIRED, 'bin/feedstock-connector', 'runtime/bin/node', 'runtime/LICENSE'];
+const LINUX_REQUIRED = [
+  ...COMMON_REQUIRED,
+  ...LINUX_INSTALLER_FILES,
+  'bin/feedstock-connector',
+  'dist/instance.js',
+  'runtime/bin/node',
+  'runtime/LICENSE',
+];
 const WINDOWS_REQUIRED = [
   ...COMMON_REQUIRED,
   'feedstock-connector.cmd',
@@ -519,6 +527,56 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   }
   log('[linux] wrapper surface ok (--help lists setup/serve/ingest, --version, setup/serve/ingest --help, exit codes 2, config-reading)');
 
+  // --- Top-level standalone installer and helper templates
+  const installer = join(packageDir, 'install-connector.sh');
+  for (const script of LINUX_INSTALLER_FILES) {
+    const file = join(packageDir, script);
+    if ((statSync(file).mode & 0o111) === 0) throw new Error(`Linux package ${script} is not executable`);
+    try {
+      execFileSync('bash', ['-n', file], { stdio: 'pipe' });
+    } catch {
+      throw new Error(`Linux package ${script} has a bash syntax error`);
+    }
+  }
+  const installerHelp = await runCapture('bash', [installer, '--help'], { cwd: packageDir, env });
+  if (installerHelp.status !== 0) {
+    throw new Error(`packaged install-connector.sh --help failed: status=${installerHelp.status} stderr=${tail(installerHelp.stderr)}`);
+  }
+  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数']) {
+    if (!installerHelp.stdout.includes(needle)) throw new Error(`packaged install-connector.sh --help missing ${needle}`);
+  }
+  if (/skills|技能/.test(installerHelp.stdout)) throw new Error('packaged install-connector.sh --help must not mention skills');
+  const installerUnknown = await runCapture('bash', [installer, '--definitely-not-an-option'], { cwd: packageDir, env });
+  if (installerUnknown.status !== 2) {
+    throw new Error(`packaged install-connector.sh unknown option should exit 2, got ${installerUnknown.status}`);
+  }
+  const guardBase = makeTempDir('pkgverify-installer-guard-');
+  try {
+    const guardedTarget = join(guardBase, 'never created');
+    const guarded = await runCapture(
+      'bash',
+      [
+        installer,
+        '--non-interactive',
+        '--install-dir',
+        guardedTarget,
+        '--port',
+        String(await getFreePort('127.0.0.1')),
+        '--',
+        '--listen-port',
+        '1234',
+      ],
+      { cwd: packageDir, env },
+    );
+    if (guarded.status !== 2) {
+      throw new Error(`packaged install-connector.sh should reject installer-managed setup args with exit 2, got ${guarded.status}`);
+    }
+    if (existsSync(guardedTarget)) throw new Error('packaged install-connector.sh created its target before rejecting installer-managed setup args');
+  } finally {
+    removeDir(guardBase);
+  }
+  log('[linux] installer surface ok (--help, exit codes, managed setup args rejected; helper scripts syntax ok)');
+
   // --- Setup lifecycle against a fake setup center (install dir and PAT path contain spaces)
   const setupBase = makeTempDir('pkgverify-setup-');
   const setupCenter = new FakeSetupCenter({ certs });
@@ -773,6 +831,256 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     if (fetchServer) await fetchServer.kill();
     await center.stop();
     removeDir(fetchBase);
+  }
+
+  // --- Standalone installer lifecycle: top-level install-connector.sh -> app/data/connector.sh/install.env,
+  //     global CLI + current instance pointer, background start/stop/restart, upgrade preserving data/, uninstall.
+  const installerBase = makeTempDir('pkgverify-installer-');
+  const installerCenter = new FakeSetupCenter({ certs });
+  let installerInstallDir = '';
+  let installerPid = 0;
+  try {
+    await installerCenter.start();
+    const installerPat = installerCenter.mintPat('alice', 'package-installer-verify');
+    const home = join(installerBase, 'home');
+    const xdg = join(home, '.config');
+    const cliDir = join(home, '.local', 'bin');
+    mkdirSync(cliDir, { recursive: true });
+    const patFile = join(installerBase, 'alice pat.txt');
+    writeFileSync(patFile, `${installerPat}\n`, { mode: 0o600 });
+    const installDir = join(installerBase, 'install dir with spaces');
+    installerInstallDir = installDir;
+    const dataDir = join(installDir, 'data');
+    const port = await getFreePort('127.0.0.1');
+    const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
+    const installerEnv = cleanEnv({
+      HOME: home,
+      XDG_CONFIG_HOME: xdg,
+      PATH: `${cliDir}:${process.env.PATH ?? ''}`,
+    });
+    const cli = join(cliDir, 'feedstock-connector');
+    const control = join(installDir, 'connector.sh');
+    const pidFile = join(installDir, '.run', 'connector.pid');
+    const pointer = join(xdg, 'feedstock-connector', 'current');
+
+    const installRes = await runCapture(
+      'bash',
+      [
+        installer,
+        '--non-interactive',
+        '--install-dir',
+        installDir,
+        '--port',
+        String(port),
+        '--cli-dir',
+        cliDir,
+        '--',
+        '--center-url',
+        installerCenter.url,
+        '--ca-fingerprint',
+        caFingerprint,
+        '--pat-file',
+        patFile,
+        '--listen-host',
+        '127.0.0.1',
+        '--software-version',
+        '0.1.0-package-verify',
+      ],
+      { cwd: installerBase, env: installerEnv, timeoutMs: 120_000 },
+    );
+    if (installRes.status !== 0) {
+      throw new Error(`packaged installer failed: status=${installRes.status} stderr=${tail(installRes.stderr)} stdout=${tail(installRes.stdout)}`);
+    }
+    for (const secret of [installerPat, 'fspat_', 'BEGIN PRIVATE KEY', 'BEGIN RSA PRIVATE KEY']) {
+      if (installRes.stdout.includes(secret) || installRes.stderr.includes(secret)) {
+        throw new Error('packaged installer output leaked a secret');
+      }
+    }
+    for (const rel of [
+      'app/dist/server.js',
+      'app/dist/cli.js',
+      'app/dist/instance.js',
+      'app/runtime/bin/node',
+      'app/bin/feedstock-connector',
+      'app/docs/connector.md',
+      'app/config.example.json',
+      'data/connector.json',
+      'data/secrets/pat.txt',
+      'connector.sh',
+      'install.env',
+    ]) {
+      if (!existsSync(join(installDir, rel))) throw new Error(`packaged installer layout missing ${rel}`);
+    }
+    if ((statSync(control).mode & 0o111) === 0) throw new Error('installer connector.sh is not executable');
+    const envText = readFileSync(join(installDir, 'install.env'), 'utf8');
+    for (const needle of [
+      'INSTALL_FORMAT=1',
+      'INSTALL_KIND=standalone',
+      `CONNECTOR_PORT=${port}`,
+      `SOURCE_VERSION=${pkg.version}`,
+      `GLOBAL_CLI_PATH=${cli}`,
+    ]) {
+      if (!envText.includes(needle)) throw new Error(`installer install.env missing ${needle}`);
+    }
+    if (!existsSync(cli)) throw new Error('installer did not install the global CLI');
+    if (!readFileSync(cli, 'utf8').includes('# feedstock-connector-managed: v1')) {
+      throw new Error('installed global CLI is missing the ownership marker');
+    }
+    if (!existsSync(pointer) || readFileSync(pointer, 'utf8').trim() !== installDir) {
+      throw new Error('installer did not update the current instance pointer');
+    }
+    if (!existsSync(pidFile)) throw new Error('installer did not start the background connector (missing pid file)');
+    installerPid = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(installerPid) || installerPid <= 1) {
+      throw new Error(`installer wrote an invalid pid: ${String(installerPid)}`);
+    }
+    await waitFor(() => installerCenter.heartbeats.length >= 1, 10_000, 'installer-started connector heartbeat');
+    log('[linux] installer layout ok (app/data/connector.sh/install.env, global CLI, current pointer, background pid)');
+
+    const statusRes = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (statusRes.status !== 0) {
+      throw new Error(`installer status --json failed: status=${statusRes.status} stderr=${tail(statusRes.stderr)}`);
+    }
+    let installerStatus: any;
+    try {
+      installerStatus = JSON.parse(statusRes.stdout);
+    } catch {
+      throw new Error(`installer status --json did not print JSON: ${tail(statusRes.stdout)}`);
+    }
+    if (
+      installerStatus.install_kind !== 'standalone' ||
+      installerStatus.install_dir !== installDir ||
+      installerStatus.config_path !== join(dataDir, 'connector.json') ||
+      installerStatus.pat_file !== join(dataDir, 'secrets', 'pat.txt') ||
+      installerStatus.center_url !== installerCenter.url ||
+      installerStatus.process_state !== 'running' ||
+      installerStatus.online !== true ||
+      installerStatus.control_entry !== control
+    ) {
+      throw new Error(`installer status --json unexpected: ${tail(statusRes.stdout)}`);
+    }
+    for (const secret of [installerPat, 'fspat_', 'fsc_']) {
+      if (statusRes.stdout.includes(secret) || statusRes.stderr.includes(secret)) {
+        throw new Error('installer status output leaked a secret');
+      }
+    }
+    const infoRes = await runCapture(cli, ['info', '--json'], { cwd: installerBase, env: installerEnv });
+    if (infoRes.status !== 0) {
+      throw new Error(`installer info --json failed: status=${infoRes.status} stderr=${tail(infoRes.stderr)}`);
+    }
+    const installerInfo = JSON.parse(infoRes.stdout) as any;
+    if (installerInfo.install_kind !== 'standalone' || installerInfo.source_version !== pkg.version) {
+      throw new Error(`installer info --json unexpected: ${tail(infoRes.stdout)}`);
+    }
+    log('[linux] installer status/info --json ok (running, online true, no secrets)');
+
+    // stop/start/restart through the global CLI must keep data/.
+    const stopRes = await runCapture(cli, ['stop'], { cwd: installerBase, env: installerEnv });
+    if (stopRes.status !== 0) throw new Error(`installer stop failed: status=${stopRes.status} ${tail(stopRes.stderr)}`);
+    if (!existsSync(join(dataDir, 'connector.json'))) throw new Error('installer stop removed data/connector.json');
+    if (existsSync(pidFile)) throw new Error('installer stop left a stale pid file');
+    const stoppedStatus = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (stoppedStatus.status !== 0 || (JSON.parse(stoppedStatus.stdout) as any).process_state !== 'stopped') {
+      throw new Error(`installer status after stop unexpected: ${tail(stoppedStatus.stdout)} ${tail(stoppedStatus.stderr)}`);
+    }
+    const hbBeforeStart = installerCenter.heartbeats.length;
+    const startRes = await runCapture(cli, ['start'], { cwd: installerBase, env: installerEnv });
+    if (startRes.status !== 0) throw new Error(`installer start failed: status=${startRes.status} ${tail(startRes.stderr)}`);
+    await waitFor(() => installerCenter.heartbeats.length > hbBeforeStart, 10_000, 'heartbeat after installer start');
+    const pidAfterStart = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterStart) || pidAfterStart <= 1 || pidAfterStart === installerPid) {
+      throw new Error('installer start did not launch a new background process');
+    }
+    const restartRes = await runCapture(cli, ['restart'], { cwd: installerBase, env: installerEnv });
+    if (restartRes.status !== 0) throw new Error(`installer restart failed: status=${restartRes.status} ${tail(restartRes.stderr)}`);
+    const pidAfterRestart = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterRestart) || pidAfterRestart <= 1 || pidAfterRestart === pidAfterStart) {
+      throw new Error('installer restart did not replace the connector process');
+    }
+    installerPid = pidAfterRestart;
+    if (!existsSync(join(dataDir, 'connector.json')) || !existsSync(join(dataDir, 'secrets', 'pat.txt'))) {
+      throw new Error('installer restart removed data/ files');
+    }
+    log('[linux] installer stop/start/restart ok (pid/log lifecycle; data/ preserved)');
+
+    // Upgrade in place: data/ is retained, legacy skills directories are removed, config is not regenerated.
+    const configBefore = readFileSync(join(dataDir, 'connector.json'), 'utf8');
+    const connectorsBefore = installerCenter.connectors.size;
+    const pidBeforeUpgrade = installerPid;
+    mkdirSync(join(installDir, 'skills', 'legacy'), { recursive: true });
+    writeFileSync(join(installDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
+    mkdirSync(join(dataDir, 'skills', 'legacy'), { recursive: true });
+    writeFileSync(join(dataDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
+    const hbBeforeUpgrade = installerCenter.heartbeats.length;
+    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir], {
+      cwd: installerBase,
+      env: installerEnv,
+      timeoutMs: 120_000,
+    });
+    if (upgradeRes.status !== 0) {
+      throw new Error(`packaged installer upgrade failed: status=${upgradeRes.status} stderr=${tail(upgradeRes.stderr)} stdout=${tail(upgradeRes.stdout)}`);
+    }
+    if (readFileSync(join(dataDir, 'connector.json'), 'utf8') !== configBefore) {
+      throw new Error('installer upgrade changed data/connector.json instead of reusing the existing config');
+    }
+    if (existsSync(join(installDir, 'skills')) || existsSync(join(dataDir, 'skills'))) {
+      throw new Error('installer upgrade kept legacy skills directories');
+    }
+    if (installerCenter.connectors.size !== connectorsBefore) throw new Error('installer upgrade created a new connector');
+    const pidAfterUpgrade = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterUpgrade) || pidAfterUpgrade <= 1 || pidAfterUpgrade === pidBeforeUpgrade) {
+      throw new Error('installer upgrade did not restart the background connector');
+    }
+    installerPid = pidAfterUpgrade;
+    await waitFor(() => installerCenter.heartbeats.length > hbBeforeUpgrade, 10_000, 'heartbeat after installer upgrade');
+    const upgradeStatus = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (upgradeStatus.status !== 0 || (JSON.parse(upgradeStatus.stdout) as any).process_state !== 'running') {
+      throw new Error(`installer status after upgrade unexpected: ${tail(upgradeStatus.stdout)} ${tail(upgradeStatus.stderr)}`);
+    }
+    log('[linux] installer upgrade ok (data/ retained, connector reused, legacy skills dirs removed)');
+
+    // Uninstall defaults to keeping data/ and removes the app, control entry, global CLI and pointer.
+    const uninstallRes = await runCapture(cli, ['uninstall', '--yes'], { cwd: installerBase, env: installerEnv, timeoutMs: 60_000 });
+    if (uninstallRes.status !== 0) {
+      throw new Error(`installer uninstall failed: status=${uninstallRes.status} stderr=${tail(uninstallRes.stderr)} stdout=${tail(uninstallRes.stdout)}`);
+    }
+    for (const rel of ['app', 'connector.sh', 'install.env', 'logs', '.run']) {
+      if (existsSync(join(installDir, rel))) throw new Error(`installer uninstall left ${rel}`);
+    }
+    if (!existsSync(join(dataDir, 'connector.json')) || !existsSync(join(dataDir, 'secrets', 'pat.txt'))) {
+      throw new Error('installer uninstall --yes did not preserve data/');
+    }
+    if (readdirSync(installDir).sort().join(',') !== 'data') {
+      throw new Error(`installer uninstall left unexpected entries in ${installDir}`);
+    }
+    if (existsSync(cli) || existsSync(pointer)) {
+      throw new Error('installer uninstall did not remove its global CLI and current pointer');
+    }
+    installerPid = 0;
+    log('[linux] installer uninstall ok (data/ preserved; app/control entry/CLI/pointer removed)');
+  } finally {
+    if (installerPid > 1) {
+      try {
+        process.kill(installerPid, 'SIGTERM');
+        await sleep(300);
+        process.kill(installerPid, 'SIGKILL');
+      } catch {
+        // already stopped
+      }
+    }
+    if (installerInstallDir) {
+      try {
+        const pidPath = join(installerInstallDir, '.run', 'connector.pid');
+        if (existsSync(pidPath)) {
+          const pid = Number(readFileSync(pidPath, 'utf8').trim());
+          if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+        }
+      } catch {
+        // already stopped
+      }
+    }
+    await installerCenter.stop();
+    removeDir(installerBase);
   }
 
   return {

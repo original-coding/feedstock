@@ -53,7 +53,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 交互式流程允许对四项来源分别选择“终端创建/自动申请”或“复用已有/手动提供”，可任意混合：
 
 1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
-2. **中心 URL**：默认 `https://localhost:8443`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
+2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
 3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（默认 `9443`）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
 4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，监听端口未被占用。预检失败不会访问中心、不会创建中心资源。
 5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后交互式询问是否尝试安装到系统信任库（默认否）。
@@ -84,7 +84,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 # 1) 已有 PAT + 新建连接器 + 从中心下载 CA 并核对指纹 + 自动申请证书
 feedstock-connector setup --non-interactive \
   --install-dir /etc/feedstock/connector \
-  --center-url https://center.example.internal:8443 \
+  --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --pat-file /run/secrets/feedstock-pat \
   --listen-host 0.0.0.0 --listen-port 9443 \
@@ -94,7 +94,7 @@ feedstock-connector setup --non-interactive \
 # 2) 使用数据源账户登录，创建 PAT 与连接器（密码从文件读取；被要求改密时额外传 --new-password-file）
 feedstock-connector setup --non-interactive \
   --install-dir /etc/feedstock/connector \
-  --center-url https://center.example.internal:8443 \
+  --center-url https://center.example.internal:9043 \
   --ca-file /etc/feedstock/installer/ca.crt \
   --username alice --password-file /run/secrets/center-password \
   --listen-host 0.0.0.0 --listen-port 9443
@@ -102,7 +102,7 @@ feedstock-connector setup --non-interactive \
 # 3) 复用已有连接器（owner 必须是当前账户）+ 已有 PAT + 已有 TLS 证书
 feedstock-connector setup --non-interactive \
   --install-dir /etc/feedstock/connector \
-  --center-url https://center.example.internal:8443 \
+  --center-url https://center.example.internal:9043 \
   --ca-file /etc/feedstock/installer/ca.crt \
   --pat-file /run/secrets/feedstock-pat \
   --connector-id <uuid> --connector-credential-file /run/secrets/connector-credential \
@@ -112,7 +112,7 @@ feedstock-connector setup --non-interactive \
 # 4) 使用系统信任库（部署 CA 已安装到操作系统受信任根）
 feedstock-connector setup --non-interactive \
   --install-dir /etc/feedstock/connector \
-  --center-url https://center.example.internal:8443 \
+  --center-url https://center.example.internal:9043 \
   --ca-source system --pat-file /run/secrets/feedstock-pat \
   --listen-host 0.0.0.0 --listen-port 9443
 ```

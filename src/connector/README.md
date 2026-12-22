@@ -73,7 +73,7 @@ BUILD-INFO.json
    ```sh
    ./bin/feedstock-connector setup --non-interactive \
      --install-dir "/etc/feedstock/connector" \
-     --center-url https://center.example.internal:8443 \
+     --center-url https://center.example.internal:9043 \
      --ca-fingerprint <64位小写hex> \
      --username alice --password-file /run/secrets/center-password \
      --listen-host 0.0.0.0 --listen-port 9443 \

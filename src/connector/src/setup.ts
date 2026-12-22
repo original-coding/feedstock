@@ -52,7 +52,7 @@ const CREDENTIAL_PATTERN = /^fsc_[A-Za-z0-9_-]+$/;
 const MAX_CREDENTIAL_LENGTH = 512;
 const MAX_PAT_LENGTH = 1024;
 const PASSWORD_POLICY = /^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$/;
-const DEFAULT_CENTER_URL = 'https://localhost:8443';
+const DEFAULT_CENTER_URL = 'https://localhost:9043';
 const DEFAULT_LISTEN_HOST = '0.0.0.0';
 const DEFAULT_LISTEN_PORT = 9443;
 const DEFAULT_HEARTBEAT_MS = 15_000;
@@ -1236,6 +1236,13 @@ async function acquireTrustedCa(
             1,
           );
         }
+        if (err.status === 404 || err.code === 'resource.not_found') {
+          throw new SetupError(
+            '中心未提供 GET /api/v1/ca（HTTP 404 resource.not_found）：请确认中心 URL 只包含协议/主机/端口，' +
+              '且中心版本包含部署 CA 接口；如中心仍在旧版本，请先升级中心。',
+            1,
+          );
+        }
         throw new SetupError(`获取部署 CA 失败（${formatHttpError(err)}）；无法校验证书链`, 1);
       }
       if (err instanceof SetupNetworkError) {
@@ -1272,6 +1279,13 @@ async function acquireTrustedCa(
     if (lastError instanceof SetupHttpError) {
       if (lastError.code === 'connector.certificate_unavailable' || lastError.status === 503) {
         throw new SetupError(caUnavailableHint(), 1);
+      }
+      if (lastError.status === 404 || lastError.code === 'resource.not_found') {
+        throw new SetupError(
+          '中心未提供 GET /api/v1/ca（HTTP 404 resource.not_found）：请确认中心 URL 只包含协议/主机/端口，' +
+            '且中心版本包含部署 CA 接口；如中心仍在旧版本，请先升级中心。',
+          1,
+        );
       }
       throw new SetupError(`获取部署 CA 失败（${formatHttpError(lastError)}）`, 1);
     }

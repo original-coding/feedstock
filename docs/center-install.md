@@ -20,12 +20,12 @@
 | 操作系统 | Linux | macOS/Windows 不支持本安装器；WSL2 可用 |
 | Docker | Docker 29+，含 `docker compose` 插件 | 安装器会检查 `docker info`；当前用户需可访问 Docker daemon |
 | 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`stat`、`chgrp`、`realpath`、`awk`、`sed`、`grep`、`find`、`install` | 缺少时安装器明确退出并给出安装提示；`ss` 可选（用于端口检查，否则读 `/proc/net/tcp`） |
-| 源码 | 仓库当前 HEAD 的已提交快照，或发布包 | 从仓库运行时只复制已提交内容；发布包由 `scripts/package-center.sh` 生成 |
+| 源码 | 仓库当前 HEAD 的已提交快照、源码发布包或离线镜像包 | 从仓库运行时只复制已提交内容；源码包由 `scripts/package-center.sh` 生成，离线镜像包由 `scripts/package-center-offline.sh` 生成 |
 | 端口 | 默认中心 HTTPS 端口 `9043` | 默认不占用开发栈 `8443` 与人工验收 `8543`；安装前会检查端口占用 |
 | 权限 | 安装目录可写；安装系统信任时需要 root 或 sudo | 安装目录默认 `$HOME/.local/share/feedstock-center`（用户目录，无需 root），可用 `--install-dir` 覆盖 |
-| 网络 | 首次构建/启动需拉取或构建镜像 | 与现有 Compose 栈相同的构建来源（Go/npm/Python/模型镜像源），可通过 env 文件中的构建变量覆盖 |
+| 网络 | 源码包首次安装需拉取或构建镜像；离线镜像包不需要构建网络 | 源码构建来源与现有 Compose 栈相同（Go/npm/Python/模型镜像源），可通过 env 文件中的构建变量覆盖 |
 
-发布包解压后不需要目标机安装 Go/Node/npm；镜像构建在容器内完成。
+源码包解压后不需要目标机安装 Go/Node/npm；镜像构建在容器内完成。离线镜像包直接加载预构建镜像，不包含源码构建上下文。
 
 ---
 
@@ -51,7 +51,7 @@ cd feedstock-center-<version>
 bash scripts/install-center.sh
 ```
 
-发布包中的 `scripts/install-center.sh` 会自动识别发布包，并把包内源码快照安装到 `<安装目录>/app`；也可直接使用非交互参数。
+发布包中的 `scripts/install-center.sh` 会自动识别发布包，并把安装所需文件复制到 `<安装目录>/app`；也可直接使用非交互参数。离线镜像包的解压与安装方式相同，默认加载包内镜像（见第 11.1 节）。
 
 ### 2.3 非交互安装（自动化）
 
@@ -66,8 +66,7 @@ bash scripts/install-center.sh --non-interactive \
   --issuance on \
   --allowed-domains center.example.internal \
   --allowed-cidrs 192.168.1.0/24 \
-  --trust-system-ca \
-  --build
+  --trust-system-ca
 ```
 
 - 非交互模式下，缺失项使用环境变量、已有安装值或默认值；不等待输入。
@@ -82,7 +81,7 @@ bash scripts/install-center.sh --non-interactive \
   --install-dir /tmp/feedstock-center-install \
   --host 127.0.0.1 --port 9043 \
   --project-name feedstock-center-install \
-  --tls-mode self-signed --issuance on --no-build
+  --tls-mode self-signed --issuance on
 ```
 
 默认 Compose 项目/网络为 `feedstock-center`（网络名默认同项目名），默认端口 `9043`；持久化数据目录为 `<安装目录>/data/postgres`、`<安装目录>/data/center`。不得使用开发栈/人工验收保留名 `feedstock`、`feedstock-demo`（安装器会拒绝）。
@@ -114,7 +113,7 @@ bash scripts/install-center.sh --non-interactive \
 | `--cert-ttl <时长>` | `CENTER_INSTALL_CERT_TTL` | `720h` | 连接器证书有效期；`1h..8760h`（也接受整数秒） |
 | `--max-sans <1..8>` | `CENTER_INSTALL_MAX_SANS` | `8` | 单次签发最大 SAN 数 |
 | `--trust-system-ca` / `--no-trust-system-ca` | `CENTER_INSTALL_TRUST_CA=1\|0` | 不安装 | 是否把部署 CA 安装到 Linux 系统信任；非交互模式需要 root 或免密 sudo |
-| `--build` / `--no-build` | `CENTER_INSTALL_BUILD=1\|0` | 构建 | 是否构建/重建镜像；`--no-build` 复用对应版本标签的已有镜像 |
+| `--no-build` | — | 构建 | 不构建/重建镜像；源码包复用对应版本标签的已有镜像，离线镜像包固定加载包内镜像；源码包/仓库默认构建，离线镜像包默认且只能加载包内镜像 |
 | `--force-certs` | `CENTER_INSTALL_FORCE_CERTS=1\|0` | 关 | 强制重签中心证书（CA 不变；用于精确收缩 SAN）；预签证书模式不允许 |
 | `--health-timeout <秒>` | `CENTER_INSTALL_HEALTH_TIMEOUT` | `300` | 等待中心健康检查的秒数（1..3600） |
 | `--non-interactive` | `CENTER_INSTALL_NON_INTERACTIVE=1` | 交互 | 非交互模式；无 TTY 且未指定时会明确报错提示使用本参数 |
@@ -157,7 +156,7 @@ bash scripts/install-center.sh --non-interactive \
 
 ```text
 <安装目录>/
-  app/                         # 自包含源码快照（docker/、src/、web/、scripts/、docs/、spec/、go.mod 等）
+  app/                         # 安装/运行文件（源码包为完整源码快照；离线镜像包只含 docker/、scripts/、docs/ 等运行文件）
     docker/
       compose.yaml             # 基础 Compose
       compose.host-data.yaml   # 独立部署覆盖：数据目录绑定到安装目录 data/
@@ -286,7 +285,7 @@ docker compose -p <project> --env-file <安装目录>/center.env \
 | `status` | 安装信息、健康检查、直接访问检查、容器与数据目录状态；不健康时非零退出 |
 | `info` | 访问地址、CA 路径/指纹、公开 CA 地址、签发/系统信任状态、初始密码读取方式、管理命令（不打印密码） |
 | `ca` | 输出 `CA_CERT=`、`CA_FINGERPRINT=`、`PUBLIC_CA_URL=`（供脚本/连接器 setup 核对） |
-| `up [--build\|--no-build] [--timeout <秒>]` | 启动/重启；构建镜像（默认按需）、重建 center 容器以加载最新证书/配置（数据目录保留）并等待健康检查；`--build` 强制重建镜像 |
+| `up [--no-build] [--timeout <秒>]` | 启动/重启；按安装来源自动构建或加载镜像，重建 center 容器以加载最新证书/配置（数据目录保留）并等待健康检查；`--no-build` 不重建镜像 |
 | `down [--volumes]` | 停止并移除容器/网络；默认保留数据目录；`--volumes` 删除 `<安装目录>/data`（永久丢失） |
 | `logs [--service center\|db\|embedding] [--lines <n>] [-f\|--follow]` | 查看容器日志（默认 `center`，100 行） |
 | `read-password` | 显式读取初始密码到 stdout（仅首次初始化有效；请勿记录/外传） |
@@ -307,12 +306,12 @@ $HOME/.local/share/feedstock-center/center.sh up              # 重新启动并�
 
 - **升级/重建镜像**：从新仓库提交或新发布包重新运行 `scripts/install-center.sh`，保持同一 `--install-dir`；安装器会：
   1. 保留 `app/tmp`（证书、日志）与现有 CA/密钥；
-  2. 用新快照替换 `app/` 其余内容；
+  2. 用新安装文件替换 `app/` 其余内容；
   3. 保留 `center.env` 中的随机 JWT/数据库口令与已有初始密码，除非显式传入新初始密码；
-  4. 有包内离线镜像时默认 `docker load` 并使用它；否则默认重新构建镜像（`--build`，标签随源码版本变化）并 `up -d`；随后重建 center 容器以加载最新证书/配置（单文件 bind mount 需要新容器）；
+  4. 离线镜像包默认 `docker load` 包内镜像并使用它；源码包默认重新构建镜像（标签随源码版本变化）并 `up -d`；随后重建 center 容器以加载最新证书/配置（单文件 bind mount 需要新容器）；
   5. 保留 `<安装目录>/data` 与连接器/中心数据，不重置数据。
-- **仅重启/重建**：`center.sh up --build` 或 `center.sh up`（不强制构建）；仅重启容器不会丢数据。
-- **不重建镜像**：`--no-build`；有包内离线镜像时加载它，否则要求对应版本标签的镜像已存在（同版本重复运行或预先构建），否则 Compose 会报镜像缺失，安装器输出诊断与日志位置。
+- **仅重启/重建**：`center.sh up`（源码包默认构建，离线镜像包固定加载包内镜像）；仅重启容器不会丢数据。
+- **不重建镜像**：`--no-build`；源码包要求对应版本标签的镜像已存在（同版本重复运行或预先构建），否则 Compose 会报镜像缺失，安装器输出诊断与日志位置；离线镜像包本身固定加载包内镜像。
 - **已有安装的约束**：`--project-name`/`--network` 不可更改（会切换数据目录/网络，安装器拒绝并提示先清理旧安装）；`--host`/`--port` 可改，证书会按新 SAN/`WEB_ORIGIN` 重签（CA 不变；原有 SAN 可能保留，需要精确收缩时加 `--force-certs`）；`--tls-mode` 可切换，会重新准备证书并提示客户端重新信任。
 - **系统信任**：重跑时默认不重复安装系统信任；若 CA 未变且之前安装的文件仍匹配，状态保留；若 CA 变化或文件缺失，请加 `--trust-system-ca` 更新。
 - **发布包升级**：把新发布包解压到新目录，对其 `scripts/install-center.sh` 传入原 `--install-dir` 即可；不要从 `<安装目录>/app` 内运行安装器（安装器会拒绝，避免覆盖自身）。
@@ -335,7 +334,7 @@ $HOME/.local/share/feedstock-center/center.sh up              # 重新启动并�
 <安装目录>/center.sh down --volumes
 # 可选：删除项目镜像（标签中的版本号见 install.env 的 SOURCE_VERSION）
 docker image rm <project>-center:<version> <project>-embedding:<version>
-# 删除安装目录（含 CA/私钥、env 与源码快照）
+# 删除安装目录（含 CA/私钥、env 与安装文件）
 rm -rf <安装目录>
 ```
 
@@ -368,12 +367,13 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 ```
 
-- 脚本先调用 `scripts/package-center.sh` 生成源码快照，再在同一份源码上构建 `feedstock-center:<version>` 与 `feedstock-embedding:<version>`，`docker save` 到包内 `images/center.tar`、`images/embedding.tar`，并写入 `images/manifest.env`。
-- 产物：`tmp/center-package-offline/feedstock-center-<version>-linux-<arch>.tar.gz`；包体包含源码、安装器、文档与两份镜像，明显大于源码包。
-- 安装器检测到 `images/manifest.env` 后默认执行 `docker load`，**不再访问构建网络**；`--build` 仍可强制从源码构建。镜像架构必须与目标主机一致（构建时按当前主机架构）。
-- 安装/升级命令不变：解压新包，对原 `--install-dir` 重跑 `scripts/install-center.sh`；`data/`、证书、随机密钥与初始密码文件保留。`--no-build` 在离线包中表示加载包内镜像。
+- 脚本先在临时目录调用 `scripts/package-center.sh` 生成完整源码快照，仅用于构建 `feedstock-center:<version>` 与 `feedstock-embedding:<version>`；随后 `docker save` 到包内 `images/center.tar`、`images/embedding.tar`，并写入 `images/manifest.env`。
+- 最终产物只包含安装/运行所需文件：`scripts/install-center.sh`、`scripts/gen-certs.sh`、`docker/compose.yaml`、`docker/compose.host-data.yaml`、`docker/compose.connector-ca.yaml`、`docs/center-install.md`、`RELEASE-INFO`、`images/`。**不包含** `src/`、`web/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、Dockerfile 或 `scripts/package-*.sh` 等源码构建文件。
+- 产物：`tmp/center-package-offline/feedstock-center-<version>-linux-<arch>.tar.gz`。
+- 发布的离线镜像包一定包含已构建好的镜像：安装器检测到 `images/manifest.env` 后直接执行 `docker load`，**不再访问构建网络**，也不提供源码构建选项。镜像架构必须与目标主机一致（构建时按当前主机架构）。
+- 安装/升级命令不变：解压新包，对原 `--install-dir` 重跑 `scripts/install-center.sh`；`data/`、证书、随机密钥与初始密码文件保留。离线包固定加载包内镜像。
 - 自动复用：脚本按当前 HEAD 版本检查已有镜像与最终离线包；当前版本的镜像已存在时跳过 Docker 构建，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
-- 目标机只需 Docker/Compose 与基础工具（`openssl`、`curl`、`tar` 等），不需要 Go/Node/npm；在线源码构建回退才需要镜像源与模型源。
+- 目标机只需 Docker/Compose 与基础工具（`openssl`、`curl`、`tar` 等），不需要 Go/Node/npm；目标机也不具备源码构建能力。
 - 离线包不含固定测试 CA、PAT、密钥、数据库或原文；仍由安装器在目标机生成部署 CA 与管理员初始密码。
 
 ---

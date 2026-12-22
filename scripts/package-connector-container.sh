@@ -7,8 +7,9 @@
 # 行为：
 #   - 从已提交 git 快照取安装脚本、connector Compose 与连接器源码构建镜像；
 #   - 产出 feedstock-connector 镜像（标签 feedstock-connector:<version>），docker save 到 images/；
-#   - 包内包含 scripts/install-connector.sh、docker/connector-compose.yaml、docs、RELEASE-INFO、
-#     images/manifest.env 与 images/connector.tar；
+#   - 最终包只含安装/运行所需文件：scripts/install-connector.sh、docker/connector-compose.yaml、
+#     安装文档、RELEASE-INFO、images/manifest.env 与 images/connector.tar；
+#     不含连接器源码、config.example.json、README/AGENTS 或镜像构建文件；
 #   - 目标机解压后执行 scripts/install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
 # 产物：tmp/connector-container-package/feedstock-connector-<version>-<platform>.tar.gz
@@ -114,11 +115,10 @@ img_arch="$(docker image inspect -f '{{.Architecture}}' "$IMAGE_REF" 2>/dev/null
 mkdir -p "$PKG/images"
 docker save -o "$PKG/images/connector.tar" "$IMAGE_REF" || die "docker save 连接器镜像失败"
 
-# 复制运行/安装所需文件（来自同一 commit）。
+# 复制运行/安装所需文件（来自同一 commit）；源码与文档示例不进入离线包。
 git -C "$ROOT" archive --format=tar "$COMMIT" -- \
   scripts/install-connector.sh docker/connector-compose.yaml \
-  docs/connector.md docs/connector-setup.md docs/center-install.md \
-  src/connector/config.example.json README.md AGENTS.md | tar -xf - -C "$PKG" || die "复制连接器安装文件失败"
+  docs/connector.md docs/connector-setup.md docs/center-install.md | tar -xf - -C "$PKG" || die "复制连接器安装文件失败"
 [ -f "$PKG/scripts/install-connector.sh" ] || die "发布包缺少 scripts/install-connector.sh"
 [ -f "$PKG/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
 chmod 0755 "$PKG/scripts/install-connector.sh"
@@ -158,6 +158,12 @@ bash -n "$VTOP/scripts/install-connector.sh" || die "发布包内安装器语法
 for f in scripts/install-connector.sh docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"
 done
+# 离线包只允许安装/运行所需文件，不允许混入源码、构建文件或开发文档。
+forbidden="$(tar -tzf "$ARCHIVE" | grep -E '^feedstock-connector-'"$VERSION"'/(src|web|spec|tests|tmp|\.git|\.scratch)/|^feedstock-connector-'"$VERSION"'/(README\.md|AGENTS\.md|config\.example\.json)$|^feedstock-connector-'"$VERSION"'/scripts/package-|^feedstock-connector-'"$VERSION"'/docker/.*Dockerfile$' || true)"
+if [ -n "$forbidden" ]; then
+  printf '%s\n' "$forbidden" | head -n 20 >&2
+  die "连接器容器发布包包含不必要的源码/构建/开发文件"
+fi
 
 SIZE="$(stat -c %s "$ARCHIVE" 2>/dev/null || wc -c <"$ARCHIVE")"
 SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
@@ -169,6 +175,7 @@ INFO="$OUT_DIR/package-info.txt"
   printf 'commit: %s\n' "$COMMIT"
   printf 'arch: %s\n' "$PLATFORM"
   printf 'mode: container-offline-image\n'
+  printf 'contents: install-files-and-image\n'
   printf 'image: %s\n' "$IMAGE_REF"
   printf 'size_bytes: %s\n' "$SIZE"
   printf 'sha256: %s\n' "$SHA"

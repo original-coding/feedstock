@@ -187,6 +187,14 @@ def main() -> int:
         connector_pkg = extract(connector_tar, work / "extract" / "connector")
         expect((center_pkg / "images" / "manifest.env").is_file(), "中心离线包缺少 images/manifest.env")
         expect((connector_pkg / "images" / "manifest.env").is_file(), "连接器容器包缺少 images/manifest.env")
+        expect(not (center_pkg / "src").exists() and not (center_pkg / "web").exists(),
+               "中心离线包不应包含源码/构建文件（src/、web/）")
+        expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
+        expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
+        expect(not (connector_pkg / "src").exists(), "连接器容器包不应包含源码（src/）")
+        expect(not (connector_pkg / "README.md").exists() and not (connector_pkg / "AGENTS.md").exists(),
+               "连接器容器包不应包含仓库开发文档")
+        expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
         center_version = H.load_env_file(center_pkg / "RELEASE-INFO").get("version", "")
         connector_version = H.load_env_file(connector_pkg / "RELEASE-INFO").get("version", "")
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")

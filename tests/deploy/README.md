@@ -38,7 +38,7 @@ bash scripts/e2e-offline-packages.sh --help
 | --- | --- |
 | 0.1 预检 | 中心发布包、Linux/Windows 连接器包存在；Windows zip 完整性/必需条目；连接器包基于当前 `src/connector`；端口空闲、无本项目残留 |
 | 1.1 端口占用错误路径 | 安装端口被占用时安装器非零退出、诊断说明端口占用、不创建项目资源、无敏感模式命中 |
-| 1.2 发布包安装 | 从 `scripts/package-center.sh` 产物非交互安装：独立目录、`--build`、自签部署 CA、启用签发、健康检查 |
+| 1.2 发布包安装 | 从 `scripts/package-center.sh` 产物非交互安装：独立目录、默认构建镜像、自签部署 CA、启用签发、健康检查 |
 | 1.3 布局/隔离/权限 | `center.env` 0600、`install.env` 0644、`install-info.txt` 0644、`center.sh` 0755；证书目录 0750、证书 0644、私钥 0640 且属组 `HOST_GID`；独立项目/网络/数据目录/镜像，不使用保留栈名/端口 |
 | 1.4 健康与证书 | 健康检查经访问主机（`127.0.0.2`）且校验 CA；中心证书 SAN 含 `localhost`、`127.0.0.1`、访问主机；`openssl verify` 通过；CA 为部署独占 CA（非测试 CA）且指纹本地独立重算并与 `install.env`/`install-info.txt` 一致 |
 | 1.5 `/api/v1/ca` | 无认证 200、`application/pem-certificate-chain`、`Cache-Control: no-store`、`X-Feedstock-CA-SHA256` 与响应体首张证书指纹一致、无 `PRIVATE KEY`；`center.sh ca/info/status` 与安装日志/容器日志采集 |

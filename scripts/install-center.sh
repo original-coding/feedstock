@@ -4,7 +4,7 @@
 # 行为概要：
 #   - 仅支持 Linux；检查 Docker/Compose、openssl、curl 等依赖。
 #   - 交互式提问（中文；秘密不回显），也支持全套非交互参数/环境变量（供自动化）。
-#   - 从当前仓库的已提交快照或发布包复制自包含源码到 <安装目录>/app；不打包/复制 tmp、构建产物与秘密。
+#   - 从当前仓库的已提交快照或发布包复制安装/运行文件到 <安装目录>/app；离线镜像包只复制运行文件，不打包/复制 tmp、构建产物与秘密。
 #   - 生成部署独占 CA（自签模式）或使用组织 CA；用 scripts/gen-certs.sh 签发含访问主机的中心证书。
 #   - 生成独立 center.env（0600，随机 JWT/DB 密钥）、Compose 项目/网络/端口与安装目录下 data/ 数据目录；不灌演示数据、不调用 E2E。
 #   - 启用连接器证书签发时叠加 docker/compose.connector-ca.yaml 并把 CA 私钥只读挂载进中心；
@@ -399,7 +399,7 @@ SET_ALLOWED_CIDRS=0; CLI_ALLOWED_CIDRS=""
 SET_CERT_TTL=0; CLI_CERT_TTL=""
 SET_MAX_SANS=0; CLI_MAX_SANS=""
 SET_TRUST_CA=0; CLI_TRUST_CA=0
-SET_BUILD=0; CLI_BUILD=1
+SET_NO_BUILD=0; CLI_NO_BUILD=0
 SET_FORCE_CERTS=0; CLI_FORCE_CERTS=0
 SET_HEALTH_TIMEOUT=0; CLI_HEALTH_TIMEOUT=""
 
@@ -435,8 +435,7 @@ usage_full() {
   --max-sans <1..8>             单次签发最大 SAN 数（默认 8）
   --trust-system-ca             将部署 CA 安装到 Linux 系统信任（默认不安装；非交互模式需 sudo -n 或 root）
   --no-trust-system-ca          不安装系统信任（显式关闭）
-  --build                       从源码构建/重建镜像（有包内离线镜像时默认不构建）
-  --no-build                    不构建；有包内离线镜像时加载它，否则复用已有镜像
+  --no-build                    不构建/重建镜像；源码包复用对应版本标签的已有镜像（离线镜像包固定加载包内镜像）
   --force-certs                 强制重签中心证书（CA 不变；用于精确收缩旧 SAN）
   --health-timeout <秒>         健康检查等待时间（默认 300；1..3600）
   --non-interactive             非交互模式：不提示，使用参数/环境变量/已有安装值/默认值
@@ -463,7 +462,6 @@ usage_full() {
   CENTER_INSTALL_CERT_TTL                 连接器证书有效期（默认 720h）
   CENTER_INSTALL_MAX_SANS                 最大 SAN 数（默认 8）
   CENTER_INSTALL_TRUST_CA=1|0             是否安装系统信任
-  CENTER_INSTALL_BUILD=1|0                是否构建镜像（默认：有包内离线镜像时 0，否则 1）
   CENTER_INSTALL_FORCE_CERTS=1|0          是否强制重签中心证书
   CENTER_INSTALL_HEALTH_TIMEOUT           健康检查等待秒数（默认 300）
 
@@ -473,7 +471,7 @@ usage_full() {
     --project-name feedstock-center --admin-user admin \
     --tls-mode self-signed --issuance on \
     --allowed-domains center.example.internal --allowed-cidrs 192.168.1.0/24 \
-    --trust-system-ca --build
+    --trust-system-ca --no-build
 
 安装后:
   <安装目录>/center.sh --help
@@ -507,8 +505,7 @@ while [ $# -gt 0 ]; do
     --max-sans) CLI_MAX_SANS="${2:?--max-sans 需要 1..8}"; SET_MAX_SANS=1; shift 2 ;;
     --trust-system-ca) CLI_TRUST_CA=1; SET_TRUST_CA=1; shift ;;
     --no-trust-system-ca) CLI_TRUST_CA=0; SET_TRUST_CA=1; shift ;;
-    --build) CLI_BUILD=1; SET_BUILD=1; shift ;;
-    --no-build) CLI_BUILD=0; SET_BUILD=1; shift ;;
+    --no-build) CLI_NO_BUILD=1; SET_NO_BUILD=1; shift ;;
     --force-certs) CLI_FORCE_CERTS=1; SET_FORCE_CERTS=1; shift ;;
     --health-timeout) CLI_HEALTH_TIMEOUT="${2:?--health-timeout 需要秒数}"; SET_HEALTH_TIMEOUT=1; shift 2 ;;
     -*) die "未知参数: $1（运行 --help 查看用法）" ;;
@@ -546,12 +543,9 @@ elif git -C "$SOURCE_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   [ -n "$SOURCE_COMMIT" ] || die "无法解析 git HEAD；请在 feedstock 仓库或发布包内运行安装器"
   SOURCE_VERSION="$(git -C "$SOURCE_ROOT" rev-parse --short=9 "$SOURCE_COMMIT")"
 else
-  die "无法识别源码来源：请从 feedstock git 仓库或 scripts/package-center.sh 生成的发布包运行安装器"
+  die "无法识别源码来源：请从 feedstock git 仓库、源码发布包或离线镜像发布包内运行安装器"
 fi
 
-for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json go.mod .dockerignore README.md AGENTS.md; do
-  [ -e "$SOURCE_ROOT/$required" ] || die "源码不完整，缺少 $required；请从发布包或含完整提交的 git 仓库运行"
-done
 case "$SOURCE_VERSION" in
   *[!A-Za-z0-9_.-]*) die "源码版本号包含不适合 Docker 镜像标签的字符: $SOURCE_VERSION" ;;
 esac
@@ -586,6 +580,16 @@ if [ -f "$SOURCE_ROOT/images/manifest.env" ]; then
   esac
   [ "$OFFLINE_IMAGE_ARCH" = "linux/$HOST_ARCH" ] || die "离线镜像架构 $OFFLINE_IMAGE_ARCH 与主机 linux/$HOST_ARCH 不一致；请在目标架构上重新打包"
 fi
+
+if [ "$OFFLINE_IMAGES" = "1" ]; then
+  for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docs/center-install.md RELEASE-INFO; do
+    [ -e "$SOURCE_ROOT/$required" ] || die "离线镜像安装包不完整，缺少 $required"
+  done
+else
+  for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json go.mod .dockerignore README.md AGENTS.md; do
+    [ -e "$SOURCE_ROOT/$required" ] || die "源码不完整，缺少 $required；请从发布包或含完整提交的 git 仓库运行"
+  done
+fi
 DEFAULT_BUILD="1"
 [ "$OFFLINE_IMAGES" = "1" ] && DEFAULT_BUILD="0"
 
@@ -613,7 +617,7 @@ SET_ALLOWED_CIDRS_ENV=0
 CERT_TTL_RAW="${CENTER_INSTALL_CERT_TTL:-$DEFAULT_CERT_TTL}"
 MAX_SANS_RAW="${CENTER_INSTALL_MAX_SANS:-$DEFAULT_MAX_SANS}"
 TRUST_CA_RAW="${CENTER_INSTALL_TRUST_CA:-0}"
-BUILD_RAW="${CENTER_INSTALL_BUILD:-$DEFAULT_BUILD}"
+BUILD_RAW="$DEFAULT_BUILD"
 FORCE_CERTS_RAW="${CENTER_INSTALL_FORCE_CERTS:-0}"
 HEALTH_TIMEOUT_RAW="${CENTER_INSTALL_HEALTH_TIMEOUT:-$DEFAULT_HEALTH_TIMEOUT}"
 
@@ -637,7 +641,7 @@ if [ "$SET_ALLOWED_CIDRS" -eq 1 ]; then ALLOWED_CIDRS_RAW="$CLI_ALLOWED_CIDRS"; 
 [ "$SET_CERT_TTL" -eq 1 ] && CERT_TTL_RAW="$CLI_CERT_TTL"
 [ "$SET_MAX_SANS" -eq 1 ] && MAX_SANS_RAW="$CLI_MAX_SANS"
 [ "$SET_TRUST_CA" -eq 1 ] && TRUST_CA_RAW="$CLI_TRUST_CA"
-[ "$SET_BUILD" -eq 1 ] && BUILD_RAW="$CLI_BUILD"
+[ "$SET_NO_BUILD" -eq 1 ] && BUILD_RAW="0"
 [ "$SET_FORCE_CERTS" -eq 1 ] && FORCE_CERTS_RAW="$CLI_FORCE_CERTS"
 [ "$SET_HEALTH_TIMEOUT" -eq 1 ] && HEALTH_TIMEOUT_RAW="$CLI_HEALTH_TIMEOUT"
 
@@ -786,7 +790,6 @@ if env_is_set CENTER_INSTALL_ADMIN_USER; then EFFECTIVE_ADMIN_USER="$CENTER_INST
 if env_is_set CENTER_INSTALL_CERT_TTL; then EFFECTIVE_CERT_TTL="$CENTER_INSTALL_CERT_TTL"; fi
 if env_is_set CENTER_INSTALL_MAX_SANS; then EFFECTIVE_MAX_SANS="$CENTER_INSTALL_MAX_SANS"; fi
 [ "$SET_TRUST_CA" -eq 1 ] || { env_is_set CENTER_INSTALL_TRUST_CA && EFFECTIVE_TRUST_CA="$CENTER_INSTALL_TRUST_CA"; }
-[ "$SET_BUILD" -eq 1 ] || { env_is_set CENTER_INSTALL_BUILD && EFFECTIVE_BUILD="$CENTER_INSTALL_BUILD"; }
 [ "$SET_FORCE_CERTS" -eq 1 ] || { env_is_set CENTER_INSTALL_FORCE_CERTS && EFFECTIVE_FORCE_CERTS="$CENTER_INSTALL_FORCE_CERTS"; }
 if env_is_set CENTER_INSTALL_HEALTH_TIMEOUT; then EFFECTIVE_HEALTH_TIMEOUT="$CENTER_INSTALL_HEALTH_TIMEOUT"; fi
 
@@ -800,7 +803,7 @@ if env_is_set CENTER_INSTALL_HEALTH_TIMEOUT; then EFFECTIVE_HEALTH_TIMEOUT="$CEN
 [ "$SET_CERT_TTL" -eq 1 ] && EFFECTIVE_CERT_TTL="$CLI_CERT_TTL"
 [ "$SET_MAX_SANS" -eq 1 ] && EFFECTIVE_MAX_SANS="$CLI_MAX_SANS"
 [ "$SET_TRUST_CA" -eq 1 ] && EFFECTIVE_TRUST_CA="$CLI_TRUST_CA"
-[ "$SET_BUILD" -eq 1 ] && EFFECTIVE_BUILD="$CLI_BUILD"
+[ "$SET_NO_BUILD" -eq 1 ] && EFFECTIVE_BUILD="0"
 [ "$SET_FORCE_CERTS" -eq 1 ] && EFFECTIVE_FORCE_CERTS="$CLI_FORCE_CERTS"
 [ "$SET_HEALTH_TIMEOUT" -eq 1 ] && EFFECTIVE_HEALTH_TIMEOUT="$CLI_HEALTH_TIMEOUT"
 
@@ -1164,9 +1167,7 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
     prompt_value "管理员初始密码（留空 = 首次启动随机生成并写入密码文件；输入不回显）: " "$EFFECTIVE_ADMIN_PASSWORD" EFFECTIVE_ADMIN_PASSWORD 1
     [ -n "$EFFECTIVE_ADMIN_PASSWORD" ] && ADMIN_PASSWORD_SOURCE="interactive"
   fi
-  if [ "$OFFLINE_IMAGES" = "1" ]; then
-    prompt_yesno "是否从源码构建/重建镜像（默认否 = 使用安装包内离线镜像）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
-  else
+  if [ "$OFFLINE_IMAGES" != "1" ]; then
     prompt_yesno "是否构建/重建镜像（首次或升级建议是）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
   fi
   prompt_yesno "是否将部署 CA 安装到 Linux 系统信任（需要 root/sudo）" "$([ "$EFFECTIVE_TRUST_CA" = "1" ] && printf 1 || printf 0)" EFFECTIVE_TRUST_CA
@@ -1192,7 +1193,7 @@ validate_health_timeout "$EFFECTIVE_HEALTH_TIMEOUT"
 validate_ttl "$EFFECTIVE_CERT_TTL"
 validate_max_sans "$EFFECTIVE_MAX_SANS"
 EFFECTIVE_TRUST_CA="$(validate_bool CENTER_INSTALL_TRUST_CA "$EFFECTIVE_TRUST_CA")"
-EFFECTIVE_BUILD="$(validate_bool CENTER_INSTALL_BUILD "$EFFECTIVE_BUILD")"
+EFFECTIVE_BUILD="$(validate_bool 镜像构建开关 "$EFFECTIVE_BUILD")"
 if [ "$EFFECTIVE_BUILD" = "1" ]; then
   IMAGE_SOURCE="build"
 elif [ "$OFFLINE_IMAGES" = "1" ]; then
@@ -1438,13 +1439,17 @@ redact_stream() {
 }
 
 # ---------------------------------------------------------------------------
-# 1. 复制/解压自包含源码快照到 <安装目录>/app（保留 app/tmp 运行期文件）
+# 1. 复制/解压安装/运行文件到 <安装目录>/app（保留 app/tmp 运行期文件；离线镜像包不复制源码）
 # ---------------------------------------------------------------------------
-log "准备源码快照（${SOURCE_MODE} ${SOURCE_VERSION}）→ $APP_DIR"
+log "准备安装文件（${SOURCE_MODE} ${SOURCE_VERSION}，$([ "$OFFLINE_IMAGES" = "1" ] && printf '离线镜像包' || printf '源码快照')）→ $APP_DIR"
 NEW_APP="$TARGET/.app.new.$$"
 rm -rf "$NEW_APP"
 mkdir -p "$NEW_APP"
-INCLUDE_PATHS=(README.md AGENTS.md go.mod go.sum .dockerignore docker src web scripts docs spec)
+if [ "$OFFLINE_IMAGES" = "1" ]; then
+  INCLUDE_PATHS=(docker scripts docs)
+else
+  INCLUDE_PATHS=(README.md AGENTS.md go.mod go.sum .dockerignore docker src web scripts docs spec)
+fi
 if [ "$SOURCE_MODE" = "git" ]; then
   if ! git -C "$SOURCE_ROOT" archive --format=tar "$SOURCE_COMMIT" -- "${INCLUDE_PATHS[@]}" 2>"$TMP_WORK/snapshot.err" | tar -xf - -C "$NEW_APP"; then
     die "导出源码快照失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')；请确认提交 ${SOURCE_VERSION} 包含完整源码"
@@ -1479,7 +1484,7 @@ fi
 NEW_APP=""
 if [ -n "$APP_BACKUP" ] && [ -d "$APP_BACKUP" ]; then rm -rf "$APP_BACKUP"; fi
 APP_BACKUP=""
-ok "源码快照已就绪: $APP_DIR"
+ok "安装文件已就绪: $APP_DIR"
 
 CERTS_DIR="$APP_DIR/tmp/certs"
 CENTER_CERT_FILE="$CERTS_DIR/center.crt"
@@ -1874,6 +1879,7 @@ CA_FINGERPRINT="$(env_file_get "$STATE_FILE" CA_FINGERPRINT)"
 CA_TRUST_INSTALLED="$(env_file_get "$STATE_FILE" CA_TRUST_INSTALLED)"
 CA_TRUST_FILE="$(env_file_get "$STATE_FILE" CA_TRUST_FILE)"
 SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
+IMAGE_SOURCE="$(env_file_get "$STATE_FILE" IMAGE_SOURCE)"
 ADMIN_USERNAME="$(env_file_get "$ENV_FILE" ADMIN_USERNAME)"
 PUBLIC_CA_URL="${WEB_ORIGIN}/api/v1/ca"
 CA_CERT_FILE="$CERT_DIR/ca.crt"
@@ -2004,7 +2010,7 @@ feedstock 中心部署管理入口（读取 $INSTALL_DIR 下的 install.env / ce
   status                         显示安装信息、健康检查、容器与数据目录状态（不健康时非零退出）
   info                           显示访问地址、CA 路径/指纹、公开 CA 地址、初始密码读取方式与管理命令
   ca                             输出 CA 证书路径、CA 指纹（DER SHA-256 小写 hex）与公开 CA 下载地址
-  up [--build|--no-build] [--timeout <秒>]   启动/重启；重建 center 容器以加载最新证书/配置；等待健康检查（--build 重建镜像）
+  up [--no-build] [--timeout <秒>]   启动/重启；重建 center 容器以加载最新证书/配置；等待健康检查（--no-build 不重建镜像）
   down [--volumes]               停止并移除容器/网络；--volumes 同时删除数据目录（数据永久丢失）
   logs [--service center|db|embedding] [--lines <n>] [-f|--follow]   查看容器日志
   read-password                  显式读取初始密码（打印到 stdout；仅首次初始化有效；请勿记录/外传）
@@ -2064,7 +2070,6 @@ cmd_up() {
   local build_flag="" timeout=300
   while [ $# -gt 0 ]; do
     case "$1" in
-      --build) build_flag="--build"; shift ;;
       --no-build) build_flag="--no-build"; shift ;;
       --timeout) timeout="${2:?--timeout 需要秒数}"; shift 2 ;;
       -h|--help) print_help; exit 0 ;;
@@ -2072,6 +2077,9 @@ cmd_up() {
     esac
   done
   [[ "$timeout" =~ ^[0-9]+$ ]] && [ "$timeout" -ge 1 ] || die "--timeout 需为 1..3600 的秒数"
+  if [ -z "$build_flag" ] && [ "$IMAGE_SOURCE" = "package" ]; then
+    build_flag="--no-build"
+  fi
   mkdir -p "$LOG_DIR"
   local logf="$LOG_DIR/center-up-$(date +%Y%m%d-%H%M%S).log"
   log "启动 Compose（project=${PROJECT_NAME}，${build_flag:-默认}）..."

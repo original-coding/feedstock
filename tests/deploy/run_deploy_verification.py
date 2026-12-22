@@ -505,8 +505,9 @@ def install_base_args(ctx: DeployCtx, install_dir: Path, *, issuance: str, tls_m
         "--tls-mode", tls_mode,
         "--issuance", issuance,
         "--health-timeout", "300",
-        "--build" if build else "--no-build",
     ]
+    if not build:
+        args.append("--no-build")
     if extra:
         args.extend(extra)
     return args
@@ -681,7 +682,7 @@ def phase_install(ctx: DeployCtx) -> None:
         expect(not hits, f"端口占用诊断命中敏感模式: {sorted(hits)}")
 
     # 正常安装（启用签发）
-    with ctx.suite.case("1.2", "从发布包非交互安装中心（自签部署 CA + 启用签发 + --build）"):
+    with ctx.suite.case("1.2", "从发布包非交互安装中心（自签部署 CA + 启用签发，默认构建）"):
         proc = run_installer(
             ctx,
             "install-main",

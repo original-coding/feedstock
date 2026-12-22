@@ -12,8 +12,8 @@
 bash scripts/package-connector-container.sh
 ```
 
-- 从已提交 git 快照取 `scripts/install-connector.sh`、`docker/connector-compose.yaml` 与连接器源码，构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`。
-- 包内同时包含 `images/manifest.env`、`RELEASE-INFO`、docs 与 `src/connector/config.example.json`；目标机不需要 Node/npm。
+- 从已提交 git 快照取连接器源码，构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
+- 最终包只包含安装/运行所需文件：`scripts/install-connector.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`config.example.json`、README/AGENTS 或镜像构建文件。目标机不需要 Node/npm。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前 HEAD 版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
 - 首次构建需要的来源与 `docs/deployment.md` 一致（Node 基础镜像、npm 源；可用 `NODE_IMAGE`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK` 覆盖）。

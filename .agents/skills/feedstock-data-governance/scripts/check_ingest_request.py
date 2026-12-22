@@ -5,8 +5,9 @@
   python3 check_ingest_request.py <request.json>
   python3 check_ingest_request.py --help
 
-前置条件：Python 3.8+，仅标准库；只读、不联网、不需要任何真实凭据。相对 local_disk_path
-按当前工作目录解析；接入真实项目时建议使用连接器主机上的绝对路径。本脚本不能替代服务端裁决：
+前置条件：Python 3.8+，仅标准库；只读、不联网、不需要任何真实凭据。真实接入应使用连接器主机
+上的绝对 local_disk_path（容器安装形态会按宿主绝对路径只读挂载，相对路径可能被拒绝）；相对路径
+按当前工作目录解析，仅适用于本地自检。本脚本不能替代服务端裁决：
 不检查项目历史密级（project_max_classification、已有路径密级继承）、归属与权限、连接器在线、
 discoverability、快照 hash 或中心/连接器版本。
 契约事实源：spec/schemas/ingest-request.json、spec/canonicalization.md 与数据治理规范。
@@ -26,7 +27,8 @@ USAGE = """用法:
 
 只读、不联网，校验 ingest-request 的字段/长度/路径/标签/密级约束、files 非空、
 content_hash 格式及与 local_disk_path 实际内容的 SHA-256，并扫描请求文本中的疑似凭据。
-相对 local_disk_path 按当前工作目录解析；接入真实项目时建议使用连接器主机上的绝对路径。
+真实接入应使用连接器主机上的绝对 local_disk_path（容器安装形态按宿主绝对路径只读挂载，
+相对路径可能被拒绝）；相对路径按当前工作目录解析，仅适用于本地自检。
 退出码：0 通过；1 校验问题；2 用法/读取/JSON 解析错误。"""
 
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")

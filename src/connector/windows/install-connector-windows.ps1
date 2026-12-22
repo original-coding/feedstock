@@ -101,32 +101,23 @@ function Update-App {
   }
 }
 
-function Update-Skills {
-  param([string]$PackageDir, [string]$InstallDir)
-  $source = Join-Path $PackageDir 'skills'
-  foreach ($skill in @('feedstock-data-governance', 'feedstock-retrieval')) {
-    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $source $skill) 'SKILL.md'))) {
-      throw "Package is missing skills\$skill\SKILL.md."
+function Remove-LegacySkills {
+  param([string]$InstallDir)
+  $removed = $false
+  foreach ($legacy in @((Join-Path $InstallDir 'skills'), (Join-Path $InstallDir 'data\skills'))) {
+    if (Test-Path -LiteralPath $legacy) {
+      Remove-Item -LiteralPath $legacy -Recurse -Force
+      $removed = $true
     }
   }
-  $target = Join-Path $InstallDir 'skills'
-  $newSkills = Join-Path $InstallDir ('.skills.new.' + [Guid]::NewGuid().ToString('N'))
-  $oldSkills = Join-Path $InstallDir ('.skills.old.' + [Guid]::NewGuid().ToString('N'))
-  if (Test-Path -LiteralPath $newSkills) { Remove-Item -LiteralPath $newSkills -Recurse -Force }
-  Copy-Item -LiteralPath $source -Destination $newSkills -Recurse -Force
-  try {
-    if (Test-Path -LiteralPath $target) {
-      Move-Item -LiteralPath $target -Destination $oldSkills -Force
+  foreach ($dir in @($InstallDir, (Join-Path $InstallDir 'data'))) {
+    foreach ($stale in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '.skills.new.*' -or $_.Name -like '.skills.old.*' })) {
+      Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Move-Item -LiteralPath $newSkills -Destination $target -Force
-    if (Test-Path -LiteralPath $oldSkills) {
-      Remove-Item -LiteralPath $oldSkills -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  } catch {
-    if ((-not (Test-Path -LiteralPath $target)) -and (Test-Path -LiteralPath $oldSkills)) {
-      Move-Item -LiteralPath $oldSkills -Destination $target -Force
-    }
-    throw
+  }
+  if ($removed) {
+    Write-Host '  Removed legacy skills directory (Agent SKILLs are packaged separately).'
   }
 }
 
@@ -139,7 +130,6 @@ try {
   $AppDir = Join-Path $InstallDir 'app'
   $DataDir = Join-Path $InstallDir 'data'
   $LogDir = Join-Path $InstallDir 'logs'
-  $SkillsDir = Join-Path $InstallDir 'skills'
   $ConfigPath = Join-Path $DataDir 'connector.json'
   $TrayScript = Join-Path $AppDir 'feedstock-connector-tray.ps1'
   $UninstallScript = Join-Path $InstallDir 'uninstall-connector-windows.ps1'
@@ -156,7 +146,7 @@ try {
   Stop-Existing -LogDir $existingPidLogs -ConfigPath $ConfigPath -TrayScript $TrayScript
   Start-Sleep -Milliseconds 300
   Update-App -PackageDir $PackageDir -InstallDir $InstallDir -AppDir $AppDir
-  Update-Skills -PackageDir $PackageDir -InstallDir $InstallDir
+  Remove-LegacySkills -InstallDir $InstallDir
   foreach ($name in @('uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
     $source = Join-Path $PackageDir $name
     if (-not (Test-Path -LiteralPath $source)) { throw "Package is missing $name." }
@@ -168,10 +158,8 @@ try {
     $node = Join-Path $AppDir 'runtime\node.exe'
     $cli = Join-Path $AppDir 'dist\cli.js'
     $setup = @($cli, 'setup', '--install-dir', $DataDir) + $SetupArgs
-    $env:FEEDSTOCK_CONNECTOR_SKIP_SKILLS = '1'
     & $node @setup
     $setupExit = $LASTEXITCODE
-    Remove-Item Env:FEEDSTOCK_CONNECTOR_SKIP_SKILLS -ErrorAction SilentlyContinue
     if ($setupExit -ne 0) {
       throw "Connector setup failed with exit code $setupExit."
     }
@@ -216,7 +204,6 @@ try {
     "INSTALL_DIR=$InstallDir",
     "APP_DIR=$AppDir",
     "DATA_DIR=$DataDir",
-    "SKILLS_DIR=$SkillsDir",
     "SOURCE_VERSION=$($buildInfo.version)",
     "SOURCE_COMMIT=$($buildInfo.commit)",
     "UPDATED_AT=$now"
@@ -227,7 +214,6 @@ try {
     "Install dir: $InstallDir",
     "App dir:     $AppDir",
     "Data dir:    $DataDir",
-    "Skills dir:  $SkillsDir",
     "Config:      $ConfigPath",
     "Tray:        $TrayScript",
     "Uninstall:   $UninstallScript",
@@ -243,7 +229,6 @@ try {
   Write-Host "  Install dir: $InstallDir"
   Write-Host "  App dir:     $AppDir"
   Write-Host "  Data dir:    $DataDir"
-  Write-Host "  Skills dir:  $SkillsDir"
   Write-Host "  Tray:        $TrayScript"
   Write-Host "  Uninstall:   $UninstallScript"
   if ($needSetup) { Write-Host '  Setup:       completed' } else { Write-Host '  Setup:       existing configuration kept' }

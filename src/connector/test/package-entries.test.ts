@@ -210,6 +210,8 @@ test('Windows tray and install/update entries are present and ASCII-safe', () =>
       'feedstock-connector-tray.ps1',
       'install-connector-windows.cmd',
       'install-connector-windows.ps1',
+      'uninstall-connector-windows.cmd',
+      'uninstall-connector-windows.ps1',
     ],
   );
   for (const name of WINDOWS_EXTRA_ENTRIES) {
@@ -228,4 +230,28 @@ test('Windows tray and install/update entries are present and ASCII-safe', () =>
   assert.ok(trayCmd.includes('powershell.exe') && trayCmd.includes('-WindowStyle Hidden'));
   const installCmd = readFileSync(join(dir, 'install-connector-windows.cmd'), 'utf8');
   assert.ok(installCmd.includes('install-connector-windows.ps1'));
+});
+
+test('Windows install/uninstall scripts no longer bundle skills and clean up the legacy skills directory', () => {
+  const dir = fileURLToPath(new URL('../windows/', import.meta.url));
+  const install = readFileSync(join(dir, 'install-connector-windows.ps1'), 'utf8');
+  for (const removed of [
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'SKILLS_DIR',
+    "Join-Path $PackageDir 'skills'",
+    'skills\\$skill\\SKILL.md',
+  ]) {
+    assert.equal(install.includes(removed), false, `installer should no longer contain ${removed}`);
+  }
+  assert.ok(
+    install.includes("Join-Path $InstallDir 'skills'"),
+    'installer should remove the legacy <InstallDir>\\skills directory on upgrade',
+  );
+  const uninstall = readFileSync(join(dir, 'uninstall-connector-windows.ps1'), 'utf8');
+  assert.equal(uninstall.includes('SKILLS_DIR'), false);
+  assert.ok(
+    uninstall.includes("Join-Path $InstallDir 'skills'"),
+    'uninstaller should remove the legacy <InstallDir>\\skills directory',
+  );
 });

@@ -195,10 +195,8 @@ def main() -> int:
         expect(not (connector_pkg / "README.md").exists() and not (connector_pkg / "AGENTS.md").exists(),
                "连接器容器包不应包含仓库开发文档")
         expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
-        expect((connector_pkg / "skills" / "feedstock-data-governance" / "SKILL.md").is_file(),
-               "连接器容器包缺少数据治理技能")
-        expect((connector_pkg / "skills" / "feedstock-retrieval" / "SKILL.md").is_file(),
-               "连接器容器包缺少检索技能")
+        expect(not (connector_pkg / "skills").exists(),
+               "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
         center_version = H.load_env_file(center_pkg / "RELEASE-INFO").get("version", "")
         connector_version = H.load_env_file(connector_pkg / "RELEASE-INFO").get("version", "")
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")
@@ -260,10 +258,8 @@ def main() -> int:
              "--new-password-file", "/data/alice-new.pw",
              "--public-fetch-url", f"{conn_url}/v1/files/content"])
         run(["bash", str(connector_install / "connector.sh"), "status"])
-        expect((connector_install / "skills" / "feedstock-data-governance" / "SKILL.md").is_file(),
-               "连接器安装目录缺少数据治理技能")
-        expect((connector_install / "skills" / "feedstock-retrieval" / "SKILL.md").is_file(),
-               "连接器安装目录缺少检索技能")
+        expect(not (connector_install / "skills").exists(),
+               "连接器安装目录不应包含旧 skills/（SKILL 独立打包交付）")
         expect_eq(container_mounts(connector_project, "connector"), ["/data"], "连接器容器只应挂载运行时数据目录 /data")
         connector_cfg = json.loads((connector_install / "data" / "connector.json").read_text(encoding="utf-8"))
         connector_id = connector_cfg["connector_id"]

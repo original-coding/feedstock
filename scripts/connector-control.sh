@@ -289,8 +289,9 @@ compose() {
 }
 
 require_container_runtime() {
+  local retry="${CURRENT_COMMAND:-start}"
   command -v docker >/dev/null 2>&1 || die "未找到 Docker；无法管理容器化连接器。" \
-    "请先安装并启动 Docker，然后重试：feedstock-connector start"
+    "请先安装并启动 Docker，然后重试：feedstock-connector ${retry}"
   [ -n "$CONNECTOR_IMAGE" ] || die "install.env 缺少 CONNECTOR_IMAGE；无法管理连接器容器。" \
     "请重新运行连接器安装器恢复安装。"
   [ -f "$CONNECTOR_ENV_FILE" ] || die "缺少运行期 env 文件：$CONNECTOR_ENV_FILE" \
@@ -298,7 +299,7 @@ require_container_runtime() {
   [ -f "$COMPOSE_FILE" ] || die "缺少 Compose 文件：$COMPOSE_FILE" \
     "请重新运行连接器安装器恢复安装。"
   docker info >/dev/null 2>&1 || die "Docker 服务不可用；无法管理容器化连接器。" \
-    "请启动 Docker 服务后重试：feedstock-connector start"
+    "请启动 Docker 服务后重试：feedstock-connector ${retry}（或先运行 feedstock-connector status 检查）"
 }
 
 container_image_available() {
@@ -652,7 +653,11 @@ cmd_start_standalone() {
 
   nohup "$NODE" "$SERVER_JS" --config "$CONNECTOR_DATA_DIR/connector.json" >>"$out_log" 2>>"$err_log" </dev/null &
   pid=$!
-  printf '%s\n' "$pid" >"$pid_file.tmp.$$" && chmod 0600 "$pid_file.tmp.$$" && mv -f "$pid_file.tmp.$$" "$pid_file"
+  if ! { printf '%s\n' "$pid" >"$pid_file.tmp.$$" && chmod 0600 "$pid_file.tmp.$$" && mv -f "$pid_file.tmp.$$" "$pid_file"; }; then
+    rm -f "$pid_file.tmp.$$"
+    kill -TERM "$pid" 2>/dev/null || true
+    die "无法写入 pid 文件：$pid_file" "请检查安装目录权限后重试：feedstock-connector start"
+  fi
 
   if wait_standalone_ready "$timeout" "$pid"; then
     printf '连接器已启动（pid %s）。\n下一步：feedstock-connector status\n' "$pid"
@@ -1132,8 +1137,13 @@ pointer_state() { # pointer path -> missing|self|other|invalid
 
 global_cli_candidates() {
   if [ -n "$GLOBAL_CLI_PATH" ]; then
-    printf '%s\n' "$GLOBAL_CLI_PATH"
-    return 0
+    case "$GLOBAL_CLI_PATH" in
+      /*)
+        printf '%s\n' "$GLOBAL_CLI_PATH"
+        return 0
+        ;;
+    esac
+    # A non-absolute GLOBAL_CLI_PATH is treated as missing; fall back to the default locations.
   fi
   if [ "$(id -u 2>/dev/null || printf '1')" -eq 0 ]; then
     printf '%s\n' '/usr/local/bin/feedstock-connector'

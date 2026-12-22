@@ -73,12 +73,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 行为：
 
 1. 检查包根 `BUILD-INFO.json`，解析安装目录；从 `logs\tray.pid`、`logs\connector.pid` 停止已有托盘/连接器进程，并用进程命令行做兜底清理。
-2. 将包内容复制到临时 `app` 目录并原子替换 `<InstallDir>\app`；**不触碰 `data\`**。复制失败时恢复旧 `app`。
+2. 只将运行时所需文件（`runtime\`、`dist\`、`bin\`、CLI/托盘入口脚本）复制到临时 `app` 目录并原子替换 `<InstallDir>\app`；技能目录单独更新到 `<InstallDir>\skills`，**不触碰 `data\`**。复制失败时恢复旧 `app`。
 3. 若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\dist\cli.js setup --install-dir <InstallDir>\data`；支持透传参数完成非交互配置。否则保留已有配置与连接器身份。
-4. 创建当前用户开始菜单快捷方式；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式，也可在托盘菜单 `Start with Windows` 中随时开关。
+4. 创建当前用户开始菜单快捷方式（托盘与卸载入口）；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式，也可在托盘菜单 `Start with Windows` 中随时开关。写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector` 注册项，使 Windows“应用和功能”可卸载。
 5. 默认不启动托盘；用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 自行启动；`-Start` 可在安装后立即启动。
 6. 写入非秘密的 `install.env`、`install-info.txt`，输出安装/更新结果。
-7. 更新只替换 `app\`；`data\` 中的连接器身份、PAT、证书、CA、项目快照与原文保留，不需要重新 `setup`。证书续期/重新配置通过 `-Reconfigure` 或托盘/CLI 的 `setup` 完成。
+7. 更新只替换 `app\` 与 `skills\`；`data\` 中的连接器身份、PAT、证书、CA、项目快照与原文保留，不需要重新 `setup`。证书续期/重新配置通过 `-Reconfigure` 或托盘/CLI 的 `setup` 完成。
+8. 卸载：运行开始菜单卸载入口或安装目录中的 `uninstall-connector-windows.cmd`（也可从 Windows“应用和功能”触发）；脚本停止托盘/连接器、删除 `app\`、`skills\`、`logs\`、快捷方式、注册项与安装文件，默认保留 `data\`；`-PurgeData` 同时删除数据目录。
 
 ## 4. 托盘应用
 

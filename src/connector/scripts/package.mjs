@@ -57,6 +57,8 @@ export const WINDOWS_EXTRA_ENTRIES = [
   'feedstock-connector-tray.cmd',
   'install-connector-windows.ps1',
   'install-connector-windows.cmd',
+  'uninstall-connector-windows.ps1',
+  'uninstall-connector-windows.cmd',
 ];
 
 // ---------------------------------------------------------------------------

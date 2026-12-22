@@ -142,6 +142,7 @@ try {
   $SkillsDir = Join-Path $InstallDir 'skills'
   $ConfigPath = Join-Path $DataDir 'connector.json'
   $TrayScript = Join-Path $AppDir 'feedstock-connector-tray.ps1'
+  $UninstallScript = Join-Path $InstallDir 'uninstall-connector-windows.ps1'
   $existingPidLogs = Join-Path $InstallDir 'logs'
 
   $pkgFull = [IO.Path]::GetFullPath($PackageDir).TrimEnd('\')
@@ -156,6 +157,11 @@ try {
   Start-Sleep -Milliseconds 300
   Update-App -PackageDir $PackageDir -InstallDir $InstallDir -AppDir $AppDir
   Update-Skills -PackageDir $PackageDir -InstallDir $InstallDir
+  foreach ($name in @('uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
+    $source = Join-Path $PackageDir $name
+    if (-not (Test-Path -LiteralPath $source)) { throw "Package is missing $name." }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $InstallDir $name) -Force
+  }
 
   $needSetup = $Reconfigure -or (-not (Test-Path -LiteralPath $ConfigPath))
   if ($needSetup) {
@@ -177,6 +183,8 @@ try {
   if ($programs) {
     New-Item -ItemType Directory -Force -Path $programs | Out-Null
     New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray'
+    $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '"'
+    New-Shortcut -Path (Join-Path $programs 'Uninstall feedstock connector.lnk') -Target $powershell -Arguments $uninstallArgs -WorkingDirectory $InstallDir -Description 'Uninstall feedstock connector'
   }
   $startup = [Environment]::GetFolderPath('Startup')
   if ($AutoStart -and $startup) {
@@ -193,6 +201,16 @@ try {
 
   $buildInfo = Get-Content -LiteralPath (Join-Path $PackageDir 'BUILD-INFO.json') -Raw | ConvertFrom-Json
   $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+
+  $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector'
+  New-Item -Path $uninstallKey -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'feedstock connector' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value $buildInfo.version -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name Publisher -Value 'feedstock' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $InstallDir -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name UninstallString -Value ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '"') -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
   $stateLines = @(
     'INSTALL_FORMAT=1',
     "INSTALL_DIR=$InstallDir",
@@ -212,6 +230,7 @@ try {
     "Skills dir:  $SkillsDir",
     "Config:      $ConfigPath",
     "Tray:        $TrayScript",
+    "Uninstall:   $UninstallScript",
     "Version:     $($buildInfo.version)",
     "Commit:      $($buildInfo.commit)",
     'Tray start:  Start Menu shortcut, or app\feedstock-connector-tray.cmd (user-started)',
@@ -226,6 +245,7 @@ try {
   Write-Host "  Data dir:    $DataDir"
   Write-Host "  Skills dir:  $SkillsDir"
   Write-Host "  Tray:        $TrayScript"
+  Write-Host "  Uninstall:   $UninstallScript"
   if ($needSetup) { Write-Host '  Setup:       completed' } else { Write-Host '  Setup:       existing configuration kept' }
   if ($Start) {
     Write-Host '  Tray:        started'

@@ -84,6 +84,8 @@ const WINDOWS_REQUIRED = [
   'feedstock-connector-tray.ps1',
   'install-connector-windows.cmd',
   'install-connector-windows.ps1',
+  'uninstall-connector-windows.cmd',
+  'uninstall-connector-windows.ps1',
   'bin/feedstock-connector.cjs',
   'runtime/node.exe',
   'runtime/LICENSE',
@@ -925,10 +927,29 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Start with Windows',
     'Update-Skills',
     'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'uninstall-connector-windows.ps1',
+    'Uninstall feedstock connector.lnk',
+    'UninstallString',
   ]) {
     if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
   }
   if (!installPs1.includes('\r\n')) throw new Error('Windows install-connector-windows.ps1 should use CRLF line endings');
+  const uninstallCmd = readFileSync(join(packageDir, 'uninstall-connector-windows.cmd'), 'utf8');
+  for (const required of ['%~dp0', 'uninstall-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+    if (!uninstallCmd.includes(required)) throw new Error(`Windows uninstall-connector-windows.cmd missing ${required}`);
+  }
+  if (!uninstallCmd.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.cmd should use CRLF line endings');
+  const uninstallPs1 = readFileSync(join(packageDir, 'uninstall-connector-windows.ps1'), 'utf8');
+  for (const required of [
+    '$PurgeData',
+    'Uninstall\\feedstock-connector',
+    'feedstock-connector-tray.ps1',
+    'Startup',
+    'Remove-Item',
+  ]) {
+    if (!uninstallPs1.includes(required)) throw new Error(`Windows uninstall-connector-windows.ps1 missing ${required}`);
+  }
+  if (!uninstallPs1.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.ps1 should use CRLF line endings');
   const launcherPath = join(packageDir, 'bin', 'feedstock-connector.cjs');
   const launcherText = readFileSync(launcherPath, 'utf8');
   for (const required of [

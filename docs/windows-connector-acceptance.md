@@ -83,7 +83,8 @@ Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/
 - [ ] 托盘菜单 `Start with Windows` 可切换启动文件夹快捷方式：勾选后注销/登录自动启动，取消勾选后重启不再自启；重新打开托盘时菜单勾选状态与实际快捷方式一致。
 - [ ] 不传 `-Start` 时安装后不启动托盘，手动运行开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 可启动；传 `-Start` 时安装后立即启动托盘。
 - [ ] 秘密保护：`data\secrets\`、`connector.json` 不被其他普通用户读取（记录实际 ACL/继承设置）；日志、安装输出、`install-info.txt` 无 PAT/凭据/私钥/密码/原文。
-- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9045 的清理结果符合预期；记录卸载/清理方式（脚本不自动删除 `data\`）。
+- [ ] 安装后 Windows“应用和功能”出现 feedstock connector 卸载项，开始菜单出现卸载快捷方式；运行卸载会停止托盘/连接器并移除 `app\`、`skills\`、`logs\`、快捷方式与注册项，`data\` 默认保留；`uninstall-connector-windows.cmd -PurgeData` 同时删除数据目录。
+- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9045 的清理结果符合预期。
 
 ## 6. 结果记录模板
 

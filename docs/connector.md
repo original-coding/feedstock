@@ -63,6 +63,7 @@
   manifests/<projectKey>/<snapshot>.json 不可变快照清单
   current/<projectKey>.json              {"snapshot_hash":"..."} 当前快照指针
   pending/<projectKey>.json              {"snapshot_hash":"...","phase":"prepared"|"submitted"}
+  locks/<projectKey>/                    跨进程项目接入锁（owner token + lease mtime；见 §4.1）
   tmp/                                   写入中的临时文件；启动时清理
 ```
 
@@ -119,7 +120,7 @@
 
 - 中心 `unchanged` 也会走完整切换流程（清单已存在则保留，`current` 幂等指向同一 hash）。
 - 服务运行中若在“清单已写、`current` 切换”阶段失败，`pending(submitted)` 与清单保留；HTTP 返回 500；下一次对该项目的接入或重启会先做恢复（切换到已确认清单）。
-- 恢复与写入假设**同一 `storage_dir` 同时只被一个连接器进程使用**；不支持多进程共享存储目录。
+- 项目接入使用 `locks/<projectKey>/` 下的跨进程项目锁：常驻连接器与容器一次性 `ingest --direct` 进程共享同一 `storage_dir` 时，同一项目串行、并发提交返回 `409 connector.conflict`；锁目录以租约 mtime 续期（默认 30 秒），持有者异常退出后过期可被接管，owner token 防止旧持有者误删新锁。`storage.init`（清理 `tmp/` 与 `pending` 恢复）仍假定由常驻服务在启动时独占执行，不要在服务运行期间重复初始化；不要并发启动多个常驻连接器共享同一 `storage_dir`。
 - 不清理历史 blob/manifest；磁盘容量由运维处理。
 
 ### 3.3 密级与历史
@@ -148,7 +149,7 @@ API 前缀 `/v1`。除 `OPTIONS` 预检外只接受 `POST`；未知路径/不支
 2. 连接器凭据必须与配置 `credential` 一致（常量时间比较）；缺失/错误 → `401 connector.credential_invalid`。
 3. `Authorization` 必须为 `Bearer <PAT>`；缺失 → `401 auth.login_required`；格式错误/超长 → `401 auth.token_invalid`。PAT 的**有效性由中心裁决**（转发给中心）；本地不保存、不记录。
 4. 解析并本地校验请求体（§4.2）。
-5. 同一项目正在处理时立即 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目并行。锁在进程内按 `projectKey` 持有；请求完成/失败后释放。项目名在本地校验通过后才尝试加锁。
+5. 同一项目正在处理时立即 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目并行。锁为 `locks/<projectKey>/` 下的跨进程项目锁（常驻连接器与容器一次性 `ingest --direct` 进程共享同一 `storage_dir`，租约默认 30 秒并周期续期）；请求完成/失败后按 owner token 释放。项目名在本地校验通过后才尝试加锁。
 6. 通过后提交中心；中心确认前不切换 `current`。
 
 本地校验顺序（与中心校验规则一致）：
@@ -274,6 +275,7 @@ feedstock-connector --version
 
 - 包内 CLI 指连接器包自带入口：Linux 为 `bin/feedstock-connector`，Windows 为包根 `feedstock-connector.cmd`/`.ps1`（分发到 `bin/feedstock-connector.cjs`）；安装后位于 `<安装目录>/app/bin/feedstock-connector` 或 `<InstallDir>\app\feedstock-connector.cmd`。
 - `dist/cli.js` 提供 `ingest`、`setup`、`--help`、`--version`；`fetch`/`status`/`serve`/`list`/`download` 等一律 `unknown command` 退出码 2。`serve` 是包内 wrapper 的服务入口，不属于 `dist/cli.js` 的命令集；包内入口 `--help` 列出 `setup`/`serve`/`ingest`，`setup --help`、`ingest --help`、`serve --help` 分别显示对应命令的用法。安装后的全局 CLI 命令面见 §6.3，二者同名但用途不同。
+- `ingest` 另有内部选项 `--direct`：由容器实例控制入口在请求需要额外只读挂载宿主文件时使用，在一次性容器进程内直接执行接入管道（共享 `data/` 存储与中心客户端，受跨进程项目锁保护），不经常驻连接器本地 API；普通 `ingest` 仍通过本地 API 提交。
 - PAT 优先级：`--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；都没有 → 退出码 2。PAT 不写入输出/错误/日志。`setup` 写出的 `secrets/pat.txt` 可直接作为 `--pat-file`。
 - `setup` 的交互/非交互流程、CA 指纹核对、所有权约束、自动签发与已有证书路径见 [connector-setup.md](connector-setup.md)；`setup` 不启动服务。通过安装器安装时，`setup` 由安装器以 `--install-dir <安装目录>/data` 调用；`setup` 自身打印的 `serve --config` / `ingest --config` 是包内直接运行方式，安装后日常管理应使用全局 CLI。
 - CLI 读取配置得到 `local_api_url`、`connector credential`、`ca_cert_file`；向 `{local_api_url}/v1/projects/ingest` 发送 `POST`（HTTPS，校验本机证书），头 `Authorization: Bearer <PAT>`、`X-Feedstock-Connector-Token`、`Content-Type: application/json`。
@@ -378,7 +380,7 @@ feedstock-connector --version
 **`ingest` 与 `local_disk_path`**
 
 - `ingest --request <文件|->` 使用实例自己的 `data/connector.json` 与 PAT（默认 `data/secrets/pat.txt`；可用 `--pat-file`/`--pat` 覆盖）；`--request -` 从 stdin 读取请求。`local_disk_path` 必须使用连接器主机上的绝对路径。
-- **容器**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先启动一次无网络、无挂载的辅助容器只读扫描请求；随后只把请求显式引用、且已通过校验的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径（不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次）。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝。源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1）；相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2；错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。
+- **容器**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先启动一次无网络、无挂载的辅助容器只读扫描请求；随后只把请求显式引用、且已通过校验的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径（不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次）。存在需额外挂载的宿主文件时，一次性容器以 `ingest --direct` 直接执行接入管道（共享 `data/` 存储与中心客户端，并受跨进程项目锁保护）；请求不含需额外挂载的宿主文件（无 `local_disk_path` 或全部位于 `/data` 下）时，仍经常驻连接器的本地 API 处理。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝。源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1）；相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2；错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。
 - **Linux 独立包 / Windows**：连接器直接在宿主上读取 `local_disk_path`，同样使用连接器主机上的绝对路径；`/data/...` 特例仅适用于容器形态。
 - 接入请求与字段规则见 `spec/schemas/ingest-request.json`；容器 `ingest` 只挂载请求显式引用的普通文件，不挂载 Docker socket 或其他宿主目录。
 
@@ -513,7 +515,7 @@ feedstock-connector uninstall                   # 交互确认；默认保留 da
 - **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；全局 CLI、实例选择、指针权限、安装器（容器/独立包）、升级、卸载、容器 `ingest` 宿主路径挂载由 `tests/connector/test-*.sh` 与部署实栈验证覆盖；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。真实 Docker 容器离线包安装→setup→ingest→卸载实栈由 `scripts/e2e-offline-packages.sh` 覆盖。
 - **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用、实例控制入口与全局 CLI 模板、安装/更新/卸载脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码（ASCII/UTF-8 BOM + CRLF），并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、全局 CLI PATH/指针 ACL/冲突、安装/更新/卸载、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
+- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、跨进程项目锁在 Windows 上的实机行为不在本轮验证范围；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 
@@ -526,7 +528,7 @@ feedstock-connector uninstall                   # 交互确认；默认保留 da
 7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`，中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
 8. **ticket 已核销后本地核对失败**：返回 `503 service.unavailable`，但 ticket 已被中心消费；调用方需重新签发 ticket（连接器不回传失败，符合 ADR-0005）。
 9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心与连接器的响应均回显连接器请求 ID，用于串联日志、审计与错误响应。
-10. **单进程假设**：项目锁为进程内锁，`pending` 恢复与 `tmp/` 清理假设单进程独占 `storage_dir`；多进程共享同一目录不受支持。
+10. **共享存储与锁边界**：项目接入使用 `locks/<projectKey>/` 跨进程项目锁，常驻连接器与容器一次性 `ingest --direct` 进程可共享同一 `storage_dir`；`storage.init` 的 `tmp/` 清理与 `pending` 恢复仍假定由常驻服务在启动时独占执行，不支持并发启动多个常驻连接器共享同一目录。
 11. **接入成功但 `current` 切换失败**：返回 `500 internal.error`；`pending(submitted)` + 清单保留，由重启或该项目下次接入恢复；中心已确认的版本仍幂等。正常不会出现，属于故障注入覆盖路径。
 12. **空文件（0 字节）**：允许（其 SHA-256 为 `e3b0c442...`）；`summary` 仍必须非空。
 13. **额外响应头**：`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Accept-Ranges: none`、`Retry-After`（本地冲突）等不属于问题字段，不影响契约。
@@ -551,7 +553,7 @@ bash tests/connector/test-skill-package.sh
 ```
 
 - 测试不依赖真实中心：每个测试套件用 `openssl` 在 `src/connector/tmp/` 临时生成 CA/服务端证书，启动本地 fake HTTPS 中心（实现 heartbeat/ingest/tickets redeem 三个连接器协议端点），连接器进程内启动（或由 CLI/打包验证以子进程启动），存储与数据均在 `tmp/` 临时目录，结束清理。
-- 测试覆盖：固定快照向量（`spec/fixtures/snapshot-hash-v1.json` 两向量 + 乱序/请求元数据不影响 hash）、本机来源（回环允许、非回环拒绝且伪造转发头无效）、正向接入（创建/更新/幂等/密级继承/移除-恢复/历史保留）、负向接入（结构/版本/空列表/L3-L4/字段/路径/标签/重复 path/hash 不匹配/文件缺失/密级变更/高于最高密级/认证组合/中心错误透传）、原子写与并发读者、同项目冲突/不同项目并行/锁释放、崩溃恢复（pending submitted/prepared/缺清单/损坏/临时文件）、取数（核销、错误映射、并发一次性、blob 缺失/篡改、响应不匹配、CORS、无 Range/ZIP、不回传下载结果）、心跳（字段/周期/失败重试/中心宕机恢复）、CLI（命令面/退出码/stdin/--pat/env/错误不泄密）、`status`/`info` JSON 与 `online` 三态、敏感信息（日志/错误/problem 不含 PAT/凭据/ticket/内容/请求体）。
+- 测试覆盖：固定快照向量（`spec/fixtures/snapshot-hash-v1.json` 两向量 + 乱序/请求元数据不影响 hash）、本机来源（回环允许、非回环拒绝且伪造转发头无效）、正向接入（创建/更新/幂等/密级继承/移除-恢复/历史保留）、负向接入（结构/版本/空列表/L3-L4/字段/路径/标签/重复 path/hash 不匹配/文件缺失/密级变更/高于最高密级/认证组合/中心错误透传）、原子写与并发读者、同项目冲突/不同项目并行/锁释放、跨进程项目锁（并发冲突、租约过期接管、owner 防误删、崩溃释放）、崩溃恢复（pending submitted/prepared/缺清单/损坏/临时文件）、取数（核销、错误映射、并发一次性、blob 缺失/篡改、响应不匹配、CORS、无 Range/ZIP、不回传下载结果）、心跳（字段/周期/失败重试/中心宕机恢复）、CLI（命令面/退出码/stdin/--pat/env/`--direct`/错误不泄密）、`status`/`info` JSON 与 `online` 三态、敏感信息（日志/错误/problem 不含 PAT/凭据/ticket/内容/请求体）。
 - 打包相关测试（`test/package-*.test.ts`）覆盖运行时版本/校验和解析、镜像选择与离线模式、Linux wrapper 与 Windows launcher 的参数转发/退出码、入口脚本内容、Windows 模板编码与包内容禁止项（含不得含 `skills/`）；测试不访问网络。
 - `tests/connector/test-*.sh` 覆盖全局 CLI（帮助/版本/退出码、实例选择顺序、指针权限与安全校验、`use`、冲突与 `--cli-dir`/`--force-cli`、PATH 提示）、实例控制入口与 Windows 模板（命令面、`status`/`info` JSON、`online` 三态、启停不删数据、卸载默认保留数据与多实例保护、容器 `ingest` 宿主路径挂载）、容器/独立包安装器与全局 CLI 集成（布局、升级、`--reconfigure`、形态切换拒绝、卸载）、Windows 模板静态检查（编码、冲突、PATH、指针、卸载归属）与 SKILL 独立包校验。
 - 测试文件与说明见 [tests/connector/README.md](../tests/connector/README.md)。
@@ -562,7 +564,7 @@ bash tests/connector/test-skill-package.sh
 - Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY/托盘/全局 CLI PATH 与指针 ACL/安装卸载）与 macOS 未验证（见 §7.4）；Windows 包本身的结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，真实运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，未完成前不写“Windows 已验证”。
 - 容器形态下 Docker 或镜像不可用时，`status --json` 走固定字段回退（`online:"unknown"`），无法校验损坏的 `connector.json`；`ingest` 的宿主路径挂载依赖 Docker 与连接器镜像可用。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
-- 本地项目锁仅进程内有效；多实例共享 `storage_dir` 不受支持。多个实例共享同一全局 CLI 位置时，卸载按当前指针状态保守处理：指针指向其他安装或无效时保留 CLI 与指针。
+- 跨进程项目锁在 Linux 上覆盖常驻连接器与容器一次性 `ingest --direct` 进程；Windows 上的文件锁/租约实机行为未验证。不要并发启动多个常驻连接器共享同一 `storage_dir`；`storage.init` 的启动恢复仍假定由单个常驻服务独占执行。多个实例共享同一全局 CLI 位置时，卸载按当前指针状态保守处理：指针指向其他安装或无效时保留 CLI 与指针。
 - 升级时显式改变 `--cli-dir`/`-CliDir` 不会自动删除原位置由本项目安装的 CLI 与 PATH 项；卸载只清理 `install.env` 记录的当前位置。
 - `storage_dir` 所在磁盘写满、目录权限错误等 I/O 故障只做错误映射与恢复语义处理，未做容量预警。
 - 心跳使用 `statfs` 估算文件系统容量/占用；在特殊文件系统上可能失败并回退 `0/0`（日志可见心跳被中心接受）。

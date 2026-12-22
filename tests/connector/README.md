@@ -39,6 +39,7 @@ bash tests/connector/test-skill-package.sh
 | `ingest-positive.test.ts` | 创建（独立手写 canonical JSON 对照）、密级继承/默认 L2、L1 项目拒绝更高密级、更新与历史保留、幂等且与顺序/格式/请求 ID 无关、移除/重新出现恢复同一 `file_id`、中心错误透传（409/422/401/403/503）且 `current` 不变、畸形成功响应/快照 hash 不一致不切换、中心断开重试、错误 PAT 透传 |
 | `ingest-negative.test.ts` | 非回环拒绝（含伪造 `X-Forwarded-For`/`Forwarded`/`X-Real-IP`）、回环忽略转发头、认证组合、本地校验全表（结构/版本/空列表/L3/L4/字段/路径/标签/重复 path/本地源缺失或不可读/hash 不匹配）、密级变更、校验优先级、`X-Request-Id` 回显/生成、无 CORS 与 404 方法处理 |
 | `ingest-concurrency.test.ts` | 同项目处理中 409 立即返回、不同项目并行、中心确认前不切 `current`、失败后锁释放 |
+| `ingest-lock.test.ts` | 跨进程项目锁（`locks/<projectKey>/`）：第二进程并发接入返回 409 且不触达中心、租约过期接管、owner token 防旧持有者误删、崩溃释放、不同项目不阻塞 |
 | `ingest-recovery.test.ts` | 中心确认后切 `current` 前“崩溃”重启恢复（不重复提交）、启动恢复（submitted/prepared/缺清单/损坏/`tmp` 清理）、并发读者观察原子切换始终一致 |
 | `fetch.test.ts` | 成功流式返回完整字节与全部响应头/CORS/`Content-Disposition`、仅一次核销且不回传下载结果、中心拒绝映射（invalid/expired/used/503/凭据）、请求校验、blob 缺失/篡改失败且不返回数据、并发一次性核销、核销响应不匹配/畸形、Range 忽略与无 ZIP/多文件、CORS 预检/允许/不允许来源、更新后仅返回当前版本 |
 | `heartbeat.test.ts` | 启动即报与字段/周期、失败日志与重试、期间接入/取数可用、中心宕机恢复 |

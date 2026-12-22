@@ -122,7 +122,7 @@ Linux 容器离线包（`scripts/package-connector-container.sh` 产出）安装
 2. 默认 CLI 位置 `/usr/local/bin`（root）未实测（测试以非 root 的 `~/.local/bin` 覆盖默认位置；始终避免触碰系统目录）。
 3. 升级时显式改变 `--cli-dir` 或从旧 `GLOBAL_CLI_PATH` 迁移：辅助会安装到新位置并更新 `GLOBAL_CLI_PATH`/指针，但旧位置的项目 marker CLI 不会自动删除（避免误删仍被其他实例使用的共享 CLI）；如需清理，用户可手动删除旧 marker 文件或由后续任务决定。
 4. 首次安装的 CLI 冲突（非交互退出 3）发生在 setup/启动之后：连接器本体已可用，CLI/指针未写入；重新运行并加 `--force-cli`/`--cli-dir` 即可完成。若 `--reconfigure` + CLI 冲突，旧 `install-info.txt` 可能仍是上次内容（安装器以非零退出，需重跑）。
-5. 宿主路径挂载必须按连接器主机绝对路径；`/data` 始终指容器数据目录（即 `<install-dir>/data`），宿主其他 `/data/...` 文件不会被挂载（与原 `/data` 用法一致）；相对路径被拒绝。`/root` 等容器系统路径按安全策略拒绝；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。
+5. 宿主路径挂载必须按连接器主机绝对路径；`/data` 始终指容器数据目录（即 `<install-dir>/data`），宿主其他 `/data/...` 文件不会被挂载（与原 `/data` 用法一致）；相对路径被拒绝。`/root` 等容器系统路径按安全策略拒绝；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。root 安装时容器以 `CONNECTOR_UID=10001` 运行，宿主源文件需对该 UID 可读（如 0644 或 other 可读），否则容器内读取会失败并提示源文件不可读。
 6. 镜像内 node 扫描依赖连接器镜像可用（ingest 本身也依赖）；镜像缺失时扫描失败并给出“确认 Docker 服务与连接器镜像可用”的下一步。
 
 #### 5. 给 T08 的测试与文档要点

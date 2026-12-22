@@ -165,9 +165,6 @@ docker info >/dev/null 2>&1 || die "无法连接 Docker daemon；请确认 Docke
 [ -f "$SOURCE_ROOT/RELEASE-INFO" ] || die "不是连接器发布包（缺少 RELEASE-INFO）；请在解压后的发布包内运行"
 [ -f "$SOURCE_ROOT/images/manifest.env" ] || die "发布包缺少 images/manifest.env（需要离线镜像包）"
 [ -f "$SOURCE_ROOT/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
-for skill in feedstock-data-governance feedstock-retrieval; do
-  [ -f "$SOURCE_ROOT/skills/$skill/SKILL.md" ] || die "发布包缺少 skills/$skill/SKILL.md"
-done
 
 SOURCE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
 SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
@@ -224,7 +221,6 @@ resolve_install_dir() {
   [ "$TARGET" != "/" ] || die "安装目录不能是 /"
   APP_DIR="$TARGET/app"
   DATA_DIR="$TARGET/data"
-  SKILLS_DIR="$TARGET/skills"
   CONNECTOR_ENV="$TARGET/connector.env"
   STATE_FILE="$TARGET/install.env"
 }
@@ -250,7 +246,7 @@ load_existing_state() {
     for entry in "$TARGET"/* "$TARGET"/.[!.]* "$TARGET"/..?*; do
       [ -e "$entry" ] || continue
       case "$(basename "$entry")" in
-        app|data|.docker-config|.tmp-install.*|.app.new.*|.app.old.*) ;;
+        app|data|.docker-config|.tmp-install.*|.app.new.*|.app.old.*|skills|.skills.new.*|.skills.old.*) ;;
         *) die "目标目录非空且不是已有安装: $TARGET（发现 $(basename "$entry")）；请改用空目录或清理现有文件" ;;
       esac
     done
@@ -384,22 +380,22 @@ if [ -d "$SOURCE_ROOT/docs" ]; then
   done
 fi
 
-# 技能目录随连接器包安装并整体替换；升级保留外部指向该目录/子目录的符号链接。
-SKILLS_NEW="$TARGET/.skills.new.$$"
-SKILLS_OLD="$TARGET/.skills.old.$$"
-rm -rf "$SKILLS_NEW" "$SKILLS_OLD"
-mkdir -p "$SKILLS_NEW" || die "无法创建技能临时目录: $SKILLS_NEW"
-cp -a "$SOURCE_ROOT/skills/." "$SKILLS_NEW/" || die "复制技能目录失败"
-if [ -e "$SKILLS_DIR" ]; then
-  mv "$SKILLS_DIR" "$SKILLS_OLD" || die "无法替换旧技能目录: $SKILLS_DIR"
+# Agent SKILL 已独立打包，不再随连接器包安装；升级时移除旧布局的 <install-dir>/skills、
+# setup 安装目录（data/）下的旧 skills 与残留临时目录。
+removed_legacy_skills=0
+for legacy in "$TARGET/skills" "$TARGET/data/skills"; do
+  if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+    rm -rf -- "$legacy" || die "无法移除旧技能目录: $legacy"
+    removed_legacy_skills=1
+  fi
+done
+for stale in "$TARGET"/.skills.new.* "$TARGET"/.skills.old.* "$TARGET"/data/.skills.new.* "$TARGET"/data/.skills.old.*; do
+  [ -e "$stale" ] || [ -L "$stale" ] || continue
+  rm -rf -- "$stale" || true
+done
+if [ "$removed_legacy_skills" -eq 1 ]; then
+  ok "已移除旧技能目录（SKILL 已独立打包）"
 fi
-if ! mv "$SKILLS_NEW" "$SKILLS_DIR"; then
-  [ -d "$SKILLS_OLD" ] && mv "$SKILLS_OLD" "$SKILLS_DIR" || true
-  die "无法安装技能目录: $SKILLS_DIR"
-fi
-rm -rf "$SKILLS_OLD"
-chmod 0755 "$SKILLS_DIR" 2>/dev/null || true
-ok "技能目录已安装/更新: $SKILLS_DIR"
 
 write_connector_env() {
   {
@@ -543,7 +539,6 @@ print_info() {
   printf '  配置       %s/connector.json（容器内 /data/connector.json）\n' "$CONNECTOR_DATA_DIR"
   printf '  秘密       %s/secrets/（容器内 /data/secrets/）\n' "$CONNECTOR_DATA_DIR"
   printf '  原文存储   %s/storage/（容器内 /data/storage/）\n' "$CONNECTOR_DATA_DIR"
-  printf '  技能目录   %s/skills（feedstock-data-governance / feedstock-retrieval）\n' "$INSTALL_DIR"
   printf '  管理命令   %s/connector.sh status | up | down [--volumes] | logs | info | setup | ingest | help\n' "$INSTALL_DIR"
 }
 
@@ -699,7 +694,6 @@ feedstock 连接器安装管理入口（读取 $INSTALL_DIR 下的 install.env /
   版本:       $SOURCE_VERSION
   Compose:    project=$PROJECT_NAME port=$CONNECTOR_PORT（host 网络）
   数据目录:   $CONNECTOR_DATA_DIR
-  技能目录:   $INSTALL_DIR/skills
   镜像:       $CONNECTOR_IMAGE
 
 用法:
@@ -716,7 +710,7 @@ feedstock 连接器安装管理入口（读取 $INSTALL_DIR 下的 install.env /
   help, --help                   显示本帮助
 
 说明:
-  - 升级：解压新发布包，对原安装目录重跑 install-connector.sh；data/ 保留，skills/ 随包更新。
+  - 升级：解压新发布包，对原安装目录重跑 install-connector.sh；data/ 保留，旧 skills/ 会被移除（SKILL 已独立打包）。
   - 连接器容器使用 host 网络，直接监听宿主端口 $CONNECTOR_PORT。
   - 完整文档：$APP_DIR/docs/connector-setup.md、$APP_DIR/docs/connector.md
 EOF
@@ -824,7 +818,6 @@ Compose:        project=$EFFECTIVE_PROJECT port=$EFFECTIVE_PORT（host 网络）
 秘密目录:       $DATA_DIR/secrets/（容器内 /data/secrets/）
 原文存储:       $DATA_DIR/storage/（容器内 /data/storage/）
 管理入口:       $TARGET/connector.sh（status|up|down|logs|info|setup|ingest|--help）
-技能目录:       $SKILLS_DIR（feedstock-data-governance、feedstock-retrieval；升级随包更新）
 文档:           $APP_DIR/docs/connector-setup.md
 注意:           首次安装/重新配置使用 setup；升级重跑本脚本保留数据目录与连接器身份。
 EOF
@@ -836,6 +829,5 @@ printf '  数据目录   %s\n' "$DATA_DIR"
 printf '  版本       %s\n' "$SOURCE_VERSION"
 printf '  Compose    project=%s port=%s（host 网络）\n' "$EFFECTIVE_PROJECT" "$EFFECTIVE_PORT"
 printf '  镜像       %s\n' "$CONNECTOR_IMAGE"
-printf '  技能目录   %s（可把外部 agent 技能目录中的同名子目录链接到该目录）\n' "$SKILLS_DIR"
 printf '  管理命令   %s/connector.sh status | up | down [--volumes] | logs | info | setup | ingest | help\n' "$TARGET"
 printf '  下一步     校验中心连接器 online；用 connector.sh ingest 提交接入请求\n' >&2

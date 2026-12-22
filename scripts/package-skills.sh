@@ -4,8 +4,8 @@
 # 用法：
 #   bash scripts/package-skills.sh [--format auto|zip|tar.gz] [--ref <git-ref>] [--out-dir <目录>]
 #
-#   --format auto   默认。优先用系统 zip 直接压缩；没有 zip 时用 Python zipfile 生成 .zip。
-#   --format zip    使用系统 zip；没有 zip 时用 Python zipfile。
+#   --format auto   默认。使用 Python zipfile 生成 .zip（固定 UTF-8 文件名与时间戳，不依赖本机 zip）。
+#   --format zip    使用 Python zipfile 生成 .zip。
 #   --format tar.gz 使用 Python tarfile 生成 .tar.gz。
 #   --ref <ref>     从指定 git 提交快照打包（默认使用当前工作树）；连接器安装包按提交打包时使用。
 #   --out-dir <目录> 输出目录（默认 tmp/skill-packages/）。
@@ -800,17 +800,6 @@ def write_tar_gz(stage_root: Path, skill_name: str, archive: Path) -> None:
 def build_archive(stage_root: Path, skill_name: str, fmt: str) -> Path:
     if fmt == "zip":
         archive = OUT_DIR / f"{skill_name}.zip"
-        zip_cmd = shutil.which("zip")
-        if zip_cmd is not None:
-            result = subprocess.run(
-                [zip_cmd, "-qr", "-X", str(archive), skill_name],
-                cwd=str(stage_root),
-                text=True,
-                capture_output=True,
-            )
-            if result.returncode != 0:
-                fail(f"zip 命令失败（{skill_name}）: {result.stderr.strip() or result.stdout.strip()}")
-            return archive
         write_python_zip(stage_root, skill_name, archive)
         return archive
     if fmt == "tar.gz":
@@ -921,10 +910,8 @@ def choose_format(requested: str) -> str:
 
 def main() -> int:
     fmt = choose_format(REQUESTED_FORMAT)
-    if fmt == "zip" and shutil.which("zip") is None:
-        info("未找到系统 zip，使用 Python zipfile 生成 .zip")
-    elif fmt == "zip":
-        info("使用系统 zip 压缩")
+    if fmt == "zip":
+        info("使用 Python zipfile 生成 .zip")
     else:
         info("使用 Python tarfile 生成 .tar.gz")
 

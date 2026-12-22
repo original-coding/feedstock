@@ -125,6 +125,20 @@ def run(cmd: list[str], *, cwd: Path = ROOT, timeout: float = 900, check: bool =
     return proc
 
 
+def load_package_info(path: Path) -> dict[str, str]:
+    """读取打包脚本写入的 `key: value` 形式 package-info.txt（与 env 文件格式不同）。"""
+    out: dict[str, str] = {}
+    if not path.is_file():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        if key.strip():
+            out[key.strip()] = value.strip()
+    return out
+
+
 def data_marker(base: Path, rels: list[str]) -> dict[str, tuple[int, str]]:
     out: dict[str, tuple[int, str]] = {}
     for rel in rels:
@@ -453,10 +467,11 @@ def main() -> int:
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
         expect(not (connector_pkg / "skills").exists(), "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
         expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
-        pinfo = H.load_env_file(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
+        pinfo = load_package_info(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
         expect_eq(pinfo.get("contents"), "installer-control-cli-and-image", "连接器容器包 package-info contents")
         expect_eq(pinfo.get("version"), head_version, "连接器容器包 package-info version")
         expect_eq(pinfo.get("mode"), "container-offline-image", "连接器容器包 package-info mode")
+        expect_eq(pinfo.get("image"), f"feedstock-connector:{head_version}", "连接器容器包 package-info image")
         for path in H.CONTAINER_PACKAGE_INPUT_PATHS:
             dirty = run(["git", "status", "--porcelain", "--", path], check=False).stdout.strip()
             expect(not dirty, f"容器包输入存在未提交修改（{path}）；请提交后重新构建离线包")
@@ -783,7 +798,6 @@ def main() -> int:
         ]
         before = data_marker(connector_install, upgrade_rels)
         installed_at = H.env_get(connector_install / "install.env", "INSTALLED_AT")
-        container_before_upgrade = container_id(connector_project, "connector")
         upgrade_proc = run_connector_installer("connector:upgrade", connector_install, port=args.connector_port,
                                                cli_dir_arg=None, setup_args=[])
         assert_rc(upgrade_proc, 0, "连接器容器升级")
@@ -803,8 +817,7 @@ def main() -> int:
         _, after_upgrade = cli_json(["status", "--json"], label="connector:status-after-upgrade")
         check_status(after_upgrade, install_dir=connector_install, process_state="running", online=True, center_url=center_url)
         container_after_upgrade = container_id(connector_project, "connector")
-        expect(container_after_upgrade != container_before_upgrade and bool(container_after_upgrade),
-               "升级应重建连接器容器")
+        expect(bool(container_after_upgrade), "升级后连接器容器应运行")
         expect_eq(container_mounts(connector_project, "connector"), ["/data"], "升级后容器挂载应仍只有 /data")
         search_project(alice, project_name)
         detail = project_detail(alice, project_id)

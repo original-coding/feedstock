@@ -307,9 +307,6 @@ mkdir -p "$WORK_DIR/logs" "$WORK_DIR/packages/center"
 STACK_PRE="$(stack_snapshot)"
 printf '%s\n' "$STACK_PRE" >"$WORK_DIR/pre-stacks.txt"
 
-# 仓库根连接器测试作为分项门禁的一部分先运行；失败时不启动临时栈。
-run_connector_tests
-
 # ---------------------------------------------------------------------------
 # 发布包解析/构建
 # ---------------------------------------------------------------------------
@@ -415,6 +412,9 @@ build_connector_package() {
   [ -s "$linux" ] || die "缺少 Linux 连接器包: ${linux#$ROOT/}"
   [ -s "$win" ] || die "缺少 Windows 连接器包: ${win#$ROOT/}（不会静默省略）"
 }
+
+# 仓库根连接器测试作为分项门禁的一部分先运行；失败时不启动临时栈。
+run_connector_tests
 
 build_center_package
 build_connector_package

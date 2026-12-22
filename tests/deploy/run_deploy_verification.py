@@ -16,8 +16,9 @@
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
   6. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
   7. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
-  8. 敏感扫描：安装器/setup/CLI/ingest/卸载输出与日志、install-info/install.env、center.sh 输出、
-     容器日志、connector.json（允许自身连接器凭据）不含密码/PAT/凭据/ticket/私钥/原文标记。
+  8. 敏感扫描：安装器/setup/CLI/ingest/卸载输出与日志、连接器 install.env 与日志、中心
+     install-info/install.env、center.sh 输出、容器日志、connector.json（允许自身连接器凭据）
+     不含密码/PAT/凭据/ticket/私钥/原文标记。
 
 本脚本不修改产品实现、不触碰开发栈（feedstock）与人工验收栈（feedstock-demo）；
 清理与残留校验由 scripts/e2e-installers.sh 负责。连接器验证使用工作目录内的隔离 HOME/XDG/CLI
@@ -1263,7 +1264,6 @@ def phase_connector(ctx: DeployCtx) -> None:
             ("app/bin/feedstock-connector", None),
             ("connector.sh", 0o755),
             ("install.env", 0o644),
-            ("install-info.txt", 0o644),
         ):
             p = ctx.connector_install / rel
             expect(p.is_file(), f"安装布局缺少 {rel}")
@@ -1284,13 +1284,6 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "install.env GLOBAL_CLI_PATH")
-        info_txt = (ctx.connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace")
-        ctx.capture("connector:install-info.txt", info_txt)
-        expect("standalone" in info_txt, "install-info.txt 未说明安装类型")
-        expect(str(ctx.connector_install) in info_txt and str(ctx.cli_path) in info_txt,
-               "install-info.txt 缺少安装目录/全局 CLI")
-        expect("skills" not in info_txt and "技能" not in info_txt, "install-info.txt 不应提及技能目录")
-        ctx.scan_text_secrets("connector:install-info.txt", info_txt)
         expect(ctx.cli_path.is_file(), "未安装全局 CLI")
         expect(os.access(ctx.cli_path, os.X_OK), "全局 CLI 不可执行")
         cli_text = ctx.cli_path.read_text(encoding="utf-8", errors="replace")
@@ -1617,8 +1610,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(card is not None, "升级后检索丢失已接入项目")
         expect_eq(card.get("connector_online"), True, "升级后检索卡片 connector_online")
         expect_eq(card.get("project_max_classification"), "L1", "升级后项目密级")
-        info_txt = (ctx.connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace")
-        ctx.capture("connector:install-info.txt", info_txt)
+        capture_instance_logs(ctx, "a-upgrade", ctx.connector_install)
         ctx.capture("connector:install.env", (ctx.connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
 
     with ctx.suite.case("2.8", "第二实例与实例选择：--home > 环境变量 > 当前指针；use 校验/更新且不误改指针"):
@@ -1699,7 +1691,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         ctx.scan_text_secrets("connector:uninstall-a", aout)
         expect("数据目录已保留" in aout, "卸载 A 输出应说明数据保留")
         expect("保留全局 CLI" in aout, "指针指向其他实例时应说明保留全局 CLI/指针")
-        for rel in ("app", "connector.sh", "install.env", "install-info.txt", "logs", ".run", "skills"):
+        for rel in ("app", "connector.sh", "install.env", "logs", ".run", "skills"):
             expect(not (ctx.connector_install / rel).exists(), f"卸载 A 后应移除 {rel}")
         for rel in (
             "data/connector.json", "data/secrets/pat.txt", "data/secrets/tls.key",

@@ -77,7 +77,7 @@ Windows 独立包（`feedstock-connector-<version>-windows-x64.zip`）当前通�
 
 ### 2026-12-22 交付说明（impl-t05-windows-installer）
 
-- 分支：`t05-windows-installer`；实现提交：`ba0af49 feat(connector): Windows 安装器接入全局 CLI、控制入口与安全卸载`（本 ticket 的 `Status`/`Comments` 更新为紧随其后的文档提交；集成分支合并记录见文末）。
+- 分支：`t05-windows-installer`；实现提交：`ba0af49 feat(connector): Windows 安装器接入全局 CLI、控制入口与安全卸载`；合并集成分支提交：`943a5f8`（`integration/connector-global-cli` HEAD `2807bc4`，含 T03/T04）；本 ticket 的 `Status`/`Comments` 更新为紧随其后的文档提交。
 - 改动文件：
   - `src/connector/windows/install-connector-windows.ps1`（重写，UTF-8 BOM + CRLF + 中文）
   - `src/connector/windows/uninstall-connector-windows.ps1`（重写，UTF-8 BOM + CRLF + 中文）
@@ -177,3 +177,23 @@ ode.exe app\dist\cli.js setup --install-dir <InstallDir>\data [$SetupArgs]`，�
 5. `install.env` 为 UTF-8 BOM；T01/T02 解析器已验证容忍；外部脚本（`deploy_helpers.load_env_file` 等 T08 更新范围）需确认 BOM 处理。
 6. `install-info.txt` 的字段/措辞为中文新命令面；T08 文档与旧断言若按英文旧字段匹配需同步。
 
+#### 9. 合并集成分支与最终验证（2026-12-22）
+
+- 合并：`git -C <t05 worktree> merge --no-edit integration/connector-global-cli`（集成 HEAD `2807bc4`，含 T03 容器安装器、T04 独立包安装器）；合并提交：`943a5f8`。
+- 冲突处理：
+  - `src/connector/scripts/package.mjs`：唯一冲突（`WINDOWS_EXTRA_ENTRIES` 之后新增导出的同一位置）。保留双方：T05 的 `WINDOWS_BOM_ENTRIES`（4 个中文 `.ps1`）与 T04 的 `LINUX_INSTALLER_FILES`/`LINUX_INSTALLER_SOURCES`；其余 Windows staging / Linux staging 逻辑不变。
+  - `src/connector/scripts/verify-package.ts`：自动合并。T04 的 `LINUX_INSTALLER_FILES` 导入与 Linux 断言、T05 的 `WINDOWS_BOM_ENTRIES`/`WINDOWS_EXTRA_ENTRIES` 导入与 Windows 断言并存；保留 `WINDOWS_REQUIRED` 10 项与 Windows 无 skills/编码/模板断言。
+  - `scripts/package-connector.sh`：自动合并。T04 的 Linux 顶层安装器/模板断言（解压段）与 T05 的 Windows `required` 新增 4 项并存；Linux/Windows 禁止 `skills` 检查保留。
+  - `package-entries.test.ts` 未与 T04 冲突；T04 的 `test-standalone-install.sh` 未因 Windows 包文件数（41 项）失败，无需改动其断言。
+- 合并后最终验证（全部在合并后的 worktree 执行，均通过）：
+  - `bash tests/connector/test-windows-files.sh`：`93 passed, 0 failed`。
+  - `bash tests/connector/test-control-entry.sh`：`388 passed, 0 failed`。
+  - `bash tests/connector/test-global-cli.sh`：`pass: 649, fail: 0`。
+  - `bash tests/connector/test-standalone-install.sh`（T04）：`pass: 297, fail: 0`。
+  - `bash tests/connector/test-container-install.sh`（T03）：`pass: 308, fail: 0`。
+  - `cd src/connector && npm test`：`194 tests, 194 pass, 0 fail`；`npm run typecheck`：rc=0。
+  - `bash scripts/check-docs.sh`：`docs-check: OK（80 个 Markdown，771 条相对链接；README 77/120 行，AGENTS 93/180 行）`。
+  - 离线打包（`FEEDSTOCK_NODE_OFFLINE=1 FEEDSTOCK_NODE_CACHE_DIR=<main cache> npm run package`）：rc=0；Linux 包 33 文件（含 T04 顶层安装器/控制/CLI 模板）、Windows 包 41 文件；`verify-package` 全 PASS（Linux 安装器生命周期 + Windows 结构/编码/模板/launcher 交叉检查）；Windows zip sha256 `1cb9010ef7b5c56a98e79e8b587b8850157ce8c84e1e121244583fc8dd25a5d0`（commit `b898f37`，含合并前 T05 实现与 T03/T04 改动）。
+  - `bash scripts/package-connector.sh --no-build`：rc=0；独立包顶层安装器/模板断言通过；Windows 包结构 `ok entries=41 root=feedstock-connector-0.1.0-windows-x64`；`verify: PASS`。
+  - `git -c core.whitespace=cr-at-eol diff --check`：合并前后均通过；无冲突标记残留。
+- 合并后仍未验证：Windows 原生执行（与 §5 相同，交 T08 人工验收）；T08 文档与 `tests/deploy` 更新不在本任务范围。

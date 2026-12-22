@@ -1,6 +1,6 @@
 ---
 name: feedstock-data-governance
-description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过连接器 setup/ingest 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（用 feedstock-retrieval）。
+description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过全局 CLI feedstock-connector 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（检索与取数由 MCP 或中心 Web 提供）。
 ---
 
 # feedstock 数据治理与接入
@@ -14,24 +14,14 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 - 描述符视为可公开阅读；凭据、私钥、ticket、未脱敏个人信息、原文样本、内部主机路径和测试/过程信息不进入描述符、请求、日志或报告。
 - 权限、密级、审批与可见性由服务端裁决；不要通过改脚本、改请求字段或借用凭据绕过。不确定时按规范第 12 节找资源所有者确认。
 
-## 技能位置与配置（跟随连接器安装目录）
+## 运行环境与连接器（CLI-only）
 
-本技能随连接器安装包安装到 `<连接器安装目录>/skills/feedstock-data-governance/`；不保存独立配置，直接使用同一次安装目录中的连接器配置：
+本技能只通过 PATH 中的全局 CLI `feedstock-connector` 使用连接器；不读取、不复制、不修改连接器配置、PAT、CA 或实例数据，也不接触这些内容的位置：
 
-- 容器安装：管理入口为 `<连接器安装目录>/connector.sh`（自动读取同目录 `install.env`/`connector.env`）；连接器配置为 `<连接器安装目录>/data/connector.json`，PAT 为 `<连接器安装目录>/data/secrets/pat.txt`。
-- 独立连接器包：使用 `feedstock-connector setup/ingest --config <connector.json>`，配置与 PAT 路径由用户提供。
-- 外部 agent 通过技能目录符号链接使用时，从技能文件真实路径定位安装目录，不复制技能或配置：
-
-  ```bash
-  SKILL_REAL="$(readlink -f "<本技能 SKILL.md 的绝对路径>")"
-  SKILL_DIR="$(dirname "$SKILL_REAL")"
-  CONNECTOR_HOME="$(cd "$SKILL_DIR/../.." && pwd -P)"
-  CONNECTOR_SH="$CONNECTOR_HOME/connector.sh"
-  CONNECTOR_CONFIG="$CONNECTOR_HOME/data/connector.json"
-  PAT_FILE="$CONNECTOR_HOME/data/secrets/pat.txt"
-  ```
-
-- `connector.json` 中的 `center_url`、连接器身份/凭据、TLS、监听与取数配置以安装目录为准；技能不复制、不改写这些文件，也不把凭据、PAT 或私钥打印到输出、报告、日志或请求中。
+- 只使用 `feedstock-connector status --json`、`feedstock-connector start`、`feedstock-connector ingest --request <ingest-request.json>`；其他选项以 `feedstock-connector --help`、`status --help`、`ingest --help` 为准。
+- 使用前必须先确认 `feedstock-connector` 在 PATH 中（见第 6 步）；不存在时**停止**，提示用户先安装连接器（使用连接器安装包/安装器）并完成 `setup`。
+- 实例未完成 `setup`、CLI 报实例或配置错误、或无法连接实例时**停止**，请用户先安装连接器、完成 `setup` 后再继续；不要自行安装连接器、生成配置、读取或索要 PAT/秘密，也不要绕过 CLI 直接调用连接器内部命令。
+- 连接器配置、PAT、CA 与实例数据由 `feedstock-connector` 自行读取和管理；本技能不读取、不复制、不改写、不打印这些内容。
 
 ## 资源入口
 
@@ -39,7 +29,7 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 - [提交前检查清单](references/commit-checklist.md)：提交前逐项执行并记录。
 - [校验脚本](scripts/check_ingest_request.py)：只读、离线，校验字段形状、路径/标签/密级、`content_hash` 与本地文件一致性、疑似凭据。
 - [示例请求](assets/ingest-request.example.json) 与 [示例说明](assets/README.md)：合成示例，在技能根目录运行校验脚本。
-- 连接器命令选项以安装包内 `feedstock-connector setup --help` 与 `ingest --help` 为准；配置与协议见仓库 `docs/connector.md`。
+- 连接器命令与当前实例状态以 `feedstock-connector --help`、`feedstock-connector status --json` 为准；协议与实现见仓库 `docs/connector.md`（只读参考，技能不读取连接器配置或秘密）。
 
 ## 工作流
 
@@ -78,44 +68,40 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 在连接器主机上，对最终源文件字节计算 SHA-256（64 位小写十六进制）；hash 后不再修改文件。
 
 - 按 schema 写请求：`schema_version:"1"`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`；不要加入未知字段。
-- `local_disk_path` 指向连接器主机上真实可读的源文件（建议绝对路径），不提交中心；请求中不含 PAT、连接器凭据、私钥或 ticket。
-- 运行 `python3 scripts/check_ingest_request.py <request.json>`（在技能根目录可直接运行；相对 `local_disk_path` 按执行命令时的当前工作目录解析，因此真实接入建议使用连接器主机上的绝对路径，或从源文件所在目录执行；示例见 [示例说明](assets/README.md)）。通过时输出 `[OK]` 且退出码 0；失败按提示修正后重跑。
+- `local_disk_path` 必须是连接器主机上的绝对路径（容器安装形态会按请求中的宿主绝对路径只读挂载进连接器容器，相对路径可能被拒绝；请求文件也放在连接器主机可读位置），不提交中心；请求中不含 PAT、连接器凭据、私钥或 ticket。
+- 运行 `python3 scripts/check_ingest_request.py <request.json>`（在技能根目录可直接运行；相对 `local_disk_path` 按执行命令时的当前工作目录解析，仅用于本地示例自检；真实接入使用连接器主机上的绝对路径；示例见 [示例说明](assets/README.md)）。通过时输出 `[OK]` 且退出码 0；失败按提示修正后重跑。
 - 可选：本机装有 Python `jsonschema` 时，用 `python3 -m jsonschema -i <request.json> <schema路径>` 按 [ingest-request schema](../../../spec/schemas/ingest-request.json) 再校验结构。
 
 完成条件：校验脚本退出码 0；[提交前检查清单](references/commit-checklist.md) 已逐项确认；请求是完整当前快照，且 hash 对应最终文件。
 
 ### 5. 确认连接器、PAT 归属与在线
 
-- 首次接入：连接器与 PAT 均须属于数据/项目所属账户。推荐用 `feedstock-connector setup` 以该账户登录，创建或复用连接器、PAT 与 TLS 配置；`setup` 复用已有连接器时会强制校验其 owner 与登录账户一致，不一致即拒绝继续。不得用管理员/共享服务账号/他人 PAT 首次接入；直接调用 API/`ingest` 同样使用数据/项目所属账户的 PAT，不提供跨账户代接入。
+- 首次接入：连接器与 PAT 均须属于数据/项目所属账户。由用户以该账户完成 `feedstock-connector setup`，创建或复用连接器、PAT 与 TLS 配置；`setup` 复用已有连接器时会强制校验其 owner 与登录账户一致，不一致即拒绝继续。不得用管理员/共享服务账号/他人 PAT 首次接入；直接调用 API/`ingest` 同样使用数据/项目所属账户的 PAT，不提供跨账户代接入。
 - 当前限制：中心 `/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的 owner 归属由上述流程与 `setup` 校验保证。接入后核对项目 `owner`，不符合时停止后续治理并按规范第 12 节确认归属。
 - 更新已有项目：所有者、管理员或项目级 `manage_grants` 可重新接入；必须使用首次绑定的原连接器；管理员代为更新不转移 owner；文件级 `manage_grants` 不能替换项目快照。
-- PAT 放环境变量或 `0600` 文件，不放命令行可见区、请求 JSON、仓库、日志或截图；连接器凭据只在 `0600` 的 `connector.json` 中。
-- 连接器已启动且 `online=true`（最近 1 分钟有心跳）；中心可达且 TLS 可信；`storage_dir` 可写；同一项目不并发接入；`ingest` 在连接器主机本机回环调用。
+- 连接器配置、PAT 与 CA 由 `feedstock-connector` 自行读取和管理；本技能不读取、不复制、不打印这些内容，也不把它们写进命令参数、请求 JSON、日志或报告。
+- 连接器已启动且 `feedstock-connector status --json` 显示 `online=true`（最近 1 分钟有心跳）；中心可达且 TLS 可信；`storage_dir` 可写；同一项目不并发接入；`ingest` 在连接器主机本机执行。
 
 完成条件：已确认 PAT 所属账户与连接器 owner 正确、当前账号有更新权限、连接器在线、TLS 与请求秘密检查通过。
 
 ### 6. 用连接器提交或更新
 
-首次接入优先走连接器终端 `setup`（以数据所属账户登录；交互步骤、参数和平台差异以安装包内说明与 `setup --help` 为准）。容器安装包在首次安装或 `connector.sh setup` 时完成配置，随后用 `connector.sh up`/`status` 确认在线；独立连接器包用 `feedstock-connector serve --config <connector.json>` 启动。
-
-容器安装（配置与 PAT 跟随安装目录，默认命令）：
+本技能不安装连接器、不生成配置、不运行 `setup`。先确认 `feedstock-connector` 在 PATH 中（Linux/macOS/WSL 用 `command -v feedstock-connector`，Windows PowerShell 用 `Get-Command feedstock-connector`）；不存在时**停止**，提示用户先安装连接器并完成 `setup`。
 
 ```bash
-$CONNECTOR_SH status
-$CONNECTOR_SH ingest --request <ingest-request.json>
+command -v feedstock-connector          # 不存在则停止，提示用户先安装连接器并完成 setup
+feedstock-connector status --json
+feedstock-connector start               # 仅当 process_state 不是 running 时执行
+feedstock-connector ingest --request <ingest-request.json>
 ```
 
-独立连接器包（已有连接器与 PAT）：
-
-```bash
-export FEEDSTOCK_PAT='<数据所属账户的 PAT>'
-feedstock-connector serve --config <connector.json>
-feedstock-connector ingest --config <connector.json> --request <ingest-request.json>
-```
-
-- PAT 文件选项、stdin 方式与其他参数以 `ingest --help` 为准；不要把 PAT 写进命令参数或请求 JSON；命令输出不打印凭据。
+- `status --json`：只检查 `install_kind`、`process_state`（`running|stopped|unknown`）与 `online`（`true|false|unknown`）等状态字段；`online=true` 表示最近 1 分钟有心跳。输出中的路径类字段不记录、不展示、不写入报告。
+- 若 `status` 失败（CLI 报实例无效、未完成 `setup` 或配置不可用）：**停止**，把 CLI 的错误与下一步提示转告用户，请用户先安装连接器并完成 `setup`；不要自行查找配置、PAT 或 CA，也不要绕过 CLI。
+- 若 `process_state` 不是 `running`：执行 `feedstock-connector start`，然后有限轮询 `feedstock-connector status --json`（例如每 2 秒一次，最多约 30 秒），直到 `process_state=running` 且 `online=true`；仍不可用则停止，把 CLI 输出与下一步提示转告用户，不要自行重启宿主服务或读取配置。
+- 实例就绪后执行 `feedstock-connector ingest --request <ingest-request.json>`；请求文件放在连接器主机可读位置，`local_disk_path` 使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载）。
+- 只使用 CLI 的 `status`/`start`/`ingest` 公共命令；不要指定配置文件，不要传入 PAT、连接器凭据、私钥或任何文件位置，不要直接运行连接器内部命令，也不要自行写连接器配置。
 - 读取 stdout 单行结果：`status`（`created`/`updated`/`unchanged`）、`project_id`、`snapshot_hash`。首次接入应为 `created`，项目 `owner` 即当前 PAT 用户；`unchanged` 不是错误；`updated` 核对是否符合预期。
-- 退出码 `1` 时读取 stderr 的 problem 的 `code`、`errors`、`request_id`，按第 8 步与规范第 8.2 节处理；不要把 problem 原文或凭据贴到公开 issue。
+- 退出码 `1` 时读取 stderr 的 problem 的 `code`、`errors`、`request_id`，按第 8 步与规范第 8.2 节处理；退出码 `2` 为用法、实例或配置问题，按 CLI 给出的错误和下一步命令处理；不要把 problem 原文或凭据贴到公开 issue。
 - 需要 `restricted`/`hidden` 时，接入成功后立即由所有者/管理员通过 Web 或更新接口设置，不依赖接入请求。
 
 完成条件：退出码 0；`status`、`project_id` 符合预期；项目 owner 正确；discoverability 已按计划处理，或已确认后续由谁处理。
@@ -133,6 +119,7 @@ feedstock-connector ingest --config <connector.json> --request <ingest-request.j
 
 ### 8. 失败处理、后续更新与复核
 
+- 实例/CLI 问题：`feedstock-connector` 不存在、实例未完成 `setup`、配置不可用或 CLI 返回用法/实例错误时停止，按 CLI 给出的错误和下一步命令处理，请用户先安装连接器并完成 `setup`；不要自行查找配置、PAT 或 CA，也不要直接调用连接器内部命令。
 - 幂等与重试：`unchanged` 视为成功；`409 connector.conflict` 等 `Retry-After` 后原样重试；`503`、网络中断或超时后原样重试同一请求（快照 hash 负责幂等）；`422` 类（`validation.failed`、`ingest.*`、`version.unsupported`）不要盲目重试，修正后重新提交完整快照；`401` 确认使用数据所属账户的有效 PAT 与正确连接器凭据，不借用他人 PAT；`403` 核对归属与权限；`409 connector.offline` 先恢复连接器并等待在线。完整对照见规范第 8.2 节。
 - 更新：每次提交完整当前文件列表；保留未变文件的 `path`；修改内容更新 `content_hash`；移除文件即从完整快照省略（只隐藏，不删除历史与授权）；恢复文件重新加入同一 `path`；改项目摘要/标签或文件摘要可走更新接口或完整快照；改名/移动等价于新文件；不能原地修改已有文件密级或项目最高密级，需要变化时按规范第 5.1 节另建项目并隐藏原文件；项目整体下线用 `hidden`，不能提交空快照。
 - 复核：按规范第 10.3 节在首次接入后、重要变更后与定期复核描述符、密级、discoverability、授权与检索质量；需要新密级/新角色/新审批/删除/字段级脱敏等当前不支持能力时，按规范第 12 节找项目负责人，不在技能、脚本或请求中自行实现。

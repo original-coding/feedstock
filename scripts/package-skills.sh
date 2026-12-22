@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 打包两个 feedstock agent skill，并验证解压后的包结构、frontmatter、相对链接、秘密与本机绝对路径。
+# 打包 feedstock 数据治理 agent skill，并验证解压后的包结构、frontmatter、相对链接、秘密与本机绝对路径。
 #
 # 用法：
 #   bash scripts/package-skills.sh [--format auto|zip|tar.gz] [--ref <git-ref>] [--out-dir <目录>]
@@ -7,18 +7,19 @@
 #   --format auto   默认。使用 Python zipfile 生成 .zip（固定 UTF-8 文件名与时间戳，不依赖本机 zip）。
 #   --format zip    使用 Python zipfile 生成 .zip。
 #   --format tar.gz 使用 Python tarfile 生成 .tar.gz。
-#   --ref <ref>     从指定 git 提交快照打包（默认使用当前工作树）；连接器安装包按提交打包时使用。
+#   --ref <ref>     从指定 git 提交快照打包（默认使用当前工作树）；按提交打包时使用。
 #   --out-dir <目录> 输出目录（默认 tmp/skill-packages/）。
 #
 # 行为：
-#   - 运行数据治理辅助脚本的固定用例（有效示例、无效请求、schema 形状）。
-#   - 将 .agents/skills/<skill>/ 打包到 tmp/skill-packages/<skill>.zip（或 .tar.gz），
-#     并复制打包时需要的规范/契约副本：数据治理包复制 docs/data-governance.md 与
-#     spec/schemas/ingest-request.json；检索包复制 spec/mcp/ 契约树。仓库内不保留重复副本。
+#   - 只打包 feedstock-data-governance 一个 SKILL 到 tmp/skill-packages/feedstock-data-governance.zip（或 .tar.gz）；
+#     打包时复制 docs/data-governance.md 与 spec/schemas/ingest-request.json 作为规范/契约副本，仓库内不保留重复副本。
+#   - 运行数据治理辅助脚本的固定用例（有效示例、无效请求、schema 形状、CLI-only 文档要求）。
 #   - 包内 Markdown 链接在打包时改写：指向已复制副本的链接改写为包内相对路径；指向仓库其他
 #     文档的链接改写为“仓库路径 `docs/...`”文字；解压后校验所有包内相对链接可解析。
 #   - 校验 frontmatter（name/description、触发分支关键词、model-invoked）、SKILL.md 行数预算、
-#     包结构与必需文件、无真实凭据形态、无本机绝对路径；任一失败非零退出。
+#     包结构与必需文件清单、无真实凭据形态、无本机绝对路径、无检索技能/连接器配置与运行时内容、
+#     无安装目录与旧连接器命令；任一失败非零退出。
+#   - 清理输出目录中旧的 feedstock skill 包产物与临时校验目录；成功后输出目录只保留本次归档。
 #   - 产物在 tmp/skill-packages/（gitignore，不入库）；不联网、不需要凭据、不打印任何秘密。
 #
 # 前置条件：bash、Python 3.8+（仅标准库）；可选 zip（优先）或 tar；不调用真实中心。
@@ -98,7 +99,7 @@ if [ -n "$REF" ]; then
   mkdir -p "$ROOT/tmp"
   TMP_SRC="$(mktemp -d "$ROOT/tmp/.skill-src.XXXXXX")"
   git -C "$ROOT" archive --format=tar "$COMMIT" -- \
-    .agents/skills docs/data-governance.md spec/schemas/ingest-request.json spec/mcp \
+    .agents/skills docs/data-governance.md spec/schemas/ingest-request.json \
     | tar -xf - -C "$TMP_SRC" || { echo "package-skills: 导出技能快照失败: $REF" >&2; exit 2; }
   SOURCE_ROOT="$TMP_SRC"
 else
@@ -132,6 +133,7 @@ SKILL_MD_MAX_LINES = 260
 DESCRIPTION_MAX_CHARS = 1024
 
 # 每个 skill 的打包与校验配置。copy_* 的源路径相对仓库根，目标路径相对 skill 包根目录。
+# 独立交付只包含数据治理 SKILL；检索上下文由 MCP 提供，不再打包检索技能。
 SKILL_SPECS = [
     {
         "name": "feedstock-data-governance",
@@ -156,60 +158,41 @@ SKILL_SPECS = [
         "desc_terms": ["描述符", "快照", "接入", "治理"],
         "content_checks": {
             "SKILL.md": [
-                "feedstock-connector setup",
-                "feedstock-connector ingest",
-                "connector.sh",
+                "feedstock-connector status --json",
+                "feedstock-connector start",
+                "feedstock-connector ingest --request",
+                "command -v feedstock-connector",
+                "setup",
+                "先安装连接器",
+                "停止",
+                "绝对路径",
                 "check_ingest_request.py",
                 "数据/项目所属账户",
                 "discoverability",
                 "完成条件",
             ],
             "references/commit-checklist.md": [
+                "feedstock-connector status --json",
+                "feedstock-connector start",
+                "feedstock-connector ingest --request",
+                "setup",
+                "先安装连接器",
+                "停止",
+                "绝对路径",
                 "check_ingest_request.py",
                 "content_hash",
                 "数据/项目所属账户",
                 "discoverability",
             ],
-        },
-        "helper_check": True,
-    },
-    {
-        "name": "feedstock-retrieval",
-        "copy_files": [
-            ("spec/mcp/README.md", "references/mcp/README.md"),
-            ("spec/mcp/errors.json", "references/mcp/errors.json"),
-        ],
-        "copy_dirs": [
-            ("spec/mcp/examples", "references/mcp/examples"),
-        ],
-        "exclude": ["__pycache__", ".DS_Store"],
-        "required_dirs": ["references", "assets"],
-        "required": [
-            "SKILL.md",
-            "references/tool-reference.md",
-            "references/access-and-errors.md",
-            "references/mcp/README.md",
-            "references/mcp/errors.json",
-            "references/mcp/examples/search_projects.request.json",
-            "references/mcp/examples/download_file.result.json",
-            "assets/report-template.md",
-            "assets/example-session.md",
-        ],
-        "desc_terms": ["检索", "申请", "下载", "哈希"],
-        "content_checks": {
-            "SKILL.md": [
-                "feedstock_search_projects",
-                "feedstock_get_project",
-                "feedstock_request_access",
-                "feedstock_download_file",
-                "pending",
-                "connector.offline",
-                "mcp.download_hash_mismatch",
-                "完成条件",
+            "references/data-governance.md": [
+                "feedstock-connector status --json",
+                "feedstock-connector start",
+                "feedstock-connector ingest --request",
+                "绝对路径",
+                "数据/项目所属账户",
             ],
-            "references/access-and-errors.md": ["pending", "rejected", "connector.offline", "hash"],
+            "assets/README.md": ["local_disk_path", "绝对"],
         },
-        "helper_check": False,
     },
 ]
 
@@ -231,6 +214,46 @@ HOST_PATH_PATTERNS: List[Tuple[str, re.Pattern]] = [
     ("临时目录", re.compile(r"(?<![A-Za-z0-9_])/(?:tmp|var/tmp)/")),
     ("Windows 用户目录", re.compile(r"[A-Za-z]:[/\\]Users[/\\]", re.IGNORECASE)),
     ("私有临时目录", re.compile(r"/(?:private/var|var/folders)/")),
+]
+
+# 技能包内容禁止项：连接器安装目录/配置/运行时/凭据、旧技能交付与旧命令。
+# 不禁止 `connector`/`feedstock-connector` 本身（合法 CLI 名与归属说明必须保留）；
+# 辅助脚本里的凭据检测正则是源码文本，不会被真实凭据形态命中。
+FORBIDDEN_PACKAGE_CONTENT: List[Tuple[str, re.Pattern]] = [
+    # 只允许本技能自己的名字与全局 CLI 名；其他 feedstock-* 技能/资源（含已下线的检索技能）一律拒绝。
+    ("未知 feedstock 技能/资源引用", re.compile(r"feedstock-(?!data-governance\b|connector\b)[a-z][a-z0-9-]*")),
+    ("旧技能安装路径", re.compile(r"skills[/\\]feedstock")),
+    ("连接器控制/配置/环境文件引用", re.compile(r"\bconnector\.(?:sh|cmd|ps1|json|env)\b")),
+    ("安装环境/信息文件引用", re.compile(r"(?<![A-Za-z0-9_])install\.env\b|install-info\.txt")),
+    ("PAT 路径引用", re.compile(r"\bpat\.txt\b|data[/\\]secrets")),
+    ("通过技能路径定位安装目录", re.compile(r"readlink\s+-f|SKILL_REAL|CONNECTOR_HOME|CONNECTOR_CONFIG|PAT_FILE")),
+    (
+        "安装目录/默认目录引用",
+        re.compile(
+            r"\.local/share/feedstock-connector|LOCALAPPDATA[^\n]{0,60}feedstock-connector|连接器安装目录|安装目录",
+            re.IGNORECASE,
+        ),
+    ),
+    ("旧连接器启动/配置命令", re.compile(r"feedstock-connector\s+serve\b|(?<![A-Za-z0-9_-])--config(?![A-Za-z0-9_-])")),
+    ("PAT 命令行/赋值用法", re.compile(r"PAT\s*=|--pat(?:-file)?\b")),
+    (
+        "连接器运行时/控制入口引用",
+        re.compile(r"connector-control|feedstock-connector-tray|WindowsApps|\b(?:server|cli)\.js\b|\bnode\.exe\b|\.cjs\b"),
+    ),
+]
+
+FORBIDDEN_PACKAGE_PATHS: List[Tuple[str, re.Pattern]] = [
+    ("未知 feedstock 资源路径", re.compile(r"feedstock-(?!data-governance\b|connector\b)[a-z][a-z0-9-]*")),
+    ("旧技能安装布局", re.compile(r"(?:^|/)skills(?:/|$)")),
+    (
+        "连接器控制/配置/环境文件",
+        re.compile(r"(?:^|/)(?:connector\.(?:sh|cmd|ps1|json|env)|install\.env|install-info\.txt|pat\.txt|connector-control(?:\.sh|\.ps1)?)$"),
+    ),
+    ("秘密目录", re.compile(r"(?:^|/)secrets(?:/|$)")),
+    (
+        "连接器程序",
+        re.compile(r"(?:^|/)(?:feedstock-connector(?:\.cmd|\.ps1|\.cjs|\.sh)?|feedstock-connector-tray(?:\.cmd|\.ps1)?|node\.exe|(?:server|cli)\.js)$"),
+    ),
 ]
 
 FENCE_RE = re.compile(r"^\s*(```|~~~)")
@@ -475,6 +498,9 @@ def stage_skill(spec: dict) -> Path:
             origins[pkg_rel] = f"{src_rel.rstrip('/')}/{inner}"
 
     mappings = build_mappings(spec)
+    # 技能自身文件保持包内相对链接：把技能源目录前缀映射到包根，避免包内资源链接被改写成仓库路径。
+    mappings.append((f".agents/skills/{name}", ""))
+    mappings.sort(key=lambda pair: len(pair[0]), reverse=True)
     changed = 0
     for pkg_rel, repo_path in sorted(origins.items()):
         if not pkg_rel.endswith(".md"):
@@ -701,33 +727,6 @@ def check_governance_content(skill_root: Path) -> None:
     info("数据治理包：规范副本/ schema 副本与仓库一致，包内校验脚本对示例返回 [OK]")
 
 
-def check_retrieval_content(skill_root: Path) -> None:
-    combined = "\n".join(
-        (skill_root / item).read_text(encoding="utf-8")
-        for item in ("SKILL.md", "references/tool-reference.md", "references/access-and-errors.md")
-    )
-    for tool in (
-        "feedstock_search_projects",
-        "feedstock_get_project",
-        "feedstock_request_access",
-        "feedstock_download_file",
-    ):
-        if tool not in combined:
-            fail(f"检索包未引用工具: {tool}")
-    for code in ("resource.not_found", "connector.offline", "mcp.download_hash_mismatch", "pending"):
-        if code not in combined:
-            fail(f"检索包未覆盖关键处理: {code}")
-    mcp_readme = (skill_root / "references/mcp/README.md").read_text(encoding="utf-8")
-    if "feedstock MCP 表面契约" not in mcp_readme:
-        fail("包内 MCP 契约副本内容异常")
-    if "../../docs/current.md" in mcp_readme:
-        fail("包内 MCP 契约副本仍残留仓库相对路径链接")
-    for schema_file in ("tools.json", "server.json", "schemas/tool-error.json"):
-        if (skill_root / "references/mcp" / schema_file).exists():
-            fail(f"检索包不应复制完整工具 schema: references/mcp/{schema_file}")
-    info("检索包：四个 MCP 工具、失败处理、契约与示例校验通过（未复制完整工具 schema）")
-
-
 def scan_secrets_and_paths(skill_root: Path) -> None:
     root_patterns = [
         ("仓库绝对路径", re.compile(re.escape(str(ROOT)))),
@@ -745,15 +744,36 @@ def scan_secrets_and_paths(skill_root: Path) -> None:
     info(f"秘密与本机绝对路径扫描：{len(files)} 个文件通过")
 
 
+def check_package_hygiene(skill_root: Path, spec: dict) -> None:
+    """包内只允许治理 SKILL 清单文件，且不得出现连接器配置/运行时/安装目录/检索技能/旧命令。"""
+    allowed_files = set(spec["required"])
+    files = [path for path in sorted(skill_root.rglob("*")) if path.is_file()]
+    seen_files: List[str] = []
+    for path in files:
+        rel_path = path.relative_to(skill_root).as_posix()
+        seen_files.append(rel_path)
+        if rel_path not in allowed_files:
+            fail(f"{spec['name']}: 包内出现清单外文件（可能混入连接器运行时/配置/秘密）: {rel_path}")
+        for label, pattern in FORBIDDEN_PACKAGE_PATHS:
+            if pattern.search(rel_path):
+                fail(f"{spec['name']}: 包内路径命中禁止项【{label}】: {rel_path}")
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for label, pattern in FORBIDDEN_PACKAGE_CONTENT:
+            if pattern.search(text):
+                fail(f"{rel_path}: 疑似包含{label}（已拒绝打包；不输出匹配内容）")
+    missing = sorted(allowed_files - set(seen_files))
+    if missing:
+        fail(f"{spec['name']}: 包内缺少必需文件: {missing}")
+    info(f"连接器内容/安装路径/检索技能扫描：{len(files)} 个文件通过（仅允许治理 SKILL 清单文件）")
+
+
 def validate_package(skill_root: Path, spec: dict) -> None:
     check_structure(skill_root, spec)
     check_frontmatter(skill_root, spec)
     link_count = check_links(skill_root)
     scan_secrets_and_paths(skill_root)
-    if spec["name"] == "feedstock-data-governance":
-        check_governance_content(skill_root)
-    else:
-        check_retrieval_content(skill_root)
+    check_package_hygiene(skill_root, spec)
+    check_governance_content(skill_root)
     info(f"{spec['name']}: 包内相对链接 {link_count} 条均可解析")
 
 
@@ -916,15 +936,13 @@ def main() -> int:
         info("使用 Python tarfile 生成 .tar.gz")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for spec in SKILL_SPECS:
-        name = spec["name"]
-        for suffix in (".zip", ".tar.gz"):
-            old = OUT_DIR / f"{name}{suffix}"
-            if old.exists():
-                old.unlink()
-    for path in (OUT_DIR / ".stage", OUT_DIR / "unpacked"):
-        if path.exists():
+    # 清理输出目录中旧的 feedstock skill 包产物与临时校验目录；成功后只保留本次治理归档。
+    for path in sorted(OUT_DIR.iterdir()):
+        name = path.name
+        if name in (".stage", "unpacked") and path.is_dir():
             shutil.rmtree(path)
+        elif path.is_file() and name.startswith("feedstock-") and name.endswith((".zip", ".tar.gz")):
+            path.unlink()
 
     run_source_tests()
 
@@ -941,22 +959,20 @@ def main() -> int:
 
         unpack_root = OUT_DIR / "unpacked" / name
         unpacked_skill = extract_archive(archive, name, unpack_root)
-        # 校验解压后的包内容（链接、frontmatter、秘密、路径、辅助脚本）
+        # 校验解压后的包内容（链接、frontmatter、秘密、路径、连接器内容、辅助脚本）
         validate_package(unpacked_skill, spec)
         file_count, size, sha = archive_summary(archive, unpacked_skill)
-        summary_lines.append(
-            f"{rel(archive)}  {file_count} 个文件  {size} 字节  sha256={sha}  解压目录={rel(unpacked_skill)}"
-        )
+        summary_lines.append(f"{rel(archive)}  {file_count} 个文件  {size} 字节  sha256={sha}")
         ok(f"{name}: 结构/解压校验通过（{file_count} 个文件，{size} 字节，sha256={sha}）")
 
-    stage_dir = OUT_DIR / ".stage"
-    if stage_dir.exists():
-        shutil.rmtree(stage_dir)
+    for path in (OUT_DIR / ".stage", OUT_DIR / "unpacked"):
+        if path.exists():
+            shutil.rmtree(path)
 
     heading("结果")
     for line in summary_lines:
         print(f"  - {line}")
-    ok(f"两个 skill 包已生成并完成解压校验；产物位于 {OUT_DIR}（不入库）")
+    ok(f"数据治理 SKILL 包已生成并完成解压校验；输出目录只保留本次归档（{OUT_DIR}，不入库）")
     return 0
 
 

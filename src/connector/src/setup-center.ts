@@ -420,9 +420,19 @@ export class SetupCenterClient {
     return { connector: parseConnector(obj.connector), credential: obj.credential };
   }
 
-  async connectorDetail(auth: SetupAuth, connectorId: string): Promise<CenterConnector> {
+  async connectorDetail(
+    auth: SetupAuth,
+    connectorId: string,
+    options: { timeoutMs?: number } = {},
+  ): Promise<CenterConnector> {
     const { json } = await this.expectJson(
-      { method: 'POST', pathname: '/api/v1/connectors/detail', auth, query: { connector_id: connectorId } },
+      {
+        method: 'POST',
+        pathname: '/api/v1/connectors/detail',
+        auth,
+        query: { connector_id: connectorId },
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      },
       [200],
     );
     return parseConnector(json);

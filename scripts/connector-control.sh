@@ -1,0 +1,1736 @@
+#!/usr/bin/env bash
+# feedstock 连接器实例控制入口模板。
+#
+# 连接器安装器把本文件复制为 <install-dir>/connector.sh（0755）。它只读取自身所在安装目录的
+# install.env、connector.env 与 data/，不依赖仓库路径；全局 CLI `feedstock-connector` 选择实例后
+# 调用本入口。Windows 对应入口为 <InstallDir>\connector.cmd（connector.ps1）。
+#
+# 公共命令：status / info / start / stop / restart / logs / setup / ingest / uninstall / help。
+# 本脚本不打印 PAT、连接器凭据、私钥或证书内容；--json 模式下 stdout 只有 JSON。
+
+set -uo pipefail
+
+MANAGED_MARKER='# feedstock-connector-managed: v1'
+DEFAULT_STANDALONE_TIMEOUT=30
+DEFAULT_CONTAINER_TIMEOUT=60
+DEFAULT_STOP_TIMEOUT=15
+DEFAULT_LOGS_LINES=100
+
+SELF_PATH="${BASH_SOURCE[0]}"
+SELF_RESOLVED="$(readlink -f "$SELF_PATH" 2>/dev/null || printf '%s' "$SELF_PATH")"
+INSTALL_DIR="$(cd "$(dirname "$SELF_RESOLVED")" && pwd -P)"
+STATE_FILE="$INSTALL_DIR/install.env"
+CONNECTOR_ENV_FILE="$INSTALL_DIR/connector.env"
+APP_DIR="$INSTALL_DIR/app"
+NODE="$APP_DIR/runtime/bin/node"
+INSTANCE_JS="$APP_DIR/dist/instance.js"
+CLI_JS="$APP_DIR/dist/cli.js"
+SERVER_JS="$APP_DIR/dist/server.js"
+COMPOSE_FILE="$APP_DIR/docker/connector-compose.yaml"
+DOCKER_CONFIG_DIR="$INSTALL_DIR/.docker-config"
+
+STATE_LOADED=0
+INSTALL_FORMAT_VALUE=""
+INSTALL_KIND=""
+STATE_INSTALL_DIR=""
+PROJECT_NAME=""
+CONNECTOR_PORT=""
+CONNECTOR_DATA_DIR=""
+HOST_UID=""
+HOST_GID=""
+CONNECTOR_UID=""
+CONNECTOR_IMAGE=""
+SOURCE_VERSION=""
+GLOBAL_CLI_PATH=""
+
+CURRENT_COMMAND=""
+START_TIMEOUT=""
+LOGS_LINES="$DEFAULT_LOGS_LINES"
+LOGS_FOLLOW=0
+INGEST_REQUEST=""
+INGEST_REQUEST_SET=0
+INGEST_PAT=""
+INGEST_PAT_SET=0
+INGEST_PAT_FILE=""
+INGEST_PAT_FILE_SET=0
+
+# ---------------------------------------------------------------------------
+# Output / error helpers
+# ---------------------------------------------------------------------------
+
+die() { # message [next-step]
+  printf '错误：%s\n' "$1" >&2
+  printf '下一步：%s\n' "${2:-请查看日志或重新运行连接器安装器。}" >&2
+  exit 1
+}
+
+usage_error() { # message [next-step]
+  printf '错误：%s\n' "$1" >&2
+  printf '下一步：%s\n' "${2:-运行 feedstock-connector help 查看用法。}" >&2
+  exit 2
+}
+
+warn() {
+  printf '提示：%s\n' "$*" >&2
+}
+
+# ---------------------------------------------------------------------------
+# env file parsing (same quoting rules as the installers)
+# ---------------------------------------------------------------------------
+
+env_unquote() {
+  local v="${1-}" out="" i=0 c n len
+  if [ "${#v}" -ge 2 ] && [[ "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    len=${#v}
+    while [ "$i" -lt "$len" ]; do
+      c="${v:i:1}"
+      if [ "$c" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
+        n="${v:i+1:1}"
+        case "$n" in
+          '\') out+='\'; i=$((i + 2)); continue ;;
+          '"') out+='"'; i=$((i + 2)); continue ;;
+        esac
+      fi
+      if [ "$c" = '$' ] && [ "${v:i+1:1}" = '$' ]; then
+        out+='$'
+        i=$((i + 2))
+        continue
+      fi
+      out+="$c"
+      i=$((i + 1))
+    done
+    printf '%s' "$out"
+  elif [ "${#v}" -ge 2 ] && [[ "$v" == \'*\' ]]; then
+    printf '%s' "${v:1:${#v}-2}"
+  else
+    printf '%s' "$v"
+  fi
+}
+
+env_file_get() {
+  local file="$1" key="$2" line first=1
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ "$first" -eq 1 ]; then
+      first=0
+      line="${line#$'\xEF\xBB\xBF'}"
+    fi
+    line="${line%$'\r'}"
+    case "$line" in
+      "${key}="*)
+        env_unquote "${line#*=}"
+        return 0
+        ;;
+    esac
+  done <"$file"
+}
+
+load_state() {
+  [ "$STATE_LOADED" -eq 1 ] && return 0
+  STATE_LOADED=1
+  INSTALL_FORMAT_VALUE=""
+  INSTALL_KIND=""
+  STATE_INSTALL_DIR=""
+  PROJECT_NAME=""
+  CONNECTOR_PORT=""
+  CONNECTOR_DATA_DIR=""
+  HOST_UID=""
+  HOST_GID=""
+  CONNECTOR_UID=""
+  CONNECTOR_IMAGE=""
+  SOURCE_VERSION=""
+  GLOBAL_CLI_PATH=""
+
+  if [ -f "$STATE_FILE" ]; then
+    INSTALL_FORMAT_VALUE="$(env_file_get "$STATE_FILE" INSTALL_FORMAT)"
+    INSTALL_KIND="$(env_file_get "$STATE_FILE" INSTALL_KIND)"
+    STATE_INSTALL_DIR="$(env_file_get "$STATE_FILE" INSTALL_DIR)"
+    PROJECT_NAME="$(env_file_get "$STATE_FILE" PROJECT_NAME)"
+    CONNECTOR_PORT="$(env_file_get "$STATE_FILE" CONNECTOR_PORT)"
+    CONNECTOR_DATA_DIR="$(env_file_get "$STATE_FILE" CONNECTOR_DATA_DIR)"
+    HOST_UID="$(env_file_get "$STATE_FILE" HOST_UID)"
+    HOST_GID="$(env_file_get "$STATE_FILE" HOST_GID)"
+    CONNECTOR_UID="$(env_file_get "$STATE_FILE" CONNECTOR_UID)"
+    CONNECTOR_IMAGE="$(env_file_get "$STATE_FILE" CONNECTOR_IMAGE)"
+    SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
+    GLOBAL_CLI_PATH="$(env_file_get "$STATE_FILE" GLOBAL_CLI_PATH)"
+  fi
+
+  # connector.env holds compose/runtime variables for container installs.
+  if [ -f "$CONNECTOR_ENV_FILE" ]; then
+    [ -n "$PROJECT_NAME" ] || PROJECT_NAME="$(env_file_get "$CONNECTOR_ENV_FILE" COMPOSE_PROJECT_NAME)"
+    [ -n "$CONNECTOR_PORT" ] || CONNECTOR_PORT="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_PORT)"
+    [ -n "$CONNECTOR_IMAGE" ] || CONNECTOR_IMAGE="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_IMAGE)"
+    [ -n "$CONNECTOR_DATA_DIR" ] || CONNECTOR_DATA_DIR="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_DATA_DIR)"
+    [ -n "$CONNECTOR_UID" ] || CONNECTOR_UID="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_UID)"
+    [ -n "$HOST_GID" ] || HOST_GID="$(env_file_get "$CONNECTOR_ENV_FILE" HOST_GID)"
+  fi
+  # Standalone installs may record DATA_DIR instead of CONNECTOR_DATA_DIR.
+  if [ -z "$CONNECTOR_DATA_DIR" ] && [ -f "$STATE_FILE" ]; then
+    CONNECTOR_DATA_DIR="$(env_file_get "$STATE_FILE" DATA_DIR)"
+  fi
+  [ -n "$CONNECTOR_DATA_DIR" ] || CONNECTOR_DATA_DIR="$INSTALL_DIR/data"
+  case "$CONNECTOR_DATA_DIR" in
+    /*) ;;
+    *) CONNECTOR_DATA_DIR="$INSTALL_DIR/$CONNECTOR_DATA_DIR" ;;
+  esac
+  [ -n "$CONNECTOR_PORT" ] || CONNECTOR_PORT=9044
+  [ -n "$CONNECTOR_UID" ] || CONNECTOR_UID="$(id -u 2>/dev/null || printf '0')"
+  [ -n "$HOST_GID" ] || HOST_GID="$(id -g 2>/dev/null || printf '0')"
+  [ -n "$HOST_UID" ] || HOST_UID="$(id -u 2>/dev/null || printf '0')"
+  [ -n "$PROJECT_NAME" ] || PROJECT_NAME="feedstock-connector"
+}
+
+require_valid_install() {
+  load_state
+  if [ ! -f "$STATE_FILE" ]; then
+    usage_error "不是有效的 feedstock 连接器安装目录（缺少 install.env）：$INSTALL_DIR" \
+      "请使用连接器安装器安装；若已安装，请检查安装目录是否正确。"
+  fi
+  if [ "$INSTALL_FORMAT_VALUE" != "1" ]; then
+    usage_error "安装状态文件无效（INSTALL_FORMAT 必须为 1）：$STATE_FILE" \
+      "请重新运行连接器安装器升级/修复安装。"
+  fi
+  case "$INSTALL_KIND" in
+    container|standalone) ;;
+    windows)
+      usage_error "当前安装的 INSTALL_KIND=windows，应使用 <InstallDir>\\connector.cmd 实例控制入口" \
+        "请通过全局 CLI feedstock-connector 调用，或运行安装目录下的 connector.cmd。"
+      ;;
+    *)
+      usage_error "安装状态缺少或包含非法的 INSTALL_KIND（需要 container|standalone|windows）：$STATE_FILE" \
+        "请使用新版连接器安装器重新安装/升级（旧安装布局不再支持）。"
+      ;;
+  esac
+  case "$CONNECTOR_DATA_DIR" in
+    /*) ;;
+    *) usage_error "数据目录必须是绝对路径：$CONNECTOR_DATA_DIR" "请检查 install.env 后重试，或重新运行安装器。" ;;
+  esac
+  if [ -n "$STATE_INSTALL_DIR" ]; then
+    local self_real state_real
+    self_real="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
+    state_real="$(cd "$STATE_INSTALL_DIR" 2>/dev/null && pwd -P || true)"
+    if [ -z "$state_real" ] || [ "$state_real" != "$self_real" ]; then
+      usage_error "安装状态与当前目录不一致（install.env 的 INSTALL_DIR=$STATE_INSTALL_DIR，当前安装目录=$INSTALL_DIR）" \
+        "请使用安装目录对应的路径执行，或重新运行连接器安装器。"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# JSON / small helpers
+# ---------------------------------------------------------------------------
+
+json_escape() {
+  local s="${1-}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//$'\n'/\\n}"
+  s="${s//$'\r'/\\r}"
+  s="${s//$'\t'/\\t}"
+  printf '%s' "$s"
+}
+
+process_state_label() {
+  case "$1" in
+    running) printf '运行中' ;;
+    stopped) printf '未运行' ;;
+    *) printf '未知' ;;
+  esac
+}
+
+config_center_url() {
+  local cfg="$1" value
+  [ -f "$cfg" ] || return 0
+  value="$(sed -n 's/.*"center_url"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' "$cfg" | head -n1)"
+  # Never echo malformed URLs or anything that could carry embedded credentials.
+  case "$value" in
+    https://*) ;;
+    *) return 0 ;;
+  esac
+  case "$value" in
+    *@*|*\"*|*\\*|*' '*|*$'\n'*|*$'\r'*) return 0 ;;
+  esac
+  printf '%s' "$value"
+}
+
+# ---------------------------------------------------------------------------
+# Docker / container helpers
+# ---------------------------------------------------------------------------
+
+ensure_docker_config() {
+  if [ -n "${DOCKER_CONFIG:-}" ]; then
+    mkdir -p "$DOCKER_CONFIG" 2>/dev/null || true
+    return 0
+  fi
+  local def="${HOME:-/root}/.docker" need=0
+  if [ ! -d "$def" ]; then
+    mkdir -p "$def" 2>/dev/null || need=1
+  fi
+  if [ -d "$def" ] && { [ ! -w "$def" ] || { [ -d "$def/buildx" ] && [ ! -w "$def/buildx" ]; }; }; then
+    need=1
+  fi
+  if [ "$need" -eq 1 ]; then
+    export DOCKER_CONFIG="$DOCKER_CONFIG_DIR"
+    mkdir -p "$DOCKER_CONFIG" 2>/dev/null || die "无法创建可写的 Docker 配置目录：$DOCKER_CONFIG" "请检查安装目录权限后重试。"
+  fi
+}
+
+docker_raw() {
+  env -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_ENV_FILES \
+    -u CONNECTOR_IMAGE -u CONNECTOR_PORT -u CONNECTOR_DATA_DIR -u CONNECTOR_UID -u HOST_GID \
+    docker "$@"
+}
+
+compose() {
+  ensure_docker_config
+  docker_raw compose -p "$PROJECT_NAME" --env-file "$CONNECTOR_ENV_FILE" -f "$COMPOSE_FILE" "$@"
+}
+
+require_container_runtime() {
+  command -v docker >/dev/null 2>&1 || die "未找到 Docker；无法管理容器化连接器。" \
+    "请先安装并启动 Docker，然后重试：feedstock-connector start"
+  [ -n "$CONNECTOR_IMAGE" ] || die "install.env 缺少 CONNECTOR_IMAGE；无法管理连接器容器。" \
+    "请重新运行连接器安装器恢复安装。"
+  [ -f "$CONNECTOR_ENV_FILE" ] || die "缺少运行期 env 文件：$CONNECTOR_ENV_FILE" \
+    "请重新运行连接器安装器恢复安装。"
+  [ -f "$COMPOSE_FILE" ] || die "缺少 Compose 文件：$COMPOSE_FILE" \
+    "请重新运行连接器安装器恢复安装。"
+  docker info >/dev/null 2>&1 || die "Docker 服务不可用；无法管理容器化连接器。" \
+    "请启动 Docker 服务后重试：feedstock-connector start"
+}
+
+container_image_available() {
+  [ -n "$CONNECTOR_IMAGE" ] && docker image inspect "$CONNECTOR_IMAGE" >/dev/null 2>&1
+}
+
+container_status_query_available() {
+  command -v docker >/dev/null 2>&1 || return 1
+  [ -n "$CONNECTOR_IMAGE" ] || return 1
+  docker info >/dev/null 2>&1 || return 1
+  container_image_available || return 1
+  return 0
+}
+
+container_state() {
+  if ! command -v docker >/dev/null 2>&1; then
+    printf 'unknown'
+    return 0
+  fi
+  local cid st
+  if ! cid="$(compose ps -q connector 2>/dev/null)"; then
+    printf 'unknown'
+    return 0
+  fi
+  cid="$(printf '%s\n' "$cid" | head -n1)"
+  if [ -z "$cid" ]; then
+    printf 'stopped'
+    return 0
+  fi
+  st="$(docker_raw inspect -f '{{.State.Status}}' "$cid" 2>/dev/null || true)"
+  case "$st" in
+    running|restarting) printf 'running' ;;
+    exited|dead|created|paused|removing) printf 'stopped' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+wait_container_ready() {
+  local timeout="$1" start="$SECONDS" cid status
+  while [ $((SECONDS - start)) -lt "$timeout" ]; do
+    cid="$(compose ps -q connector 2>/dev/null | head -n1 || true)"
+    if [ -n "$cid" ]; then
+      status="$(docker_raw inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)"
+      case "$status" in
+        healthy|running) return 0 ;;
+      esac
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+run_container_instance() { # subcmd json_flag process_state
+  local subcmd="$1" json_flag="$2" state="$3"
+  ensure_docker_config
+  local -a dargs=(run --rm --pull=never --entrypoint node --network host --user "$CONNECTOR_UID:$HOST_GID" -v "$CONNECTOR_DATA_DIR:/data:ro")
+  local -a iargs=(/app/dist/instance.js "$subcmd" --install-dir "$INSTALL_DIR" --data-dir /data --display-data-dir "$CONNECTOR_DATA_DIR" --install-kind container --control-entry "$INSTALL_DIR/connector.sh" --process-state "$state" --source-version "$SOURCE_VERSION")
+  [ "$json_flag" -eq 1 ] && iargs+=(--json)
+  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${iargs[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# Standalone process helpers
+# ---------------------------------------------------------------------------
+
+require_standalone_node() {
+  [ -x "$NODE" ] || die "缺少连接器 Node 运行时：$NODE" "请重新运行连接器安装器恢复安装。"
+}
+
+require_standalone_status_runtime() {
+  require_standalone_node
+  [ -f "$INSTANCE_JS" ] || die "缺少状态查询组件：$INSTANCE_JS" "请重新运行连接器安装器恢复安装。"
+}
+
+require_standalone_cli() {
+  require_standalone_node
+  [ -f "$CLI_JS" ] || die "缺少连接器 CLI：$CLI_JS" "请重新运行连接器安装器恢复安装。"
+}
+
+standalone_pid() {
+  local pid_file="$INSTALL_DIR/.run/connector.pid" pid
+  [ -f "$pid_file" ] || return 1
+  [ -L "$pid_file" ] && return 1
+  pid="$(head -n1 "$pid_file" 2>/dev/null | tr -d '[:space:]')"
+  case "$pid" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "$pid" -gt 1 ] || return 1
+  printf '%s' "$pid"
+}
+
+pid_alive() {
+  kill -0 "$1" 2>/dev/null
+}
+
+pid_is_connector() {
+  local pid="$1" cmdline=""
+  if [ -r "/proc/$pid/cmdline" ]; then
+    cmdline="$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null || true)"
+    case "$cmdline" in
+      *server.js*) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+standalone_process_state() {
+  local pid
+  if ! pid="$(standalone_pid)"; then
+    printf 'stopped'
+    return 0
+  fi
+  if ! pid_alive "$pid"; then
+    printf 'stopped'
+    return 0
+  fi
+  if ! pid_is_connector "$pid"; then
+    printf 'stopped'
+    return 0
+  fi
+  printf 'running'
+}
+
+probe_connector_port() {
+  "$NODE" -e '
+    const fs = require("fs");
+    let cfg;
+    try { cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
+    const host = (cfg.listen_host === "0.0.0.0" || cfg.listen_host === "::" || !cfg.listen_host) ? "127.0.0.1" : cfg.listen_host;
+    const port = Number(cfg.listen_port);
+    const done = (code) => { try { socket.destroy(); } catch {} process.exit(code); };
+    const socket = require("net").connect({ host, port });
+    socket.on("connect", () => done(0));
+    socket.on("error", () => done(1));
+    setTimeout(() => done(1), 800);
+  ' "$CONNECTOR_DATA_DIR/connector.json" >/dev/null 2>&1
+}
+
+wait_standalone_ready() {
+  local timeout="$1" pid="$2" start="$SECONDS"
+  while [ $((SECONDS - start)) -lt "$timeout" ]; do
+    if ! pid_alive "$pid"; then
+      return 1
+    fi
+    if probe_connector_port; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+print_log_tail() { # file [lines]
+  local file="$1" lines="${2:-20}"
+  [ -f "$file" ] || return 0
+  tail -n "$lines" -- "$file" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------------------
+# status / info
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+  local json_flag="${1:-0}"
+  case "$INSTALL_KIND" in
+    standalone) cmd_status_standalone "$json_flag" ;;
+    container) cmd_status_container "$json_flag" ;;
+  esac
+}
+
+cmd_info() {
+  local json_flag="${1:-0}"
+  case "$INSTALL_KIND" in
+    standalone) cmd_info_standalone "$json_flag" ;;
+    container) cmd_info_container "$json_flag" ;;
+  esac
+}
+
+cmd_status_standalone() {
+  local json_flag="$1" state
+  require_standalone_status_runtime
+  state="$(standalone_process_state)"
+  local -a args=(status --install-dir "$INSTALL_DIR" --process-state "$state")
+  [ "$json_flag" -eq 1 ] && args+=(--json)
+  "$NODE" "$INSTANCE_JS" "${args[@]}"
+}
+
+cmd_info_standalone() {
+  local json_flag="$1"
+  require_standalone_status_runtime
+  local -a args=(info --install-dir "$INSTALL_DIR")
+  [ "$json_flag" -eq 1 ] && args+=(--json)
+  "$NODE" "$INSTANCE_JS" "${args[@]}"
+}
+
+fallback_container_status() { # json_flag process_state
+  local json_flag="$1" state="$2"
+  local cfg="$CONNECTOR_DATA_DIR/connector.json" pat="$CONNECTOR_DATA_DIR/secrets/pat.txt" center=""
+  center="$(config_center_url "$cfg")"
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{\n'
+    printf '  "install_kind": "container",\n'
+    printf '  "install_dir": "%s",\n' "$(json_escape "$INSTALL_DIR")"
+    printf '  "config_path": "%s",\n' "$(json_escape "$cfg")"
+    printf '  "pat_file": "%s",\n' "$(json_escape "$pat")"
+    printf '  "center_url": "%s",\n' "$(json_escape "$center")"
+    printf '  "process_state": "%s",\n' "$state"
+    printf '  "online": "unknown",\n'
+    printf '  "control_entry": "%s"\n' "$(json_escape "$INSTALL_DIR/connector.sh")"
+    printf '}\n'
+    return 0
+  fi
+  printf 'feedstock 连接器状态\n'
+  printf '  安装类型:   container\n'
+  printf '  安装目录:   %s\n' "$INSTALL_DIR"
+  printf '  配置文件:   %s\n' "$cfg"
+  printf '  PAT 文件:   %s\n' "$pat"
+  printf '  中心地址:   %s\n' "${center:-（未知）}"
+  printf '  控制入口:   %s\n' "$INSTALL_DIR/connector.sh"
+  printf '  进程状态:   %s (%s)\n' "$(process_state_label "$state")" "$state"
+  printf '  中心在线:   未知（无法向中心确认） (unknown)\n'
+  printf '\n提示：Docker 或连接器镜像不可用，无法在容器内查询在线状态；以上信息来自安装目录。\n'
+  printf '下一步:\n'
+  printf '  - 检查 Docker 服务与连接器镜像后重试：feedstock-connector status\n'
+  printf '  - 启动连接器：feedstock-connector start\n'
+  printf '  - 查看日志：feedstock-connector logs --lines 100\n'
+}
+
+fallback_container_info() { # json_flag
+  local json_flag="$1"
+  local cfg="$CONNECTOR_DATA_DIR/connector.json" pat="$CONNECTOR_DATA_DIR/secrets/pat.txt" center="" version
+  center="$(config_center_url "$cfg")"
+  version="${SOURCE_VERSION:-unknown}"
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{\n'
+    printf '  "install_format": 1,\n'
+    printf '  "install_kind": "container",\n'
+    printf '  "install_dir": "%s",\n' "$(json_escape "$INSTALL_DIR")"
+    printf '  "config_path": "%s",\n' "$(json_escape "$cfg")"
+    printf '  "pat_file": "%s",\n' "$(json_escape "$pat")"
+    printf '  "center_url": "%s",\n' "$(json_escape "$center")"
+    printf '  "control_entry": "%s",\n' "$(json_escape "$INSTALL_DIR/connector.sh")"
+    printf '  "source_version": "%s"\n' "$(json_escape "$version")"
+    printf '}\n'
+    return 0
+  fi
+  printf 'feedstock 连接器安装信息\n'
+  printf '  安装格式:   1\n'
+  printf '  安装类型:   container\n'
+  printf '  安装目录:   %s\n' "$INSTALL_DIR"
+  printf '  配置文件:   %s\n' "$cfg"
+  printf '  PAT 文件:   %s\n' "$pat"
+  printf '  中心地址:   %s\n' "${center:-（未知）}"
+  printf '  控制入口:   %s\n' "$INSTALL_DIR/connector.sh"
+  printf '  版本:       %s\n' "$version"
+  printf '\n提示：Docker 或连接器镜像不可用，以上信息来自安装目录。\n'
+  printf '下一步:\n'
+  printf '  - 查看运行状态：feedstock-connector status\n'
+  printf '  - 查看日志：feedstock-connector logs --lines 100\n'
+}
+
+cmd_status_container() {
+  local json_flag="$1"
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  local state
+  state="$(container_state)"
+  if container_status_query_available; then
+    run_container_instance status "$json_flag" "$state"
+    return $?
+  fi
+  fallback_container_status "$json_flag" "$state"
+}
+
+cmd_info_container() {
+  local json_flag="$1"
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  local state
+  state="$(container_state)"
+  if container_status_query_available; then
+    run_container_instance info "$json_flag" "$state"
+    return $?
+  fi
+  fallback_container_info "$json_flag"
+}
+
+# ---------------------------------------------------------------------------
+# start / stop / restart
+# ---------------------------------------------------------------------------
+
+parse_start_timeout() {
+  START_TIMEOUT=""
+  local arg
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --timeout)
+        [ -n "${2:-}" ] || usage_error "--timeout 需要秒数" "示例：feedstock-connector ${CURRENT_COMMAND:-start} --timeout 30"
+        START_TIMEOUT="$2"
+        shift 2
+        ;;
+      --timeout=*)
+        START_TIMEOUT="${1#--timeout=}"
+        shift
+        ;;
+      *)
+        usage_error "未知参数：$1" "运行 feedstock-connector ${CURRENT_COMMAND:-start} --help 查看用法。"
+        ;;
+    esac
+  done
+  if [ -n "$START_TIMEOUT" ]; then
+    case "$START_TIMEOUT" in
+      ''|*[!0-9]*) usage_error "--timeout 需要正整数秒数：$START_TIMEOUT" "示例：feedstock-connector start --timeout 30" ;;
+    esac
+    if [ "$START_TIMEOUT" -lt 1 ] || [ "$START_TIMEOUT" -gt 3600 ]; then
+      usage_error "--timeout 必须在 1..3600 秒之间：$START_TIMEOUT" "示例：feedstock-connector start --timeout 30"
+    fi
+  fi
+}
+
+cmd_start() {
+  parse_start_timeout "$@"
+  case "$INSTALL_KIND" in
+    standalone) cmd_start_standalone "$START_TIMEOUT" ;;
+    container) cmd_start_container "$START_TIMEOUT" ;;
+  esac
+}
+
+cmd_start_standalone() {
+  local timeout="${1:-$DEFAULT_STANDALONE_TIMEOUT}"
+  require_standalone_node
+  [ -f "$SERVER_JS" ] || die "缺少连接器服务入口：$SERVER_JS" "请重新运行连接器安装器恢复安装。"
+  [ -f "$CONNECTOR_DATA_DIR/connector.json" ] || usage_error "连接器尚未完成 setup（缺少配置文件：$CONNECTOR_DATA_DIR/connector.json）" "请先完成配置：feedstock-connector setup"
+
+  local state pid
+  state="$(standalone_process_state)"
+  if [ "$state" = "running" ]; then
+    pid="$(standalone_pid || true)"
+    printf '连接器已在运行（pid %s）；数据目录已保留。\n' "${pid:-unknown}"
+    return 0
+  fi
+
+  local run_dir="$INSTALL_DIR/.run" log_dir="$INSTALL_DIR/logs"
+  local pid_file="$run_dir/connector.pid" out_log="$log_dir/connector.out.log" err_log="$log_dir/connector.err.log"
+  mkdir -p "$run_dir" "$log_dir" || die "无法创建运行/日志目录：$run_dir 或 $log_dir" "请检查安装目录权限后重试。"
+
+  nohup "$NODE" "$SERVER_JS" --config "$CONNECTOR_DATA_DIR/connector.json" >>"$out_log" 2>>"$err_log" </dev/null &
+  pid=$!
+  printf '%s\n' "$pid" >"$pid_file.tmp.$$" && chmod 0600 "$pid_file.tmp.$$" && mv -f "$pid_file.tmp.$$" "$pid_file"
+
+  if wait_standalone_ready "$timeout" "$pid"; then
+    printf '连接器已启动（pid %s）。\n下一步：feedstock-connector status\n' "$pid"
+    return 0
+  fi
+  if ! pid_alive "$pid"; then
+    rm -f "$pid_file"
+    printf '错误：连接器启动失败（进程已退出）。\n' >&2
+    if [ -s "$err_log" ]; then
+      printf '%s\n' '--- logs/connector.err.log（末尾） ---' >&2
+      print_log_tail "$err_log" 20 >&2
+    fi
+    if [ -s "$out_log" ]; then
+      printf '%s\n' '--- logs/connector.out.log（末尾） ---' >&2
+      print_log_tail "$out_log" 20 >&2
+    fi
+    printf '下一步：查看日志：feedstock-connector logs --lines 100\n' >&2
+    return 1
+  fi
+  printf '错误：连接器在 %s 秒内未就绪（本地端口未监听）。\n' "$timeout" >&2
+  printf '下一步：查看日志：feedstock-connector logs --lines 100\n' >&2
+  return 1
+}
+
+cmd_stop() {
+  [ $# -eq 0 ] || usage_error "stop 不接受参数：$1" "运行 feedstock-connector stop --help 查看用法。"
+  case "$INSTALL_KIND" in
+    standalone) cmd_stop_standalone ;;
+    container) cmd_stop_container ;;
+  esac
+}
+
+cmd_stop_standalone() {
+  local pid_file="$INSTALL_DIR/.run/connector.pid" pid
+  if ! pid="$(standalone_pid)"; then
+    [ -e "$pid_file" ] && rm -f "$pid_file"
+    printf '连接器未运行（没有有效的 pid 文件）；数据目录已保留：%s\n' "$CONNECTOR_DATA_DIR"
+    return 0
+  fi
+  if ! pid_alive "$pid"; then
+    rm -f "$pid_file"
+    printf '连接器未运行（已清理陈旧 pid 文件）；数据目录已保留：%s\n' "$CONNECTOR_DATA_DIR"
+    return 0
+  fi
+  if ! pid_is_connector "$pid"; then
+    rm -f "$pid_file"
+    printf 'pid 文件指向的不是连接器进程（pid %s）；已清理陈旧 pid 文件，未终止该进程；数据目录已保留。\n' "$pid"
+    return 0
+  fi
+
+  kill -TERM "$pid" 2>/dev/null || true
+  local start="$SECONDS"
+  while pid_alive "$pid" && [ $((SECONDS - start)) -lt "$DEFAULT_STOP_TIMEOUT" ]; do
+    sleep 0.25
+  done
+  if pid_alive "$pid"; then
+    kill -KILL "$pid" 2>/dev/null || true
+    local start2="$SECONDS"
+    while pid_alive "$pid" && [ $((SECONDS - start2)) -lt 5 ]; do
+      sleep 0.25
+    done
+  fi
+  if pid_alive "$pid"; then
+    die "无法停止连接器进程（pid $pid）。" "请手动检查并终止该进程后重试：kill $pid"
+  fi
+  rm -f "$pid_file"
+  printf '连接器已停止（pid %s）；数据目录已保留：%s\n' "$pid" "$CONNECTOR_DATA_DIR"
+}
+
+cmd_stop_container() {
+  require_container_runtime
+  compose down --remove-orphans || die "停止连接器容器失败。" "请检查 Docker 服务后重试：feedstock-connector stop"
+  printf '连接器已停止；数据目录已保留：%s\n' "$CONNECTOR_DATA_DIR"
+}
+
+cmd_restart() {
+  parse_start_timeout "$@"
+  local timeout="$START_TIMEOUT"
+  case "$INSTALL_KIND" in
+    standalone)
+      cmd_stop_standalone || return $?
+      cmd_start_standalone "${timeout:-$DEFAULT_STANDALONE_TIMEOUT}"
+      ;;
+    container)
+      cmd_stop_container || return $?
+      cmd_start_container "${timeout:-$DEFAULT_CONTAINER_TIMEOUT}"
+      ;;
+  esac
+}
+
+cmd_start_container() {
+  local timeout="${1:-$DEFAULT_CONTAINER_TIMEOUT}"
+  require_container_runtime
+  compose up -d || die "连接器启动失败；请查看日志：feedstock-connector logs --lines 100" \
+    "请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector start"
+  if wait_container_ready "$timeout"; then
+    printf '连接器已启动（Compose 项目 %s）。\n下一步：feedstock-connector status\n' "$PROJECT_NAME"
+    return 0
+  fi
+  printf '错误：连接器容器未在 %s 秒内就绪。\n' "$timeout" >&2
+  compose logs --no-color --tail 60 connector 2>&1 | tail -n 60 >&2 || true
+  printf '下一步：查看日志：feedstock-connector logs --lines 100\n' >&2
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# logs
+# ---------------------------------------------------------------------------
+
+parse_logs_args() {
+  LOGS_LINES="$DEFAULT_LOGS_LINES"
+  LOGS_FOLLOW=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --lines)
+        [ -n "${2:-}" ] || usage_error "--lines 需要行数" "示例：feedstock-connector logs --lines 100"
+        LOGS_LINES="$2"
+        shift 2
+        ;;
+      --lines=*)
+        LOGS_LINES="${1#--lines=}"
+        shift
+        ;;
+      -f|--follow)
+        LOGS_FOLLOW=1
+        shift
+        ;;
+      *)
+        usage_error "logs 未知参数：$1" "运行 feedstock-connector logs --help 查看用法。"
+        ;;
+    esac
+  done
+  case "$LOGS_LINES" in
+    ''|*[!0-9]*) usage_error "--lines 需要非负整数：$LOGS_LINES" "示例：feedstock-connector logs --lines 100" ;;
+  esac
+}
+
+cmd_logs() {
+  parse_logs_args "$@"
+  case "$INSTALL_KIND" in
+    standalone)
+      local out_log="$INSTALL_DIR/logs/connector.out.log" err_log="$INSTALL_DIR/logs/connector.err.log"
+      local -a files=()
+      [ -f "$out_log" ] && files+=("$out_log")
+      [ -f "$err_log" ] && files+=("$err_log")
+      if [ "${#files[@]}" -eq 0 ]; then
+        printf '暂无日志文件（连接器尚未启动或尚未产生日志）：%s\n' "$INSTALL_DIR/logs"
+        return 0
+      fi
+      if [ "$LOGS_FOLLOW" -eq 1 ]; then
+        tail -n "$LOGS_LINES" -f -- "${files[@]}"
+      else
+        tail -n "$LOGS_LINES" -- "${files[@]}"
+      fi
+      ;;
+    container)
+      require_container_runtime
+      local -a args=(logs --no-color --tail "$LOGS_LINES")
+      [ "$LOGS_FOLLOW" -eq 1 ] && args+=(-f)
+      args+=(connector)
+      compose "${args[@]}"
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# setup
+# ---------------------------------------------------------------------------
+
+setup_help() {
+  load_state
+  case "$INSTALL_KIND" in
+    standalone)
+      if [ -x "$NODE" ] && [ -f "$CLI_JS" ]; then
+        "$NODE" "$CLI_JS" setup --help
+        return $?
+      fi
+      ;;
+    container)
+      if command -v docker >/dev/null 2>&1 && [ -n "$CONNECTOR_IMAGE" ] && docker info >/dev/null 2>&1 && container_image_available; then
+        ensure_docker_config
+        if docker_raw run --rm --pull=never "$CONNECTOR_IMAGE" setup --help 2>/dev/null; then
+          return 0
+        fi
+      fi
+      ;;
+  esac
+  print_help_setup
+  return 0
+}
+
+cmd_setup() {
+  local -a forwarded=()
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --install-dir|--install-dir=*|--config|--config=*|--secrets-dir|--secrets-dir=*|--storage-dir|--storage-dir=*|--listen-port|--listen-port=*)
+        usage_error "setup 参数 $arg 由实例控制入口管理（数据目录固定为 $CONNECTOR_DATA_DIR，监听端口由安装器配置）" \
+          "请去掉该参数后重试：feedstock-connector setup"
+        ;;
+    esac
+    if [ "$INSTALL_KIND" = "container" ] && [ "$arg" = "--install-system-ca" ]; then
+      warn "容器内不支持安装系统信任；请使用 --ca-fingerprint/--ca-file，并在调用方/浏览器另行信任 CA"
+      continue
+    fi
+    forwarded+=("$arg")
+  done
+
+  local non_interactive=0
+  for arg in ${forwarded[@]+"${forwarded[@]}"}; do
+    [ "$arg" = "--non-interactive" ] && non_interactive=1
+  done
+  if [ "$non_interactive" -ne 1 ]; then
+    if [ ! -t 0 ] || [ ! -t 1 ]; then
+      usage_error "交互式 setup 需要 TTY；自动化请传入 --non-interactive 与所需参数（例如 --ca-fingerprint/--username/--password-file）" \
+        "示例：feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>"
+    fi
+  fi
+
+  if [ "$INSTALL_KIND" = "container" ]; then
+    cmd_setup_container ${forwarded[@]+"${forwarded[@]}"}
+  else
+    cmd_setup_standalone ${forwarded[@]+"${forwarded[@]}"}
+  fi
+}
+
+cmd_setup_standalone() {
+  require_standalone_node
+  [ -f "$CLI_JS" ] || die "缺少连接器 CLI：$CLI_JS" "请重新运行连接器安装器恢复安装。"
+  local was_running=0
+  [ "$(standalone_process_state)" = "running" ] && was_running=1
+  if [ "$was_running" -eq 1 ]; then
+    cmd_stop_standalone || return $?
+  fi
+  "$NODE" "$CLI_JS" setup --install-dir "$CONNECTOR_DATA_DIR" "$@"
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '错误：setup 失败（退出码 %s）。\n下一步：检查上面的错误信息并重新运行：feedstock-connector setup\n' "$rc" >&2
+    return "$rc"
+  fi
+  if [ "$was_running" -eq 1 ]; then
+    cmd_start_standalone "$DEFAULT_STANDALONE_TIMEOUT" || return $?
+    printf '连接器已重新配置并重启。\n'
+  else
+    printf '连接器已完成配置。\n下一步：feedstock-connector start\n'
+  fi
+  return 0
+}
+
+cmd_setup_container() {
+  require_container_runtime
+  local non_interactive=0 arg
+  for arg in "$@"; do
+    [ "$arg" = "--non-interactive" ] && non_interactive=1
+  done
+  compose down --remove-orphans >/dev/null 2>&1 || true
+  ensure_docker_config
+  local -a dargs=(run --rm --pull=never --network host --user "$CONNECTOR_UID:$HOST_GID" -v "$CONNECTOR_DATA_DIR:/data")
+  if [ "$non_interactive" -eq 0 ]; then
+    dargs+=(-it)
+  fi
+  local -a setup_args=(setup --install-dir /data --listen-port "$CONNECTOR_PORT")
+  if [ $# -gt 0 ]; then
+    setup_args+=("$@")
+  fi
+  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${setup_args[@]}"
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf '错误：setup 失败（退出码 %s）。\n下一步：检查上面的错误信息并重新运行：feedstock-connector setup\n' "$rc" >&2
+    return "$rc"
+  fi
+  cmd_start_container "$DEFAULT_CONTAINER_TIMEOUT" || return $?
+  printf '连接器已重新配置并重启。\n'
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# ingest
+# ---------------------------------------------------------------------------
+
+parse_ingest_args() {
+  INGEST_REQUEST=""
+  INGEST_REQUEST_SET=0
+  INGEST_PAT=""
+  INGEST_PAT_SET=0
+  INGEST_PAT_FILE=""
+  INGEST_PAT_FILE_SET=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --request)
+        [ -n "${2:-}" ] || usage_error "--request 需要文件路径" "示例：feedstock-connector ingest --request request.json"
+        INGEST_REQUEST="$2"
+        INGEST_REQUEST_SET=1
+        shift 2
+        ;;
+      --request=*)
+        INGEST_REQUEST="${1#--request=}"
+        INGEST_REQUEST_SET=1
+        shift
+        ;;
+      --pat-file)
+        [ -n "${2:-}" ] || usage_error "--pat-file 需要文件路径" "示例：feedstock-connector ingest --request request.json --pat-file pat.txt"
+        INGEST_PAT_FILE="$2"
+        INGEST_PAT_FILE_SET=1
+        shift 2
+        ;;
+      --pat-file=*)
+        INGEST_PAT_FILE="${1#--pat-file=}"
+        INGEST_PAT_FILE_SET=1
+        shift
+        ;;
+      --pat)
+        [ -n "${2:-}" ] || usage_error "--pat 需要一个 PAT 值" "更推荐使用 --pat-file 或默认的 data/secrets/pat.txt。"
+        INGEST_PAT="$2"
+        INGEST_PAT_SET=1
+        shift 2
+        ;;
+      --pat=*)
+        INGEST_PAT="${1#--pat=}"
+        INGEST_PAT_SET=1
+        shift
+        ;;
+      --config|--config=*)
+        usage_error "ingest 的 --config 由实例控制入口管理" "请去掉 --config 后重试：feedstock-connector ingest --request <文件>"
+        ;;
+      *)
+        usage_error "ingest 未知参数：$1" "运行 feedstock-connector ingest --help 查看用法。"
+        ;;
+    esac
+  done
+  if [ "$INGEST_REQUEST_SET" -ne 1 ] || [ -z "$INGEST_REQUEST" ]; then
+    usage_error "ingest 需要 --request <请求 JSON 文件>（或 - 从 stdin 读取）" "示例：feedstock-connector ingest --request request.json"
+  fi
+}
+
+cmd_ingest() {
+  case "$INSTALL_KIND" in
+    standalone) cmd_ingest_standalone "$@" ;;
+    container) cmd_ingest_container "$@" ;;
+  esac
+}
+
+cmd_ingest_standalone() {
+  parse_ingest_args "$@"
+  require_standalone_cli
+  local request="$INGEST_REQUEST"
+  if [ "$request" != "-" ] && [ ! -f "$request" ]; then
+    die "接入请求文件不存在：$request" "请检查路径后重试：feedstock-connector ingest --request <文件>"
+  fi
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  local -a cargs=(ingest --config "$cfg" --request "$request")
+  if [ "$INGEST_PAT_SET" -eq 1 ]; then
+    cargs+=(--pat "$INGEST_PAT")
+  fi
+  if [ "$INGEST_PAT_FILE_SET" -eq 1 ]; then
+    if [ ! -f "$INGEST_PAT_FILE" ]; then
+      usage_error "PAT 文件不存在：$INGEST_PAT_FILE" "请先完成 setup，或使用 --pat-file 指定存在的 PAT 文件。"
+    fi
+    cargs+=(--pat-file "$INGEST_PAT_FILE")
+  elif [ "$INGEST_PAT_SET" -ne 1 ]; then
+    local pat_file="$CONNECTOR_DATA_DIR/secrets/pat.txt"
+    if [ ! -f "$pat_file" ]; then
+      usage_error "未找到 PAT 文件：$pat_file" "请先完成 setup，或使用 --pat-file 指定 PAT 文件。"
+    fi
+    cargs+=(--pat-file "$pat_file")
+  fi
+  "$NODE" "$CLI_JS" "${cargs[@]}"
+}
+
+cmd_ingest_container() {
+  parse_ingest_args "$@"
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  local request="$INGEST_REQUEST"
+  if [ "$request" != "-" ] && [ ! -f "$request" ]; then
+    die "接入请求文件不存在：$request" "请检查路径后重试：feedstock-connector ingest --request <文件>"
+  fi
+
+  local -a dargs=(run --rm -i --pull=never --network host --user "$CONNECTOR_UID:$HOST_GID")
+  local -a cargs=(ingest --config /data/connector.json --request -)
+  if [ "$INGEST_PAT_SET" -eq 1 ]; then
+    cargs+=(--pat "$INGEST_PAT")
+  fi
+  if [ "$INGEST_PAT_FILE_SET" -eq 1 ]; then
+    local pf="$INGEST_PAT_FILE"
+    case "$pf" in
+      /data/*)
+        cargs+=(--pat-file "$pf")
+        ;;
+      *)
+        local data_real pf_dir pf_base pf_real
+        data_real="$(cd "$CONNECTOR_DATA_DIR" 2>/dev/null && pwd -P || true)"
+        pf_dir="$(cd "$(dirname "$pf")" 2>/dev/null && pwd -P || true)"
+        pf_base="$(basename "$pf")"
+        pf_real="${pf_dir:+$pf_dir/$pf_base}"
+        if [ -n "$data_real" ] && [ -n "$pf_real" ] && [ "${pf_real#"$data_real"/}" != "$pf_real" ]; then
+          if [ ! -f "$pf" ]; then
+            usage_error "PAT 文件不存在：$pf" "请先完成 setup，或使用 --pat-file 指定存在的 PAT 文件。"
+          fi
+          cargs+=(--pat-file "/data/${pf_real#"$data_real"/}")
+        else
+          if [ ! -f "$pf" ]; then
+            usage_error "PAT 文件不存在：$pf" "请先完成 setup，或使用 --pat-file 指定存在的 PAT 文件。"
+          fi
+          pf_real="$(cd "$(dirname "$pf")" && pwd -P)/$(basename "$pf")"
+          dargs+=(-v "$pf_real:/run/feedstock-pat:ro")
+          cargs+=(--pat-file /run/feedstock-pat)
+        fi
+        ;;
+    esac
+  elif [ "$INGEST_PAT_SET" -ne 1 ]; then
+    local pat_file="$CONNECTOR_DATA_DIR/secrets/pat.txt"
+    if [ ! -f "$pat_file" ]; then
+      usage_error "未找到 PAT 文件：$pat_file" "请先完成 setup，或使用 --pat-file 指定 PAT 文件。"
+    fi
+    cargs+=(--pat-file /data/secrets/pat.txt)
+  fi
+
+  require_container_runtime
+  dargs+=(-v "$CONNECTOR_DATA_DIR:/data")
+  if [ "$request" = "-" ]; then
+    docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}"
+  else
+    docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# uninstall
+# ---------------------------------------------------------------------------
+
+pointer_file() {
+  local cfg_dir=""
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    cfg_dir="$XDG_CONFIG_HOME"
+  elif [ -n "${HOME:-}" ]; then
+    cfg_dir="$HOME/.config"
+  else
+    return 0
+  fi
+  printf '%s/feedstock-connector/current' "$cfg_dir"
+}
+
+pointer_state() { # pointer path -> missing|self|other|invalid
+  local ptr="$1"
+  [ -n "$ptr" ] || { printf 'missing'; return 0; }
+  if [ ! -e "$ptr" ] && [ ! -L "$ptr" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ -L "$ptr" ] || [ ! -f "$ptr" ]; then
+    printf 'invalid'
+    return 0
+  fi
+  local content
+  content="$(cat "$ptr" 2>/dev/null)" || { printf 'invalid'; return 0; }
+  [ -n "$content" ] || { printf 'invalid'; return 0; }
+  case "$content" in
+    *$'\n'*|*$'\r'*) printf 'invalid'; return 0 ;;
+    /*) ;;
+    *) printf 'invalid'; return 0 ;;
+  esac
+  local self_real ptr_real
+  self_real="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
+  ptr_real="$(cd "$content" 2>/dev/null && pwd -P || true)"
+  if [ -n "$ptr_real" ] && [ "$ptr_real" = "$self_real" ]; then
+    printf 'self'
+    return 0
+  fi
+  printf 'other'
+}
+
+global_cli_candidates() {
+  if [ -n "$GLOBAL_CLI_PATH" ]; then
+    printf '%s\n' "$GLOBAL_CLI_PATH"
+    return 0
+  fi
+  if [ "$(id -u 2>/dev/null || printf '1')" -eq 0 ]; then
+    printf '%s\n' '/usr/local/bin/feedstock-connector'
+  fi
+  if [ -n "${HOME:-}" ]; then
+    printf '%s\n' "$HOME/.local/bin/feedstock-connector"
+  fi
+}
+
+is_managed_cli() {
+  local path="$1"
+  [ -f "$path" ] || return 1
+  [ -L "$path" ] && return 1
+  grep -qxF -- "$MANAGED_MARKER" "$path" 2>/dev/null
+}
+
+data_path_safe() {
+  local install_real data_real
+  install_real="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
+  data_real="$(readlink -f -- "$CONNECTOR_DATA_DIR" 2>/dev/null || true)"
+  [ -n "$data_real" ] || data_real="$CONNECTOR_DATA_DIR"
+  case "$data_real" in
+    "$install_real"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+safe_rm_rf() {
+  local target="$1"
+  [ -e "$target" ] || [ -L "$target" ] || return 0
+  case "$target" in
+    "$INSTALL_DIR"/*) ;;
+    *)
+      die "拒绝删除位于安装目录之外的路径：$target" "请手动检查该路径后再处理。"
+      ;;
+  esac
+  if [ -L "$target" ]; then
+    # Never follow a symlink: unlink the link itself so nothing outside the install dir can be deleted.
+    rm -f -- "$target"
+    return $?
+  fi
+  local install_real target_real
+  install_real="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
+  target_real="$(readlink -f -- "$target" 2>/dev/null || true)"
+  [ -n "$target_real" ] || target_real="$target"
+  case "$target_real" in
+    "$install_real"/*) ;;
+    *) die "拒绝删除位于安装目录之外的路径：$target" "请手动检查该路径后再处理。" ;;
+  esac
+  if [ "$target_real" = "$install_real" ]; then
+    die "拒绝删除安装目录本身：$target" "请手动检查该路径后再处理。"
+  fi
+  rm -rf -- "$target"
+}
+
+remove_install_path() {
+  safe_rm_rf "$1"
+}
+
+must_remove_path() {
+  local target="$1"
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    remove_install_path "$target" || die "无法移除安装文件：$target" "请检查文件权限后重试：feedstock-connector uninstall --yes"
+  fi
+}
+
+cmd_uninstall() {
+  local purge=0 yes=0 arg
+  for arg in "$@"; do
+    case "$arg" in
+      --purge-data) purge=1 ;;
+      --yes) yes=1 ;;
+      *)
+        usage_error "uninstall 未知参数：$arg" "运行 feedstock-connector uninstall --help 查看用法。"
+        ;;
+    esac
+  done
+
+  # Validate the data directory before asking questions or deleting anything.
+  if [ "$purge" -eq 1 ] && ! data_path_safe; then
+    usage_error "拒绝删除不在安装目录内的数据目录：$CONNECTOR_DATA_DIR" \
+      "请确认 data/ 位于安装目录内；如数据在外部，请手动备份/删除，或先不带 --purge-data 卸载。"
+  fi
+
+  if [ "$yes" -ne 1 ]; then
+    if [ ! -t 0 ]; then
+      usage_error "非交互模式卸载需要显式确认：请追加 --yes（如需删除 data/ 再加 --purge-data）" \
+        "示例：feedstock-connector uninstall --yes"
+    fi
+    printf '确认卸载 feedstock 连接器实例？\n  安装目录: %s\n  数据目录: %s（默认保留）\n' "$INSTALL_DIR" "$CONNECTOR_DATA_DIR"
+    printf '继续卸载？[y/N]: '
+    local answer=""
+    IFS= read -r answer || answer=""
+    case "$answer" in
+      [yY]|[yY][eE][sS]) ;;
+      *)
+        printf '已取消，未做任何更改。\n'
+        return 0
+        ;;
+    esac
+    if [ "$purge" -eq 1 ]; then
+      printf '将永久删除数据目录 %s（connector.json、PAT、TLS 私钥、原文存储），不可恢复。\n' "$CONNECTOR_DATA_DIR"
+      printf '确认删除数据？[y/N]: '
+      answer=""
+      IFS= read -r answer || answer=""
+      case "$answer" in
+        [yY]|[yY][eE][sS]) ;;
+        *)
+          purge=0
+          printf '已选择保留数据目录。\n'
+          ;;
+      esac
+    fi
+  fi
+
+  # Decide whether the global CLI and current pointer may be removed. Never touch them when the
+  # pointer targets another install (or is unsafe/invalid).
+  local ptr pstate
+  ptr="$(pointer_file)"
+  pstate="$(pointer_state "$ptr")"
+
+  # Stop the running service first (best effort for uninstall).
+  case "$INSTALL_KIND" in
+    container)
+      if command -v docker >/dev/null 2>&1; then
+        if compose down --remove-orphans >/dev/null 2>&1; then
+          printf '已停止并移除连接器容器。\n'
+        else
+          warn "未能停止/移除连接器容器（Docker 不可用或容器不存在）；继续卸载安装文件。"
+        fi
+      else
+        warn "未找到 Docker，跳过容器清理；继续卸载安装文件。"
+      fi
+      ;;
+    standalone)
+      cmd_stop_standalone || warn "停止连接器进程失败；继续卸载安装文件。"
+      ;;
+  esac
+
+  # Remove installation files (all targets are validated to stay inside the install directory).
+  must_remove_path "$APP_DIR"
+  must_remove_path "$INSTALL_DIR/logs"
+  must_remove_path "$INSTALL_DIR/.run"
+  must_remove_path "$DOCKER_CONFIG_DIR"
+  must_remove_path "$INSTALL_DIR/skills"
+  must_remove_path "$INSTALL_DIR/connector.env"
+  must_remove_path "$INSTALL_DIR/install-info.txt"
+  must_remove_path "$INSTALL_DIR/install.env"
+  must_remove_path "$INSTALL_DIR/connector.sh"
+
+  # Global CLI: only marker-owned files, and only when the pointer does not target another install.
+  local candidate
+  case "$pstate" in
+    other)
+      warn "当前实例指针指向其他安装（$ptr），为避免影响其他实例，保留全局 CLI 与当前指针。"
+      ;;
+    invalid)
+      warn "当前实例指针文件无效（$ptr），为避免误删其他实例的全局 CLI，保留全局 CLI 与当前指针。"
+      ;;
+    missing|self)
+      while IFS= read -r candidate; do
+        [ -n "$candidate" ] || continue
+        if is_managed_cli "$candidate"; then
+          rm -f -- "$candidate"
+          printf '已移除全局 CLI：%s\n' "$candidate"
+          local cli_dir
+          cli_dir="$(dirname "$candidate")"
+          case "$cli_dir" in
+            "$INSTALL_DIR"/*) rmdir "$cli_dir" 2>/dev/null || true ;;
+          esac
+        elif [ -e "$candidate" ] || [ -L "$candidate" ]; then
+          printf '保留非本项目生成的全局 CLI：%s\n' "$candidate"
+        fi
+      done < <(global_cli_candidates)
+      if [ "$pstate" = "self" ] && [ -n "$ptr" ] && [ -f "$ptr" ] && [ ! -L "$ptr" ]; then
+        rm -f -- "$ptr"
+        printf '已移除当前实例指针：%s\n' "$ptr"
+      fi
+      ;;
+  esac
+
+  if [ "$purge" -eq 1 ]; then
+    if [ -e "$CONNECTOR_DATA_DIR" ] || [ -L "$CONNECTOR_DATA_DIR" ]; then
+      safe_rm_rf "$CONNECTOR_DATA_DIR"
+    fi
+    printf '数据目录已删除：%s\n' "$CONNECTOR_DATA_DIR"
+  else
+    if [ -e "$CONNECTOR_DATA_DIR" ]; then
+      printf '数据目录已保留：%s\n' "$CONNECTOR_DATA_DIR"
+    fi
+  fi
+
+  rmdir "$INSTALL_DIR" 2>/dev/null || true
+  printf '卸载完成。\n'
+  if [ "$purge" -eq 0 ] && [ -e "$CONNECTOR_DATA_DIR" ]; then
+    printf '下一步：如需删除数据目录，请运行：feedstock-connector uninstall --purge-data --yes（或手动删除 %s）\n' "$CONNECTOR_DATA_DIR"
+  else
+    printf '下一步：如需重新安装，请运行连接器安装器。\n'
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Help text
+# ---------------------------------------------------------------------------
+
+print_current_summary() {
+  if [ ! -f "$STATE_FILE" ]; then
+    printf '\n当前安装: 无法读取（缺少 %s）\n' "$STATE_FILE"
+    return 0
+  fi
+  printf '\n当前安装:\n'
+  printf '  安装类型:   %s\n' "${INSTALL_KIND:-（未知）}"
+  printf '  安装目录:   %s\n' "$INSTALL_DIR"
+  printf '  数据目录:   %s\n' "$CONNECTOR_DATA_DIR"
+  printf '  版本:       %s\n' "${SOURCE_VERSION:-unknown}"
+  if [ -n "$GLOBAL_CLI_PATH" ]; then
+    printf '  全局 CLI:   %s\n' "$GLOBAL_CLI_PATH"
+  fi
+}
+
+print_help() {
+  printf 'feedstock 连接器实例控制入口\n'
+  printf '（由连接器安装器生成：%s/connector.sh；Windows 为 <InstallDir>\\connector.cmd）\n' "$INSTALL_DIR"
+  print_current_summary
+  cat <<'HELP_EOF'
+
+用法:
+  feedstock-connector <命令> [选项]            # 全局 CLI（推荐；任意目录可用）
+  <install-dir>/connector.sh <命令> [选项]      # 直接调用当前实例入口
+
+全局参数（由 feedstock-connector 全局 CLI 提供）:
+  --home <安装目录>   临时选择其他实例（不修改当前实例指针）
+  --json              status/info 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
+  --help, -h          显示帮助；每个子命令都支持 <命令> --help
+  --version           显示当前安装版本
+
+命令:
+  status [--json]                   显示安装信息、进程/容器状态与中心在线状态
+  info [--json]                     显示安装基本信息（版本、路径、控制入口）
+  start [--timeout <秒>]            启动连接器（不删除数据）
+  stop                              停止连接器（保留数据）
+  restart [--timeout <秒>]          重启连接器（保留数据）
+  logs [--lines <N>] [-f]           查看日志（默认 100 行；-f 持续跟随）
+  setup [setup 参数...]             配置/重新配置连接器（参数透传给 setup）
+  ingest --request <文件|-> [选项]  提交本机接入请求
+  uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
+  help [命令]                       显示本帮助或某个命令的帮助
+
+常用示例:
+  feedstock-connector status
+  feedstock-connector status --json
+  feedstock-connector info
+  feedstock-connector start
+  feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>
+  feedstock-connector ingest --request request.json
+  feedstock-connector logs --lines 100
+  feedstock-connector uninstall            # 交互确认；默认保留 data/
+  feedstock-connector uninstall --purge-data --yes
+
+说明:
+  - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
+  - 实例选择（--home / FEEDSTOCK_CONNECTOR_HOME / 当前指针 / 默认目录）由全局 CLI 处理；
+    --home 只对本次调用生效，不修改当前实例指针。
+  - 卸载只删除本项目生成的全局 CLI（带 feedstock-connector-managed: v1 标记）与指向本实例的指针；
+    当前指针指向其他安装时不会删除全局 CLI 或指针。
+  - 退出码：帮助/版本 0；未知命令或参数 2；命令失败非零并在 stderr 给出下一步。
+HELP_EOF
+}
+
+print_help_status() {
+  cat <<'EOF'
+用法:
+  feedstock-connector status [--json]
+  <install-dir>/connector.sh status [--json]        # Windows: connector.cmd status [--json]
+
+显示安装信息、本机进程/容器状态与中心在线状态。
+  --json      输出固定字段 JSON（stdout 仅 JSON）：install_kind、install_dir、config_path、
+              pat_file、center_url、process_state、online、control_entry。
+  --help, -h  显示本帮助
+
+退出码:
+  0  状态查询成功（进程未运行或 online 为 false/unknown 仍是成功）
+  2  参数错误、安装不完整或尚未完成 setup（此时不输出 JSON）
+
+下一步示例:
+  未运行:   feedstock-connector start
+  查看日志: feedstock-connector logs --lines 100
+  重新配置: feedstock-connector setup
+EOF
+}
+
+print_help_info() {
+  cat <<'EOF'
+用法:
+  feedstock-connector info [--json]
+  <install-dir>/connector.sh info [--json]          # Windows: connector.cmd info [--json]
+
+显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口与版本。
+  --json      输出 JSON（stdout 仅 JSON），字段：install_format、install_kind、install_dir、
+              config_path、pat_file、center_url、control_entry、source_version。
+  --help, -h  显示本帮助
+
+退出码:
+  0  成功
+  2  参数错误、安装不完整或尚未完成 setup
+EOF
+}
+
+print_help_start() {
+  cat <<'EOF'
+用法:
+  feedstock-connector start [--timeout <秒>]
+
+启动当前连接器实例并等待就绪：
+  - 独立包：后台运行 app/dist/server.js，pid 写入 .run/connector.pid，日志写入 logs/；
+  - 容器包：docker compose up -d 并等待容器健康检查。
+不会删除 data/；已在运行时直接返回成功。
+
+  --timeout <秒>  等待就绪的超时时间（默认：独立包 30，容器 60）
+  --help, -h      显示本帮助
+
+下一步:
+  查看状态：feedstock-connector status
+  查看日志：feedstock-connector logs --lines 100
+EOF
+}
+
+print_help_stop() {
+  cat <<'EOF'
+用法:
+  feedstock-connector stop
+
+停止当前连接器实例：
+  - 独立包：向 .run/connector.pid 对应进程发送 SIGTERM（必要时 SIGKILL），清理 pid 文件；
+  - 容器包：docker compose down --remove-orphans。
+不会删除 data/；未运行时返回成功。
+
+  --help, -h  显示本帮助
+
+下一步:
+  查看状态：feedstock-connector status
+  重启：    feedstock-connector restart
+EOF
+}
+
+print_help_restart() {
+  cat <<'EOF'
+用法:
+  feedstock-connector restart [--timeout <秒>]
+
+先停止再启动当前连接器实例；不会删除 data/。
+
+  --timeout <秒>  启动就绪等待时间（默认：独立包 30，容器 60）
+  --help, -h      显示本帮助
+
+下一步:
+  查看状态：feedstock-connector status
+EOF
+}
+
+print_help_logs() {
+  cat <<'EOF'
+用法:
+  feedstock-connector logs [--lines <N>] [-f]
+  <install-dir>/connector.sh logs [--lines <N>] [-f]
+
+查看当前连接器日志（独立包读取 logs/connector.out.log 与 logs/connector.err.log；
+容器包读取 docker compose logs）。
+  --lines <N>   显示最后 N 行（默认 100）
+  -f, --follow  持续跟随新日志（容器包等价于 compose logs -f）
+  --help, -h    显示本帮助
+
+示例:
+  feedstock-connector logs --lines 100
+  feedstock-connector logs --lines 50 -f
+EOF
+}
+
+print_help_setup() {
+  cat <<'EOF'
+feedstock-connector setup — 配置/重新配置当前连接器
+
+用法:
+  feedstock-connector setup [setup 参数...]
+
+说明:
+  - 如服务正在运行会先停止；在数据目录上运行 setup；成功后若此前在运行则自动重启。
+  - 参数原样透传给连接器 setup；以下路径/端口参数由实例控制入口管理，不能覆盖：
+    --install-dir、--config、--secrets-dir、--storage-dir、--listen-port
+  - 容器形态下 --install-system-ca 会被忽略并提示（容器内不支持安装系统信任）。
+  - 交互模式需要 TTY；自动化请显式传入 --non-interactive。
+
+常用参数:
+  --non-interactive                 非交互配置
+  --username <用户>                 中心用户名（或 FEEDSTOCK_USERNAME）
+  --password-file <文件>            从文件读取登录密码
+  --ca-fingerprint <hex>            期望的部署 CA SHA-256 指纹
+  --connector-id <uuid>             复用已有连接器
+  --pat-file <文件>                 复用已有 PAT
+  --pat-output-file <文件>          自定义 PAT 输出位置
+  --help, -h                        显示本帮助
+
+完整选项:
+  独立包：<install-dir>/app/bin/feedstock-connector setup --help
+  容器包：安装目录的 ./connector.sh setup --help（需要 Docker 与已加载镜像）
+
+退出码:
+  0 成功；非零表示 setup 失败（保留 data/，错误信息见 stderr）
+
+下一步:
+  启动服务：feedstock-connector start
+  查看状态：feedstock-connector status
+EOF
+}
+
+print_help_ingest() {
+  cat <<'EOF'
+feedstock-connector ingest — 通过当前连接器提交数据接入请求
+
+用法:
+  feedstock-connector ingest --request <请求 JSON 文件|-> [--pat-file <路径>] [--pat <PAT>]
+
+说明:
+  - 使用本实例的 data/connector.json 与 data/secrets/pat.txt；无需也不能覆盖 --config。
+  - --request - 从 stdin 读取请求 JSON。
+  - 容器形态把请求通过 stdin 传入一次性容器，并挂载 data/ 与 PAT 文件。
+
+参数:
+  --request <文件|->   接入请求 JSON（必填）
+  --pat-file <路径>    PAT 文件（默认 <install-dir>/data/secrets/pat.txt）
+  --pat <PAT>          直接在命令行传 PAT（不推荐；会出现在进程参数中）
+  --help, -h           显示本帮助
+
+退出码:
+  0 成功（stdout 输出接入结果 JSON）
+  1 请求/网络/中心错误
+  2 用法、PAT 或配置错误
+
+示例:
+  feedstock-connector ingest --request request.json
+  feedstock-connector ingest --request - < request.json
+
+下一步:
+  未完成配置：feedstock-connector setup
+  查看日志：  feedstock-connector logs --lines 100
+EOF
+}
+
+print_help_uninstall() {
+  cat <<'EOF'
+用法:
+  feedstock-connector uninstall [--purge-data] [--yes]
+  <install-dir>/connector.sh uninstall [--purge-data] [--yes]
+
+卸载当前连接器实例：
+  - 默认保留 data/；只有显式 --purge-data 才删除数据目录。
+  - 默认交互确认（默认否）；自动化（非交互）必须显式 --yes。
+  - --purge-data 且交互模式时会再次确认是否删除数据（默认否）。
+  - 移除：实例控制入口、app/、运行时、日志、.run/、install.env、install-info.txt、
+    connector.env、旧 skills/ 目录；停止并移除容器（不删数据卷）。
+  - 全局 CLI 仅当它是本项目生成（含 feedstock-connector-managed: v1 标记）且安全时删除；
+    当前指针仅当指向本安装目录时删除；当前指针指向其他安装时不会删除全局 CLI 或指针。
+  - 递归删除前校验目标均位于安装目录内；data/ 清理同样校验。
+
+选项:
+  --purge-data   同时删除 data/（connector.json、PAT、TLS 私钥、原文存储；不可恢复）
+  --yes          跳过交互确认（自动化必须显式提供）
+  --help, -h     显示本帮助
+
+示例:
+  feedstock-connector uninstall                       # 交互确认，保留数据
+  feedstock-connector uninstall --yes                 # 自动化，保留数据
+  feedstock-connector uninstall --purge-data --yes    # 自动化，删除数据
+EOF
+}
+
+print_command_help() {
+  load_state
+  case "$1" in
+    status) print_help_status ;;
+    info) print_help_info ;;
+    start) print_help_start ;;
+    stop) print_help_stop ;;
+    restart) print_help_restart ;;
+    logs) print_help_logs ;;
+    setup) setup_help ;;
+    ingest) print_help_ingest ;;
+    uninstall) print_help_uninstall ;;
+    help) print_help ;;
+    *) print_help ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# Dispatch
+# ---------------------------------------------------------------------------
+
+main() {
+  local -a raw=("$@")
+  local -a args=()
+  local global_json=0 help_requested=0 version_requested=0 token
+  for token in "${raw[@]}"; do
+    case "$token" in
+      --json) global_json=1 ;;
+      --help|-h) help_requested=1 ;;
+      --version|-V) version_requested=1 ;;
+      *) args+=("$token") ;;
+    esac
+  done
+
+  if [ "$version_requested" -eq 1 ] && [ "$help_requested" -eq 0 ] && [ "$global_json" -eq 0 ]; then
+    if [ "${#args[@]}" -gt 0 ] && [ "${args[0]}" != "help" ]; then
+      usage_error "无法同时使用 --version 与命令参数：${args[*]}" "运行 feedstock-connector --help 查看用法。"
+    fi
+    load_state
+    printf 'feedstock-connector %s\n' "${SOURCE_VERSION:-unknown}"
+    return 0
+  fi
+
+  if [ "$help_requested" -eq 1 ]; then
+    load_state
+    if [ "${#args[@]}" -eq 0 ]; then
+      print_help
+      return 0
+    fi
+    case "${args[0]}" in
+      help|--help|-h) print_help; return 0 ;;
+      status|info|start|stop|restart|setup|ingest|logs|uninstall)
+        print_command_help "${args[0]}"
+        return 0
+        ;;
+      *)
+        usage_error "未知命令：${args[0]}" "运行 feedstock-connector help 查看用法。"
+        ;;
+    esac
+  fi
+
+  if [ "${#args[@]}" -eq 0 ]; then
+    load_state
+    print_help
+    return 0
+  fi
+
+  local cmd="${args[0]}"
+  args=("${args[@]:1}")
+
+  if [ "$cmd" = "help" ]; then
+    load_state
+    if [ "${#args[@]}" -eq 0 ]; then
+      print_help
+      return 0
+    fi
+    case "${args[0]}" in
+      --help|-h) print_help; return 0 ;;
+      status|info|start|stop|restart|setup|ingest|logs|uninstall|help)
+        print_command_help "${args[0]}"
+        return 0
+        ;;
+      *)
+        usage_error "未知帮助主题：${args[0]}" "运行 feedstock-connector help 查看用法。"
+        ;;
+    esac
+  fi
+
+  case "$cmd" in
+    status|info|start|stop|restart|setup|ingest|logs|uninstall) ;;
+    *)
+      usage_error "未知命令：$cmd" "运行 feedstock-connector help 查看用法。"
+      ;;
+  esac
+
+  if [ "$global_json" -eq 1 ] && [ "$cmd" != "status" ] && [ "$cmd" != "info" ]; then
+    usage_error "--json 仅支持 status 与 info" "请去掉 --json，或改用 feedstock-connector status --json。"
+  fi
+
+  if [ "$cmd" = "status" ] || [ "$cmd" = "info" ]; then
+    if [ "${#args[@]}" -gt 0 ]; then
+      usage_error "$cmd 未知参数：${args[0]}" "运行 feedstock-connector $cmd --help 查看用法。"
+    fi
+  fi
+
+  CURRENT_COMMAND="$cmd"
+  load_state
+  require_valid_install
+
+  case "$cmd" in
+    status) cmd_status "$global_json" ;;
+    info) cmd_info "$global_json" ;;
+    start) cmd_start ${args[@]+"${args[@]}"} ;;
+    stop) cmd_stop ${args[@]+"${args[@]}"} ;;
+    restart) cmd_restart ${args[@]+"${args[@]}"} ;;
+    setup) cmd_setup ${args[@]+"${args[@]}"} ;;
+    ingest) cmd_ingest ${args[@]+"${args[@]}"} ;;
+    logs) cmd_logs ${args[@]+"${args[@]}"} ;;
+    uninstall) cmd_uninstall ${args[@]+"${args[@]}"} ;;
+  esac
+}
+
+main "$@"

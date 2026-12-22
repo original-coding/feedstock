@@ -250,7 +250,7 @@ function Get-CliCandidateDirs {
 }
 
 function Select-CliDir {
-  param([string]$Requested, [string]$InstallDir)
+  param([string]$Requested, [string]$InstallDir, [string]$LegacyDir = '')
   if (-not [string]::IsNullOrWhiteSpace($Requested)) {
     $dir = Normalize-WinPath $Requested
     if ($dir.Length -eq 0) { throw "无效的 -CliDir：$Requested" }
@@ -258,6 +258,11 @@ function Select-CliDir {
     $item = Get-ItemIfExists $dir
     if ($null -ne $item -and (-not $item.PSIsContainer)) { throw "CLI 目标路径已存在且不是目录：$dir。请传入目录。" }
     return @{ Dir = $dir; Source = 'explicit' }
+  }
+  # 升级且未显式指定 -CliDir：旧 install.env 记录的 CLI 位置存在且为本项目 marker CLI 时沿用，
+  # 避免升级后把 CLI 装到默认位置、留下旧的 marker CLI/PATH 项。
+  if (-not [string]::IsNullOrWhiteSpace($LegacyDir)) {
+    return @{ Dir = $LegacyDir; Source = 'legacy' }
   }
   foreach ($candidate in @(Get-CliCandidateDirs)) {
     if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
@@ -285,6 +290,41 @@ function Get-ConflictState {
   }
   if ($text.IndexOf($CliMarker, [System.StringComparison]::Ordinal) -ge 0) { return 'managed' }
   return 'unknown'
+}
+
+function Get-LegacyCliDir {
+  param([hashtable]$OldEnv)
+  $candidates = @()
+  $oldGlobalCli = Get-EnvValue -Map $OldEnv -Key 'GLOBAL_CLI_PATH'
+  if ($oldGlobalCli.Length -gt 0) {
+    try {
+      $globalParent = Split-Path -Parent $oldGlobalCli
+      if ($globalParent.Length -gt 0) { $candidates += $globalParent }
+    } catch {
+    }
+  }
+  $oldCliDir = Get-EnvValue -Map $OldEnv -Key 'CLI_DIR'
+  if ($oldCliDir.Length -gt 0) { $candidates += $oldCliDir }
+  $seen = @()
+  foreach ($raw in $candidates) {
+    if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+    $dir = ''
+    try {
+      $dir = Normalize-WinPath $raw
+    } catch {
+      continue
+    }
+    if ($dir.Length -eq 0) { continue }
+    if ($seen -contains $dir) { continue }
+    $seen += $dir
+    if (Test-IsReparsePoint $dir) { continue }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    if (-not (Test-DirectoryWritable $dir)) { continue }
+    $legacyCmd = Join-Path $dir $GlobalCliCmdName
+    if ((Get-ConflictState $legacyCmd) -ne 'managed') { continue }
+    return $dir
+  }
+  return ''
 }
 
 function Resolve-CliConflicts {
@@ -408,22 +448,51 @@ function Assert-InstallDirUsable {
   }
 }
 
+function Get-ConnectorCommandPatterns {
+  param([string]$ConfigPath)
+  $escapedConfig = [Management.Automation.WildcardPattern]::Escape($ConfigPath)
+  return @('*server.js*', ('*' + $escapedConfig + '*'))
+}
+
+function Get-TrayCommandPatterns {
+  param([string]$TrayScript, [string]$InstallDir)
+  $escapedTray = [Management.Automation.WildcardPattern]::Escape($TrayScript)
+  $escapedInstall = [Management.Automation.WildcardPattern]::Escape($InstallDir)
+  return @(('*' + $escapedTray + '*'), ('*' + $escapedInstall + '*'))
+}
+
 function Stop-ProcessFromPidFile {
-  param([string]$Path)
+  param([string]$Path, [string]$ProcessName, [string[]]$CommandPatterns)
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $raw = Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($raw -and $raw.Trim() -match '^\d+$') {
-    $processId = [int]$raw.Trim()
-    $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if ($proc) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+  if ($raw -and ([string]$raw).Trim() -match '^\d+$') {
+    $processId = [int](([string]$raw).Trim())
+    if ($processId -gt 1) {
+      $owned = $false
+      # 按命令行核对归属，避免 pid 被复用后误杀其他进程；CIM 不可用时保守不杀，仅清理 pid 文件。
+      try {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop
+        if ($null -ne $info -and $info.Name -and $info.CommandLine) {
+          $nameOk = ([string]$info.Name -ieq $ProcessName)
+          $matchOk = $true
+          foreach ($pattern in $CommandPatterns) {
+            if (([string]$info.CommandLine) -notlike $pattern) { $matchOk = $false }
+          }
+          if ($nameOk -and $matchOk) { $owned = $true }
+        }
+      } catch {
+        $owned = $false
+      }
+      if ($owned) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+    }
   }
   Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
 function Stop-Existing {
-  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript)
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid')
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid')
+  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript, [string]$InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid') -ProcessName 'powershell.exe' -CommandPatterns (Get-TrayCommandPatterns -TrayScript $TrayScript -InstallDir $InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid') -ProcessName 'node.exe' -CommandPatterns (Get-ConnectorCommandPatterns -ConfigPath $ConfigPath)
   try {
     $pattern = '*' + [Management.Automation.WildcardPattern]::Escape($ConfigPath) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
@@ -682,7 +751,11 @@ try {
   $oldEnv = Read-InstallEnv -Path $envFile
 
   # 先完成 CLI 目标目录与冲突判定（含交互确认），避免装了一半才发现冲突；此时尚未改动安装目录。
-  $cliPlan = Select-CliDir -Requested $CliDir -InstallDir $InstallDir
+  $legacyCliDir = ''
+  if ([string]::IsNullOrWhiteSpace($CliDir)) {
+    $legacyCliDir = Get-LegacyCliDir -OldEnv $oldEnv
+  }
+  $cliPlan = Select-CliDir -Requested $CliDir -InstallDir $InstallDir -LegacyDir $legacyCliDir
   $resolvedCliDir = [string]$cliPlan.Dir
   $cliCmdPath = Join-Path $resolvedCliDir $GlobalCliCmdName
   $cliHelperPath = Join-Path $resolvedCliDir $GlobalCliHelperName
@@ -707,7 +780,7 @@ try {
   $oldPathAdded = ((Get-EnvValue -Map $oldEnv -Key 'PATH_ENTRY_ADDED') -eq '1')
 
   New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir, $LogDir | Out-Null
-  Stop-Existing -LogDir $LogDir -ConfigPath $ConfigPath -TrayScript $TrayScript
+  Stop-Existing -LogDir $LogDir -ConfigPath $ConfigPath -TrayScript $TrayScript -InstallDir $InstallDir
   Start-Sleep -Milliseconds 300
   Update-App -PackageDir $PackageDir -InstallDir $InstallDir -AppDir $AppDir
   Remove-LegacySkills -InstallDir $InstallDir

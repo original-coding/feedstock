@@ -57,7 +57,7 @@ feedstock-connector setup
 - [ ] `install-info.txt` 为中文非秘密摘要，含安装/数据目录、控制入口、全局 CLI、当前指针、托盘、卸载命令（默认保留数据）与常用命令。
 - [ ] **全局 CLI 位置与 PATH**：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`（若存在且位于 HKCU 用户 `Path`）；否则使用 HKCU 用户 `Path` 中首个存在、非重解析点、可写的目录；都不可用时回退创建 `<InstallDir>\bin`，将其追加到 HKCU `Path` 并提示重新打开终端。确认 HKCU `Path` 原有值、顺序、空项与 `REG_EXPAND_SZ`/`REG_SZ` 类型保持不变，未重复追加，未使用 `setx`。
 - [ ] 重新打开终端后 `Get-Command feedstock-connector` 指向 `<cli-dir>\feedstock-connector.cmd`；`<cli-dir>` 同时存在配套 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF，首行 `# feedstock-connector-managed: v1`）。
-- [ ] `feedstock-connector --help`/`-h`/`help`/`help status`/`status --help`/`--version` 可用，中文帮助含示例与 `--home`/`--json` 说明，退出码 0；无参数显示总帮助；未知命令/参数退出码 2。
+- [ ] `feedstock-connector --help`/`-h`/`help`/`help status`/`status --help`/`--version` 可用，中文帮助含示例与 `--home`/`--json` 说明，退出码 0；无参数显示总帮助；未知命令/参数退出码 2；`--version --bogus`/`--version extra` 退出 2，`--version --home <InstallDir>` 输出该实例版本；`setup -- --non-interactive ...`/`ingest -- --request ...` 的字面 `--` 被实例控制入口消费且不传给 `cli.js`，`setup -- --help` 显示 setup 帮助。
 - [ ] `feedstock-connector status --json` 输出 8 个固定字段（`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`process_state`、`online`、`control_entry`），stdout 仅 JSON，无 PAT/连接器凭据/私钥/证书内容；`online` 可为 `true`、`false` 或 `"unknown"`，中心不可达时为 `"unknown"` 且命令仍退出 0。`info --json` 输出 8 个固定字段（含 `install_format`、`source_version`）。
 - [ ] `-CliDir <目录>` 覆盖 CLI 位置（不存在时创建；拒绝文件、重解析点、不可写目录）；`-ForceCli` 只对未知同名文件显式覆盖，目录即使 `-ForceCli` 也拒绝。
 - [ ] **冲突行为**：在目标 `<cli-dir>` 预置一个非本项目同名 `feedstock-connector.cmd`。非交互安装（stdin 被重定向或没有交互终端）应拒绝并提示 `-CliDir`/`-ForceCli`，不静默覆盖；交互安装应询问“清空并替换？”，默认否/取消并终止，选择否不覆盖。改用 `-ForceCli` 或 `-CliDir` 后成功；目标为符号链接/重解析点时 `-ForceCli` 只替换链接本身、不写穿。
@@ -67,6 +67,7 @@ feedstock-connector setup
 - [ ] 实例选择顺序：`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前指针 > 默认目录；非法实例给出中文错误与下一步。
 - [ ] **升级**：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新；`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；连接器 ID/凭据不变并恢复 online；升级时若存在曾随包安装的 `skills\`（`<InstallDir>\skills`、`data\skills` 或临时残留）应被清理。
 - [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置）；`-SetupArgs` 可透传非交互参数；旧服务停止后新配置可启动。
+- [ ] 升级未传 `-CliDir` 时：若旧 `install.env` 记录的 `GLOBAL_CLI_PATH`/`CLI_DIR` 位置仍存在且为本项目 marker CLI，则沿用该位置安装/更新 CLI，不新建 `<InstallDir>\bin` 或改写 PATH 到新位置；显式传 `-CliDir` 时以新值为准。
 - [ ] 升级时若更换 `-CliDir`：新位置安装 CLI 并更新 `GLOBAL_CLI_PATH`/`CLI_DIR`/指针；原位置本项目 CLI 与 PATH 项不会自动清理（记录实际行为，供部署方决定是否手工清理）。
 
 ## 5. 启动、实例控制、托盘与接入
@@ -79,7 +80,7 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 
 - [ ] `feedstock-connector start` 启动托盘应用与连接器（不新增 Windows Service）；`status --json` 显示 `process_state=running`；中心连接器详情 `online=true`、`fetch_url` 与 `public_fetch_url` 一致。
 - [ ] `<InstallDir>\connector.cmd` 公共命令可直接调用：`status [--json]`、`info [--json]`、`start [--timeout <秒>]`、`stop`、`restart [--timeout <秒>]`、`logs [--lines N] [-f]`、`setup`、`ingest --request`、`uninstall`、`help`；帮助退 0、未知命令/参数退 2；`start`/`stop`/`restart` 不删除 `data\`。
-- [ ] `start` 复用托盘应用与 `logs\tray.pid`/`logs\connector.pid`，按进程命令行核对归属后再停止；`stop` 同时停止托盘与连接器且保留 `data\`；`restart` 更换 pid 并恢复 online；PID 复用/陈旧 pid 不误杀其他进程。
+- [ ] `start` 复用托盘应用与 `logs\tray.pid`/`logs\connector.pid`；停止 pid 文件指向的进程前按 CIM 命令行核对归属（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配时只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；`stop` 同时停止托盘与连接器且保留 `data\`；`restart` 更换 pid 并恢复 online；手工构造陈旧/错配 pid 文件与 PID 复用场景验证不误杀。
 - [ ] `logs --lines 100` 读取 `logs\connector.out.log`/`connector.err.log`；`-f` 可持续跟随；目录不存在时给出下一步。
 - [ ] 托盘应用：开始菜单快捷方式启动后无控制台窗口、托盘图标可见；`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Exit` 行为符合预期；退出菜单停止连接器并清理 pid，任务管理器无残留 `node.exe`。
 - [ ] 安装脚本默认不启动托盘；`-Start` 安装后立即启动；`-AutoStart` 创建当前用户启动文件夹快捷方式，`-NoAutoStart` 仅移除属于本安装的启动项（核对目标/参数）；注销/重新登录后自启与托盘菜单勾选状态一致。
@@ -99,7 +100,7 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 
 - [ ] **多实例**：用不同 `-InstallDir`（如 `%LOCALAPPDATA%\feedstock connector B`）再安装一个实例；`feedstock-connector use <B>` 切换当前指针；`--home <A>` 临时操作 A 且不修改指针；两个实例的 `connector.cmd`/`install.env`/`data\` 互不影响。
 - [ ] 固定名快捷方式/卸载注册项属于最后安装的实例；卸载 A 时按归属核对快捷方式目标/参数与注册项 `InstallLocation`/`UninstallString`，不误删 B 的快捷方式/注册项；不匹配时保留并提示。
-- [ ] 当当前指针指向 B 时卸载 A：保留全局 CLI、PATH 项与指针（提示原因），不误删其他实例的 CLI；当指针指向 A 或缺失时卸载 A：仅删除带本项目 marker 的 `GLOBAL_CLI_PATH` 与配套 `feedstock-connector-cli.ps1`（首行 marker 且与 `GLOBAL_CLI_HELPER` 记录一致时），并仅移除 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录匹配的精确 PATH 项；其他 PATH 项、顺序、空项与值类型保持不变。
+- [ ] 当当前指针指向 B、无效或缺失时卸载 A：保留全局 CLI、配套 ps1、PATH 项与指针（提示原因与下一步），不误删其他实例的 CLI；仅当指针指向 A 时卸载 A 才删除带本项目 marker 的 `GLOBAL_CLI_PATH` 与配套 `feedstock-connector-cli.ps1`（首行 marker 且与 `GLOBAL_CLI_HELPER` 记录一致时），并仅移除 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录匹配的精确 PATH 项；其他 PATH 项、顺序、空项与值类型保持不变。
 - [ ] **卸载确认**：交互运行 `feedstock-connector uninstall`（或开始菜单/“应用和功能”卸载项）先询问确认（默认否）；答否输出“已取消，未做任何更改”退出 0。非交互（stdin 被重定向）未传 `--yes`/`-Yes` 退出 2 且不做修改；`-Yes` 跳过确认。
 - [ ] **数据保留**：默认卸载停止托盘/连接器，移除 `app\`、`logs\`、`connector.cmd`/`.ps1`、`install.env`、`install-info.txt`、卸载脚本自身、按归属的快捷方式/注册项、本项目全局 CLI/配套 ps1/本实例 PATH 项/指针；保留 `data\` 并输出下一步。
 - [ ] **`-PurgeData` / `--purge-data`**：交互模式下再次确认是否删除数据（默认否；答否改为保留数据继续卸载）；确认后删除 `data\`；非交互配合 `-Yes`/`--yes` 直接删除；数据目录不在安装目录内时拒绝删除并退出 2；`connector.cmd uninstall --purge-data --yes` 与 `feedstock-connector uninstall --purge-data --yes` 行为一致。

@@ -13,7 +13,7 @@
 
 ```sh
 feedstock-connector setup                 # 全局 CLI；交互式（需要 TTY）
-feedstock-connector setup --help          # 全部选项与退出码
+feedstock-connector setup --help          # 全局简版中文帮助（完整选项见本文与包内 setup --help）
 feedstock-connector setup --non-interactive <选项...>   # 自动化/测试
 ```
 
@@ -26,7 +26,7 @@ feedstock-connector setup --non-interactive <选项...>   # 自动化/测试
 node dist/cli.js setup [选项...]                       # 源码构建产物等价入口
 ```
 
-- 安装后的日常管理使用全局 CLI（`feedstock-connector status/start/stop/restart/logs/ingest/uninstall`）；`setup` 成功后打印的 `feedstock-connector serve --config ...` 与 `feedstock-connector ingest --config ...` 是**包内直接运行方式**，适用于未安装布局或手工排障；安装后请用全局 CLI 的 `start`/`status`/`ingest --request`。全局 CLI 的 `setup --help` 由实例控制入口委托 `dist/cli.js setup --help`（容器形态在 Docker/镜像可用时委托镜像内帮助）。
+- 安装后的日常管理使用全局 CLI（`feedstock-connector status/start/stop/restart/logs/ingest/uninstall`）；`setup` 成功后打印的 `feedstock-connector serve --config ...` 与 `feedstock-connector ingest --config ...` 是**包内直接运行方式**，适用于未安装布局或手工排障；安装后请用全局 CLI 的 `start`/`status`/`ingest --request`。全局 CLI 的 `setup --help` 输出中文简版帮助（说明 `--` 透传、常用示例与完整选项入口）；完整选项见本文与包内 `setup --help`。直接调用实例控制入口 `<安装目录>/connector.sh setup --help`（Windows `<InstallDir>\connector.cmd setup --help`）会委托 `dist/cli.js setup --help`（容器形态在 Docker/镜像可用时委托镜像内帮助）。
 - 交互模式：`--non-interactive` 未设置且 stdin 是 TTY。提示为中文，密码/PAT/连接器凭据提示不回显。
 - 非交互模式：`--non-interactive` 或 stdin 不是 TTY。缺少必需输入直接失败（退出码 2），不会等待输入。
 - 前置条件：中心已启动且可从连接器主机通过 HTTPS 访问；已有中心安装器输出的部署 CA 指纹或 CA 文件（或部署 CA 已安装到系统信任）；连接器所属数据源账户的 PAT 或用户名/密码。
@@ -219,7 +219,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
   ```
 
 - 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。`setup` 生成的 PAT 文件由实例控制入口自动读取；包内直接运行时可直接作为 `--pat-file`。
-- `ingest` 的请求文件是连接器主机上的文件；`local_disk_path` 使用连接器主机绝对路径。容器形态会把请求引用的宿主普通文件只读挂载进容器，独立包/Windows 直接读取宿主路径；`/data/...` 兼容用法仅适用于容器形态。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
+- `ingest` 的请求文件是连接器主机上的文件；`local_disk_path` 使用连接器主机规范真实绝对路径（不能是符号链接或包含符号链接分量）。容器形态会把请求引用的宿主普通文件只读挂载进容器，独立包/Windows 直接读取宿主路径；`/data/...` 兼容用法仅适用于容器形态。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
 - **已知限制**：归属要求由流程与 `setup` 的 owner 校验保证；中心 `POST /api/v1/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验。首次接入后应核对项目 `owner`（见 [data-governance.md](data-governance.md) 第 7.1 节）。
 
 ## 8. TLS 证书：自动签发、已有证书与组织 CA
@@ -272,8 +272,8 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
 - 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
 - 生产端口：Windows 连接器 setup 默认监听 `9045`，Linux 容器默认 `9044`；与开发 `9443,9444`、人工验收 `9543,9544` 等环境端口隔离。可用 `--listen-port` 显式覆盖。
-- 入口：包根 `feedstock-connector.cmd`/`.ps1` 是应用入口，把 `setup` 参数转发到 `dist/cli.js`；安装后 `<InstallDir>\connector.cmd` 是实例控制入口，PATH 中的全局 `feedstock-connector.cmd` 转发到该入口。`feedstock-connector setup --help` 在 Windows 由全局 CLI 经实例控制入口委托 `app\feedstock-connector.cmd setup --help`。Windows 实机安装、证书信任、全局 CLI PATH 与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与静态脚本。
-- Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data`，保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器新增 `-CliDir`/`-ForceCli`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、指针、快捷方式与卸载注册项。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
+- 入口：包根 `feedstock-connector.cmd`/`.ps1` 是应用入口，把 `setup` 参数转发到 `dist/cli.js`；安装后 `<InstallDir>\connector.cmd` 是实例控制入口，PATH 中的全局 `feedstock-connector.cmd` 转发到该入口。`feedstock-connector setup --help` 显示全局简版帮助（完整选项见本文与包内 `feedstock-connector.cmd setup --help`）；直接调用 `<InstallDir>\connector.cmd setup --help` 会委托 `app\dist\cli.js setup --help`。Windows 实机安装、证书信任、全局 CLI PATH 与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与静态脚本。
+- Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data`，保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器新增 `-CliDir`/`-ForceCli`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md) 第 7.4 节。
 
 ## 10. SAN 与同机部署限制

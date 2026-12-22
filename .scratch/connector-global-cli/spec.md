@@ -408,3 +408,11 @@ feedstock-connector ingest --request <ingest-request.json>
 - [ ] CLI 缺失或实例未 setup 时 SKILL 明确停止并提示安装/配置。
 - [ ] `status --json` 无秘密字段，`online` 为中心确认或 `unknown`。
 - [ ] 文档检查、连接器测试、打包验证和 Linux/Windows 安装器分项门禁通过。
+
+## 9. 实施补充（最终实现与评审修正）
+
+- **容器 `ingest` 宿主路径只读挂载**：请求引用的 `local_disk_path` 为连接器主机绝对路径时，只把已通过校验的宿主普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到一次性 ingest 容器；不挂载父目录/整个宿主、不修改请求。`local_disk_path` 必须为规范真实路径并拒绝符号链接（含路径中任一符号链接分量）、尾随 `/`、`.`/`..`/`//`、控制字符、冒号、目录/非普通文件及容器系统路径；`/data` 与 `/data/...` 在规范化检查后按已挂载数据目录直接使用。
+- **仅新增宿主挂载时 `--direct`**：确实新增了宿主文件只读挂载时，一次性 ingest 容器以内部 `--direct` 直接在进程内执行接入管道（共享 `data/` 存储与中心客户端），因为常驻 `serve` 容器只挂载 `/data`、看不到这批宿主文件；无 `local_disk_path` 或全部位于 `/data/...` 时仍走“一次性容器 → 常驻连接器本地 API”，保持原行为。
+- **跨进程项目锁**：项目接入锁从进程内集合改为存储级跨进程锁 `<storage>/locks/<projectKey>/`：原子 `mkdir` + 持有者 `owner` token + 目录 mtime 租约（默认 30s，持有期间约每 10s 刷新）；过期后通过原子 rename 回收，仅 token 匹配时释放。常驻 `serve` 本地 API 与 `--direct` 一次性进程共用同一锁；占用时仍返回 `409 connector.conflict`（`serve` HTTP 响应带 `Retry-After: 1`，`--direct` 以 problem JSON 输出并退出 1）。
+- **卸载保守策略**：仅当前实例指针状态为 `self`（指向被卸载实例）时才删除本项目全局 CLI（Windows 含配套 `feedstock-connector-cli.ps1`）、本实例 PATH 项与当前指针；指针为 `missing`/`invalid`/`other` 时保守保留全局 CLI、配套文件与指针，并输出原因与“确认无其他实例后手动清理”的下一步。
+- **评审修正补充**：Windows 三个脚本在按 pid 文件杀进程前核对 CIM 命令行归属（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配只清理 pid 文件、CIM 不可用保守不杀；全局 CLI 与实例控制入口在遇到字面 `--` 时停止全局参数扫描并由 `setup`/`ingest` 消费首个 `--`；Windows 升级未显式传 `-CliDir` 时沿用旧 `install.env` 记录的 marker CLI 位置；全局 `--version` 尊重 `--home` 并拒绝未知/多余参数。

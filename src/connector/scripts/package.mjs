@@ -76,6 +76,20 @@ export const WINDOWS_BOM_ENTRIES = [
   'uninstall-connector-windows.ps1',
 ];
 
+/** Top-level Linux installer/control/CLI scripts staged at the package root (never in the Windows zip). */
+export const LINUX_INSTALLER_FILES = [
+  'install-connector.sh',
+  'connector-control.sh',
+  'connector-cli.sh',
+  'connector-cli-install.sh',
+];
+
+const LINUX_INSTALLER_SOURCES = new Map([
+  ['install-connector.sh', 'scripts/install-connector-standalone.sh'],
+  ['connector-control.sh', 'scripts/connector-control.sh'],
+  ['connector-cli.sh', 'scripts/connector-cli.sh'],
+  ['connector-cli-install.sh', 'scripts/connector-cli-install.sh'],
+]);
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for tests and for scripts/verify-package.ts)
 // ---------------------------------------------------------------------------
@@ -649,6 +663,16 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
   mkdirSync(join(stagingDir, 'bin'), { recursive: true });
   writeFileSync(wrapper, linuxWrapperSource(pkg.version));
   chmodSync(wrapper, 0o755);
+
+  // Top-level standalone installer, instance control entry and global CLI templates (Linux only).
+  for (const name of LINUX_INSTALLER_FILES) {
+    const sourceRel = LINUX_INSTALLER_SOURCES.get(name);
+    if (!sourceRel) fail(`missing installer source mapping for ${name}`);
+    const source = join(repoRoot, sourceRel);
+    if (!existsSync(source)) fail(`missing installer source ${sourceRel}`);
+    copyFileSync(source, join(stagingDir, name));
+    chmodSync(join(stagingDir, name), 0o755);
+  }
 
   const { info } = await finalizePackage({
     stagingDir,

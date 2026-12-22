@@ -5,7 +5,7 @@
 #   - 解压发布包后运行本脚本；首次安装创建 <安装目录>/app、data/、connector.env、install.env、
 #     connector.sh，加载包内连接器镜像，并通过一次性容器运行连接器 setup 完成配置。
 #   - 同目录重跑用于升级：保留 data/（connector.json、secrets、storage）与连接器身份/PAT/证书，
-#     只替换 app/ 与镜像并重启服务；--reconfigure 会在停服后重新运行 setup（证书续期等）。
+#     只替换 app/ 与镜像并重启服务（复用现有配置）；--reconfigure 会在停服后重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT）。
 #   - 连接器容器使用 host 网络，单端口 HTTPS 直接监听 CONNECTOR_PORT（默认 9044），
 #     数据目录 <安装目录>/data 挂载到容器 /data。
 #   - 不打印密码、PAT、连接器凭据或私钥；setup 的交互/非交互参数通过 `--` 透传。
@@ -21,7 +21,7 @@
 #   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector）
 #   --project-name <名称>   Compose 项目名（默认 feedstock-connector；禁止 feedstock/feedstock-demo）
 #   --port <端口>           连接器 HTTPS 监听端口（默认 9044；容器使用 host 网络）
-#   --reconfigure           已有安装上停服并重新运行 setup（保留 data/）
+#   --reconfigure           已有安装上停服并重新运行 setup（保留 data/，默认沿用已有配置）
 #   --non-interactive       非交互模式；setup 也以非交互运行
 #   --                      其后的参数原样传给连接器 setup
 #   -h, --help              显示本帮助
@@ -320,8 +320,8 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
       printf '已有安装将停服后重新运行 setup（--reconfigure）；数据目录保留。\n' >&2
     else
       printf '\n检测到已有安装: %s\n' "$TARGET" >&2
-      printf '  1) 升级（保留 data/，不重新运行 setup；默认）\n' >&2
-      printf '  2) 升级并重新配置（停服后重新运行 setup，默认沿用 data/ 中已有配置与 PAT）\n' >&2
+      printf '  1) 升级并复用现有配置（保留 data/，不重新运行 setup；默认）\n' >&2
+      printf '  2) 升级并重新运行 setup（默认沿用 data/ 中已有配置，可修改证书/CA/PAT/连接器）\n' >&2
       printf '  3) 取消\n' >&2
       printf '请选择 [1]: ' >&2
       IFS= read -r ans || die "读取输入失败"

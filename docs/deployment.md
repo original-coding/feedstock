@@ -416,8 +416,8 @@ cd feedstock-connector-<version>
 bash scripts/install-connector.sh
 ```
 
-- 安装器默认交互式（询问安装目录、项目、端口；已有安装询问升级/重新配置/取消；`--non-interactive` 用于自动化）。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
-- 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`。
+- 安装器默认交互式（询问安装目录、项目、端口；已有安装询问升级复用现有配置/升级重新运行 setup/取消；`--non-interactive` 用于自动化）。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
+- 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器）。
 - 管理入口为 `<安装目录>/connector.sh`（`status|up|down|logs|info|setup|ingest`）。
 - 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest` 行为；完整步骤、目录布局与限制见 [connector-container.md](connector-container.md)。
 

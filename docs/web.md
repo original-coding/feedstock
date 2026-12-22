@@ -30,7 +30,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；无删除入口；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
 | `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
-| `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；撤销；期限 1–3650 天 | `POST /pats/list|create|revoke` |
+| `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；未过期令牌原地延期（token 不变，1–3650 天）；撤销；已过期令牌不能延期 | `POST /pats/list|create|extend|revoke` |
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
 | `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选（候选不含系统管理员），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
@@ -226,7 +226,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | --- | --- |
 | 未登录跳转、首次登录强制改密、密码策略错误、PKCE S256、刷新保持、登出、无 token 泄漏（localStorage/sessionStorage/URL/console/cookie） | `01-auth` |
 | 管理员重置密码后强制改密；停用用户立即失效（已登录页面后续 API/刷新回登录 + PAT/access 失效）；重新启用；预置 admin 不可停用 | `01-auth` |
-| PAT 创建（只显示一次）、多命名/期限、列表不显示明文、撤销后 API 立即失效 | `02-pat-connectors` |
+| PAT 创建（只显示一次）、多命名/期限、列表不显示明文、未过期原地延期、撤销后 API 立即失效 | `02-pat-connectors` |
 | 连接器创建/重置/撤销（凭据只显示一次与状态）、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
 | 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取 | `03-discover` |
 | 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、无删除入口、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |

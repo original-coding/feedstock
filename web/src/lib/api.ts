@@ -388,6 +388,9 @@ export class ApiClient {
       body: expiresInDays === undefined ? { name } : { name, expires_in_days: expiresInDays },
     });
   }
+  async extendPat(patId: string, extendDays: number): Promise<Pat> {
+    return this.post<Pat>('/pats/extend', { query: { pat_id: patId }, body: { extend_days: extendDays } });
+  }
   async revokePat(patId: string): Promise<void> {
     await this.post<void>('/pats/revoke', { query: { pat_id: patId } });
   }

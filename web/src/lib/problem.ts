@@ -30,6 +30,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   'auth.token_invalid': '登录状态已失效，请重新登录',
   'auth.token_expired': '登录状态已过期，请重新登录',
   'auth.account_disabled': '账号已停用，请联系管理员',
+  'pat.expired': '个人令牌已过期，不能延期；请新建个人令牌',
   'auth.forbidden': '无权限执行该操作（需要管理员）',
   'access.denied': '无权限执行该操作',
   'resource.not_found': '资源不存在或当前不可见',

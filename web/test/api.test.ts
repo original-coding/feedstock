@@ -140,6 +140,23 @@ test('业务请求附带 Bearer token 与 cookie，query 数组重复编码，20
   assert.equal(calls[1].method, 'POST');
 });
 
+test('extendPat 使用 pat_id 查询参数与 extend_days JSON 请求体', async () => {
+  const pat = {
+    pat_id: 'p1',
+    name: 'connector',
+    created_at: '2026-12-01T00:00:00Z',
+    expires_at: '2027-01-01T00:00:00Z',
+  };
+  const { fetchImpl, calls } = makeFetch([() => json(200, pat)]);
+  const api = new ApiClient({ fetchImpl });
+  api.setSession('access-abc', 1800);
+  const out = await api.extendPat('p1', 30);
+  assert.equal(calls[0].url, '/api/v1/pats/extend?pat_id=p1');
+  assert.equal(calls[0].method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[0].body)), { extend_days: 30 });
+  assert.deepEqual(out, pat);
+});
+
 test('problem+json 解析为 ApiError，保留 code/status/request_id/errors', async () => {
   const res = problem(422, 'validation.failed', {
     errors: [

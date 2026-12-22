@@ -16,6 +16,7 @@ func TestHTTPStatusMapping(t *testing.T) {
 		CodeAuthTokenInvalid:                  http.StatusUnauthorized,
 		CodeAuthTokenExpired:                  http.StatusUnauthorized,
 		CodeAuthAccountDisabled:               http.StatusForbidden,
+		CodePatExpired:                        http.StatusConflict,
 		CodeAuthForbidden:                     http.StatusForbidden,
 		CodeAccessDenied:                      http.StatusForbidden,
 		CodeResourceNotFound:                  http.StatusNotFound,

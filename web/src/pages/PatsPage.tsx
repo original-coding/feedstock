@@ -40,6 +40,11 @@ export function PatsPage() {
   const [revokeTarget, setRevokeTarget] = useState<Pat | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [extendTarget, setExtendTarget] = useState<Pat | null>(null);
+  const [extendDays, setExtendDays] = useState('30');
+  const [extendBusy, setExtendBusy] = useState(false);
+  const [extendError, setExtendError] = useState<string | null>(null);
+  const [extendDaysError, setExtendDaysError] = useState<string | undefined>();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -93,6 +98,46 @@ export function PatsPage() {
     setSecret(null);
   };
 
+  const openExtend = (pat: Pat) => {
+    setExtendError(null);
+    setExtendDaysError(undefined);
+    setExtendDays('30');
+    setExtendTarget(pat);
+  };
+
+  const closeExtend = () => {
+    if (extendBusy) return;
+    setExtendTarget(null);
+    setExtendError(null);
+    setExtendDaysError(undefined);
+  };
+
+  const submitExtend = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!extendTarget) return;
+    setExtendError(null);
+    setExtendDaysError(undefined);
+    const daysNum = Number(extendDays);
+    const daysErr = validateDays(daysNum);
+    if (daysErr) {
+      setExtendDaysError(daysErr);
+      setExtendError(daysErr);
+      return;
+    }
+    setExtendBusy(true);
+    try {
+      const updated = await api.extendPat(extendTarget.pat_id, daysNum);
+      notify(`个人令牌「${updated.name}」已延期至 ${formatDateTime(updated.expires_at)}`, 'success');
+      setExtendTarget(null);
+      await load();
+    } catch (err) {
+      setExtendError(describeError(err));
+      setExtendDaysError(fieldMessage(err, 'extend_days'));
+    } finally {
+      setExtendBusy(false);
+    }
+  };
+
   const submitRevoke = async () => {
     if (!revokeTarget) return;
     setRevokeBusy(true);
@@ -115,7 +160,7 @@ export function PatsPage() {
     <div className="page" data-testid="pats-page">
       <PageHeader
         title="个人令牌"
-        description="个人令牌用于命令行和数据接入，权限与网页会话等同。明文只在创建时显示一次，服务端只保存校验值；请为不同用途创建多个命名个人令牌，并分别设置期限。"
+        description="个人令牌用于命令行和数据接入，权限与网页会话等同。明文只在创建时显示一次，服务端只保存校验值；请为不同用途创建多个命名个人令牌，并分别设置期限。未过期前可原地延期，已过期只能新建。"
         actions={
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()} data-testid="pats-refresh">
             刷新
@@ -214,17 +259,29 @@ export function PatsPage() {
                           </Badge>
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-danger-outline btn-sm"
-                            onClick={() => {
-                              setRevokeError(null);
-                              setRevokeTarget(pat);
-                            }}
-                            data-testid="pat-revoke-btn"
-                          >
-                            撤销
-                          </button>
+                          <div className="row-actions">
+                            {!expired ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => openExtend(pat)}
+                                data-testid="pat-extend-btn"
+                              >
+                                延期
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="btn btn-danger-outline btn-sm"
+                              onClick={() => {
+                                setRevokeError(null);
+                                setRevokeTarget(pat);
+                              }}
+                              data-testid="pat-revoke-btn"
+                            >
+                              撤销
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -256,6 +313,51 @@ export function PatsPage() {
             testId="pat-secret"
             hideActions
           />
+        </Modal>
+      ) : null}
+
+      {extendTarget ? (
+        <Modal
+          title="延长个人令牌有效期"
+          subtitle={`${extendTarget.name} · 当前到期：${formatDateTime(extendTarget.expires_at)}`}
+          onClose={closeExtend}
+          size="md"
+          testId="pat-extend-dialog"
+          busy={extendBusy}
+          footer={
+            <>
+              <button type="button" className="btn btn-secondary" onClick={closeExtend} disabled={extendBusy} data-testid="pat-extend-cancel">
+                取消
+              </button>
+              <button type="submit" form="pat-extend-form" className="btn btn-primary" disabled={extendBusy} data-testid="pat-extend-submit">
+                {extendBusy ? '处理中…' : '确认延期'}
+              </button>
+            </>
+          }
+        >
+          <form id="pat-extend-form" className="form" onSubmit={(e) => void submitExtend(e)} noValidate>
+            {extendError ? (
+              <InlineAlert kind="error" testId="pat-extend-error">
+                {extendError}
+              </InlineAlert>
+            ) : null}
+            <div className="muted small">
+              仅尚未过期的个人令牌可以延期；延期只更新到期时间，token 明文保持不变。已过期令牌需要重新创建。
+            </div>
+            <Field label="延长天数" htmlFor="pat-extend-days" error={extendDaysError} hint="在原到期时间上增加 1–3650 天。">
+              <input
+                id="pat-extend-days"
+                className="input input-narrow"
+                type="number"
+                min={1}
+                max={3650}
+                value={extendDays}
+                onChange={(e) => setExtendDays(e.target.value)}
+                disabled={extendBusy}
+                data-testid="pat-extend-days"
+              />
+            </Field>
+          </form>
         </Modal>
       ) : null}
 

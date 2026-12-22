@@ -291,6 +291,32 @@ paths:
                 $ref: '#/components/schemas/PatCreateResponse'
         default:
           $ref: '#/components/responses/Problem'
+  /pats/extend:
+    post:
+      tags:
+      - PAT
+      operationId: extendPat
+      security:
+      - bearerAuth: []
+      summary: 延长 PAT 有效期
+      description: 仅 PAT 持有人可延期；token 保持不变，只允许尚未过期的 PAT。重复调用会继续延长。
+      parameters:
+      - $ref: '#/components/parameters/PatId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatExtendRequest'
+      responses:
+        '200':
+          description: PAT 已延期；token 保持不变
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Pat'
+        default:
+          $ref: '#/components/responses/Problem'
   /pats/revoke:
     post:
       tags:
@@ -1203,6 +1229,7 @@ paths:
           - group.member_add
           - group.member_remove
           - pat.create
+          - pat.extend
           - pat.revoke
           - connector.create
           - connector.credential_reset
@@ -1697,6 +1724,17 @@ components:
         token:
           type: string
           description: 只返回一次
+    PatExtendRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - extend_days
+      properties:
+        extend_days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          description: 在当前到期时间上增加的天数；仅未过期 PAT 可延期
     Group:
       type: object
       additionalProperties: false

@@ -10,6 +10,7 @@ import (
 func registerPATRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST "+APIPrefix+"/pats/list", s.handlePATsList)
 	mux.HandleFunc("POST "+APIPrefix+"/pats/create", s.handlePATCreate)
+	mux.HandleFunc("POST "+APIPrefix+"/pats/extend", s.handlePATExtend)
 	mux.HandleFunc("POST "+APIPrefix+"/pats/revoke", s.handlePATRevoke)
 }
 
@@ -21,6 +22,10 @@ type patCreateRequest struct {
 type patCreateResponse struct {
 	Pat   *model.PAT `json:"pat"`
 	Token string     `json:"token"`
+}
+
+type patExtendRequest struct {
+	ExtendDays int `json:"extend_days"`
 }
 
 func (s *Server) handlePATsList(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +65,36 @@ func (s *Server) handlePATCreate(w http.ResponseWriter, r *http.Request) {
 		Reason:   "ok",
 	})
 	s.writeJSON(w, http.StatusCreated, patCreateResponse{Pat: pat, Token: token})
+}
+
+func (s *Server) handlePATExtend(w http.ResponseWriter, r *http.Request) {
+	user := s.requireUser(r)
+	if user == nil {
+		return
+	}
+	patID, _, aerr := queryUUID(r, "pat_id", true)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	var req patExtendRequest
+	if aerr := s.decodeJSON(r, &req); aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	pat, aerr := s.auth.ExtendPAT(r.Context(), user.UserID, patID, req.ExtendDays)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	s.writeAudit(r, audit.Event{
+		Actor:    actorUser(user),
+		Action:   audit.ActionPatExtend,
+		Resource: audit.Resource{Type: "pat", ID: patID.String()},
+		Decision: model.DecisionRecorded,
+		Reason:   "ok",
+	})
+	s.writeJSON(w, http.StatusOK, pat)
 }
 
 func (s *Server) handlePATRevoke(w http.ResponseWriter, r *http.Request) {

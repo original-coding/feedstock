@@ -269,6 +269,54 @@ VALUES ($1, $2, $3, $4, $5, $6)`, pat.PatID, pat.UserID, pat.Name, pat.TokenHash
 	return pat, token, nil
 }
 
+// ExtendPAT 延长当前用户未撤销且未过期 PAT 的有效期；token 明文不变。
+// 只能在原 expires_at 上增加 extendDays；已过期 PAT 返回 409 pat.expired。
+func (s *Service) ExtendPAT(ctx context.Context, userID, patID uuid.UUID, extendDays int) (*model.PAT, *apperr.Error) {
+	if extendDays < MinPATDays || extendDays > MaxPATDays {
+		return nil, apperr.Validation(apperr.FieldError{Field: "extend_days", Message: "must be between 1 and 3650"})
+	}
+	now := app.NowUTC(s.clock)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		s.logger.Error("begin extend pat failed", "error", err.Error())
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var pat model.PAT
+	err = tx.QueryRow(ctx, `
+SELECT user_id, pat_id, name, token_hash, created_at, expires_at, revoked_at, last_used_at
+FROM pats WHERE pat_id = $1 FOR UPDATE`, patID).Scan(
+		&pat.UserID, &pat.PatID, &pat.Name, &pat.TokenHash, &pat.CreatedAt, &pat.ExpiresAt, &pat.RevokedAt, &pat.LastUsedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && pat.UserID != userID) || (err == nil && pat.RevokedAt != nil) {
+		return nil, apperr.FromCode(apperr.CodeResourceNotFound)
+	}
+	if err != nil {
+		s.logger.Error("extend pat lookup failed", "error", err.Error())
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	if !now.Before(pat.ExpiresAt) {
+		return nil, apperr.FromCode(apperr.CodePatExpired)
+	}
+	pat.ExpiresAt = pat.ExpiresAt.Add(time.Duration(extendDays) * 24 * time.Hour)
+	if _, err := tx.Exec(ctx, `UPDATE pats SET expires_at = $2 WHERE pat_id = $1`, patID, pat.ExpiresAt); err != nil {
+		s.logger.Error("extend pat update failed", "error", err.Error())
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		s.logger.Error("extend pat commit failed", "error", err.Error())
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	pat.CreatedAt = pat.CreatedAt.UTC()
+	pat.ExpiresAt = pat.ExpiresAt.UTC()
+	if pat.LastUsedAt != nil {
+		t := pat.LastUsedAt.UTC()
+		pat.LastUsedAt = &t
+	}
+	return &pat, nil
+}
+
 // ListPATs 返回用户未撤销的 PAT（含已过期但未撤销的，按创建时间倒序）。
 func (s *Service) ListPATs(ctx context.Context, userID uuid.UUID) ([]model.PAT, error) {
 	rows, err := s.pool.Query(ctx, `

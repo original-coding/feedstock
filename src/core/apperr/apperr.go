@@ -17,6 +17,7 @@ const (
 	CodeAuthTokenInvalid                  = "auth.token_invalid"
 	CodeAuthTokenExpired                  = "auth.token_expired"
 	CodeAuthAccountDisabled               = "auth.account_disabled"
+	CodePatExpired                        = "pat.expired"
 	CodeAuthForbidden                     = "auth.forbidden"
 	CodeAccessDenied                      = "access.denied"
 	CodeResourceNotFound                  = "resource.not_found"
@@ -125,6 +126,7 @@ var meta = map[string]errorMeta{
 	CodeAuthTokenInvalid:                  {http.StatusUnauthorized, "Token is invalid", "The access token, personal access token, or refresh token is invalid."},
 	CodeAuthTokenExpired:                  {http.StatusUnauthorized, "Token has expired", "The token has expired."},
 	CodeAuthAccountDisabled:               {http.StatusForbidden, "Account is disabled", "The account is disabled."},
+	CodePatExpired:                        {http.StatusConflict, "PAT has expired", "The personal access token has expired and cannot be extended."},
 	CodeAuthForbidden:                     {http.StatusForbidden, "Forbidden", "The authenticated principal is not allowed to perform this operation."},
 	CodeAccessDenied:                      {http.StatusForbidden, "Access denied", "The resource is visible but the requested action is not allowed."},
 	CodeResourceNotFound:                  {http.StatusNotFound, "Resource not found", "The resource does not exist or is not visible to the caller."},

@@ -1101,6 +1101,100 @@ func TestPATLifecycle(t *testing.T) {
 	}
 }
 
+func TestPATExtend(t *testing.T) {
+	h := NewHarness(t)
+	alice := h.SeedUser("alice", "Alice")
+	h.SeedUser("bob", "Bob")
+	c := h.UserClient("alice")
+	bobClient := h.UserClient("bob")
+	adminClient := h.AdminClient()
+
+	createRes := c.PostJSON("/api/v1/pats/create", map[string]any{"name": "extend", "expires_in_days": 5})
+	createRes.ExpectStatus(t, http.StatusCreated)
+	var created struct {
+		Pat struct {
+			PatID     string    `json:"pat_id"`
+			Name      string    `json:"name"`
+			CreatedAt time.Time `json:"created_at"`
+			ExpiresAt time.Time `json:"expires_at"`
+		} `json:"pat"`
+		Token string `json:"token"`
+	}
+	createRes.Decode(t, &created)
+
+	// 校验：非法天数、未知字段、非法 pat_id。
+	c.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 0}).ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	c.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 3651}).ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	c.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 1, "extra": true}).ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+	c.PostJSON("/api/v1/pats/extend?pat_id=not-a-uuid", map[string]any{"extend_days": 1}).ExpectProblem(t, http.StatusUnprocessableEntity, apperr.CodeValidationFailed)
+
+	// 只能延期自己的 PAT；管理员也不能通过该接口延期他人的 PAT。
+	bobClient.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 1}).ExpectProblem(t, http.StatusNotFound, apperr.CodeResourceNotFound)
+	adminClient.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 1}).ExpectProblem(t, http.StatusNotFound, apperr.CodeResourceNotFound)
+
+	// 原地延长：token 不变，到期时间按原到期时间增加。
+	extendRes := c.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 10})
+	extendRes.ExpectStatus(t, http.StatusOK)
+	if strings.Contains(extendRes.Text(), created.Token) {
+		t.Error("PAT extend response must not contain plaintext token")
+	}
+	var extended struct {
+		PatID     string    `json:"pat_id"`
+		Name      string    `json:"name"`
+		CreatedAt time.Time `json:"created_at"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}
+	extendRes.Decode(t, &extended)
+	if extended.PatID != created.Pat.PatID || extended.Name != created.Pat.Name {
+		t.Errorf("extend changed PAT identity: %+v", extended)
+	}
+	if !extended.CreatedAt.Equal(created.Pat.CreatedAt) {
+		t.Errorf("extend changed created_at: %v -> %v", created.Pat.CreatedAt, extended.CreatedAt)
+	}
+	if got := extended.ExpiresAt.Sub(created.Pat.ExpiresAt); got != 10*24*time.Hour {
+		t.Errorf("extend delta=%v want 10d", got)
+	}
+	// 明文 token 保持不变且仍可使用。
+	patClient := h.NewClient()
+	patClient.Token = created.Token
+	patClient.Me().ExpectStatus(t, http.StatusOK)
+
+	// 审计：pat.extend ×1。
+	extends := h.AuditEvents(audit.ActionPatExtend)
+	if len(extends) != 1 {
+		t.Errorf("pat.extend audits=%d want 1", len(extends))
+	}
+	for _, ev := range extends {
+		if ev.Actor.Type != "user" || ev.Actor.ID != alice.UserID.String() || ev.Decision != "recorded" || ev.Resource.Type != "pat" || ev.Resource.ID != created.Pat.PatID {
+			t.Errorf("unexpected pat.extend audit: %+v", ev)
+		}
+	}
+
+	// 撤销后的 PAT 不再可见，不能延期。
+	c.Post("/api/v1/pats/revoke?pat_id="+created.Pat.PatID).ExpectStatus(t, http.StatusNoContent)
+	c.PostJSON("/api/v1/pats/extend?pat_id="+created.Pat.PatID, map[string]any{"extend_days": 1}).ExpectProblem(t, http.StatusNotFound, apperr.CodeResourceNotFound)
+
+	// 已过期 PAT 不能延期（409 pat.expired），也不会被恢复。
+	expRes := c.PostJSON("/api/v1/pats/create", map[string]any{"name": "expired", "expires_in_days": 1})
+	expRes.ExpectStatus(t, http.StatusCreated)
+	var expBody struct {
+		Pat struct {
+			PatID string `json:"pat_id"`
+		} `json:"pat"`
+		Token string `json:"token"`
+	}
+	expRes.Decode(t, &expBody)
+	h.Advance(25 * time.Hour)
+	c2 := h.LoginAs("alice", HarnessUserPassword)
+	c2.PostJSON("/api/v1/pats/extend?pat_id="+expBody.Pat.PatID, map[string]any{"extend_days": 1}).ExpectProblem(t, http.StatusConflict, apperr.CodePatExpired)
+	expClient := h.NewClient()
+	expClient.Token = expBody.Token
+	expClient.Me().ExpectProblem(t, http.StatusUnauthorized, apperr.CodeAuthTokenExpired)
+	if got := len(h.AuditEvents(audit.ActionPatExtend)); got != 1 {
+		t.Errorf("failed extend should not write audit; pat.extend audits=%d want 1", got)
+	}
+}
+
 func TestPATOwnershipValidationAndResetInteraction(t *testing.T) {
 	h := NewHarness(t)
 	alice := h.SeedUser("alice", "Alice")

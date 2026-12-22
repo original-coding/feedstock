@@ -40,6 +40,7 @@ const (
 	AuditEventActionGroupUpdate               AuditEventAction = "group.update"
 	AuditEventActionIngestSubmit              AuditEventAction = "ingest.submit"
 	AuditEventActionPatCreate                 AuditEventAction = "pat.create"
+	AuditEventActionPatExtend                 AuditEventAction = "pat.extend"
 	AuditEventActionPatRevoke                 AuditEventAction = "pat.revoke"
 	AuditEventActionProjectUpdate             AuditEventAction = "project.update"
 	AuditEventActionProjectView               AuditEventAction = "project.view"
@@ -336,6 +337,7 @@ const (
 	QueryAuditParamsActionGroupUpdate               QueryAuditParamsAction = "group.update"
 	QueryAuditParamsActionIngestSubmit              QueryAuditParamsAction = "ingest.submit"
 	QueryAuditParamsActionPatCreate                 QueryAuditParamsAction = "pat.create"
+	QueryAuditParamsActionPatExtend                 QueryAuditParamsAction = "pat.extend"
 	QueryAuditParamsActionPatRevoke                 QueryAuditParamsAction = "pat.revoke"
 	QueryAuditParamsActionProjectUpdate             QueryAuditParamsAction = "project.update"
 	QueryAuditParamsActionProjectView               QueryAuditParamsAction = "project.view"
@@ -733,6 +735,12 @@ type PatCreateResponse struct {
 
 	// Token 只返回一次
 	Token string `json:"token"`
+}
+
+// PatExtendRequest defines model for PatExtendRequest.
+type PatExtendRequest struct {
+	// ExtendDays 在当前到期时间上增加的天数；仅未过期 PAT 可延期
+	ExtendDays int `json:"extend_days"`
 }
 
 // Problem defines model for Problem.
@@ -1166,6 +1174,11 @@ type OauthTokenFormdataBody struct {
 	union json.RawMessage
 }
 
+// ExtendPatParams defines parameters for ExtendPat.
+type ExtendPatParams struct {
+	PatId PatId `form:"pat_id" json:"pat_id"`
+}
+
 // RevokePatParams defines parameters for RevokePat.
 type RevokePatParams struct {
 	PatId PatId `form:"pat_id" json:"pat_id"`
@@ -1291,6 +1304,9 @@ type OauthTokenFormdataRequestBody OauthTokenFormdataBody
 
 // CreatePatJSONRequestBody defines body for CreatePat for application/json ContentType.
 type CreatePatJSONRequestBody = PatCreateRequest
+
+// ExtendPatJSONRequestBody defines body for ExtendPat for application/json ContentType.
+type ExtendPatJSONRequestBody = PatExtendRequest
 
 // PatchProjectJSONRequestBody defines body for PatchProject for application/json ContentType.
 type PatchProjectJSONRequestBody = ProjectPatch

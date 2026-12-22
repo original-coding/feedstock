@@ -37,6 +37,7 @@ const (
 	ActionGroupMemberAdd            = "group.member_add"
 	ActionGroupMemberRemove         = "group.member_remove"
 	ActionPatCreate                 = "pat.create"
+	ActionPatExtend                 = "pat.extend"
 	ActionPatRevoke                 = "pat.revoke"
 	ActionConnectorCreate           = "connector.create"
 	ActionConnectorCredReset        = "connector.credential_reset"
@@ -63,7 +64,7 @@ var KnownActions = map[string]bool{
 	ActionAuthLogin: true, ActionAuthLogout: true, ActionAuthPasswordChange: true,
 	ActionUserCreate: true, ActionUserUpdate: true, ActionUserDisable: true, ActionUserEnable: true, ActionUserPasswordReset: true,
 	ActionGroupCreate: true, ActionGroupUpdate: true, ActionGroupMemberAdd: true, ActionGroupMemberRemove: true,
-	ActionPatCreate: true, ActionPatRevoke: true,
+	ActionPatCreate: true, ActionPatExtend: true, ActionPatRevoke: true,
 	ActionConnectorCreate: true, ActionConnectorCredReset: true, ActionConnectorCredRevoke: true, ActionConnectorCertificateIssue: true,
 	ActionIngestSubmit: true, ActionSearchExecute: true, ActionProjectView: true, ActionFileView: true,
 	ActionProjectUpdate: true, ActionFileUpdate: true,

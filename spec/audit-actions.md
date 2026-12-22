@@ -37,6 +37,7 @@
 | `group.member_add` | 管理员或组 owner 添加成员 | `group` | recorded |
 | `group.member_remove` | 管理员或组 owner 移除成员 | `group` | recorded |
 | `pat.create` | 用户创建 PAT | `pat` | recorded |
+| `pat.extend` | 用户延长未过期 PAT 的有效期 | `pat` | recorded |
 | `pat.revoke` | 用户撤销 PAT | `pat` | recorded |
 | `connector.create` | 用户创建连接器 | `connector` | recorded |
 | `connector.credential_reset` | 所有者或管理员重置连接器凭据 | `connector` | recorded |

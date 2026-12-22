@@ -72,6 +72,7 @@
         "group.member_add",
         "group.member_remove",
         "pat.create",
+        "pat.extend",
         "pat.revoke",
         "connector.create",
         "connector.credential_reset",

@@ -33,6 +33,7 @@
 | `auth.password_change_required` | 403 | 当前会话必须先修改密码 |
 | `auth.token_invalid` | 401 | access/PAT/refresh token 无效 |
 | `auth.token_expired` | 401 | token 已过期 |
+| `pat.expired` | 409 | PAT 已过期，不能延期 |
 | `auth.account_disabled` | 403 | 用户已停用 |
 | `auth.forbidden` | 403 | 已认证但没有全局管理权限 |
 | `access.denied` | 403 | 资源可见但没有所需动作权限 |

@@ -74,8 +74,27 @@ test('PAT：创建时明文只显示一次、列表不显示明文、撤销后�
   expect(before.status).toBe(200);
   expect(Array.isArray(before.body)).toBe(true);
 
-  // 撤销 PAT 1 → 列表消失、API 立即失效
+  // PAT 1 未过期，页面原地延期；API 返回的到期时间后移，token 仍可用。
+  const beforeList = await api.apiPost(state.base_url, token1, '/pats/list');
+  expect(beforeList.status).toBe(200);
+  const beforePat = beforeList.body.find((p) => p.name === name1);
+  expect(beforePat).toBeTruthy();
+  const beforeExp = Date.parse(beforePat.expires_at);
   const row1 = page.locator(`[data-testid="pat-row"][data-pat-name="${name1}"]`);
+  await row1.getByTestId('pat-extend-btn').click();
+  await page.getByTestId('pat-extend-dialog').waitFor();
+  await page.getByTestId('pat-extend-days').fill('15');
+  await page.getByTestId('pat-extend-submit').click();
+  await page.getByTestId('pat-extend-dialog').waitFor({ state: 'detached', timeout: 12_000 });
+  await ui.waitToast(page, '已延期');
+  const afterList = await api.apiPost(state.base_url, token1, '/pats/list');
+  expect(afterList.status).toBe(200);
+  const afterPat = afterList.body.find((p) => p.name === name1);
+  expect(afterPat).toBeTruthy();
+  expect(Date.parse(afterPat.expires_at)).toBeGreaterThan(beforeExp);
+  await expect(row1.getByTestId('pat-status')).toContainText('有效');
+
+  // 撤销 PAT 1 → 列表消失、API 立即失效
   await row1.getByTestId('pat-revoke-btn').click();
   await page.getByTestId('pat-revoke-dialog').waitFor();
   await ui.shot(page, 'pat-03-revoke-confirm');

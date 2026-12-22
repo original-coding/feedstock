@@ -829,6 +829,15 @@ def run(ctx: Ctx) -> int:
         register_secret("pats", temp_pat)
         c_temp = ctx.client("alice-temp-pat", bearer=temp_pat)
         expect_status(c_temp.call("POST", "/auth/me"), 200, label="temp PAT me")
+        # 未过期 PAT 可原地延期：token 不变、到期时间后移、写 pat.extend 审计。
+        before_ext = parse_iso(((rt.data or {}).get("pat") or {}).get("expires_at"))
+        rext = ctx.c["alice"].call("POST", "/pats/extend", query={"pat_id": temp_id}, json_body={"extend_days": 2})
+        expect_status(rext, 200, label="extend temp PAT")
+        expect_eq((rext.data or {}).get("pat_id"), temp_id, "extend PAT id")
+        after_ext = parse_iso((rext.data or {}).get("expires_at"))
+        expect_eq(after_ext - before_ext, timedelta(days=2), "extend PAT delta")
+        expect_status(c_temp.call("POST", "/auth/me"), 200, label="extended PAT me")
+        expect_audit(ctx, ctx.c["alice"], "pat.extend", action="pat.extend", resource_id=temp_id)
         rr = ctx.c["alice"].call("POST", "/pats/revoke", query={"pat_id": temp_id})
         expect_status(rr, 204, label="revoke temp PAT")
         r_after = c_temp.call("POST", "/auth/me")
@@ -2978,7 +2987,7 @@ def run(ctx: Ctx) -> int:
         after = len(ctx.audit_all(ctx.c["admin"]))
         expect_eq(after, before, "审计数量不应因删除/更新尝试变化")
         # 关键覆盖：grant.*、ingest、project.view/file.view、pat/connector/user/group、auth。
-        needed = ["auth.login", "auth.password_change", "user.create", "user.disable", "group.create", "group.member_add", "pat.create", "pat.revoke", "connector.create", "connector.credential_reset", "connector.credential_revoke", "ingest.submit", "search.execute", "project.view", "file.view", "ticket.issue", "ticket.redeem", "grant.request", "grant.approve", "grant.reject", "grant.revoke", "grant.expire"]
+        needed = ["auth.login", "auth.password_change", "user.create", "user.disable", "group.create", "group.member_add", "pat.create", "pat.extend", "pat.revoke", "connector.create", "connector.credential_reset", "connector.credential_revoke", "ingest.submit", "search.execute", "project.view", "file.view", "ticket.issue", "ticket.redeem", "grant.request", "grant.approve", "grant.reject", "grant.revoke", "grant.expire"]
         missing = [a for a in needed if a not in actions]
         expect(not missing, f"审计动作覆盖缺失: {missing}")
 

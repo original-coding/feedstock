@@ -198,6 +198,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/pats/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 延长 PAT 有效期
+         * @description 仅 PAT 持有人可延期；token 保持不变，只允许尚未过期的 PAT。重复调用会继续延长。
+         */
+        post: operations["extendPat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pats/revoke": {
         parameters: {
             query?: never;
@@ -957,6 +977,10 @@ export interface components {
             /** @description 只返回一次 */
             token: string;
         };
+        PatExtendRequest: {
+            /** @description 在当前到期时间上增加的天数；仅未过期 PAT 可延期 */
+            extend_days: number;
+        };
         Group: {
             /** Format: uuid */
             group_id: string;
@@ -1282,7 +1306,7 @@ export interface components {
              * @description 使用 audit-actions.md 中列出的 v1 动作名
              * @enum {string}
              */
-            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
             resource: {
                 /** @enum {string} */
                 type: "user" | "group" | "pat" | "connector" | "project" | "file" | "grant" | "ticket" | "session" | "catalog" | "system";
@@ -1655,6 +1679,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PatCreateResponse"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    extendPat: {
+        parameters: {
+            query: {
+                pat_id: components["parameters"]["PatId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatExtendRequest"];
+            };
+        };
+        responses: {
+            /** @description PAT 已延期；token 保持不变 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pat"];
                 };
             };
             default: components["responses"]["Problem"];
@@ -2454,7 +2505,7 @@ export interface operations {
     queryAudit: {
         parameters: {
             query?: {
-                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
                 actor_id?: string;
                 resource_type?: string;
                 resource_id?: string;

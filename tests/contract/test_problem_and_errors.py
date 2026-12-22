@@ -23,6 +23,7 @@ EXPECTED_CODES = {
     "auth.token_invalid",
     "auth.token_expired",
     "auth.account_disabled",
+    "pat.expired",
     "auth.forbidden",
     "access.denied",
     "resource.not_found",

@@ -22,7 +22,7 @@
 - 首次登录必须修改初始密码；管理员重置密码后，用户下次登录必须修改。
 - 登录成功和失败都记录日志；当前版本不提供登录失败锁定。
 - 网页登录使用 OAuth2 Authorization Code + PKCE。JWT access token 有效约 30 分钟，refresh token 有效约 8 小时并在刷新时轮换。
-- CLI 和数据接入使用用户自行创建的多个命名 personal access token。每个 token 默认 30 天、可单独设置期限、撤销和重新生成，创建时只显示一次。
+- CLI 和数据接入使用用户自行创建的多个命名 personal access token。每个 token 默认 30 天、可单独设置期限、撤销和重新生成，创建时只显示一次；持有人可在未过期前原地延期（token 不变），已过期只能新建。连接器 setup 写入 `secrets/pat.txt` 的也是普通 PAT，按同一规则处理。
 - personal access token 与网页会话权限等同，当前版本不区分更细的 token scope。
 - 停用用户时立即撤销其网页会话、refresh token 和全部 personal access token。已有资源授权保留但停止生效，重新启用后恢复。
 - 停用用户如果是待审批申请的发起人，申请保留，由所有者处理或等待申请过期。

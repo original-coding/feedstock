@@ -167,6 +167,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - **必须使用连接器所属数据源账户**：连接器与 PAT 都归属该账户；首次成功接入的项目所有者也是该账户。不要使用管理员账号或共享服务账号登录或创建 PAT。交互模式在登录前与用户名提示中明确说明这一点。
 - **登录与会话**：登录调用 `POST /api/v1/auth/login`（`--username` + 密码；密码只从 `--password-file`、`--password-stdin` 或交互式不回显提示读取）。登录响应要求改密时（`password_change_required`），setup 引导修改密码（交互两次输入并校验策略，非交互使用 `--new-password-file`），随后用新密码重新登录。setup 不在磁盘、配置、日志或输出中保存密码。
 - **PAT 创建**：未提供可用 PAT 时，setup 在验证连接器所有权（复用路径）之后调用 `POST /api/v1/pats/create` 创建命名 PAT（默认 `feedstock-connector-<hostname>`，`--pat-name` 可覆盖），把只返回一次的 token 写入独立 `0600` 文件，不打印 token，仅显示名称、有效期与文件路径。
+- **PAT 延期**：setup 生成的 PAT 是普通个人令牌（默认 30 天）。持有人可在中心 Web 的个人令牌页对尚未过期的 PAT 原地延期（token 不变，有效期按当前到期时间累加）；已过期 PAT 不能延期，需要新建 PAT 并更新 `secrets/pat.txt`。
 - **连接器创建**：未提供 `connector_id`/凭据时调用 `POST /api/v1/connectors/create`；返回的 `fsc_...` 凭据只写入 `connector.json`（`0600`），不打印；显示新建的 `connector_id`。
 - **复用已有连接器**：必须同时提供 `--connector-id` 与 `--connector-credential`/`--connector-credential-file`。setup 以当前 PAT 或登录会话调用 `POST /api/v1/connectors/detail` 并比较 `owner.user_id` 与当前账户：
   - 非所有者：中心按不可见返回 `404`，setup 拒绝并提示改用所有者账户。

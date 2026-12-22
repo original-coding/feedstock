@@ -49,7 +49,7 @@ test('init creates the documented layout and cleans leftover tmp files', async (
     writeFileSync(join(dir, 'tmp', 'nested', 'x.tmp'), 'partial');
     const storage = new Storage(dir);
     const report = await storage.init();
-    for (const sub of ['blobs/sha256', 'manifests', 'current', 'pending', 'tmp']) {
+    for (const sub of ['blobs/sha256', 'manifests', 'current', 'pending', 'locks', 'tmp']) {
       assert.equal(statSync(join(dir, sub)).isDirectory(), true, sub);
     }
     assert.deepEqual(readdirSync(join(dir, 'tmp')), []);
@@ -66,6 +66,7 @@ test('layout paths: blobs by hash, manifests by projectKey + snapshot hash, curr
     assert.equal(storage.manifestPath(key, 'b'.repeat(64)), join(dir, 'manifests', key, `${'b'.repeat(64)}.json`));
     assert.equal(storage.currentPath(key), join(dir, 'current', `${key}.json`));
     assert.equal(storage.pendingPath(key), join(dir, 'pending', `${key}.json`));
+    assert.equal(storage.lockPath(key), join(dir, 'locks', key));
   });
 });
 

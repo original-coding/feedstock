@@ -346,6 +346,7 @@ fi
 # ---------------------------------------------------------------------------
 # 数据目录、镜像与 app
 # ---------------------------------------------------------------------------
+mkdir -p "$TARGET" 2>/dev/null || die "无法创建安装目录: $TARGET（请检查权限，或使用可写路径/--install-dir）"
 ensure_docker_config
 log "加载连接器离线镜像: $OFFLINE_IMAGE_FILE"
 if ! docker load -i "$SOURCE_ROOT/$OFFLINE_IMAGE_FILE" >"$TARGET/.image-load.log.$$" 2>&1; then

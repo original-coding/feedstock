@@ -26,9 +26,9 @@ Windows 连接器不再只以“解压后在终端前台运行 `serve`”的方�
     feedstock-connector.cmd / .ps1    # CLI 入口（setup / serve / ingest）
     feedstock-connector-tray.ps1      # 托盘应用
     feedstock-connector-tray.cmd      # 启动托盘的便捷入口
-    install-connector-windows.ps1     # 安装/更新脚本（也在包根目录）
-    install-connector-windows.cmd
-    docs\ ...
+  skills\                             # Agent SKILL（随包安装/更新，不在 app/data 内）
+    feedstock-data-governance\
+    feedstock-retrieval\
   data\                               # 持久化数据（不随 app 替换）
     connector.json
     secrets\pat.txt
@@ -46,7 +46,7 @@ Windows 连接器不再只以“解压后在终端前台运行 `serve`”的方�
 ```
 
 - `data\` 与 Linux 容器包的 `data/` 布局一致，区别仅是 Windows 路径分隔符；`setup --install-dir <InstallDir>\data` 写入配置和秘密。
-- 安装包本身包含托盘脚本和安装脚本；安装脚本复制到 `app\` 后，托盘脚本从 `app\` 启动，安装脚本从解压目录运行。
+- 安装脚本从解压后的包根目录运行；`app\` 只复制运行时所需文件（`runtime\`、`dist\`、`bin\`、CLI/托盘入口脚本），不复制 `skills\`、`docs\`、`README.md`、`config.example.json` 或安装脚本。`skills\` 单独安装到 `<InstallDir>\skills\`。
 - 安装/更新脚本自身不写入秘密；PAT、连接器凭据、TLS 私钥仍只存在于 `data\` 或 `connector.json`。
 
 ## 3. 安装与更新

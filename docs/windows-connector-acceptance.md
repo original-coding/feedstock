@@ -72,6 +72,7 @@ Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/
 
 - [ ] 安装脚本无需管理员权限；默认安装目录为 `%LOCALAPPDATA%\feedstock-connector`，可通过 `-InstallDir` 指定；带空格路径正常。
 - [ ] 首次安装且 `data\connector.json` 不存在时，脚本在控制台运行 `setup`（交互提示中文、密码/PAT 不回显）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`install.env`、`install-info.txt`。
+- [ ] 安装后 `app\` 仅包含运行时文件（`runtime\`、`dist\`、`bin\`、CLI/托盘入口脚本），不包含 `skills\`、`docs\`、`README.md`、`config.example.json`、安装脚本或源码/依赖缓存。
 - [ ] 开始菜单出现托盘快捷方式；安装脚本默认不自动启动托盘，用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
 - [ ] 托盘菜单 `Status` 显示运行状态；`Open log` 能打开 `logs\connector.out.log`；`Open data directory` 打开 `data\`；`Restart connector` 重启子进程且中心连接器仍 online；`Exit` 停止子进程、托盘退出并清理 PID 文件；任务管理器无残留 `node.exe`。
 - [ ] 刷新中心连接器详情，状态为 online；`ingest` 使用 `app\feedstock-connector.cmd ingest --config <InstallDir>\data\connector.json ...` 成功；ticket 下载与 SHA-256 校验通过。

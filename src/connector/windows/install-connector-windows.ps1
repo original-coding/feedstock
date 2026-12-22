@@ -69,10 +69,21 @@ function Update-App {
   $newApp = Join-Path $InstallDir ('.app.new.' + [Guid]::NewGuid().ToString('N'))
   $oldApp = Join-Path $InstallDir ('.app.old.' + [Guid]::NewGuid().ToString('N'))
   if (Test-Path -LiteralPath $newApp) { Remove-Item -LiteralPath $newApp -Recurse -Force }
-  Copy-Item -LiteralPath $PackageDir -Destination $newApp -Recurse -Force
-  $copiedSkills = Join-Path $newApp 'skills'
-  if (Test-Path -LiteralPath $copiedSkills) {
-    Remove-Item -LiteralPath $copiedSkills -Recurse -Force
+  New-Item -ItemType Directory -Force -Path $newApp | Out-Null
+  foreach ($entry in @(
+    'dist',
+    'runtime',
+    'bin',
+    'feedstock-connector.cmd',
+    'feedstock-connector.ps1',
+    'feedstock-connector-tray.cmd',
+    'feedstock-connector-tray.ps1'
+  )) {
+    $source = Join-Path $PackageDir $entry
+    if (-not (Test-Path -LiteralPath $source)) {
+      throw "Package is missing $entry."
+    }
+    Copy-Item -LiteralPath $source -Destination $newApp -Recurse -Force
   }
   try {
     if (Test-Path -LiteralPath $AppDir) {

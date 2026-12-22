@@ -1,6 +1,6 @@
 # 连接器测试说明
 
-连接器的源码、构建与测试都在 `src/connector/` 内：
+连接器的源码、构建与测试都在 `src/connector/` 内；安装后的全局 CLI、安装辅助与实例控制入口的 shell 测试位于仓库根 `tests/connector/`（见下方“全局 CLI 与安装辅助测试”）：
 
 - 测试位置：`src/connector/test/`（`*.test.ts`，Node 内置 test runner + `tsx`）。
 - 测试辅助：`src/connector/test/helpers/`
@@ -47,6 +47,19 @@ npm run verify-package   # 重新校验 dist-package/ 下最新 Linux 与 Window
 | `package-runtime.test.ts` | 运行时版本固定、官方 SHASUMS256 解析、镜像解析与离线模式、下载 URL 拼装 |
 | `package-entries.test.ts` | Linux wrapper 与 Windows launcher 的行为（setup/serve/ingest 分发、带空格参数、退出码、缺失运行时）；`.cmd`/`.ps1` 与 launcher 内容 |
 | `package-inspect.test.ts` | 包内容禁止项（node_modules、测试、源码、秘密、VCS/临时文件） |
+
+## 全局 CLI 与安装辅助测试
+
+`tests/connector/test-global-cli.sh`（在仓库根运行；仅依赖 bash 与 coreutils，不访问网络、不启动 Docker/中心，临时文件位于仓库 `tmp/` 并在结束时清理）：
+
+```sh
+bash tests/connector/test-global-cli.sh
+```
+
+- 覆盖 `scripts/connector-cli.sh` 全局 dispatcher：无参数/`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`--version` 的退出码与中文输出（含示例、`--home`、`--json`）、未知命令/参数退出 2；实例选择顺序 `--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录；`--home`/环境变量不改写指针；指针权限（目录 0700、文件 0600）与非法指针（符号链接、相对路径、多行、空内容、NUL、非规范路径、非法安装）拒绝且给出下一步；`use` 校验/原子更新指针（拒绝符号链接与相对路径）；参数转发（含空格、`--` 后 setup 参数、`ingest --request`）、退出码透传与 `--json` stdout 纯净。
+- 覆盖 `scripts/connector-cli-install.sh` 安装辅助：root/普通用户默认位置与 `--cli-dir`、目标不存在/本项目 marker 自动更新/未知同名文件冲突（伪 TTY 交互询问 y 替换、n 或空回车取消、非交互拒绝并提示 `--cli-dir`/`--force-cli`、`--force-cli` 覆盖、符号链接不写穿）、`--non-interactive`、PATH 提示（不修改 profile）、版本占位符替换、`GLOBAL_CLI_PATH` 写入 `install.env`、指针更新及 `check`/`path`/`write-pointer`/`path-hint` 子命令；并验证安装器 `source` 后在 `set -euo pipefail` 下调用 `connector_cli_install`。
+- 对 `src/connector/windows/feedstock-connector-cli.cmd`（ASCII + CRLF）与 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF）做静态断言：marker、编码、中文帮助、实例选择/安装目录校验/指针校验/`use`/转发/退出码映射、无 secrets；Windows 原生执行保留人工验收（见 `docs/windows-connector-acceptance.md`，由文档任务整理）。
+- 伪 TTY 交互用例需要 util-linux `script`；缺失时跳过并在输出中标注，其余用例不受影响。
 
 ## 手动验证
 

@@ -2,11 +2,13 @@
 # 打包两个 feedstock agent skill，并验证解压后的包结构、frontmatter、相对链接、秘密与本机绝对路径。
 #
 # 用法：
-#   bash scripts/package-skills.sh [--format auto|zip|tar.gz]
+#   bash scripts/package-skills.sh [--format auto|zip|tar.gz] [--ref <git-ref>] [--out-dir <目录>]
 #
 #   --format auto   默认。优先用系统 zip 直接压缩；没有 zip 时用 Python zipfile 生成 .zip。
 #   --format zip    使用系统 zip；没有 zip 时用 Python zipfile。
 #   --format tar.gz 使用 Python tarfile 生成 .tar.gz。
+#   --ref <ref>     从指定 git 提交快照打包（默认使用当前工作树）；连接器安装包按提交打包时使用。
+#   --out-dir <目录> 输出目录（默认 tmp/skill-packages/）。
 #
 # 行为：
 #   - 运行数据治理辅助脚本的固定用例（有效示例、无效请求、schema 形状）。
@@ -26,6 +28,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 OUT_DIR="$ROOT/tmp/skill-packages"
 FORMAT="auto"
+REF=""
+SOURCE_ROOT=""
 
 usage() {
   awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
@@ -40,6 +44,24 @@ while [ $# -gt 0 ]; do
       ;;
     --format=*)
       FORMAT="${1#--format=}"
+      shift
+      ;;
+    --ref)
+      [ $# -ge 2 ] || { echo "package-skills: --ref 需要 git 引用" >&2; exit 2; }
+      REF="$2"
+      shift 2
+      ;;
+    --ref=*)
+      REF="${1#--ref=}"
+      shift
+      ;;
+    --out-dir)
+      [ $# -ge 2 ] || { echo "package-skills: --out-dir 需要目录" >&2; exit 2; }
+      OUT_DIR="$2"
+      shift 2
+      ;;
+    --out-dir=*)
+      OUT_DIR="${1#--out-dir=}"
       shift
       ;;
     -h|--help)
@@ -61,7 +83,29 @@ esac
 
 command -v python3 >/dev/null 2>&1 || { echo "package-skills: 需要 python3（3.8+）" >&2; exit 2; }
 
-exec python3 - "$ROOT" "$OUT_DIR" "$FORMAT" <<'PY'
+TMP_SRC=""
+cleanup() {
+  if [ -n "${TMP_SRC:-}" ] && [ -d "$TMP_SRC" ]; then rm -rf "$TMP_SRC"; fi
+  return 0
+}
+trap cleanup EXIT
+
+if [ -n "$REF" ]; then
+  command -v git >/dev/null 2>&1 || { echo "package-skills: --ref 需要 git" >&2; exit 2; }
+  command -v tar >/dev/null 2>&1 || { echo "package-skills: --ref 需要 tar" >&2; exit 2; }
+  COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
+  [ -n "$COMMIT" ] || { echo "package-skills: 无法解析 git 引用: $REF" >&2; exit 2; }
+  mkdir -p "$ROOT/tmp"
+  TMP_SRC="$(mktemp -d "$ROOT/tmp/.skill-src.XXXXXX")"
+  git -C "$ROOT" archive --format=tar "$COMMIT" -- \
+    .agents/skills docs/data-governance.md spec/schemas/ingest-request.json spec/mcp \
+    | tar -xf - -C "$TMP_SRC" || { echo "package-skills: 导出技能快照失败: $REF" >&2; exit 2; }
+  SOURCE_ROOT="$TMP_SRC"
+else
+  SOURCE_ROOT="$ROOT"
+fi
+
+python3 - "$SOURCE_ROOT" "$OUT_DIR" "$FORMAT" <<'PY'
 from __future__ import annotations
 
 import gzip
@@ -114,6 +158,7 @@ SKILL_SPECS = [
             "SKILL.md": [
                 "feedstock-connector setup",
                 "feedstock-connector ingest",
+                "connector.sh",
                 "check_ingest_request.py",
                 "数据/项目所属账户",
                 "discoverability",
@@ -924,7 +969,7 @@ def main() -> int:
     heading("结果")
     for line in summary_lines:
         print(f"  - {line}")
-    ok("两个 skill 包已生成并完成解压校验；产物位于 tmp/skill-packages/（不入库）")
+    ok(f"两个 skill 包已生成并完成解压校验；产物位于 {OUT_DIR}（不入库）")
     return 0
 
 

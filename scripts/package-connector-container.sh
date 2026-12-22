@@ -7,8 +7,8 @@
 # 行为：
 #   - 从已提交 git 快照取安装脚本、connector Compose 与连接器源码构建镜像；
 #   - 产出 feedstock-connector 镜像（标签 feedstock-connector:<version>），docker save 到 images/；
-#   - 最终包只含安装/运行所需文件：scripts/install-connector.sh、docker/connector-compose.yaml、
-#     安装文档、RELEASE-INFO、images/manifest.env 与 images/connector.tar；
+#   - 最终包含安装/运行所需文件：scripts/install-connector.sh、docker/connector-compose.yaml、
+#     安装文档、skills/（数据治理与检索 SKILL）、RELEASE-INFO、images/manifest.env 与 images/connector.tar；
 #     不含连接器源码、config.example.json、README/AGENTS 或镜像构建文件；
 #   - 目标机解压后执行 scripts/install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
@@ -48,7 +48,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd git tar sha256sum stat bash
+require_cmd git tar sha256sum stat bash python3
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
@@ -80,7 +80,7 @@ require_cmd docker
 WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
 BUILD_SRC="$WORK/build-src"
 PKG="$WORK/package/feedstock-connector-${VERSION}"
-mkdir -p "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$WORK/package"
+mkdir -p "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$PKG/skills" "$WORK/package"
 
 need_build=1
 if [ "$REBUILD" -eq 0 ] && docker image inspect "$IMAGE_REF" >/dev/null 2>&1 \
@@ -123,6 +123,20 @@ git -C "$ROOT" archive --format=tar "$COMMIT" -- \
 [ -f "$PKG/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
 chmod 0755 "$PKG/scripts/install-connector.sh"
 
+# 将两个 Agent SKILL 随连接器包分发；安装器会写入 <安装目录>/skills/ 并随包更新。
+log "生成并收集 Agent SKILL 包..."
+SKILL_OUT="$WORK/skill-packages"
+if ! bash "$ROOT/scripts/package-skills.sh" --ref "$REF" --out-dir "$SKILL_OUT" >"$WORK/skills-build.log" 2>&1; then
+  tail -n 40 "$WORK/skills-build.log" >&2 || true
+  die "SKILL 包生成失败"
+fi
+for skill in feedstock-data-governance feedstock-retrieval; do
+  [ -f "$SKILL_OUT/$skill.zip" ] || die "缺少 SKILL 包: $skill.zip"
+  python3 -m zipfile -e "$SKILL_OUT/$skill.zip" "$PKG/skills" \
+    || die "解压 SKILL 包失败: $skill.zip"
+  [ -f "$PKG/skills/$skill/SKILL.md" ] || die "SKILL 包含缺少 $skill/SKILL.md"
+done
+
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$PKG/RELEASE-INFO" <<EOF
 name=feedstock-connector
@@ -155,7 +169,8 @@ mkdir -p "$VERIFY"
 tar -xzf "$ARCHIVE" -C "$VERIFY" || die "连接器容器发布包解压失败"
 VTOP="$VERIFY/feedstock-connector-${VERSION}"
 bash -n "$VTOP/scripts/install-connector.sh" || die "发布包内安装器语法错误"
-for f in scripts/install-connector.sh docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
+for f in scripts/install-connector.sh docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO \
+  skills/feedstock-data-governance/SKILL.md skills/feedstock-retrieval/SKILL.md; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"
 done
 # 离线包只允许安装/运行所需文件，不允许混入源码、构建文件或开发文档。
@@ -175,7 +190,7 @@ INFO="$OUT_DIR/package-info.txt"
   printf 'commit: %s\n' "$COMMIT"
   printf 'arch: %s\n' "$PLATFORM"
   printf 'mode: container-offline-image\n'
-  printf 'contents: install-files-and-image\n'
+  printf 'contents: install-files-skills-and-image\n'
   printf 'image: %s\n' "$IMAGE_REF"
   printf 'size_bytes: %s\n' "$SIZE"
   printf 'sha256: %s\n' "$SHA"

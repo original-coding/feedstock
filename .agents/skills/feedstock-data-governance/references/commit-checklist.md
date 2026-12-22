@@ -81,7 +81,7 @@
 ## F. 提交与结果
 
 - [ ] 首次接入已按 `setup --help` 完成终端配置（或已有连接器/PAT 配置），并使用数据所属账户；`setup` 未打印/保存用户密码。
-- [ ] 提交命令（PAT 只用环境变量或 PAT 文件，不写进命令参数）：
+- [ ] 提交命令（PAT 只用环境变量或 PAT 文件，不写进命令参数）；容器安装优先使用 `<安装目录>/connector.sh ingest --request <ingest-request.json>`，独立连接器包使用下列命令：
 
   ```bash
   export FEEDSTOCK_PAT='<数据所属账户的 PAT>'

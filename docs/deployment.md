@@ -515,7 +515,7 @@ bash scripts/package-connector.sh       # 连接器 Linux/Windows 独立包 → 
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 cd src/connector && npm run verify-package   # 校验最近构建的 Linux/Windows 包
 
-# Agent SKILL 资源包
+# Agent SKILL 资源包（独立分发；连接器容器离线包也会随包携带并安装到 <安装目录>/skills/）
 bash scripts/package-skills.sh          # 数据治理/检索包 → tmp/skill-packages/
 
 # 检索评测（独立临时演示部署；示例见 tests/semantic-recall/README.md 第 5 节）

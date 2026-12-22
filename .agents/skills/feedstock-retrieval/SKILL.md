@@ -15,6 +15,20 @@ description: 通过 feedstock MCP 发现、申请并下载数据时使用：先�
 - 报告保留来源、路径、hash、更新时间/在线状态、密级/可见性与访问状态；不把原文、PAT、ticket 或未脱敏信息写入日志、文件或报告。
 - 服务端返回 `resource.not_found` 时不推断资源是否存在，不枚举 ID；`hidden` 资源不能通过授权解除隐藏。
 
+## 技能位置与配置（跟随连接器安装目录）
+
+本技能随连接器安装包安装到 `<连接器安装目录>/skills/feedstock-retrieval/`。本技能只调用 MCP 工具，不自行读取或保存配置：中心 URL、PAT、CA 与下载目录由 MCP 客户端配置（参数或环境变量）提供。
+
+- 若 MCP 与连接器安装在同一主机，可从安装目录参考中心地址与 PAT 文件：`<安装目录>/data/connector.json` 的 `center_url`、`<安装目录>/data/secrets/pat.txt`；不要把 PAT 复制到技能、仓库、日志或报告。
+- 外部通过技能目录符号链接使用时，可从技能真实路径定位安装目录：
+
+  ```bash
+  SKILL_REAL="$(readlink -f "<本技能 SKILL.md 的绝对路径>")"
+  CONNECTOR_HOME="$(cd "$(dirname "$SKILL_REAL")/../.." && pwd -P)"
+  ```
+
+- MCP 客户端配置由调用方维护，不随连接器包自动改写；连接器升级不会修改已写入的 MCP 配置。
+
 ## 资源入口
 
 - [MCP 契约](../../../spec/mcp/README.md)：工具名/参数/结果/错误映射的权威定义；[请求/结果示例](../../../spec/mcp/examples/) 为 JSON-RPC 示例；仓库中的 `spec/mcp/tools.json` 为机器可读镜像。

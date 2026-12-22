@@ -14,6 +14,25 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 - 描述符视为可公开阅读；凭据、私钥、ticket、未脱敏个人信息、原文样本、内部主机路径和测试/过程信息不进入描述符、请求、日志或报告。
 - 权限、密级、审批与可见性由服务端裁决；不要通过改脚本、改请求字段或借用凭据绕过。不确定时按规范第 12 节找资源所有者确认。
 
+## 技能位置与配置（跟随连接器安装目录）
+
+本技能随连接器安装包安装到 `<连接器安装目录>/skills/feedstock-data-governance/`；不保存独立配置，直接使用同一次安装目录中的连接器配置：
+
+- 容器安装：管理入口为 `<连接器安装目录>/connector.sh`（自动读取同目录 `install.env`/`connector.env`）；连接器配置为 `<连接器安装目录>/data/connector.json`，PAT 为 `<连接器安装目录>/data/secrets/pat.txt`。
+- 独立连接器包：使用 `feedstock-connector setup/ingest --config <connector.json>`，配置与 PAT 路径由用户提供。
+- 外部 agent 通过技能目录符号链接使用时，从技能文件真实路径定位安装目录，不复制技能或配置：
+
+  ```bash
+  SKILL_REAL="$(readlink -f "<本技能 SKILL.md 的绝对路径>")"
+  SKILL_DIR="$(dirname "$SKILL_REAL")"
+  CONNECTOR_HOME="$(cd "$SKILL_DIR/../.." && pwd -P)"
+  CONNECTOR_SH="$CONNECTOR_HOME/connector.sh"
+  CONNECTOR_CONFIG="$CONNECTOR_HOME/data/connector.json"
+  PAT_FILE="$CONNECTOR_HOME/data/secrets/pat.txt"
+  ```
+
+- `connector.json` 中的 `center_url`、连接器身份/凭据、TLS、监听与取数配置以安装目录为准；技能不复制、不改写这些文件，也不把凭据、PAT 或私钥打印到输出、报告、日志或请求中。
+
 ## 资源入口
 
 - [数据治理规范](../../../docs/data-governance.md)：唯一事实源；首次接入按第 3 → 4 → 5 → 7 → 9 → 10.1 节执行。
@@ -77,16 +96,20 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 
 ### 6. 用连接器提交或更新
 
-首次接入优先走连接器终端 `setup`（以数据所属账户登录；交互步骤、参数和平台差异以安装包内说明与 `setup --help` 为准），随后启动服务并确认在线：
+首次接入优先走连接器终端 `setup`（以数据所属账户登录；交互步骤、参数和平台差异以安装包内说明与 `setup --help` 为准）。容器安装包在首次安装或 `connector.sh setup` 时完成配置，随后用 `connector.sh up`/`status` 确认在线；独立连接器包用 `feedstock-connector serve --config <connector.json>` 启动。
+
+容器安装（配置与 PAT 跟随安装目录，默认命令）：
 
 ```bash
-feedstock-connector serve --config <connector.json>
+$CONNECTOR_SH status
+$CONNECTOR_SH ingest --request <ingest-request.json>
 ```
 
-已有连接器与 PAT（来自 `setup`、中心 Web/API 或自动化）时，在连接器主机执行：
+独立连接器包（已有连接器与 PAT）：
 
 ```bash
 export FEEDSTOCK_PAT='<数据所属账户的 PAT>'
+feedstock-connector serve --config <connector.json>
 feedstock-connector ingest --config <connector.json> --request <ingest-request.json>
 ```
 

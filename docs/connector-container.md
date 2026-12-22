@@ -13,7 +13,7 @@ bash scripts/package-connector-container.sh
 ```
 
 - 从已提交 git 快照取连接器源码，构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
-- 最终包只包含安装/运行所需文件：`scripts/install-connector.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`config.example.json`、README/AGENTS 或镜像构建文件。目标机不需要 Node/npm。
+- 最终包只包含安装/运行所需文件：`scripts/install-connector.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`skills/`（`feedstock-data-governance` 与 `feedstock-retrieval`）、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`config.example.json`、README/AGENTS 或镜像构建文件。目标机不需要 Node/npm。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前 HEAD 版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
 - 首次构建需要的来源与 `docs/deployment.md` 一致（Node 基础镜像、npm 源；可用 `NODE_IMAGE`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK` 覆盖）。
@@ -59,6 +59,9 @@ bash scripts/install-connector.sh --non-interactive \
   app/
     docker/connector-compose.yaml
     docs/
+  skills/                       # 随连接器包安装/更新；外部 agent 可链接此目录
+    feedstock-data-governance/
+    feedstock-retrieval/
   data/                         # 挂载到容器 /data；升级保留
     connector.json
     secrets/pat.txt
@@ -73,6 +76,7 @@ bash scripts/install-connector.sh --non-interactive \
 ```
 
 - 运行时容器只把 `<安装目录>/data` 挂载到 `/data`；Node 运行时与 `dist/` 在镜像内，`app/` 不挂载进容器。数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时为中心镜像内非 root 用户运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
+- `skills/` 随连接器包安装和更新：升级时整体替换技能目录，不修改 `data/`、连接器身份、PAT 与证书。外部 agent 通过符号链接使用技能，例如把 `<agent 技能目录>/feedstock-data-governance` 链接到 `<安装目录>/skills/feedstock-data-governance`（检索技能同理；是否链接整个 `skills/` 目录按客户端约定）。技能不保存独立配置：数据治理技能从技能文件真实路径解析安装目录，使用 `<安装目录>/connector.sh`、`data/connector.json` 与 `data/secrets/pat.txt`；检索技能使用 MCP 客户端配置（可引用安装目录中的 `center_url` 与 PAT 文件）。
 - 连接器不自动清理历史原文 blob/清单；磁盘容量由部署方规划。
 - 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9044），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心和本机 API。该端口需在宿主防火墙放行。
 - 容器只运行服务；`setup`/`ingest` 由安装器或管理入口启动一次性容器执行，共用同一数据目录。

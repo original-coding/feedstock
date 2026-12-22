@@ -70,7 +70,7 @@ Linux 容器离线包（`scripts/package-connector-container.sh` 产出）安装
 
 ### 交付记录（implementer，分支 `t03-container-installer`）
 
-- 分支：`t03-container-installer`（基于 `integration/connector-global-cli@d99073c`）。实现提交：`b5184c5`（`feat(connector): 容器安装器接入全局 CLI 与统一实例控制入口`）；本 ticket 更新为紧随其后的文档提交。收尾合并 `integration/connector-global-cli` 时为 `Already up to date`。
+- 分支：`t03-container-installer`（基于 `integration/connector-global-cli@d99073c`）。实现提交：`b5184c5`（`feat(connector): 容器安装器接入全局 CLI 与统一实例控制入口`）；补充提交：`2f52010`（`fix(connector): 卸载帮助不再描述旧技能目录`，仅帮助措辞，无行为变化）；本 ticket 更新为其后的文档提交。收尾合并 `integration/connector-global-cli` 时为 `Already up to date`。
 - 改动文件：
   - `scripts/install-connector.sh`：移除旧内嵌 `connector.sh` heredoc；复制 `connector-control.sh` 为 `<install-dir>/connector.sh`（0755、临时文件 + `mv` 原子更新）；`install.env` 增加 `INSTALL_KIND=container` 并保留 `GLOBAL_CLI_PATH`；新增 `--cli-dir`/`--force-cli`；setup/启动后调用 `connector-cli-install.sh install`（先写 `install.env` + `connector.sh`，再装 CLI/更新指针）；升级保留 `data/`、`INSTALLED_AT` 与既有 CLI 位置，清理旧 `<install-dir>/skills` 与 `data/skills`，拒绝同目录切换安装形态；`install-info.txt`/结束输出改为新命令面；`--help` 中文。
   - `scripts/package-connector-container.sh`：发布包顶层新增 `connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`（与 `install-connector.sh` 同级，保持 `install-connector.sh` 一级目录）；必需文件与 `bash -n` 校验覆盖 4 个脚本；禁止项增加 `scripts/`；`package-info.txt` 的 `contents` 改为 `installer-control-cli-and-image`；`--rebuild`/复用逻辑保持不变。
@@ -110,7 +110,7 @@ Linux 容器离线包（`scripts/package-connector-container.sh` 产出）安装
 - `bash tests/connector/test-control-entry.sh`：`388 passed, 0 failed`（未改该测试；容器 ingest 无 `local_disk_path` 时行为与旧断言一致）。
 - `bash tests/connector/test-global-cli.sh`：`pass: 649, fail: 0`（未改 T02 实现）。
 - `bash scripts/check-docs.sh`：`OK`（80 Markdown、771 链接；历史词扫描无命中）。
-- `bash scripts/package-connector-container.sh --rebuild`：rc=0；镜像 `feedstock-connector:b5184c5f3`（`docker run ... node` 验证镜像内 `dist/instance.js`/`cli.js`/`server.js` 均存在）；离线包 `tmp/connector-container-package/feedstock-connector-b5184c5f3-linux-amd64.tar.gz`（70,564,434 bytes，sha256 `68455a58e027dc5e2107b931eae9c1fe0d6e1b9ee31a73d7cbff541f624598ae`）；解包仅 15 个条目（顶层 4 脚本 + `RELEASE-INFO` + `docker/connector-compose.yaml` + 3 份 docs + `images/{manifest.env,connector.tar}`），无 `skills/`、`scripts/`、源码/测试；`package-info.txt` 的 `contents: installer-control-cli-and-image`；解包后 `bash install-connector.sh --help` rc=0，中文且含 `--cli-dir`/`--force-cli`/全局 CLI/控制入口/卸载，无 skills/up/down 文案。
+- `bash scripts/package-connector-container.sh --rebuild`：rc=0（补充提交 `2f52010` 仅调整卸载帮助措辞，未重新打包；最终包以合并后 HEAD 重跑为准）；镜像 `feedstock-connector:b5184c5f3`（`docker run ... node` 验证镜像内 `dist/instance.js`/`cli.js`/`server.js` 均存在）；离线包 `tmp/connector-container-package/feedstock-connector-b5184c5f3-linux-amd64.tar.gz`（70,564,434 bytes，sha256 `68455a58e027dc5e2107b931eae9c1fe0d6e1b9ee31a73d7cbff541f624598ae`）；解包仅 15 个条目（顶层 4 脚本 + `RELEASE-INFO` + `docker/connector-compose.yaml` + 3 份 docs + `images/{manifest.env,connector.tar}`），无 `skills/`、`scripts/`、源码/测试；`package-info.txt` 的 `contents: installer-control-cli-and-image`；解包后 `bash install-connector.sh --help` rc=0，中文且含 `--cli-dir`/`--force-cli`/全局 CLI/控制入口/卸载，无 skills/up/down 文案。
 - 真实 Docker 冒烟（手工，临时目录已清理）：
   - 用重建镜像执行 `FEEDSTOCK_INGEST_PATH_SCAN_V1` 脚本（`--network none`），含重复与含空格路径的请求输出 NUL 列表并去重，正确保留 `/data/...`。
   - 用解包后的控制入口 + 重建镜像 + 真实 Docker 对临时安装目录执行 `connector.sh status --json` / `info --json`：rc=0，固定 8 字段/8 字段，`process_state=stopped`、`online=unknown`，stdout 仅 JSON，stderr 为空，无 PAT/凭据泄漏。

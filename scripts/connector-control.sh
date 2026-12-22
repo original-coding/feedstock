@@ -1755,7 +1755,7 @@ print_help_uninstall() {
   - 默认交互确认（默认否）；自动化（非交互）必须显式 --yes。
   - --purge-data 且交互模式时会再次确认是否删除数据（默认否）。
   - 移除：实例控制入口、app/、运行时、日志、.run/、install.env、install-info.txt、
-    connector.env、旧 skills/ 目录；停止并移除容器（不删数据卷）。
+    connector.env 与旧版残留目录；停止并移除容器（不删数据卷）。
   - 全局 CLI 仅当它是本项目生成（含 feedstock-connector-managed: v1 标记）且安全时删除；
     当前指针仅当指向本安装目录时删除；当前指针指向其他安装时不会删除全局 CLI 或指针。
   - 递归删除前校验目标均位于安装目录内；data/ 清理同样校验。

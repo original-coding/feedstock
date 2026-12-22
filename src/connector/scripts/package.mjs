@@ -285,6 +285,7 @@ const FORBIDDEN_SEGMENTS = new Map([
   ['tmp', 'temporary files must not be packaged'],
   ['secrets', 'secret material must not be packaged'],
   ['src', 'TypeScript sources must not be packaged (only compiled dist/)'],
+  ['skills', 'agent skills are delivered in the separate SKILL package and must not be bundled'],
 ]);
 
 /** Returns human-readable violations for package entries (files or directories). */
@@ -540,34 +541,6 @@ function checkPeExecutable(path) {
   }
 }
 
-function stageSkills(stagingDir) {
-  const outDir = join(root, 'tmp', `package-skills-${process.pid}-${Date.now()}`);
-  const skillNames = ['feedstock-data-governance', 'feedstock-retrieval'];
-  try {
-    const build = spawnSync(
-      'bash',
-      [join(repoRoot, 'scripts', 'package-skills.sh'), '--out-dir', outDir],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    if (build.error || build.status !== 0) {
-      fail(`unable to build agent skills: ${tail(build.error ? build.error.message : build.stderr || build.stdout)}`);
-    }
-    const skillsDir = join(stagingDir, 'skills');
-    mkdirSync(skillsDir, { recursive: true });
-    for (const name of skillNames) {
-      const archive = join(outDir, `${name}.zip`);
-      if (!existsSync(archive)) fail(`unable to build agent skills: missing ${name}.zip`);
-      const extract = spawnSync('python3', ['-m', 'zipfile', '-e', archive, skillsDir], { encoding: 'utf8' });
-      if (extract.error || extract.status !== 0) {
-        fail(`unable to stage agent skill ${name}: ${tail(extract.error ? extract.error.message : extract.stderr)}`);
-      }
-      if (!existsSync(join(skillsDir, name, 'SKILL.md'))) fail(`staged agent skill ${name} is missing SKILL.md`);
-    }
-  } finally {
-    rmSync(outDir, { recursive: true, force: true });
-  }
-}
-
 async function stageCommon(stagingDir, version) {
   mkdirSync(stagingDir, { recursive: true });
   cpSync(join(root, 'dist'), join(stagingDir, 'dist'), { recursive: true });
@@ -579,7 +552,6 @@ async function stageCommon(stagingDir, version) {
     if (!existsSync(source)) fail(`missing docs/${doc}`);
     copyFileSync(source, join(stagingDir, 'docs', doc));
   }
-  stageSkills(stagingDir);
   chmodSync(join(stagingDir, 'config.example.json'), 0o644);
   chmodSync(join(stagingDir, 'README.md'), 0o644);
   return stagingDir;

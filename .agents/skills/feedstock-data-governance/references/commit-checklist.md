@@ -6,9 +6,10 @@
 
 - [ ] 首次接入：PAT 属于数据/项目所属账户，连接器也属于该账户；未使用管理员账号、共享服务账号或他人 PAT；复用已有连接器时已确认 `setup` 的 owner 校验通过（中心 `/connector/ingest` 不做服务端 owner==PAT 校验）。
 - [ ] 更新已有项目：当前账号是所有者、管理员或项目级 `manage_grants`；使用首次绑定的原连接器；文件级管理权未用于替换项目快照。
-- [ ] 连接器已启动并在线（最近 1 分钟有心跳，`online=true`）；中心可达且 TLS 可信；`storage_dir` 可写、空间足够；同一项目没有并发接入。
+- [ ] 当前实例已完成 `setup`：`feedstock-connector status --json` 正常返回，`process_state=running` 且 `online=true`（最近 1 分钟有心跳）；`storage_dir` 可写、空间足够；同一项目没有并发接入。
 - [ ] `ingest` 在连接器主机本机执行（回环调用）；未通过代理或远程主机调用。
-- [ ] PAT 放在环境变量或 `0600` 文件；连接器凭据只来自 `0600` 的 `connector.json`；二者都不在请求 JSON、命令行可见区、仓库或日志中。
+- [ ] 连接器配置、PAT 与 CA 由 `feedstock-connector` 自行读取和管理；本技能不读取、不复制、不打印，也不把它们写进请求 JSON、命令参数、仓库、日志或截图；发现泄露立即撤销/轮换。
+- [ ] CLI 不存在或 `status --json` 显示实例未完成 `setup` 时已停止，并请用户先安装连接器、完成 `setup`；未自行安装连接器、生成配置或绕过 CLI。
 
 ## B. 文件、路径与完整快照
 
@@ -16,7 +17,7 @@
 - [ ] 本次 `files` 是项目的完整当前快照（非空）；移除文件时保留其余文件；未用空列表清空项目；项目整体下线改用 `hidden`。
 - [ ] 每个 `path` 是相对 POSIX 路径：无前导/尾随 `/`、无空段、`.`、`..` 或 NUL；同快照唯一；语义清晰、稳定；未用版本/过程词。
 - [ ] 未变文件保持原 `path`；改内容只更新 `content_hash`；未把改名/移动当作更新；确需新文件时按新文件处理并说明理由。
-- [ ] `local_disk_path` 在连接器主机存在、可读，且指向最终源文件（不提交中心）。
+- [ ] `local_disk_path` 是连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载；相对路径可能被拒绝），在连接器主机存在、可读，且指向最终源文件（不提交中心）。
 
 ## C. 描述符与敏感信息
 
@@ -66,7 +67,7 @@
   python3 scripts/check_ingest_request.py <ingest-request.json>
   ```
 
-  - 相对 `local_disk_path` 按执行命令的当前工作目录解析；在连接器主机建议使用绝对路径。
+  - `local_disk_path` 应使用连接器主机上的绝对路径；示例中的相对路径仅用于技能根目录自检。容器安装形态会按请求中的宿主绝对路径只读挂载，相对路径可能被拒绝。
   - 固定示例回归（在技能根目录执行）：`python3 scripts/check_ingest_request.py assets/ingest-request.example.json`。
   - 脚本不检查项目历史密级、归属权限、连接器在线与 discoverability，仍需人工确认。
 
@@ -80,15 +81,18 @@
 
 ## F. 提交与结果
 
-- [ ] 首次接入已按 `setup --help` 完成终端配置（或已有连接器/PAT 配置），并使用数据所属账户；`setup` 未打印/保存用户密码。
-- [ ] 提交命令（PAT 只用环境变量或 PAT 文件，不写进命令参数）；容器安装优先使用 `<安装目录>/connector.sh ingest --request <ingest-request.json>`，独立连接器包使用下列命令：
+- [ ] 首次接入已由用户以数据所属账户完成 `feedstock-connector setup`（或已有可用连接器配置）；`setup` 未打印/保存用户密码。
+- [ ] 先确认 PATH 中有 `feedstock-connector`，再按顺序执行（不指定配置文件，不传入 PAT、连接器凭据或文件位置）：
 
   ```bash
-  export FEEDSTOCK_PAT='<数据所属账户的 PAT>'
-  feedstock-connector ingest --config <connector.json> --request <ingest-request.json>
+  command -v feedstock-connector          # 不存在则停止，并请用户先安装连接器、完成 setup
+  feedstock-connector status --json
+  feedstock-connector start               # 仅当 process_state 不是 running 时执行
+  feedstock-connector ingest --request <ingest-request.json>
   ```
 
-  PAT 文件选项与 stdin 方式以 `ingest --help` 为准。
+  - `status --json` 只读取 `process_state`/`online` 等状态字段；路径类字段不记录、不展示、不写入报告。
+  - 若 CLI 报实例未完成 `setup`、配置不可用或用法错误，停止并请用户先安装连接器、完成 `setup`；不绕过 CLI，不直接运行连接器内部命令。
 
 - [ ] 退出码 `0`；stdout 单行结果含 `status`、`project_id`、`snapshot_hash`。首次接入为 `created`；`unchanged` 视为成功；`updated` 符合预期。
 - [ ] 已核对 `owner` 为数据/项目所属账户；不是预期 owner 时停止后续治理并按规范第 12 节确认归属。
@@ -112,7 +116,7 @@
 | `422 validation.failed`、`ingest.invalid_snapshot`、`ingest.empty_files`、`ingest.unsupported_classification`、`ingest.classification_change`、`ingest.hash_mismatch`、`version.unsupported` | 不要盲目重试：按 `errors` 修正文件、hash、路径、标签、密级或结构后重新提交完整快照。 |
 | `401`（PAT/连接器凭据无效或过期） | 确认使用数据所属账户的有效 PAT 与正确连接器凭据；不借用他人 PAT，不把凭据贴到 issue。 |
 | `403 access.denied` | 不是所有者/管理员/有效项目级管理者，或 hidden 项目限制：核对归属权限并请所有者/管理员处理；不绕过。 |
-| `409 connector.offline` | 先启动/恢复连接器并等待心跳在线，再重试。 |
-| 退出码 `2` | 用法或本地配置/PAT 问题：按 `--help` 与错误说明检查命令、配置文件与 PAT 来源。 |
+| `409 connector.offline` | 先确认 `feedstock-connector status --json` 显示 `online=true`（未运行则 `feedstock-connector start`）并等待心跳在线，再重试；CLI 不存在或实例未完成 `setup` 时停止，并请用户先安装连接器、完成 `setup`。 |
+| 退出码 `2` | 用法、实例或 CLI 问题：按 CLI 给出的错误与下一步命令处理；CLI 不存在或实例未完成 `setup` 时停止，并请用户先安装连接器、完成 `setup`。 |
 
 完整错误表见规范第 8.2 节。清单无法解释的异常：保留 `request_id`、错误码与脱敏现象，找资源所有者或管理员；不要粘贴原始请求体、凭据或原文。

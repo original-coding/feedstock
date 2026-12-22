@@ -159,8 +159,8 @@ ok "解压后入口通过（--help 列出 setup/serve/ingest；--version；setup
 
 # 包内容快速核对（verify-package 已做完整检查；这里防止复制错产物）。
 TAR_LIST="$(tar -tzf "$FINAL_TAR")"
-if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src)(/|$)|\.test\.[a-z]+$' >/dev/null; then
-  die "Linux 包包含禁止内容（测试/依赖/秘密/源码）"
+if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src|skills)(/|$)|\.test\.[a-z]+$' >/dev/null; then
+  die "Linux 包包含禁止内容（测试/依赖/秘密/源码/SKILL）"
 fi
 WIN_STRUCTURE="$(python3 - "$FINAL_ZIP" <<'PY'
 import sys, zipfile
@@ -177,8 +177,6 @@ required = [
     'README.md',
     'docs/connector.md',
     'docs/connector-setup.md',
-    'skills/feedstock-data-governance/SKILL.md',
-    'skills/feedstock-retrieval/SKILL.md',
     'BUILD-INFO.json',
 ]
 with zipfile.ZipFile(path) as zf:
@@ -195,7 +193,7 @@ with zipfile.ZipFile(path) as zf:
         raise SystemExit(f'missing Windows package entries: {missing}')
     forbidden = [
         name for name in names
-        if any(seg in {'node_modules', 'test', 'tests', 'secrets', 'src'} for seg in name.split('/'))
+        if any(seg in {'node_modules', 'test', 'tests', 'secrets', 'src', 'skills'} for seg in name.split('/'))
         or name.endswith('.test.js')
     ]
     if forbidden:

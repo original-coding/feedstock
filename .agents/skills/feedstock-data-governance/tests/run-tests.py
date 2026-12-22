@@ -21,6 +21,54 @@ SKILL_DIR = TESTS_DIR.parent
 EXAMPLE = SKILL_DIR / "assets" / "ingest-request.example.json"
 HELPER = SKILL_DIR / "scripts" / "check_ingest_request.py"
 
+# CLI-only 文档要求：只通过 PATH 中的全局 CLI 完成 status/start/ingest，不接触安装目录/连接器配置/PAT 路径。
+CLI_ONLY_REQUIRED = {
+    "SKILL.md": [
+        "feedstock-connector status --json",
+        "feedstock-connector start",
+        "feedstock-connector ingest --request",
+        "command -v feedstock-connector",
+        "setup",
+        "先安装连接器",
+        "停止",
+        "绝对路径",
+        "check_ingest_request.py",
+        "discoverability",
+        "完成条件",
+    ],
+    "references/commit-checklist.md": [
+        "feedstock-connector status --json",
+        "feedstock-connector start",
+        "feedstock-connector ingest --request",
+        "setup",
+        "先安装连接器",
+        "停止",
+        "绝对路径",
+        "check_ingest_request.py",
+        "content_hash",
+        "discoverability",
+    ],
+    "assets/README.md": ["local_disk_path", "绝对"],
+}
+
+FORBIDDEN_DOC_PATTERNS = [
+    # 只允许本技能自己的名字与全局 CLI 名；其他 feedstock-* 技能/资源（含已下线的检索技能）一律拒绝。
+    ("未知 feedstock 技能/资源引用", re.compile(r"feedstock-(?!data-governance\b|connector\b)[a-z][a-z0-9-]*")),
+    ("旧技能安装路径", re.compile(r"skills[/\\]feedstock")),
+    ("连接器控制/配置/环境文件引用", re.compile(r"\bconnector\.(?:sh|cmd|ps1|json|env)\b")),
+    ("安装环境/信息文件引用", re.compile(r"(?<![A-Za-z0-9_])install\.env\b|install-info\.txt")),
+    ("PAT 路径引用", re.compile(r"\bpat\.txt\b|data[/\\]secrets")),
+    ("通过技能路径定位安装目录", re.compile(r"readlink\s+-f|SKILL_REAL|CONNECTOR_HOME|CONNECTOR_CONFIG|PAT_FILE")),
+    ("安装目录/默认目录引用", re.compile(r"\.local/share/feedstock-connector|LOCALAPPDATA[^\n]{0,60}feedstock-connector|连接器安装目录|安装目录", re.IGNORECASE)),
+    ("旧连接器启动/配置命令", re.compile(r"feedstock-connector\s+serve\b|(?<![A-Za-z0-9_-])--config(?![A-Za-z0-9_-])")),
+    ("PAT 命令行/赋值用法", re.compile(r"PAT\s*=|--pat(?:-file)?\b")),
+    ("连接器运行时/控制入口引用", re.compile(r"connector-control|feedstock-connector-tray|WindowsApps|\b(?:server|cli)\.js\b|\bnode\.exe\b|\.cjs\b")),
+    ("PAT 形态", re.compile(r"fspat_[A-Za-z0-9_-]{12,}")),
+    ("连接器凭据形态", re.compile(r"fsc_[A-Za-z0-9_-]{12,}")),
+    ("私钥 PEM", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("本机绝对路径", re.compile(r"/home/|/Users/|/root/|/mnt/|[A-Za-z]:[/\\]Users[/\\]")),
+]
+
 
 def default_schema_path() -> Path:
     # .agents/skills/feedstock-data-governance/tests -> 仓库根
@@ -273,6 +321,46 @@ def test_usage(suite: Suite) -> None:
     suite.check("--help 退出码 0", help_result.returncode == 0 and "用法" in help_result.stdout, f"rc={help_result.returncode}")
 
 
+def test_cli_only_docs(suite: Suite) -> None:
+    texts: dict[str, str] = {}
+    for rel_path in CLI_ONLY_REQUIRED:
+        path = SKILL_DIR / rel_path
+        suite.check(f"存在 SKILL 文档: {rel_path}", path.is_file())
+        if path.is_file():
+            texts[rel_path] = path.read_text(encoding="utf-8")
+
+    for rel_path, terms in CLI_ONLY_REQUIRED.items():
+        missing = [term for term in terms if term not in texts.get(rel_path, "")]
+        suite.check(
+            f"{rel_path} 包含 CLI-only 必需内容（命令、停止提示、绝对路径建议）",
+            not missing,
+            f"缺少: {missing}",
+        )
+
+    for rel_path in (
+        "SKILL.md",
+        "references/commit-checklist.md",
+        "assets/README.md",
+        "scripts/check_ingest_request.py",
+        "assets/ingest-request.example.json",
+    ):
+        path = SKILL_DIR / rel_path
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        hits = [label for label, pattern in FORBIDDEN_DOC_PATTERNS if pattern.search(text)]
+        suite.check(f"{rel_path} 无禁用路径/连接器内容/旧命令", not hits, f"命中: {hits}")
+
+    skill_dirs = sorted(
+        path.name for path in SKILL_DIR.parent.iterdir() if path.is_dir() and not path.name.startswith(".")
+    )
+    suite.check(
+        "skills 目录只保留数据治理技能（检索技能目录已删除）",
+        skill_dirs == ["feedstock-data-governance"],
+        f"实际目录: {skill_dirs}",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="feedstock-data-governance 固定用例测试")
     parser.add_argument("--schema", type=Path, default=default_schema_path(), help="ingest-request schema 路径")
@@ -293,6 +381,7 @@ def main() -> int:
     suite = Suite()
     print(f"schema: {schema_path}")
     print(f"skill:  {SKILL_DIR}")
+    suite.test("CLI-only 文档与路径/秘密检查", lambda: test_cli_only_docs(suite))
     suite.test("示例形状与静态检查", lambda: test_example_shape(suite, schema))
     suite.test("示例通过校验脚本", lambda: test_example_passes_helper(suite))
     suite.test("classification 可选", lambda: test_classification_optional(suite))

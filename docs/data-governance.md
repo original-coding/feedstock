@@ -21,7 +21,7 @@
 ### 1.2 适用范围与边界
 
 - **适用**：准备接入或更新 feedstock 项目的数据提供方；代为准备描述符、生成接入请求、校验、接入和复核的 agent。
-- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[部署与验收手册](deployment.md) 与 [连接器实现说明](connector.md)）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP 的协议与工具用法（见 [MCP 接入指南](mcp.md) 与 [MCP 契约](../spec/mcp/README.md)）；SKILL 的触发与工作流见 [.agents/skills/](../.agents/skills/)。
+- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[部署与验收手册](deployment.md) 与 [连接器实现说明](connector.md)）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP 的协议与工具用法（见 [MCP 接入指南](mcp.md) 与 [MCP 契约](../spec/mcp/README.md)）；SKILL 的触发与工作流见数据治理 SKILL（`SKILL.md`）。
 - **当前版本边界**（不承诺）：不支持 L3/L4 密级、字段级脱敏、数据删除、项目 ZIP、断点续传/HTTP Range、正文 chunk 索引；系统不提供删除入口，原文只留在数据源域。详见 [docs/current.md](current.md)。
 
 ### 1.3 与业务规则、契约和实现的关系
@@ -310,54 +310,51 @@
    - **当前限制**：中心 `POST /api/v1/connector/ingest` 只校验连接器凭据与有效用户身份，不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的 owner 归属由上述流程与 `setup` 的 owner 校验保证，而不是由 ingest 接口强制。接入后应核对项目 `owner`，不符合时停止后续治理操作并按第 12 节确认归属。
 3. **已有项目的更新权限**：资源所有者、系统管理员或拥有项目级 `manage_grants` 的用户可以重新接入更新内容；管理员代为更新不转移所有权；项目级管理权在 `hidden` 项目上不生效（仅所有者/管理员可更新）；文件级 `manage_grants` 不能替换整个项目快照。
 4. **PAT 管理**：为接入创建命名的 PAT，按需设置有效期（默认 30 天，可单独设置期限），到期前轮换；不再使用时撤销。PAT 与网页会话权限等同，不区分更细 scope；不要把 PAT 作为团队共享凭据。
-5. **凭据保密**：PAT 优先放环境变量或 `0600` 权限的 PAT 文件，不要写进仓库、脚本明文、issue 或截图；避免把 PAT 放在命令行参数可见区（如 `--pat`）造成 shell history/进程列表泄露。连接器凭据保存在 `0600` 的 `connector.json` 中，创建/重置时只显示一次。
+5. **凭据保密**：PAT 与连接器凭据由连接器自身保存和读取（受控权限，创建/重置时只显示一次），不要写进仓库、脚本明文、issue、截图或命令行可见区；不要自行读取、复制或分发连接器配置与 PAT；发现泄露立即撤销/轮换。
 
 ### 7.2 路径 A：连接器终端 `setup`（推荐首次接入）
 
-连接器安装包提供终端配置入口 `feedstock-connector setup`（Linux/Windows 安装包；交互式为主，也支持非交互参数供自动化）。它把“登录中心、创建/复用连接器与 PAT、获取/校验 TLS 证书、生成启动配置”收在一起；核心产物是可启动配置，不要求当场启动服务。具体交互步骤、参数与平台差异以安装包内说明和 `setup --help` 为准。
+连接器安装包提供终端配置入口 `feedstock-connector setup`（Linux/Windows 安装包；交互式为主，也支持非交互参数供自动化）。它把“登录中心、创建/复用连接器与 PAT、获取/校验 TLS 证书、生成启动配置”收在一起；核心产物是可启动配置，不要求当场启动服务。具体交互步骤、参数与平台差异以 `feedstock-connector --help` 与 `setup --help` 为准。
 
 推荐流程：
 
 1. 在数据源主机安装连接器包，以**数据源/连接器所属账户**运行 `feedstock-connector setup`。
 2. 按提示登录中心。若账户被要求强制改密，先在终端完成改密再登录；setup 不保存用户密码。
 3. 选择连接器身份与 PAT 来源：
-   - 终端创建：登录后调用现有 API 创建/复用命名 PAT（`/pats/create`）与连接器（`/connectors/create`）；创建出的 PAT 与连接器均归属于登录账户，PAT 写入独立 `0600` 文件，凭据只写入 `connector.json`，终端不打印明文。
+   - 终端创建：登录后调用现有 API 创建/复用命名 PAT（`/pats/create`）与连接器（`/connectors/create`）；创建出的 PAT 与连接器均归属于登录账户，PAT 与连接器凭据由连接器配置保存（`0600`），终端不打印明文。
    - 使用已有配置：接受已有的 `connector_id`、连接器凭据、PAT 或 PAT 文件，以及已有 CA/证书/私钥；复用前校验连接器 owner 与登录账户一致，不一致时拒绝继续。
 4. 选择 TLS 来源：默认向部署 CA 申请/自动配置连接器证书（或使用已有组织证书）；首次获取部署 CA 时核对安装器给出的 CA SHA-256 指纹，或提供已知 CA 文件/指纹；默认不跳过中心 TLS 校验。SAN 从实际 `public_fetch_url`/监听地址派生，不任意填写。
-5. 设置中心 URL、监听主机/端口、`public_fetch_url`、`storage_dir`、`allowed_origins` 等；setup 校验配置后写入 `connector.json`（含凭据，`0600`）、PAT 文件（`0600`），并配置/校验 TLS 证书与私钥引用，在终端提示文件位置与下一步命令。
+5. 设置中心 URL、监听主机/端口、`public_fetch_url`、`storage_dir`、`allowed_origins` 等；setup 校验配置后保存连接器配置（含凭据，`0600`）与 PAT（`0600`），并配置/校验 TLS 证书与私钥引用，在终端提示下一步命令。
 6. 启动服务并确认在线：
 
    ```bash
-   feedstock-connector serve --config <connector.json>
+   feedstock-connector start
+   feedstock-connector status --json
    ```
 
-   服务启动后立即上报心跳，之后每 15 秒一次；超过 1 分钟未上报中心标记离线。在 Web 连接器页或通过 `POST /api/v1/connectors/detail?connector_id=<connector_id>` 确认 `online=true`。
-7. 按第 9 节准备并自检请求，按第 7.3 节用 `ingest` 提交；`setup` 生成的 PAT 文件可直接用于后续 `ingest`（具体选项见 `ingest --help`）。
+   服务启动后立即上报心跳，之后每 15 秒一次；超过 1 分钟未上报中心标记离线。`status --json` 的 `process_state` 表示本机进程状态，`online` 表示中心确认结果（无法确认时为 `unknown`）；也可在 Web 连接器页或通过 `POST /api/v1/connectors/detail?connector_id=<connector_id>` 确认 `online=true`。
+7. 按第 9 节准备并自检请求，按第 7.3 节用 `feedstock-connector ingest --request <ingest-request.json>` 提交；连接器配置与 PAT 由 CLI 自行读取，无需在命令中传入或暴露。
 
 > 提示：不要用管理员账号或共享服务账号运行首次接入的 `setup` 登录；不要通过 setup 借用、转移或获取他人的连接器凭据。管理员可以帮助准备中心环境，但不应替代数据所有者完成首次接入（首次成功接入人会按规则成为 owner）。
 
-### 7.3 路径 B：已有凭据/配置 + `ingest`
+### 7.3 路径 B：已有连接器 + `feedstock-connector ingest --request`
 
-如果连接器与 PAT 已存在（来自 `setup`、中心 Web 或 API），或由自动化/agent 在连接器主机本机执行：
+如果连接器已安装并完成 `setup`（或已有可用配置），由自动化/agent 在连接器主机本机执行：
 
-1. **准备连接器**：按 [连接器实现说明](connector.md) 与 [部署与验收手册](deployment.md) 准备 `connector.json`（中心地址、`connector_id`、连接器凭据、TLS/CA、监听/取数地址、`storage_dir` 等），启动服务并确认在线。连接器凭据只在创建/重置时显示一次；不要复用他人的连接器凭据。
-2. **准备 PAT**：使用数据/项目所属账户的 PAT。已有 PAT 可放环境变量或 `0600` 文件；没有则在该账户下创建（Web 个人令牌页或 `POST /api/v1/pats/create`，创建时只显示一次）。
+1. **确认连接器与在线状态**：用 `feedstock-connector status --json` 确认当前实例已完成 setup 且 `online=true`（`online` 为中心确认结果，最近 1 分钟有心跳；无法确认时为 `unknown`）；未运行先 `feedstock-connector start`。连接器配置、PAT、CA 与实例数据由 CLI 自行读取和管理，不要读取、复制或传入这些配置与凭据；不要复用他人的连接器凭据。若 CLI 不存在或提示实例未完成 setup，停止并让用户先安装连接器、完成 `setup`。
+2. **确认 PAT 归属**：连接器与接入使用的 PAT 必须属于数据/项目所属账户；没有 PAT 时在该账户下创建（Web 个人令牌页或 `POST /api/v1/pats/create`，创建时只显示一次）。`ingest` 时 PAT 由 CLI 自行读取，不要在命令参数、请求 JSON、日志或截图中暴露。
 3. **本机提交**（在连接器所在主机执行）：
 
    ```bash
-   # 方式一：PAT 放环境变量（不要写入命令历史/日志）
-   export FEEDSTOCK_PAT='<数据所属账户的 PAT>'
-   feedstock-connector ingest \
-     --config <connector.json> \
-     --request <ingest-request.json>
-
-   # 方式二：从 stdin 读取请求（适合脚本/agent）
-   feedstock-connector ingest --config <connector.json> --request - < ingest-request.json
+   command -v feedstock-connector
+   feedstock-connector status --json
+   feedstock-connector start
+   feedstock-connector ingest --request <ingest-request.json>
    ```
 
-   - 如使用 `setup` 生成的 PAT 文件：按 `feedstock-connector ingest --help` 显示的 PAT 文件选项执行，并传入 setup 提示的 PAT 文件路径；不需要把 PAT 写入命令参数或请求 JSON。
-   - `ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/配置错误。
-   - PAT 来源优先级与 PAT 文件选项以当前连接器的 `--help` 为准；`--pat` 仍可用，但容易出现在进程列表和 shell history，不推荐在共享终端使用。
+   - `local_disk_path` 必须是连接器主机上的绝对路径：容器安装形态会把请求引用的宿主绝对路径只读挂载进连接器容器，相对路径可能被拒绝；独立安装形态同样使用绝对路径。请求文件放在连接器主机可读位置。
+   - `ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/实例/配置错误。
+   - 失败时按 CLI 输出的错误与下一步命令处理；不要绕过 CLI 直接运行连接器内部命令，也不要自行写配置或索要秘密。
    - CLI 只封装连接器本机接入接口，不做请求语义校验（校验由连接器服务完成），不提供取数或远程管理命令。
 4. **可选：直接调用本机接入接口**（自动化脚本/agent 在连接器主机上，如 `scripts/seed-demo.py` 的做法）：
 
@@ -369,7 +366,7 @@
    ```
 
    - 接入接口只接受 TCP 对端为 `127.0.0.1`、`::1`（或 IPv4 映射 `::ffff:127.0.0.1`）的直连请求，不信任 `X-Forwarded-For`/`Forwarded`/`X-Real-IP`；不能通过反向代理从其他主机调用。
-   - 连接器凭据从 `connector.json` 读取，PAT 从环境变量或受控文件读取；不要写进脚本、命令行参数或日志；脚本/agent 的输出不得回显它们。
+   - 连接器凭据与 PAT 由连接器本地配置与受控来源提供；不要写进脚本、命令行参数、请求 JSON 或日志；脚本/agent 的输出不得回显它们。
    - 请求体、响应与错误仍按 `spec/schemas/ingest-request.json`、`ingest-result.json`、`problem.json` 校验。
 
 ### 7.4 接入请求字段速查
@@ -481,7 +478,7 @@ shasum -a 256 "<源目录>/面试/题库.md"
 (Get-FileHash -Algorithm SHA256 "<源目录>\面试\题库.md").Hash.ToLower()
 ```
 
-`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
+`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。请求中的 `local_disk_path` 使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载；相对路径可能被拒绝）。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
 
 **步骤 2：生成请求并在提交前自检**
 
@@ -499,23 +496,24 @@ python3 check_ingest_request.py /path/to/ingest-request.json
 python3 -m jsonschema -i /path/to/ingest-request.json spec/schemas/ingest-request.json
 ```
 
-**步骤 3：确认权限、连接器与 secrets**
+**步骤 3：确认权限、连接器与凭据**
 
 - 确认 PAT 属于数据/项目所属账户（首次接入不得用管理员/共享服务账号）；已有项目确认自己具备所有者/管理员/项目级管理者权限，且使用首次绑定的原连接器。
-- 确认连接器在线：Web 连接器页，或由所有者/管理员调用 `POST /api/v1/connectors/detail?connector_id=<connector_id>` 检查 `online=true`；若刚启动服务，等待心跳上报并确认最近 1 分钟内有 `last_seen_at`。
+- 确认连接器在线：`feedstock-connector status --json` 的 `online=true`（最近 1 分钟有心跳），或 Web 连接器页、由所有者/管理员调用 `POST /api/v1/connectors/detail?connector_id=<connector_id>`；若刚启动服务，等待心跳上报并确认最近 1 分钟内有 `last_seen_at`。
 - 确认中心可达、TLS 受信、`storage_dir` 有足够空间；接入时本机回环调用，不经过代理。
 - 扫描描述符与请求：不出现 `fspat_`、`fsc_` 等凭据形态、密码/私钥/ticket、未脱敏个人信息或原文样本；请求 JSON 不包含 PAT/连接器凭据。
 
 **步骤 4：提交并处理结果**
 
 ```bash
-export FEEDSTOCK_PAT='<数据所属账户的 PAT>'
-feedstock-connector ingest --config <connector.json> --request <ingest-request.json>
+feedstock-connector status --json
+feedstock-connector start
+feedstock-connector ingest --request <ingest-request.json>
 ```
 
 - 退出码 `0`：读取 stdout 的 `status`、`project_id`、`snapshot_hash`。首次接入应为 `created`；若为 `updated`/`unchanged` 请核对是否符合预期。
 - 退出码 `1`：读取 stderr 的 problem JSON 的 `code`、`errors`、`request_id`，按第 8.2 节修正；修正后重新提交**完整**快照。
-- 退出码 `2`：检查命令用法/PAT/配置问题。不要把 stderr 中的 problem 直接贴到公开 issue；如需排查，保留 `request_id` 与错误码即可，不带凭据和原文。
+- 退出码 `2`：检查命令用法、当前实例是否已完成 setup 与 CLI 输出；CLI 不存在或实例未完成 setup 时停止，并让用户先安装连接器、完成 `setup`。不要把 stderr 中的 problem 直接贴到公开 issue；如需排查，保留 `request_id` 与错误码即可，不带凭据和原文。
 - 成功接入后，继续第 10 节的接入后验证；如需要 `restricted`/`hidden`，由所有者/管理员立即更新 discoverability。
 
 ## 10. 接入后验证、评测与复核
@@ -536,7 +534,7 @@ feedstock-connector ingest --config <connector.json> --request <ingest-request.j
 ```bash
 export CENTER_URL='https://<center-host>:<port>'
 export CA_CERT='/path/to/ca.crt'
-export FEEDSTOCK_PAT='<当前账号的 PAT>'
+# 当前账号的 PAT 通过环境变量 FEEDSTOCK_PAT 提供（不要写进命令历史、日志或请求 JSON）
 
 # 访问状态查询：按标签过滤，确认项目出现
 curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
@@ -611,7 +609,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 - **摘要**：见第 4.4 节；主题、对象、别名与典型用途齐全，不写测试信息和原文样本。
 - **标签**：`招聘`、`面试`、`人才`；`运营`、`周会`、`收入`、`项目`、`人员`；`FAQ` 作为别名标签参与检索并命中“客服常见问题”。
 - **密级与可见性**：通用规范/FAQ 用 L1；客户案例、经营财务、人员信息用 L2；需要限定受众的 `客户成功案例库` 用 `restricted`；仅所有者/管理员可见的 `高管驾驶舱` 用 `hidden`；公开项目中的内部预算底稿用文件级 `hidden`。详见 [scripts/seed-demo.py](../scripts/seed-demo.py)。
-- **请求与凭据**：首次接入使用数据所属账户（如 `王强` 的账户）PAT 与自己的连接器；PAT 放环境变量/PAT 文件；请求 JSON 不含凭据；提交后核对 `owner`、检索命中与访问状态。
+- **请求与凭据**：首次接入使用数据所属账户（如 `王强` 的账户）PAT 与自己的连接器；PAT 与连接器配置由连接器 CLI 自行读取/管理；请求 JSON 不含凭据；提交后核对 `owner`、检索命中与访问状态。
 
 ### 11.2 具体反例
 
@@ -627,7 +625,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | 把文件名改了再重新接入作为“更新” | 路径是文件身份，改名等于新文件；旧文件隐藏且旧授权不迁移。 | 保持原路径更新内容；确需新文件时重新说明理由、摘要与密级，并处理旧文件。 |
 | 发现敏感内容后只想“设为 hidden”或提交空快照删除 | hidden 不是删除（历史、授权与管理员可见描述符仍保留，恢复可见后原授权重新生效）；空快照无效。 | 需要阻断时先设置 hidden/受限并评估；凭据泄露先轮换；从完整快照移除文件（只隐藏）；密级需提升时另建项目；按第 6.2 节处理。 |
 | 用管理员或共享服务账号 PAT 完成首次接入 | 首次成功接入人成为所有者；审批与治理责任落到错误账户；管理员代为更新也不转移所有权。 | 使用数据/项目所属账户 PAT；连接器与数据账户保持一致；管理员只做平台管理。 |
-| 把 PAT 写进请求 JSON、脚本、仓库、issue 截图，或用 `--pat` 在共享终端明文传入 | 凭据泄露；PAT 与网页会话权限等同。 | PAT 放环境变量或 `0600` 文件；不放命令行可见区；泄露后立即撤销/轮换。 |
+| 把 PAT 写进请求 JSON、脚本、仓库、issue 截图或命令行可见区 | 凭据泄露；PAT 与网页会话权限等同。 | PAT 由连接器自行读取或受控来源提供；不放命令行可见区；泄露后立即撤销/轮换。 |
 | 先算好 hash，再编辑文件后提交 | 源文件与声明 hash 不一致，整次接入失败（`ingest.hash_mismatch`）。 | 对最终文件重新计算并确认 hash 后再提交；接入前不再改动文件。 |
 | 摘要写“仅限 XX 查看”“已脱敏，可公开”，或把密级当访问控制说明 | 摘要/标签不执行权限；访问由服务端按密级、discoverability、授权裁决。 | 用密级与 discoverability 正确控制；摘要只描述内容。 |
 | 把整份网盘/备份目录直接接入，或把不相关文件堆进“杂项”项目 | 描述符噪声大、召回变差；易混入秘密/临时文件；难以维护。 | 按主题与受众选择文件、拆分项目；清理临时/测试/敏感内容后再接入。 |
@@ -682,7 +680,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | 项目最高密级 | `L2`（首快照含 L2 文件，后续可新增 L1/L2） |
 | 文件 | `面试/题库.md`（L2，摘要“产品、运营、研发岗位结构化面试题库与评分要点”）；`面试/评估表.md`（L1，摘要“候选人面试评估表与录用建议模板”） |
 
-对应的接入请求形状（实际提交时替换 `local_disk_path` 与 `content_hash`）：
+对应的接入请求形状（实际提交时把 `local_disk_path` 替换为连接器主机上的绝对路径，并替换 `content_hash`）：
 
 ```json
 {
@@ -717,15 +715,15 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | --- | --- |
 | 身份与权限 | 首次接入使用数据账户（王强）PAT 与自己的连接器；未使用管理员/共享服务账号；项目 owner 即该账户。 |
 | 文件选择 | 2 个文件同属招聘面试主题；无秘密、无未脱敏个人信息、无临时/测试文件；`files` 非空。 |
-| 路径 | `面试/题库.md`、`面试/评估表.md`：相对 POSIX、无前导/尾随 `/`、无空段/`.`/`..`/NUL，唯一且语义清晰；`local_disk_path` 在连接器主机可读。 |
+| 路径 | `面试/题库.md`、`面试/评估表.md`：相对 POSIX、无前导/尾随 `/`、无空段/`.`/`..`/NUL，唯一且语义清晰；`local_disk_path` 为连接器主机上的绝对路径且可读（容器安装形态按宿主绝对路径只读挂载）。 |
 | Hash | 按 `scripts/seed-demo.py` 的 `project_file_content(...)` 生成源文件后计算 SHA-256；两文件 `content_hash` 与本地内容一致，自检脚本通过。 |
 | 摘要 | 项目摘要覆盖主题、对象（各岗位、面试官）、材料类型（题库、评估表、录用建议）与用途；文件摘要主题/对象清楚；不含测试信息、秘密、个人信息或原文样本。 |
 | 标签 | 3 个（`招聘`、`面试`、`人才`），≤10，均 1..64 码点、非空、无 NUL；覆盖名称之外的常用词与身份词。 |
 | 空列表/完整快照 | `files` 含项目当前全部 2 个文件；不是空列表。 |
 | 密级与 L3/L4 | 仅 L1/L2；无 L3/L4；两文件为新路径，显式给出密级；首快照最高 L2，`project_max_classification=L2`。 |
 | discoverability | 演示计划为 `public`；接入默认即 public；无需额外更新。若为真实项目需要 restricted/hidden，接入后由所有者/管理员更新。 |
-| 连接器与中心 | 演示中连接器已启动且在线（心跳正常）；`storage_dir` 可写；本机回环调用；未并发接入同一项目。 |
-| 凭据与秘密 | 请求 JSON 不含 PAT/连接器凭据；PAT 由环境变量/PAT 文件提供；连接器配置文件 `0600`。 |
+| 连接器与中心 | 演示中连接器已启动且在线（`feedstock-connector status --json` 的 `online=true`，心跳正常）；`storage_dir` 可写；本机回环调用；未并发接入同一项目。 |
+| 凭据与秘密 | 请求 JSON 不含 PAT/连接器凭据；PAT 与连接器配置由连接器 CLI 自行读取/管理，不在命令或请求中暴露；配置与秘密文件保持受控权限（`0600`）。 |
 | 请求结构 | 仅含 `schema_version`、`project{name,summary,tags}`、`files[...]`；`schema_version="1"`；无未知字段；通过 `spec/schemas/ingest-request.json` 校验与自检脚本。 |
 | 幂等与重试 | 首次提交预期 `created`；原样重试得到 `unchanged`；若遇 `409 connector.conflict`/`503`/网络中断按第 8.2 节重试；422 类错误先修正。 |
 
@@ -740,7 +738,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 
 只读、不联网，仅使用 Python 3 标准库。校验字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式与本地文件 SHA-256 一致性。它不能替代连接器/中心校验：不检查项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线与 discoverability。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源。
 
-保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。相对 `local_disk_path` 按当前工作目录解析；建议使用连接器主机上的绝对路径。
+保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载；相对路径仅便于本地自检，真实接入可能被拒绝）；相对路径按当前工作目录解析。
 
 ```python
 #!/usr/bin/env python3

@@ -56,7 +56,7 @@ bash install-connector.sh --non-interactive \
 
 - 数据目录固定挂载到容器 `/data`；安装器拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数；`--install-system-ca` 在容器内不可用，会提示并忽略（请用 `--ca-fingerprint`/`--ca-file` 并在调用方/浏览器另行信任部署 CA）。
 - 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或修改配置时，可在交互菜单选择“升级并重新运行 setup”，或非交互加 `--reconfigure`（安装器先停服，再重跑 setup；setup 从 `data/` 中的原有 `connector.json`、`secrets/pat.txt` 与 `secrets/ca.crt` 读取默认值，默认复用已有连接器身份和 PAT）。
-- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。升级时若未传 `--cli-dir` 且 `install.env` 记录了 `GLOBAL_CLI_PATH`，安装器沿用原 CLI 目录；`--cli-dir` 显式指向新位置时原位置由本项目安装的 CLI 不会自动删除。
+- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。升级时若未传 `--cli-dir` 且 `install.env` 记录了 `GLOBAL_CLI_PATH`，安装器沿用原 CLI 目录；`--cli-dir` 显式指向新位置时原位置由本项目安装的 CLI 不会自动删除。镜像标签随版本变化时 `compose up -d` 重建容器；同版本升级若镜像未变化则可能保持同一容器，但数据、入口、全局 CLI 与指针仍按当前安装更新（不保证同版本升级重建容器）。
 - 同目录形态切换：已有安装的 `INSTALL_KIND` 不是 `container`（例如独立包或 Windows 安装）时拒绝并提示改用新目录或对应安装器；非空目录、缺少/非法 `INSTALL_FORMAT`、`INSTALL_DIR` 不一致、`app`/`data` 为符号链接等会被拒绝。
 - 升级时清理安装目录与 `data/` 下残留的 `skills/` 目录与临时残留；安装器不安装、不更新任何技能目录。
 

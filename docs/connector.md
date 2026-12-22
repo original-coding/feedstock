@@ -380,7 +380,7 @@ feedstock-connector --version
 **`ingest` 与 `local_disk_path`**
 
 - `ingest --request <文件|->` 使用实例自己的 `data/connector.json` 与 PAT（默认 `data/secrets/pat.txt`；可用 `--pat-file`/`--pat` 覆盖）；`--request -` 从 stdin 读取请求。`local_disk_path` 必须使用连接器主机上的绝对路径。
-- **容器**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先启动一次无网络、无挂载的辅助容器只读扫描请求；随后只把请求显式引用、且已通过校验的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径（不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次）。存在需额外挂载的宿主文件时，一次性容器以 `ingest --direct` 直接执行接入管道（共享 `data/` 存储与中心客户端，并受跨进程项目锁保护）；请求不含需额外挂载的宿主文件（无 `local_disk_path` 或全部位于 `/data` 下）时，仍经常驻连接器的本地 API 处理。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝。源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1）；相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2；错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。
+- **容器**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先启动一次无网络、无挂载的辅助容器只读扫描请求；随后只把请求显式引用、且已通过校验的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径（不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次）。存在需额外挂载的宿主文件时，一次性容器以 `ingest --direct` 直接执行接入管道（共享 `data/` 存储与中心客户端，并受跨进程项目锁保护）；请求不含需额外挂载的宿主文件（无 `local_disk_path` 或全部位于 `/data` 下）时，仍经常驻连接器的本地 API 处理。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝。源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1）；相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2；错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。`--direct` 路径遇同项目并发时以 problem JSON 输出 `409 connector.conflict` 并退出 1（无 HTTP 响应头；`Retry-After: 1` 由常驻连接器本地 API 的 HTTP 响应携带），调用方稍后重试完整请求即可。
 - **Linux 独立包 / Windows**：连接器直接在宿主上读取 `local_disk_path`，同样使用连接器主机上的绝对路径；`/data/...` 特例仅适用于容器形态。
 - 接入请求与字段规则见 `spec/schemas/ingest-request.json`；容器 `ingest` 只挂载请求显式引用的普通文件，不挂载 Docker socket 或其他宿主目录。
 
@@ -432,7 +432,7 @@ npm run verify-package
 | Linux 独立包 | 顶层 `install-connector.sh`（`scripts/install-connector-standalone.sh`） | 后台 `serve` + `.run/connector.pid` + `logs/` | 9044 | `<安装目录>/data` |
 | Windows 包 | `install-connector-windows.cmd` | 托盘应用 + 后台 `server.js` | 9045 | `<InstallDir>\data` |
 
-Linux 安装目录布局（容器形态另有 `connector.env`/`.docker-config`，`app/` 下为 `docker/` 与 `docs/`）：
+Linux 安装目录布局（容器形态的 `app/` 下为 `docker/` 与 `docs/`，并生成 `connector.env`/`install-info.txt` 与按需创建 `.docker-config/`；独立包不生成 `install-info.txt`，`logs/`、`.run/` 由控制入口按需创建）：
 
 ```text
 <安装目录>/
@@ -440,7 +440,8 @@ Linux 安装目录布局（容器形态另有 `connector.env`/`.docker-config`�
   data/                connector.json、secrets/（PAT、CA、TLS 证书与私钥）、storage/；升级保留
   connector.sh         实例控制入口（0755）
   install.env          安装状态（INSTALL_FORMAT=1、INSTALL_KIND、INSTALL_DIR、数据目录、端口、版本、GLOBAL_CLI_PATH 等）
-  install-info.txt     非秘密安装摘要
+  install-info.txt     非秘密安装摘要（容器形态；独立包不含）
+  connector.env        Compose 运行期变量（0600；容器形态）
   logs/、.run/         独立包后台日志与 pid（由控制入口创建）
 ```
 

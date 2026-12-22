@@ -326,7 +326,7 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 | 形态 | 构建/安装入口 | 安装布局 | 运行方式 |
 | --- | --- | --- | --- |
 | Linux 容器包 | `bash scripts/package-connector-container.sh` → 解压 → `bash install-connector.sh` | `app/`、`data/`、`connector.sh`、`connector.env`、`install.env`、`install-info.txt` | Docker Compose（host 网络），数据挂载 `/data` |
-| Linux 独立包 | `bash scripts/package-connector.sh` → 解压 → `bash install-connector.sh` | `app/`、`data/`、`connector.sh`、`install.env`、`install-info.txt`、`logs/`、`.run/` | 后台 `serve` + pid/日志，无 systemd |
+| Linux 独立包 | `bash scripts/package-connector.sh` → 解压 → `bash install-connector.sh` | `app/`、`data/`、`connector.sh`、`install.env`（`logs/`、`.run/` 由控制入口按需创建；不生成 `install-info.txt`） | 后台 `serve` + pid/日志，无 systemd |
 | Windows 安装包 | 解压 → `install-connector-windows.cmd` | `app/`、`data/`、`logs/`、`connector.cmd`/`.ps1`、卸载脚本、`install.env`、`install-info.txt` | 托盘应用 + 后台 `server.js`，无 Windows Service |
 
 - **Linux 容器包**：解压后运行顶层 `install-connector.sh`；选项 `--install-dir`、`--project-name`、`--port`、`--cli-dir`、`--force-cli`、`--reconfigure`、`--non-interactive` 与 `--` 之后的 setup 参数。首次安装加载包内镜像并通过一次性容器运行 `setup`，随后启动常驻容器；升级对原安装目录重跑安装脚本，保留 `data/` 与连接器身份，`--reconfigure` 停服后重跑 setup。完整说明见 [connector-container.md](connector-container.md)。
@@ -513,7 +513,7 @@ bash scripts/e2e-mcp.sh                 # 独立临时栈 9243/9343,9344；默�
 bash scripts/package-mcp.sh             # Linux/Windows 包 + 契约/冒烟 → tmp/mcp-package/
 
 # 部署与安装：中心 Linux 安装器/发布包 + 连接器独立包/容器包端到端
-bash scripts/e2e-installers.sh          # 独立项目 feedstock-eval-17、端口 9143/9644；覆盖连接器独立包安装/升级/卸载、全局 CLI 与中心安装器
+bash scripts/e2e-installers.sh          # 先跑仓库根 6 个连接器测试；再用独立项目 feedstock-eval-17、端口 9143/9644 验证中心安装器 + 连接器独立包安装/升级/卸载与全局 CLI
 bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载与 ingest 宿主路径
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
 bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/

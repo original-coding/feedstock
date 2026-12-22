@@ -318,7 +318,7 @@ feedstock-connector setup — 配置/重新配置当前连接器
   feedstock-connector setup [setup 参数...]
 
 说明:
-  - 如连接器正在运行会先停止；在数据目录上运行 setup；成功后若此前在运行则自动重启。
+  - 如连接器正在运行会先停止；在数据目录上运行 setup；若配置前服务正在运行，成功后自动重启。
   - 参数原样透传给连接器 setup；以下路径/端口参数由实例控制入口管理，不能覆盖：
     --install-dir、--config、--secrets-dir、--storage-dir、--listen-port
   - 交互模式需要 TTY；自动化请显式传入 --non-interactive。

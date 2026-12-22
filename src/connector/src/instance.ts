@@ -201,7 +201,11 @@ function canonicalPath(value: string): string {
 }
 
 function sameDirectory(a: string, b: string): boolean {
-  return canonicalPath(a) === canonicalPath(b);
+  const left = canonicalPath(a);
+  const right = canonicalPath(b);
+  // Windows paths are case-insensitive; compare them accordingly so a different drive-letter or
+  // directory casing recorded by an installer does not reject a valid installation.
+  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
 }
 
 function requireControlEntry(pathValue: string): void {

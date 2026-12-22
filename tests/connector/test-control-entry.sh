@@ -1356,7 +1356,7 @@ PATH="$ORIG_PATH"
 export PATH
 
 # ===========================================================================
-# 8. Global CLI (T02) + instance control entry integration smoke
+# 8. Global CLI dispatcher + instance control entry integration smoke
 # ===========================================================================
 GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
 if [ -f "$GLOBAL_CLI" ]; then

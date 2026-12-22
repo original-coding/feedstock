@@ -1521,7 +1521,7 @@ feedstock-connector setup — 配置/重新配置当前连接器
   feedstock-connector setup [setup 参数...]
 
 说明:
-  - 如服务正在运行会先停止；在数据目录上运行 setup；成功后若此前在运行则自动重启。
+  - 如服务正在运行会先停止；在数据目录上运行 setup；若配置前服务正在运行，成功后自动重启。
   - 参数原样透传给连接器 setup；以下路径/端口参数由实例控制入口管理，不能覆盖：
     --install-dir、--config、--secrets-dir、--storage-dir、--listen-port
   - 容器形态下 --install-system-ca 会被忽略并提示（容器内不支持安装系统信任）。

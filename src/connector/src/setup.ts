@@ -101,17 +101,27 @@ export interface SetupIo {
 
 function promptLine(question: string): Promise<string> {
   process.stdout.write(question);
-  return new Promise<string>((resolvePromise) => {
-    const rl = createInterface({ input: process.stdin, output: process.stdout, terminal: false });
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    const rl = createInterface({
+      input: process.stdin,
+      output: process.stdout,
+      terminal: process.stdin.isTTY === true,
+    });
     let settled = false;
-    rl.once('line', (line) => {
+    const finish = (fn: () => void): void => {
+      if (settled) return;
       settled = true;
       rl.close();
-      resolvePromise(line);
-    });
-    rl.once('close', () => {
-      if (!settled) resolvePromise('');
-    });
+      fn();
+    };
+    const cancel = (): void => {
+      process.stdout.write('\n');
+      finish(() => rejectPromise(new SetupError('已取消（未写入任何配置）', 2)));
+    };
+    rl.once('line', (line) => finish(() => resolvePromise(line)));
+    rl.once('close', () => finish(() => resolvePromise('')));
+    rl.once('SIGINT', cancel);
+    rl.once('SIGTSTP', cancel);
   });
 }
 
@@ -146,7 +156,7 @@ function promptSecretLine(question: string): Promise<string> {
     const onData = (chunk: string): void => {
       const cleaned = chunk.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
       for (const ch of cleaned) {
-        if (ch === '\u0003') {
+        if (ch === '\u0003' || ch === '\u001a') {
           cleanup();
           process.stdout.write('\n');
           rejectPromise(new SetupError('已取消（未写入任何配置）', 2));
@@ -567,6 +577,68 @@ export function resolveSetupLayout(input: SetupLayoutInput, pathApi: PathApi = {
     tlsCertOutputFile: pathApi.join(secretsDir, 'tls.crt'),
     tlsKeyOutputFile: pathApi.join(secretsDir, 'tls.key'),
   };
+}
+
+interface ExistingSetupConfig {
+  connectorId?: string;
+  connectorCredential?: string;
+  patFileExists: boolean;
+  defaults: {
+    centerUrl?: string;
+    listenHost?: string;
+    listenPort?: number;
+    publicFetchUrl?: string;
+    localApiUrl?: string;
+    storageDir?: string;
+    allowedOrigins?: string[];
+    softwareVersion?: string;
+    heartbeatIntervalMs?: number;
+    caCertFile?: string;
+  };
+}
+
+function readExistingSetupConfig(layout: SetupLayout): ExistingSetupConfig {
+  const result: ExistingSetupConfig = { patFileExists: existsSync(layout.patOutputFile), defaults: {} };
+  let raw: Record<string, unknown>;
+  try {
+    if (!existsSync(layout.configPath)) return result;
+    const parsed: unknown = JSON.parse(readFileSync(layout.configPath, 'utf8'));
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return result;
+    raw = parsed as Record<string, unknown>;
+  } catch {
+    return result;
+  }
+  const safe = <T>(fn: () => T): T | undefined => {
+    try {
+      return fn();
+    } catch {
+      return undefined;
+    }
+  };
+  const defaults = result.defaults;
+  if (typeof raw.center_url === 'string') defaults.centerUrl = safe(() => normalizeCenterUrl(raw.center_url as string));
+  if (typeof raw.listen_host === 'string') defaults.listenHost = safe(() => normalizeListenHost(raw.listen_host as string));
+  if (typeof raw.listen_port === 'number' && Number.isInteger(raw.listen_port) && raw.listen_port >= 1 && raw.listen_port <= 65535) {
+    defaults.listenPort = raw.listen_port;
+  }
+  if (typeof raw.public_fetch_url === 'string') defaults.publicFetchUrl = safe(() => normalizePublicFetchUrl(raw.public_fetch_url as string));
+  if (typeof raw.local_api_url === 'string') defaults.localApiUrl = safe(() => normalizeLocalApiUrl(raw.local_api_url as string));
+  if (typeof raw.storage_dir === 'string' && raw.storage_dir.length > 0) defaults.storageDir = raw.storage_dir;
+  if (Array.isArray(raw.allowed_origins) && raw.allowed_origins.every((item) => typeof item === 'string')) {
+    defaults.allowedOrigins = safe(() => parseAllowedOrigins(raw.allowed_origins as string[]));
+  }
+  if (typeof raw.ca_cert_file === 'string' && raw.ca_cert_file.length > 0) {
+    const candidate = resolve(dirname(layout.configPath), raw.ca_cert_file);
+    if (existsSync(candidate)) defaults.caCertFile = candidate;
+  }
+  if (typeof raw.software_version === 'string') defaults.softwareVersion = safe(() => validateSoftwareVersion(raw.software_version as string));
+  if (typeof raw.heartbeat_interval_ms === 'number' && Number.isInteger(raw.heartbeat_interval_ms)) {
+    const value = raw.heartbeat_interval_ms;
+    if (value >= 1 && value <= MAX_HEARTBEAT_MS) defaults.heartbeatIntervalMs = value;
+  }
+  if (typeof raw.connector_id === 'string') result.connectorId = safe(() => validateConnectorId(raw.connector_id as string));
+  if (typeof raw.credential === 'string') result.connectorCredential = safe(() => validateCredentialValue(raw.credential as string));
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1156,6 +1228,7 @@ async function acquireTrustedCa(
   canPrompt: boolean,
   args: SetupArgs,
   centerUrl: string,
+  existingCaFile?: string,
 ): Promise<TrustedCa> {
   const client = new SetupCenterClient(centerUrl);
   const envCaFile = args.caFile ?? envValue(io, 'FEEDSTOCK_CA_FILE');
@@ -1178,19 +1251,27 @@ async function acquireTrustedCa(
       io,
       canPrompt,
       'CA 信任来源',
-      [
-        { value: 'download', label: '从中心下载部署 CA 并核对指纹' },
-        { value: 'file', label: '使用已有 CA 文件' },
-        { value: 'system', label: '使用系统信任库（部署 CA 已安装到系统信任）' },
-      ],
+      existingCaFile !== undefined
+        ? [
+            { value: 'file', label: '复用安装目录中的已有 CA 文件（默认）' },
+            { value: 'download', label: '从中心下载部署 CA 并核对指纹' },
+            { value: 'system', label: '使用系统信任库（部署 CA 已安装到系统信任）' },
+          ]
+        : [
+            { value: 'download', label: '从中心下载部署 CA 并核对指纹' },
+            { value: 'file', label: '使用已有 CA 文件' },
+            { value: 'system', label: '使用系统信任库（部署 CA 已安装到系统信任）' },
+          ],
       0,
     )) as 'download' | 'file' | 'system';
+  } else if (existingCaFile !== undefined && expected === undefined) {
+    mode = 'file';
   } else {
     mode = 'download';
   }
 
   if (mode === 'file') {
-    let caFile = envCaFile;
+    let caFile = envCaFile ?? existingCaFile;
     if (caFile === undefined) {
       caFile = await promptRequired(
         io,
@@ -1618,66 +1699,92 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     ...(args.storageDir !== undefined ? { storageDir: args.storageDir } : {}),
     ...(args.patOutputFile !== undefined ? { patOutputFile: args.patOutputFile } : {}),
   });
+  const existing = readExistingSetupConfig(layout);
 
   // --- center URL
   const centerInput =
     args.centerUrl ??
     envValue(io, 'FEEDSTOCK_CENTER_URL') ??
-    (await promptWithDefault(io, canPrompt, '中心 URL', DEFAULT_CENTER_URL));
+    (await promptWithDefault(io, canPrompt, '中心 URL', existing.defaults.centerUrl ?? DEFAULT_CENTER_URL));
   const centerUrl = normalizeCenterUrl(centerInput);
 
   // --- listen / fetch / storage configuration and SAN derivation
   const listenHost = normalizeListenHost(
-    args.listenHost ?? (await promptWithDefault(io, canPrompt, '监听地址（listen_host）', DEFAULT_LISTEN_HOST)),
+    args.listenHost ??
+      (await promptWithDefault(io, canPrompt, '监听地址（listen_host）', existing.defaults.listenHost ?? DEFAULT_LISTEN_HOST)),
   );
   const defaultListenPort = defaultListenPortFor(io.platform);
   let listenPort: number;
   if (args.listenPort !== undefined) {
     listenPort = args.listenPort;
   } else if (canPrompt) {
-    const answer = await promptWithDefault(io, canPrompt, '监听端口（listen_port）', String(defaultListenPort));
+    const answer = await promptWithDefault(
+      io,
+      canPrompt,
+      '监听端口（listen_port）',
+      String(existing.defaults.listenPort ?? defaultListenPort),
+    );
     listenPort = parseIntOption(answer, '监听端口', 1, 65535);
   } else {
-    listenPort = defaultListenPort;
+    listenPort = existing.defaults.listenPort ?? defaultListenPort;
   }
 
   const publicFetchInput =
     args.publicFetchUrl ??
-    (await promptWithDefault(io, canPrompt, '对外取数地址（public_fetch_url）', defaultPublicFetchUrl(listenHost, listenPort)));
+    (await promptWithDefault(
+      io,
+      canPrompt,
+      '对外取数地址（public_fetch_url）',
+      existing.defaults.publicFetchUrl ?? defaultPublicFetchUrl(listenHost, listenPort),
+    ));
   const publicFetchUrl = normalizePublicFetchUrl(publicFetchInput);
 
   const localApiInput =
     args.localApiUrl ??
-    (await promptWithDefault(io, canPrompt, '本机 API 地址（local_api_url）', defaultLocalApiUrl(listenHost, listenPort)));
+    (await promptWithDefault(
+      io,
+      canPrompt,
+      '本机 API 地址（local_api_url）',
+      existing.defaults.localApiUrl ?? defaultLocalApiUrl(listenHost, listenPort),
+    ));
   const localApiUrl = normalizeLocalApiUrl(localApiInput);
 
   const storageInput =
-    args.storageDir ?? (await promptWithDefault(io, canPrompt, '存储目录（storage_dir）', layout.storageDir));
+    args.storageDir ?? (await promptWithDefault(io, canPrompt, '存储目录（storage_dir）', existing.defaults.storageDir ?? layout.storageDir));
   const storageDir = resolveCwd(io, storageInput);
 
   let allowedOrigins: string[];
   if (args.allowedOrigins !== undefined) {
     allowedOrigins = parseAllowedOrigins(args.allowedOrigins);
   } else if (canPrompt) {
-    const defaultOrigins = new URL(centerUrl).origin;
+    const defaultOrigins =
+      existing.defaults.allowedOrigins !== undefined && existing.defaults.allowedOrigins.length > 0
+        ? existing.defaults.allowedOrigins.join(',')
+        : new URL(centerUrl).origin;
     const answer = await promptWithDefault(io, canPrompt, '允许的浏览器来源（allowed_origins，逗号分隔）', defaultOrigins);
     allowedOrigins = parseAllowedOrigins([answer]);
   } else {
-    allowedOrigins = [new URL(centerUrl).origin];
+    allowedOrigins = existing.defaults.allowedOrigins ?? [new URL(centerUrl).origin];
   }
 
   const softwareVersionInput =
-    args.softwareVersion ?? (await promptWithDefault(io, canPrompt, '软件版本（software_version）', VERSION));
+    args.softwareVersion ??
+    (await promptWithDefault(io, canPrompt, '软件版本（software_version）', existing.defaults.softwareVersion ?? VERSION));
   const softwareVersion = validateSoftwareVersion(softwareVersionInput);
 
   let heartbeatIntervalMs: number;
   if (args.heartbeatIntervalMs !== undefined) {
     heartbeatIntervalMs = args.heartbeatIntervalMs;
   } else if (canPrompt) {
-    const answer = await promptWithDefault(io, canPrompt, '心跳间隔毫秒（heartbeat_interval_ms）', String(DEFAULT_HEARTBEAT_MS));
+    const answer = await promptWithDefault(
+      io,
+      canPrompt,
+      '心跳间隔毫秒（heartbeat_interval_ms）',
+      String(existing.defaults.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS),
+    );
     heartbeatIntervalMs = parseIntOption(answer, '心跳间隔', 1, MAX_HEARTBEAT_MS);
   } else {
-    heartbeatIntervalMs = DEFAULT_HEARTBEAT_MS;
+    heartbeatIntervalMs = existing.defaults.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS;
   }
 
   let sans: string[];
@@ -1694,7 +1801,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   await assertPortAvailable(listenHost, listenPort);
 
   // --- CA trust (download fingerprint check, existing file, or system trust) + center TLS check
-  const trusted = await acquireTrustedCa(io, canPrompt, args, centerUrl);
+  const trusted = await acquireTrustedCa(io, canPrompt, args, centerUrl, existing.defaults.caCertFile);
   if (trusted.writeFile) assertFileTargetUsable(layout.caOutputFile, 'CA 文件');
   assertDistinctArtifactPaths(layout, trusted.writeFile);
 
@@ -1789,30 +1896,52 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       throw new SetupError('提供连接器凭据时必须同时提供 --connector-id', 2);
     }
   } else if (canPrompt) {
-    const choice = await promptChoice(
-      io,
-      canPrompt,
-      '连接器身份',
-      [
-        { value: 'create', label: '新建连接器（默认）' },
-        { value: 'reuse', label: '复用已有连接器（connector_id + 凭据）' },
-      ],
-      0,
-    );
-    if (choice === 'reuse') {
-      connectorId = validateConnectorId(await promptRequired(io, canPrompt, 'connector_id（UUID）: ', '需要 connector_id'));
-      if (connectorCredential === undefined) {
-        connectorCredential = validateCredentialValue(
-          await promptSecretRequired(io, canPrompt, '连接器凭据（fsc_...，不回显）: ', '需要连接器凭据'),
-        );
+    if (existing.connectorId !== undefined && existing.connectorCredential !== undefined) {
+      const choice = await promptChoice(
+        io,
+        canPrompt,
+        '连接器身份',
+        [
+          { value: 'reuse', label: '复用安装目录中的已有连接器（connector_id + 凭据，默认）' },
+          { value: 'create', label: '新建连接器（生成新的连接器身份与凭据）' },
+        ],
+        0,
+      );
+      if (choice === 'reuse') {
+        connectorId = existing.connectorId;
+        connectorCredential = existing.connectorCredential;
+        io.stdout(`复用安装目录中的连接器: ${connectorId}\n`);
+      }
+    } else {
+      const choice = await promptChoice(
+        io,
+        canPrompt,
+        '连接器身份',
+        [
+          { value: 'create', label: '新建连接器（默认）' },
+          { value: 'reuse', label: '复用已有连接器（connector_id + 凭据）' },
+        ],
+        0,
+      );
+      if (choice === 'reuse') {
+        connectorId = validateConnectorId(await promptRequired(io, canPrompt, 'connector_id（UUID）: ', '需要 connector_id'));
+        if (connectorCredential === undefined) {
+          connectorCredential = validateCredentialValue(
+            await promptSecretRequired(io, canPrompt, '连接器凭据（fsc_...，不回显）: ', '需要连接器凭据'),
+          );
+        }
       }
     }
+  } else if (existing.connectorId !== undefined && existing.connectorCredential !== undefined) {
+    connectorId = existing.connectorId;
+    connectorCredential = existing.connectorCredential;
   }
   const reuseConnector = connectorId !== undefined;
 
   // --- PAT source decision
   let patToken: string | undefined;
-  let interactivePatSource: 'login' | 'file' | 'paste' = 'login';
+  let interactivePatSource: 'login' | 'file' | 'paste' = existing.patFileExists ? 'file' : 'login';
+  const loginRequested = (args.username ?? envValue(io, 'FEEDSTOCK_USERNAME')) !== undefined;
   if (args.pat !== undefined) {
     patToken = validatePatValue(args.pat, 'PAT');
   } else if (args.patFile !== undefined) {
@@ -1826,19 +1955,31 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       io,
       canPrompt,
       'PAT 来源',
-      [
-        { value: 'login', label: '登录后创建新 PAT（默认）' },
-        { value: 'file', label: '从文件读取已有 PAT' },
-        { value: 'paste', label: '直接粘贴已有 PAT' },
-      ],
+      existing.patFileExists
+        ? [
+            { value: 'file', label: '复用安装目录中的 PAT 文件（默认）' },
+            { value: 'login', label: '登录后创建新 PAT' },
+            { value: 'paste', label: '直接粘贴已有 PAT' },
+          ]
+        : [
+            { value: 'login', label: '登录后创建新 PAT（默认）' },
+            { value: 'file', label: '从文件读取已有 PAT' },
+            { value: 'paste', label: '直接粘贴已有 PAT' },
+          ],
       0,
     )) as 'login' | 'file' | 'paste';
     if (interactivePatSource === 'file') {
-      const filePath = await promptRequired(io, canPrompt, 'PAT 文件路径: ', '需要 PAT 文件路径');
-      patToken = readPatFile(io, filePath);
+      if (existing.patFileExists) {
+        patToken = readPatFile(io, layout.patOutputFile);
+      } else {
+        const filePath = await promptRequired(io, canPrompt, 'PAT 文件路径: ', '需要 PAT 文件路径');
+        patToken = readPatFile(io, filePath);
+      }
     } else if (interactivePatSource === 'paste') {
       patToken = validatePatValue(await promptSecretRequired(io, canPrompt, '粘贴 PAT（不回显）: ', '需要 PAT'), 'PAT');
     }
+  } else if (existing.patFileExists && !loginRequested) {
+    patToken = readPatFile(io, layout.patOutputFile);
   }
 
   let username = args.username ?? envValue(io, 'FEEDSTOCK_USERNAME');

@@ -42,7 +42,7 @@ bash scripts/install-connector.sh --non-interactive \
 
 - 安装选项（`--install-dir`、`--project-name`、`--port`、`--reconfigure`、`--non-interactive`）由安装器处理；`--` 之后的参数原样传给连接器 `setup`。
 - 数据目录固定挂载到容器 `/data`，安装器会拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数。
-- 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或重新配置时，可在交互菜单中选择“升级并重新配置”，或非交互加 `--reconfigure`（安装器会先停服，再重跑 setup）。
+- 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或重新配置时，可在交互菜单中选择“升级并重新配置”，或非交互加 `--reconfigure`（安装器会先停服，再重跑 setup；setup 会从 `data/` 中的原有 `connector.json`、`secrets/pat.txt` 与 `secrets/ca.crt` 读取默认值，默认复用已有连接器身份和 PAT）。
 - 升级：解压新版本安装包，对原 `--install-dir` 重跑 `scripts/install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。
 - `--install-system-ca` 在容器内不可用；请使用 `--ca-fingerprint`/`--ca-file`，并在调用方/浏览器另行信任部署 CA。
 

@@ -205,3 +205,73 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     removeDir(dir);
   }
 });
+
+
+test('non-interactive reconfigure reuses existing connector, PAT and stored config defaults', async () => {
+  const center = new FakeSetupCenter({ certs });
+  await center.start();
+  const dir = makeTempDir('setup-reconfigure-');
+  try {
+    const patToken = center.mintPat('alice', 'reconfigure-pat');
+    const patPath = join(dir, 'existing.pat');
+    writeFileSync(patPath, `${patToken}\n`, { mode: 0o600 });
+    const port = await getFreePort('127.0.0.1');
+    const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
+    const firstIo = makeTestIo({ env: {} });
+    const firstCode = await runSetup(
+      [
+        '--non-interactive',
+        '--install-dir',
+        dir,
+        '--center-url',
+        center.url,
+        '--ca-fingerprint',
+        caFingerprint,
+        '--listen-host',
+        '127.0.0.1',
+        '--listen-port',
+        String(port),
+        '--pat-file',
+        patPath,
+        '--software-version',
+        '0.1.0-setup-test',
+      ],
+      firstIo.io,
+    );
+    assert.equal(firstCode, 0, firstIo.stderr());
+    assert.equal(center.connectors.size, 1);
+    const connector = [...center.connectors.values()][0];
+    const configPath = join(dir, 'connector.json');
+    const patOut = join(dir, 'secrets', 'pat.txt');
+    const firstConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+
+    const secondIo = makeTestIo({ env: {} });
+    const secondCode = await runSetup(['--non-interactive', '--install-dir', dir], secondIo.io);
+    assert.equal(secondCode, 0, secondIo.stderr());
+
+    assert.equal(center.connectors.size, 1, 'reconfigure must not create another connector');
+    assert.equal(center.requestsFor('/api/v1/connectors/create').length, 1);
+    assert.equal(center.requestsFor('/api/v1/pats/create').length, 0);
+    assert.equal(center.requestsFor('/api/v1/auth/login').length, 0);
+    const secondConfig = JSON.parse(readFileSync(configPath, 'utf8'));
+    assert.equal(secondConfig.connector_id, connector.connector_id);
+    assert.equal(secondConfig.credential, connector.credential);
+    assert.equal(secondConfig.connector_id, firstConfig.connector_id);
+    assert.equal(secondConfig.center_url, firstConfig.center_url);
+    assert.equal(secondConfig.listen_host, firstConfig.listen_host);
+    assert.equal(secondConfig.listen_port, firstConfig.listen_port);
+    assert.equal(secondConfig.public_fetch_url, firstConfig.public_fetch_url);
+    assert.equal(secondConfig.local_api_url, firstConfig.local_api_url);
+    assert.equal(secondConfig.storage_dir, firstConfig.storage_dir);
+    assert.deepEqual(secondConfig.allowed_origins, firstConfig.allowed_origins);
+    assert.equal(secondConfig.software_version, firstConfig.software_version);
+    assert.equal(secondConfig.heartbeat_interval_ms, firstConfig.heartbeat_interval_ms);
+    assert.equal(readFileSync(patOut, 'utf8').trim(), patToken);
+    const output = secondIo.stdout() + secondIo.stderr();
+    assert.equal(output.includes(patToken), false, 'reconfigure output must not leak the PAT');
+    assert.equal(output.includes(connector.credential), false, 'reconfigure output must not leak the connector credential');
+  } finally {
+    await center.stop();
+    removeDir(dir);
+  }
+});

@@ -321,7 +321,7 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
     else
       printf '\n检测到已有安装: %s\n' "$TARGET" >&2
       printf '  1) 升级（保留 data/，不重新运行 setup；默认）\n' >&2
-      printf '  2) 升级并重新配置（停服后重新运行 setup，用于证书续期/换 CA/改配置）\n' >&2
+      printf '  2) 升级并重新配置（停服后重新运行 setup，默认沿用 data/ 中已有配置与 PAT）\n' >&2
       printf '  3) 取消\n' >&2
       printf '请选择 [1]: ' >&2
       IFS= read -r ans || die "读取输入失败"

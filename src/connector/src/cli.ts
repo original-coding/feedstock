@@ -349,6 +349,15 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
 }
 
 if (require.main === module) {
+  if (process.argv[2] === 'setup') {
+    const abort = (code: number): void => {
+      process.stderr.write('\n已取消 setup。\n');
+      process.exit(code);
+    };
+    process.once('SIGINT', () => abort(130));
+    process.once('SIGTERM', () => abort(143));
+    if (process.platform !== 'win32') process.once('SIGTSTP', () => abort(130));
+  }
   void runCli(process.argv.slice(2)).then((code) => {
     process.exitCode = code;
   });

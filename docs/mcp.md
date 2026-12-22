@@ -477,7 +477,7 @@ curl -sS https://mcp.example.internal:8765/mcp \
 - **下载与规模**：只下载单个完整文件；不支持项目 ZIP、HTTP Range、断点续传、并发去重、取消或进度；默认单文件上限 1 GiB（`--max-download-bytes`），固定超时（中心 API 单次 15 秒、连接器连接/TLS 10 秒、响应头 30 秒、单次下载 30 分钟等）。进程被强制终止可能遗留 `.feedstock-tmp-*`，需人工清理。
 - **Windows 运行边界**：发布包含 `feedstock-mcp.exe`（`windows/amd64`），已完成包结构、PE 架构与哈希校验；实际 Windows 运行、证书信任与 ACL 行为需在 Windows 环境确认。Windows 跳过 POSIX 目录模式/属主检查，下载目录访问控制依赖用户目录 ACL；本包不提供 Windows 服务注册。
 - **服务化与证书生命周期**：不提供 systemd/Windows Service 安装，托管与日志轮转由部署方负责；不提供 CRL/OCSP、自动续期或在线轮换；更换 CA/证书后需重新分发信任并重启进程。
-- **其他**：不提供检索 CLI、取数回执、项目 ZIP、字段级脱敏、L3/L4；数据治理 SKILL 与连接器 `setup`/`ingest` 属于接入侧能力，不通过 MCP 提供。
+- **其他**：不提供检索 CLI、取数回执、项目 ZIP、字段级脱敏、L3/L4；数据治理 SKILL（独立交付，连接器操作只调用全局 CLI `feedstock-connector`）与连接器 `setup`/`ingest` 属于接入侧能力，不通过 MCP 提供；检索、申请与下载由 MCP 或中心 Web 提供。
 
 ## 8. 验证与排障清单
 

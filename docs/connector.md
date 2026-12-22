@@ -1,9 +1,11 @@
 # 连接器（feedstock-connector）实现说明
 
-> 状态：MVP v1 实现文档 · 2026-12-18
-> 代码：`src/connector/`（TypeScript/Node，零运行时 npm 依赖）· 测试：`src/connector/test/`
+> 状态：MVP v1 实现文档 · 2026-12-22
+> 代码：`src/connector/`（TypeScript/Node，零运行时 npm 依赖）· 测试：`src/connector/test/`、`tests/connector/`
 > 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、`docs/adr/0004`、`docs/adr/0005`、`docs/adr/0011`。
-> 相关文档：[连接器终端配置](connector-setup.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md)。
+> 相关文档：[连接器终端配置](connector-setup.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md) · [数据治理规范](data-governance.md)。
+
+术语区分：**包内 CLI** 指连接器包自带的 `bin/feedstock-connector`（Linux）或包根 `feedstock-connector.cmd`/`.ps1`（Windows），提供 `setup`/`serve`/`ingest`；**全局 CLI** 指安装器安装到 PATH 的 `feedstock-connector`，提供实例选择与 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`use`/`uninstall`。两者同名但命令面不同，详见第 6 节。
 
 ## 1. 职责与边界
 
@@ -12,7 +14,8 @@
 - **本机项目接入**（`POST /v1/projects/ingest`，只接受本机回环直连）：校验输入与密级规则、校验/复制本地文件到内容寻址 blob、生成规范化快照与 `sha256-jcs-v1` 快照 hash、提交中心、在中心确认后原子切换当前快照。
 - **凭 ticket 取数**（`POST /v1/files/content`，可跨设备）：先向中心核销一次性 ticket，再按中心返回的项目/路径/hash 定位本地当前清单与 blob，校验 blob 的 SHA-256 后流式返回完整单文件。
 - **心跳**：启动即报、之后每 `heartbeat_interval_ms`（默认 15 秒）向中心上报取数地址、软件版本、`storage_dir` 所在磁盘容量与占用。
-- **本机接入 CLI 与终端配置**：`feedstock-connector ingest --config <path> --request <path|->` 只封装本机接入接口（PAT 可来自 `--pat`、`--pat-file` 或环境变量）；`feedstock-connector setup` 在终端完成连接器身份、PAT、TLS 与启动配置生成（见 [connector-setup.md](connector-setup.md)）；另有 `--help`/`--version`。不提供取数、状态或远程管理命令。
+- **本机接入 CLI 与终端配置**：包内 CLI 的 `feedstock-connector ingest --config <path> --request <path|->` 只封装本机接入接口（PAT 可来自 `--pat`、`--pat-file` 或环境变量）；`feedstock-connector setup` 在终端完成连接器身份、PAT、TLS 与启动配置生成（见 [connector-setup.md](connector-setup.md)）；包内 wrapper 另提供服务入口 `serve`。不提供取数或远程管理命令。
+- **安装、全局 CLI 与实例控制**：Linux 容器包、Linux 独立包与 Windows 包三种安装形态都生成实例控制入口（`<安装目录>/connector.sh` 或 `<InstallDir>\connector.cmd`），并安装全局 CLI `feedstock-connector`；全局 CLI 负责实例选择与公共命令分发，实例控制入口负责实际启停、日志、状态/信息查询与卸载。两种 Linux 安装形态在后台运行服务（容器 Compose 或独立包 `serve`），Windows 复用托盘应用；均不注册 systemd/Windows Service。Agent 数据治理 SKILL 独立打包交付，连接器操作只调用全局 CLI，不随连接器包分发。
 - **单进程本地存储**：内容寻址 blob + 不可变快照清单 + `current` 指针 + `pending` 恢复标记。
 
 连接器**不做**以下事情（与 ADR-0004/0005 一致）：
@@ -60,6 +63,7 @@
   manifests/<projectKey>/<snapshot>.json 不可变快照清单
   current/<projectKey>.json              {"snapshot_hash":"..."} 当前快照指针
   pending/<projectKey>.json              {"snapshot_hash":"...","phase":"prepared"|"submitted"}
+  locks/<projectKey>/                    跨进程项目接入锁（owner token + lease mtime；见 §4.1）
   tmp/                                   写入中的临时文件；启动时清理
 ```
 
@@ -116,7 +120,7 @@
 
 - 中心 `unchanged` 也会走完整切换流程（清单已存在则保留，`current` 幂等指向同一 hash）。
 - 服务运行中若在“清单已写、`current` 切换”阶段失败，`pending(submitted)` 与清单保留；HTTP 返回 500；下一次对该项目的接入或重启会先做恢复（切换到已确认清单）。
-- 恢复与写入假设**同一 `storage_dir` 同时只被一个连接器进程使用**；不支持多进程共享存储目录。
+- 项目接入使用 `locks/<projectKey>/` 下的跨进程项目锁：常驻连接器与容器一次性 `ingest --direct` 进程共享同一 `storage_dir` 时，同一项目串行、并发提交返回 `409 connector.conflict`；锁目录以租约 mtime 续期（默认 30 秒），持有者异常退出后过期可被接管，owner token 防止旧持有者误删新锁。`storage.init`（清理 `tmp/` 与 `pending` 恢复）仍假定由常驻服务在启动时独占执行，不要在服务运行期间重复初始化；不要并发启动多个常驻连接器共享同一 `storage_dir`。
 - 不清理历史 blob/manifest；磁盘容量由运维处理。
 
 ### 3.3 密级与历史
@@ -145,7 +149,7 @@ API 前缀 `/v1`。除 `OPTIONS` 预检外只接受 `POST`；未知路径/不支
 2. 连接器凭据必须与配置 `credential` 一致（常量时间比较）；缺失/错误 → `401 connector.credential_invalid`。
 3. `Authorization` 必须为 `Bearer <PAT>`；缺失 → `401 auth.login_required`；格式错误/超长 → `401 auth.token_invalid`。PAT 的**有效性由中心裁决**（转发给中心）；本地不保存、不记录。
 4. 解析并本地校验请求体（§4.2）。
-5. 同一项目正在处理时立即 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目并行。锁在进程内按 `projectKey` 持有；请求完成/失败后释放。项目名在本地校验通过后才尝试加锁。
+5. 同一项目正在处理时立即 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目并行。锁为 `locks/<projectKey>/` 下的跨进程项目锁（常驻连接器与容器一次性 `ingest --direct` 进程共享同一 `storage_dir`，租约默认 30 秒并周期续期）；请求完成/失败后按 owner token 释放。项目名在本地校验通过后才尝试加锁。
 6. 通过后提交中心；中心确认前不切换 `current`。
 
 本地校验顺序（与中心校验规则一致）：
@@ -243,33 +247,37 @@ API 前缀 `/v1`。除 `OPTIONS` 预检外只接受 `POST`；未知路径/不支
 4. 中心 2xx 但响应体不符合 `ingest-result.json`/`ticket-redemption.json`，或接入返回的 `snapshot_hash` 与本地计算值不同、核销返回的 `file_id` 与请求不同：`503 service.unavailable`，不切换 `current`、不返回数据。
 5. 失败的接入不会留下指向不完整快照的 `current`；错误 detail 不包含原文本地路径、请求体、凭据或 ticket。
 
-## 6. 本机接入 CLI 与进程入口
+## 6. 本机接入 CLI、全局 CLI 与实例控制
 
 ### 6.1 服务进程
 
 ```sh
 node dist/server.js --config /path/to/connector.json
-# 打包后的 wrapper 等价入口：
-feedstock-connector serve --config /path/to/connector.json
+# 包内 wrapper 等价入口：
+./bin/feedstock-connector serve --config /path/to/connector.json
 ```
 
 - 启动顺序：读取并校验配置 → 读取 TLS/CA → `storage.init`（清理 `tmp/`、恢复 `pending`）→ 打开 HTTPS 监听 → 立即心跳并启动周期心跳 → 输出 `connector listening` JSON 日志。
 - `SIGINT`/`SIGTERM`：停止心跳、关闭监听（含存活连接），输出 `connector stopped`，退出码 0。
 - 日志：stdout 上的 JSON lines（`time`、`level`、`msg`，请求完成日志另含 `request_id`、`method`、`path`（仅 pathname，不含查询串）、`status`、`duration_ms`，错误响应另含 `code`）。不记录 Authorization、cookie、请求体、响应体、文件内容、凭据、ticket 或本地绝对路径。启动/恢复/心跳失败只记元数据。
 - 参数：`--config <path>`；`--help`/`-h`；`--version`/`-V`；错误参数退出码 2；启动失败退出码 1（JSON 错误日志，不含凭据）。
+- 安装形态下不要求用户直接运行 `serve`：Linux 独立包由 `connector.sh start` 后台启动同一 `server.js` 进程（pid/日志见 §6.4），容器由 Compose 启动镜像内服务，Windows 由托盘启动；`stop`/`restart` 均不删除 `data/`。
 
-### 6.2 CLI（本机接入与终端配置）
+### 6.2 包内 CLI（`setup`、`ingest` 与 `serve`）
 
 ```sh
 feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
 feedstock-connector setup [options]
+feedstock-connector serve --config <path>
 feedstock-connector --help
 feedstock-connector --version
 ```
 
-- `dist/cli.js` 提供 `ingest`、`setup`、`--help`、`--version`；`fetch`/`status`/`serve`/`list`/`download` 等一律 `unknown command` 退出码 2。`serve` 是打包 wrapper 的服务入口，不属于 `dist/cli.js` 的命令集；打包入口 `feedstock-connector --help` 列出 `setup`/`serve`/`ingest`，`setup --help`、`ingest --help`、`serve --help` 分别显示对应命令的用法。
+- 包内 CLI 指连接器包自带入口：Linux 为 `bin/feedstock-connector`，Windows 为包根 `feedstock-connector.cmd`/`.ps1`（分发到 `bin/feedstock-connector.cjs`）；安装后位于 `<安装目录>/app/bin/feedstock-connector` 或 `<InstallDir>\app\feedstock-connector.cmd`。
+- `dist/cli.js` 提供 `ingest`、`setup`、`--help`、`--version`；`fetch`/`status`/`serve`/`list`/`download` 等一律 `unknown command` 退出码 2。`serve` 是包内 wrapper 的服务入口，不属于 `dist/cli.js` 的命令集；包内入口 `--help` 列出 `setup`/`serve`/`ingest`，`setup --help`、`ingest --help`、`serve --help` 分别显示对应命令的用法。安装后的全局 CLI 命令面见 §6.3，二者同名但用途不同。
+- `ingest` 另有内部选项 `--direct`：由容器实例控制入口在请求需要额外只读挂载宿主文件时使用，在一次性容器进程内直接执行接入管道（共享 `data/` 存储与中心客户端，受跨进程项目锁保护），不经常驻连接器本地 API；普通 `ingest` 仍通过本地 API 提交。
 - PAT 优先级：`--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；都没有 → 退出码 2。PAT 不写入输出/错误/日志。`setup` 写出的 `secrets/pat.txt` 可直接作为 `--pat-file`。
-- `setup` 的交互/非交互流程、CA 指纹核对、所有权约束、自动签发与已有证书路径见 [connector-setup.md](connector-setup.md)；`setup` 不启动服务。
+- `setup` 的交互/非交互流程、CA 指纹核对、所有权约束、自动签发与已有证书路径见 [connector-setup.md](connector-setup.md)；`setup` 不启动服务。通过安装器安装时，`setup` 由安装器以 `--install-dir <安装目录>/data` 调用；`setup` 自身打印的 `serve --config` / `ingest --config` 是包内直接运行方式，安装后日常管理应使用全局 CLI。
 - CLI 读取配置得到 `local_api_url`、`connector credential`、`ca_cert_file`；向 `{local_api_url}/v1/projects/ingest` 发送 `POST`（HTTPS，校验本机证书），头 `Authorization: Bearer <PAT>`、`X-Feedstock-Connector-Token`、`Content-Type: application/json`。
 - `--request -` 从 stdin 读取原始请求 JSON；否则按当前目录解析文件路径。CLI 不做请求语义校验（由连接器服务校验），只负责传输并呈现结果。
 - 输出与退出码：
@@ -277,6 +285,118 @@ feedstock-connector --version
   - `1`：请求/API/网络错误；stdout 为空；stderr 输出 problem+json（或无法读取请求文件/无法连接本机 API 的错误说明，不含凭据）。
   - `2`：用法或配置错误（未知命令/选项、缺参数、缺 PAT、配置非法）。
 - CLI 不提供重试、并发或 `--insecure` 选项；所有调用都经本机 HTTPS 与连接器配置的 CA。
+
+### 6.3 全局 CLI `feedstock-connector`
+
+安装器把全局 CLI 安装到 PATH，供用户在任意目录管理当前实例：
+
+| 命令 | 说明 |
+| --- | --- |
+| `status [--json]` | 当前实例的安装信息、本地进程/容器状态与中心在线状态 |
+| `info [--json]` | 当前实例基本信息（版本、路径、控制入口） |
+| `setup [setup 参数...]` | 运行或重新配置当前实例（参数透传给实例控制入口） |
+| `start` | 启动当前实例（不删除数据） |
+| `stop` | 停止当前实例（保留 `data/`） |
+| `restart` | 重启当前实例（保留 `data/`） |
+| `ingest --request <文件> [参数...]` | 提交本机接入请求（参数透传给实例控制入口） |
+| `logs [--lines N] [-f]` | 查看当前实例日志 |
+| `use <安装目录>` | 校验安装目录并设为当前实例（原子更新当前实例指针） |
+| `uninstall [--purge-data] [--yes]` | 卸载当前实例（默认保留 `data/`） |
+| `help [命令]` | 显示总帮助或指定命令帮助 |
+| `--version` | 显示版本（可用 `--home` 选择实例） |
+
+- 帮助与版本：无参数显示总帮助；`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`-h` 与 `--version` 退出码 0。帮助为中文，包含常用示例与 `--home`/`--json` 说明；每个子命令都有独立帮助。未知命令、非法参数、实例校验失败退出码 2；命令退出码由实例控制入口透传。
+- 全局参数：`--home <安装目录>`（也支持 `--home=<安装目录>`）与 `--json` 可写在命令前或后；`--home` 只临时选择实例、不修改当前实例指针；`--` 之后参数原样透传（用于 `setup`/`ingest`）；`--json` 仅 `status`/`info` 支持，其他命令传 `--json` 退出 2，`status`/`info --json` 时 stdout 只输出 JSON；`help <命令>` 不解析全局参数。
+- 实例选择顺序：`--home` > 环境变量 `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录。默认安装目录：Linux `$HOME/.local/share/feedstock-connector`，Windows `%LOCALAPPDATA%\feedstock-connector`。`--home` 与环境变量只临时选择，不写指针。
+- 当前实例指针：Linux `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`（目录 `0700`、文件 `0600`、属主为当前用户），Windows `%LOCALAPPDATA%\feedstock-connector\current`（UTF-8 无 BOM、当前用户 ACL）。内容为单行绝对安装目录；Linux 读取时校验权限/属主、拒绝符号链接、相对路径、多行、空内容、NUL/控制字符与非规范路径；Windows 校验重解析点、相对路径、多行、NUL 与非规范路径。`use <安装目录>` 校验目标后原子更新指针；安装/升级也自动更新指针；只有当前指针指向被卸载实例时卸载才清除指针。
+- 实例合法性：`install.env` 存在、`INSTALL_FORMAT=1`、`INSTALL_KIND` 为 `container|standalone|windows`、`INSTALL_DIR` 与当前目录一致、对应平台实例控制入口存在（Linux `<安装目录>/connector.sh`、Windows `<InstallDir>\connector.cmd`）。不合法的目录或指针退出 2 并给出下一步；缺少 `INSTALL_KIND` 的安装目录按不合法处理，需重新安装/升级。
+- 全局 CLI 只负责选择实例与转发：先按上述顺序解析并校验实例，再调用实例控制入口；`--home` 不传给控制入口，`--json` 仅追加到 `status`/`info` 命令后。全局 CLI 不读取请求文件、配置或 PAT。
+
+**安装位置、PATH 与冲突（Linux）**
+
+- root 默认 `/usr/local/bin/feedstock-connector`；普通用户默认 `$HOME/.local/bin/feedstock-connector`；`--cli-dir <目录>` 覆盖（必须为绝对路径；存在时必须是目录）。
+- 目标不存在 → 安装（原子写，`0755`）；目标为本项目 marker（`# feedstock-connector-managed: v1`）文件 → 自动更新；目标为其他程序的文件 → 交互询问“清空并替换 / 取消并改用 `--cli-dir`”（默认取消），非交互拒绝并提示 `--cli-dir` 或 `--force-cli`；`--force-cli` 显式覆盖；目标为目录时拒绝；符号链接按未知文件处理，`--force-cli` 只替换链接本身、不写穿目标。不会静默覆盖未知文件。
+- 安装后检测 CLI 目录是否在当前 `PATH`；不在时只打印 `export PATH=...` 与写入 `~/.bashrc`/`~/.profile` 的配置示例，不自动修改 profile。
+- 升级时若未传 `--cli-dir`，安装器沿用 `install.env` 中记录的 `GLOBAL_CLI_PATH` 所在目录，保持 CLI 位置稳定；显式改变 `--cli-dir` 时新位置被更新，原位置由本项目安装的 CLI 不会自动删除。
+
+**安装位置、PATH 与冲突（Windows）**
+
+- 优先选择已存在、可写且位于 HKCU 用户 `Path` 的目录，首选 `%LOCALAPPDATA%\Microsoft\WindowsApps`；找不到时回退创建 `<InstallDir>\bin`，把该目录追加到 HKCU `Path`（保留 `REG_EXPAND_SZ`/`REG_SZ` 类型、原值、顺序与空项，不使用 `setx`），并提示重新打开终端。`-CliDir <目录>` 覆盖。
+- 命令文件为 `<cli-dir>\feedstock-connector.cmd` 与配套 `<cli-dir>\feedstock-connector-cli.ps1`（`.cmd` 为 ASCII + CRLF，`.ps1` 为 UTF-8 BOM + CRLF）；`rem feedstock-connector-managed: v1` / `# feedstock-connector-managed: v1` 标记用于所有权判断。
+- 冲突处理与 Linux 一致：marker 文件自动更新；其他同名文件交互询问（默认取消），非交互拒绝并提示 `-CliDir` 或 `-ForceCli`；`-ForceCli` 显式覆盖；目录一律拒绝；重解析点按未知文件处理。
+
+### 6.4 实例控制入口
+
+所有安装形态都提供实例控制入口：Linux 为 `<安装目录>/connector.sh`，Windows 为 `<InstallDir>\connector.cmd`（转发到同目录 `connector.ps1`）。全局 CLI 与用户直接调用都使用同一命令面：
+
+| 命令 | 说明 |
+| --- | --- |
+| `status [--json]` | 安装信息、本地进程/容器状态与中心在线状态（JSON 见下） |
+| `info [--json]` | 安装摘要（JSON 见下） |
+| `start [--timeout <秒>]` | 启动并等待就绪；不删除数据 |
+| `stop` | 停止服务/容器/托盘与连接器；保留 `data/` |
+| `restart [--timeout <秒>]` | 停止后重新启动；保留 `data/` |
+| `logs [--lines <N>] [-f]` | 查看日志（默认 100 行；`-f` 跟随） |
+| `setup [setup 参数...]` | 配置/重新配置连接器，参数透传 |
+| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 提交本机接入请求 |
+| `uninstall [--purge-data] [--yes]` | 卸载当前实例（默认保留 `data/`） |
+| `help [命令]` | 显示帮助 |
+
+各形态差异：
+
+- **容器**：`start` = `docker compose up -d` 并等待容器健康（默认 60s）；`stop` = `compose down --remove-orphans`（从不传 `--volumes`）；`restart` = 停后启；`logs` = `compose logs --no-color --tail N [-f] connector`；`setup` = 停服 → 一次性容器 `setup --install-dir /data --listen-port <端口>` → 启动并等待健康；`ingest` = 一次性容器（`--network host`、`data:/data`、PAT 只读挂载），请求经 stdin 传入。`status`/`info` 通过一次性容器运行 `dist/instance.js` 读取 `/data` 配置并输出宿主路径；Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0），人类输出说明原因并给出下一步。
+- **Linux 独立包**：`start` 后台运行 `app/runtime/bin/node app/dist/server.js --config data/connector.json`，pid 写 `.run/connector.pid`，stdout/stderr 追加到 `logs/connector.out.log`/`logs/connector.err.log`，等待配置的 `listen_host:listen_port` 可连接（默认 30s）；`stop` 先 `SIGTERM` 后必要时 `SIGKILL` 并清理 pid；`restart` 停后启；`logs` tail 两个日志文件；`setup` 停服 → `node dist/cli.js setup --install-dir <data>` → 仅当原先在运行才自动重启；`ingest` 运行 `node dist/cli.js ingest --config <data>/connector.json --request ...`，默认 `--pat-file <data>/secrets/pat.txt`。不注册 systemd。
+- **Windows**：`start`/`stop`/`restart` 复用托盘应用与 `logs\connector.pid`/`logs\tray.pid`（按进程命令行核对归属，避免 PID 复用误杀）；`logs` 读取 `logs\connector.out.log`/`.err.log`；`setup` 调用 `app\dist\cli.js setup --install-dir <InstallDir>\data`；`ingest` 调用 `app\feedstock-connector.cmd ingest` 并默认使用 `data\secrets\pat.txt`；`uninstall` 委托 `uninstall-connector-windows.ps1 -InstallDir <InstallDir> [-PurgeData] [-Yes]`。不注册 Windows Service。
+
+公共约束：
+
+- `stop`/`restart` 不删除 `data/`；删除数据只能通过 `uninstall --purge-data` 或手动操作。
+- `setup` 参数约束：`--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 由入口管理并拒绝（退出 2）；容器形态下 `--install-system-ca` 会被提示并忽略；未传 `--non-interactive` 且无 TTY 时退出 2 并给出 `--non-interactive` 示例。
+- 全局 CLI 的 `start`/`stop`/`restart` 不接受额外参数；直接调用实例控制入口时 `start`/`restart` 支持 `--timeout <秒>` 扩展。
+
+**`status --json` / `info --json`**
+
+`status --json` 固定 8 个字段，按序输出且不含秘密：
+
+```json
+{
+  "install_kind": "container|standalone|windows",
+  "install_dir": "...",
+  "config_path": "...",
+  "pat_file": "...",
+  "center_url": "...",
+  "process_state": "running|stopped|unknown",
+  "online": true,
+  "control_entry": "..."
+}
+```
+
+- `process_state` 为本机进程/容器状态：独立包检查 pid 文件并用 `/proc/<pid>/cmdline` 含 `server.js` 防 PID 复用；容器检查 `compose ps`/`docker inspect`；Windows 检查 pid 与进程命令行；无法判断时为 `unknown`。
+- `online` 为 `true | false | "unknown"`：仅当使用安装目录中的 `connector_id`、`center_url`、`ca_cert_file`（存在则作为信任锚；缺失用系统信任库，不禁用 TLS 校验）与 PAT 调用中心 `POST /api/v1/connectors/detail?connector_id=...` 返回 200 且 `online` 为布尔时得到 `true`/`false`；PAT 缺失/无效、CA 读取失败、401/403/404/5xx、超时、TLS/连接失败或畸形响应一律为 `"unknown"`，不使 `status` 失败，也不输出错误详情。
+- 安装信息读取失败（`install.env` 缺失/非法、控制入口缺失、`data/connector.json` 缺失/非法）→ 退出 2、不输出 JSON，stderr 为中文错误与下一步（如 `feedstock-connector setup` / 重新安装）；PAT 缺失仍输出合法 JSON（`online:"unknown"`）。
+- `info --json` 固定 8 个字段：`install_format`（`1`）、`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`control_entry`、`source_version`（缺省回退配置的 `software_version`，再回退 `unknown`）；不查询中心。
+- 人类可读的 `status`/`info` 输出为中文，包含安装信息、进程/在线状态与按原因定制的下一步（`feedstock-connector start`、`logs --lines 100`、`setup`、`status` 等）；不打印 PAT、连接器凭据、私钥或证书内容。有效安装且进程未运行或在线为 `false`/`unknown` 时 `status` 仍退出 0；用法错误或安装不完整退出 2。
+
+**`ingest` 与 `local_disk_path`**
+
+- `ingest --request <文件|->` 使用实例自己的 `data/connector.json` 与 PAT（默认 `data/secrets/pat.txt`；可用 `--pat-file`/`--pat` 覆盖）；`--request -` 从 stdin 读取请求。`local_disk_path` 必须使用连接器主机上的绝对路径。
+- **容器**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先启动一次无网络、无挂载的辅助容器只读扫描请求；随后只把请求显式引用、且已通过校验的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径（不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次）。存在需额外挂载的宿主文件时，一次性容器以 `ingest --direct` 直接执行接入管道（共享 `data/` 存储与中心客户端，并受跨进程项目锁保护）；请求不含需额外挂载的宿主文件（无 `local_disk_path` 或全部位于 `/data` 下）时，仍经常驻连接器的本地 API 处理。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝。源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1）；相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2；错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径。`--direct` 路径遇同项目并发时以 problem JSON 输出 `409 connector.conflict` 并退出 1（无 HTTP 响应头；`Retry-After: 1` 由常驻连接器本地 API 的 HTTP 响应携带），调用方稍后重试完整请求即可。
+- **Linux 独立包 / Windows**：连接器直接在宿主上读取 `local_disk_path`，同样使用连接器主机上的绝对路径；`/data/...` 特例仅适用于容器形态。
+- 接入请求与字段规则见 `spec/schemas/ingest-request.json`；容器 `ingest` 只挂载请求显式引用的普通文件，不挂载 Docker socket 或其他宿主目录。
+
+**卸载语义**
+
+- 默认保留 `data/`；仅 `--purge-data` 删除数据；`--yes` 跳过交互确认。交互模式默认否；`--purge-data` 在交互模式下二次确认（默认否，答否改为保留数据继续卸载）；非交互且未传 `--yes` 退出 2 且不做任何修改。
+- 停止服务后移除：实例控制入口、`app/`、日志、`.run/`、`.docker-config`、`connector.env`、`install-info.txt`、`install.env` 与安装产生的残留目录；容器先 `compose down --remove-orphans`（不删卷）；安装目录为空时删除。
+- 递归删除前校验目标均位于安装目录内；符号链接只 unlink 不跟随；`--purge-data` 在删除前校验数据目录真实路径位于安装目录内，外部数据目录会被拒绝（退出 2）且尚未开始删除。
+- 全局 CLI：仅删除本项目 marker 文件（普通文件、非符号链接），候选路径优先 `install.env` 记录的 `GLOBAL_CLI_PATH`，缺失时探测默认位置（root `/usr/local/bin/feedstock-connector`、普通用户 `$HOME/.local/bin/feedstock-connector`）。当前指针为 `missing` 或 `self` 才允许删除 CLI；指针指向其他安装（`other`）或无效（`invalid`）时保留 CLI 与指针并提示；指针仅在 `self` 时删除。
+- Windows 额外移除按归属核对的快捷方式、卸载注册项、记录在 `install.env` 的 `CLI_DIR`/`GLOBAL_CLI_HELPER`/`PATH_ENTRY_ADDED`（仅移除本安装追加的精确 PATH 项）；固定名快捷方式/注册项按目标核对，不误删其他安装。运行中脚本自删除失败时提示关闭终端后手动删除。
+
+### 6.5 SKILL 独立交付与 agent 使用
+
+- Agent 数据治理 SKILL 独立打包为 `tmp/skill-packages/feedstock-data-governance.zip`，不随连接器包或中心包分发；连接器包不包含 `skills/`，安装器也不安装或更新技能目录。检索能力由 MCP 表面与中心 Web 提供，不提供检索 SKILL。
+- SKILL 只通过 PATH 中的全局 CLI 工作：先确认 `feedstock-connector` 可用，再用 `feedstock-connector status --json` 判断实例状态；未运行则 `feedstock-connector start` 并等待就绪；随后 `feedstock-connector ingest --request <ingest-request.json>`。SKILL 不读取、不复制、不打印连接器配置、PAT、CA 或实例路径；CLI 不存在或实例未完成 `setup` 时停止并提示用户先安装连接器、完成 `setup`。
+- SKILL 文档与包内容校验见 [data-governance.md](data-governance.md) 与 `scripts/package-skills.sh`；包内不包含凭据、PAT 或安装路径。
 
 ## 7. 打包、安装与运行
 
@@ -294,41 +414,109 @@ npm run verify-package
 
 - 产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 与 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
 - 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会省略 Windows 包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
-- Linux 包内容：`dist/`、`runtime/bin/node`、`runtime/LICENSE`、`bin/feedstock-connector`（POSIX sh wrapper，支持 `setup`/`serve`/`ingest`/`--help`/`--version`）、`skills/`（`feedstock-data-governance` 与 `feedstock-retrieval`）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
-- Windows 包内容：`dist/`、`runtime/node.exe`、`runtime/LICENSE`、根目录 `feedstock-connector.cmd` 与 `feedstock-connector.ps1`（定位 `runtime\node.exe` 并原样转发参数与退出码）、`feedstock-connector-tray.cmd`/`.ps1`（托盘后台应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新脚本）、`uninstall-connector-windows.cmd`/`.ps1`（卸载脚本）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）、`skills/`、`config.example.json`、`README.md`、`docs/*`、`BUILD-INFO.json`。
-- 不打包 `node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径；目标机无需安装 Node/npm。
+- 公共内容：`dist/`（含 `server.js`、`cli.js`、`instance.js` 等）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`；不包含 `skills/`、`node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径。
+- Linux 包额外内容：`runtime/bin/node`、`runtime/LICENSE`、`bin/feedstock-connector`（包内 wrapper，支持 `setup`/`serve`/`ingest`/`--help`/`--version`），以及包顶层 4 个脚本：`install-connector.sh`（安装/升级/卸载入口）、`connector-control.sh`（实例控制入口模板）、`connector-cli.sh`（全局 CLI 模板）、`connector-cli-install.sh`（全局 CLI 安装辅助）。目标机无需安装 Node/npm。
+- Windows 包额外内容：`runtime/node.exe`、`runtime/LICENSE`、根目录 `feedstock-connector.cmd`/`.ps1`（包内应用入口，转发 `setup`/`serve`/`ingest`）、`connector.cmd`/`connector.ps1`（实例控制入口模板）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`（托盘后台应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新脚本）、`uninstall-connector-windows.cmd`/`.ps1`（卸载脚本）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）。`.cmd` 为 ASCII + CRLF；含中文的 `.ps1` 为 UTF-8 BOM + CRLF。
 - `BUILD-INFO.json` 记录 `package`/`version`/`platform`/`arch`/`entrypoint`、`node_version`/`node_binary`、`runtime{version,source,archive,archive_sha256,binary,binary_sha256}`、`commit`/`commit_short`/`built_at` 与除自身外的全部文件 SHA-256（`files`）。
-- 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup` 并用生成配置启动 `serve`/心跳/`ingest`/停止、对另一 fake 中心完成 `ingest` created+unchanged、ticket 核销与流式取数、优雅退出与日志脱敏）；Windows 包检查归档结构、CLI/托盘/安装脚本内容与 CRLF、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/WinForms 托盘/安装更新/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
+- 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup`、独立包安装器全生命周期：安装布局/`install.env`/全局 CLI/指针/启停/`status`/`info`/升级保留数据/卸载，以及 `serve`/心跳/`ingest`/ticket 核销与流式取数、优雅退出与日志脱敏；包内不含 `skills/`）；Windows 包检查归档结构、CLI/托盘/控制入口/全局 CLI/安装与卸载脚本内容与编码、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/WinForms 托盘/安装更新/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
 - 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 Linux tar.gz 与 Windows zip，两者缺一即失败；可传 `--linux-only`/`--windows-only` 或显式产物路径）。跳过验证：`node scripts/package.mjs --skip-verify`。
 - 打包依赖系统 `tar`、`python3`（创建/检查 Windows zip）、`git`（记录 commit，缺失时记为 `unknown`）；验证阶段另需 `openssl` 生成测试证书与 `python3`。
 
-### 7.2 解压与运行
+### 7.2 安装形态、布局与升级
 
-```sh
-tar -xzf feedstock-connector-0.1.0-linux-x64.tar.gz
-cd feedstock-connector-0.1.0-linux-x64
-./bin/feedstock-connector --help                 # 列出 setup / serve / ingest
-./bin/feedstock-connector setup --install-dir /etc/feedstock/connector
-./bin/feedstock-connector serve --config /etc/feedstock/connector/connector.json
-./bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json \
-  --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
+三种安装形态统一命令面与数据保留语义：
+
+| 形态 | 安装入口 | 运行载体 | 默认端口 | 数据目录 |
+| --- | --- | --- | --- | --- |
+| Linux 容器包 | 顶层 `install-connector.sh`（`scripts/install-connector.sh`，离线镜像包） | Docker Compose + 预构建镜像 | 9044 | `<安装目录>/data`（挂载到容器 `/data`） |
+| Linux 独立包 | 顶层 `install-connector.sh`（`scripts/install-connector-standalone.sh`） | 后台 `serve` + `.run/connector.pid` + `logs/` | 9044 | `<安装目录>/data` |
+| Windows 包 | `install-connector-windows.cmd` | 托盘应用 + 后台 `server.js` | 9045 | `<InstallDir>\data` |
+
+Linux 安装目录布局（容器形态的 `app/` 下为 `docker/` 与 `docs/`，并生成 `connector.env`/`install-info.txt` 与按需创建 `.docker-config/`；独立包不生成 `install-info.txt`，`logs/`、`.run/` 由控制入口按需创建）：
+
+```text
+<安装目录>/
+  app/                 连接器运行时或容器运行文件（独立包含 dist/、runtime/、bin/、docs/、config.example.json）
+  data/                connector.json、secrets/（PAT、CA、TLS 证书与私钥）、storage/；升级保留
+  connector.sh         实例控制入口（0755）
+  install.env          安装状态（INSTALL_FORMAT=1、INSTALL_KIND、INSTALL_DIR、数据目录、端口、版本、GLOBAL_CLI_PATH 等）
+  install-info.txt     非秘密安装摘要（容器形态；独立包不含）
+  connector.env        Compose 运行期变量（0600；容器形态）
+  logs/、.run/         独立包后台日志与 pid（由控制入口创建）
 ```
 
+Windows 安装目录布局：
+
+```text
+<InstallDir>/
+  app/                 runtime\node.exe、dist\、bin\、feedstock-connector*.cmd/.ps1、托盘脚本
+  data/                connector.json、secrets\、storage\；升级保留
+  logs/                connector.out.log、connector.err.log、connector.pid、tray.pid
+  connector.cmd / .ps1 实例控制入口
+  uninstall-connector-windows.cmd / .ps1  卸载脚本
+  install.env、install-info.txt
+```
+
+- `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container|standalone|windows`、`INSTALL_DIR`、`CONNECTOR_DATA_DIR`（独立包另有 `DATA_DIR`）、`CONNECTOR_PORT`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`GLOBAL_CLI_PATH`；容器另有 `PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_UID`、`HOST_UID`/`HOST_GID` 并使用 `connector.env`（0600）承载 Compose 运行期变量；Windows 另有 `CONTROL_ENTRY`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`。`install.env` 不含 PAT、连接器凭据或私钥。
+- 安装器都在完成安装后安装/更新全局 CLI 并写入当前实例指针；升级保留 `data/`（连接器身份、PAT、TLS/CA、原文存储与项目快照）。
+- 目录校验：容器/独立包拒绝在同一目录切换安装形态（已有 `INSTALL_KIND` 非本形态时拒绝并提示改用新目录）；Windows 接受 `windows` 或缺少 `INSTALL_KIND` 的既有布局。非空目录、符号链接、非法 `install.env`/`install.dir` 会被拒绝；各形态升级时清理安装目录与 `data/` 下残留的 `skills/` 目录与临时残留。
+- 升级：对原安装目录重跑对应安装器；默认保留 `data/` 与现有配置，只替换程序并重启；`--reconfigure`（Windows `-Reconfigure`）停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器）；独立包变更端口需同时 `--reconfigure`。安装器在 CLI 冲突非交互失败时保留已安装的连接器本体，按提示加 `--force-cli`/`--cli-dir`（Windows `-ForceCli`/`-CliDir`）重跑即可完成 CLI 与指针。
+- 卸载：`feedstock-connector uninstall [--purge-data] [--yes]`（或 `<安装目录>/connector.sh uninstall ...`）；默认保留 `data/`；自动化必须显式 `--yes`。详见 §6.4。
+
+### 7.3 解压、首次安装与日常使用
+
+**Linux 独立包 / 容器包**
+
+```sh
+tar -xzf feedstock-connector-<version>-linux-x64.tar.gz
+cd feedstock-connector-<version>-linux-x64
+bash install-connector.sh --help        # 查看安装选项（交互式首次安装直接运行 install-connector.sh）
+bash install-connector.sh --non-interactive \
+  --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 \
+  -- --center-url https://center.example.internal:9043 --ca-fingerprint <64位小写hex> --pat-file /run/secrets/feedstock-pat
+# 安装后（新终端或按提示 export PATH 后）
+feedstock-connector status
+feedstock-connector start
+feedstock-connector ingest --request ./ingest-request.json
+feedstock-connector uninstall --yes     # 默认保留 data/；--purge-data --yes 一并删除数据
+```
+
+- 容器离线包：解压后运行顶层 `install-connector.sh`；包内 `docker/connector-compose.yaml` 与 `images/connector.tar` 由安装器加载，详见 [connector-container.md](connector-container.md)。独立包：解压后运行顶层 `install-connector.sh`，包内 `app/` 复制 `dist/`、`runtime/`、`bin/` 与文档；安装器不依赖 Docker 或 systemd。
+- 首次安装执行 `setup`（交互式询问中心地址/CA/账户/PAT/取数地址，或用 `--` 透传非交互参数）；安装器默认交互确认，自动化加 `--non-interactive`。`--cli-dir`/`--force-cli` 控制全局 CLI 安装位置与冲突处理。
+- 安装后使用全局 CLI 管理；直接运行包内入口（`<安装目录>/app/bin/feedstock-connector setup|serve|ingest`）仅用于手工排障或脚本直连，不是安装后的主流程。
+- 容器形态 `ingest` 路径规则见 §6.4；独立包直接用宿主绝对路径。
+
+**Windows**
+
+```powershell
+Expand-Archive .\feedstock-connector-<version>-windows-x64.zip -DestinationPath "C:\Users\<user>\feedstock-connector-pkg"
+Set-Location "C:\Users\<user>\feedstock-connector-pkg\feedstock-connector-<version>-windows-x64"
+.\feedstock-connector.cmd --help              # 包内应用入口：setup / serve / ingest
+.\install-connector-windows.cmd               # 安装到 %LOCALAPPDATA%\feedstock-connector（-InstallDir 可指定）
+# 重新打开终端后：
+feedstock-connector status
+feedstock-connector start                       # 启动托盘与连接器
+feedstock-connector ingest --request C:\data\ingest-request.json
+feedstock-connector uninstall                   # 交互确认；默认保留 data\
+```
+
+- 安装选项：`-InstallDir`、`-CliDir`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`；卸载选项：`-PurgeData`、`-Yes`。安装后注册卸载项与开始菜单快捷方式，托盘由用户从开始菜单或 `app\feedstock-connector-tray.cmd` 启动（`-Start` 可安装后立即启动）。
+- 包内根目录 `feedstock-connector.cmd`/`.ps1` 是应用入口（`setup`/`serve`/`ingest`）；安装后的全局 CLI 是 PATH 中的 `feedstock-connector.cmd`（带配套 `feedstock-connector-cli.ps1`），以 `feedstock-connector --help` 为准。参数中的带空格路径用双引号；入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
+- 托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。
+
+**通用运行前提**
+
 - `config.example.json` 使用 Linux 生产默认端口 `9044`；Windows `setup` 默认监听 `9045`（与 Linux 生产/开发/验收端口隔离），手工配置 Windows 时请按 `9045` 调整示例。
-- `setup` 生成 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；`config.example.json` 仅用于手工配置（字段与 setup 产物一致，凭据为占位符）。
-- `setup` 会把包内 `skills/` 安装/更新到 `<安装目录>/skills/`（Windows 安装脚本也执行同样布局）；外部 agent 通过技能目录符号链接使用，技能配置跟随 `<安装目录>` 中的 `connector.json` 与 `secrets/pat.txt`。技能目录不在 `data/` 内，升级 `data/` 时保留。
-- Linux wrapper 用包内 `runtime/bin/node` 启动 `dist/cli.js`（`setup`/`ingest`/默认）或 `dist/server.js`（`serve`）；`--help`/`-h` 打印包级用法（含 setup/serve/ingest）。不依赖系统 Node。
-- Windows：解压 zip 后可直接运行 `feedstock-connector.cmd setup` / `serve` / `ingest`，或运行 `install-connector-windows.cmd` 安装到 `%LOCALAPPDATA%\feedstock-connector`（可用 `-InstallDir`）；安装后在 Windows“应用和功能”中注册卸载项，开始菜单也提供卸载入口，默认保留 `data\`，`uninstall-connector-windows.cmd -PurgeData` 可同时删除数据目录；托盘应用由用户从开始菜单快捷方式自行启动（`-Start` 可安装后立即启动），开机自启动可选（`-AutoStart` 或托盘菜单 `Start with Windows`）；数据目录为 `<安装目录>\data`，技能目录为 `<安装目录>\skills`，升级时保留数据目录并替换技能目录。托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。参数中的带空格路径用双引号，入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 需要系统 glibc 等基础运行库与包内 Node 二进制匹配；不需要 `npm install`。
 - 运行前准备：中心可达、连接器证书与私钥、部署 CA/组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 可绑定；调用方（浏览器/CLI/MCP）本机信任部署 CA 或组织 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。
 
-### 7.3 平台与验证范围
+### 7.4 平台与验证范围
 
-- **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。
-- **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用与安装/更新脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、CLI/托盘/安装脚本内容与 CRLF，并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、安装/更新、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
+- **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；全局 CLI、实例选择、指针权限、安装器（容器/独立包）、升级、卸载、容器 `ingest` 宿主路径挂载由 `tests/connector/test-*.sh` 与部署实栈验证覆盖；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。真实 Docker 容器离线包安装→setup→ingest→卸载实栈由 `scripts/e2e-offline-packages.sh` 覆盖。
+- **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用、实例控制入口与全局 CLI 模板、安装/更新/卸载脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码（ASCII/UTF-8 BOM + CRLF），并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、全局 CLI PATH/指针 ACL/冲突、安装/更新/卸载、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、跨平台文件锁不在本轮实现/验证范围；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），两者都在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
+- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、跨进程项目锁在 Windows 上的实机行为不在本轮验证范围；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 
@@ -341,7 +529,7 @@ cd feedstock-connector-0.1.0-linux-x64
 7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`，中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
 8. **ticket 已核销后本地核对失败**：返回 `503 service.unavailable`，但 ticket 已被中心消费；调用方需重新签发 ticket（连接器不回传失败，符合 ADR-0005）。
 9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心与连接器的响应均回显连接器请求 ID，用于串联日志、审计与错误响应。
-10. **单进程假设**：项目锁为进程内锁，`pending` 恢复与 `tmp/` 清理假设单进程独占 `storage_dir`；多进程共享同一目录不受支持。
+10. **共享存储与锁边界**：项目接入使用 `locks/<projectKey>/` 跨进程项目锁，常驻连接器与容器一次性 `ingest --direct` 进程可共享同一 `storage_dir`；`storage.init` 的 `tmp/` 清理与 `pending` 恢复仍假定由常驻服务在启动时独占执行，不支持并发启动多个常驻连接器共享同一目录。
 11. **接入成功但 `current` 切换失败**：返回 `500 internal.error`；`pending(submitted)` + 清单保留，由重启或该项目下次接入恢复；中心已确认的版本仍幂等。正常不会出现，属于故障注入覆盖路径。
 12. **空文件（0 字节）**：允许（其 SHA-256 为 `e3b0c442...`）；`summary` 仍必须非空。
 13. **额外响应头**：`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Accept-Ranges: none`、`Retry-After`（本地冲突）等不属于问题字段，不影响契约。
@@ -355,20 +543,32 @@ npm run build        # tsc -p tsconfig.json
 npm run typecheck    # tsc --noEmit
 npm run package      # 构建 + 获取运行时 + 打包 Linux/Windows + 完整校验
 npm run verify-package
+
+# 仓库根：全局 CLI、实例控制入口、安装器与打包静态/沙箱测试（不访问网络、不触碰人工验收环境）
+bash tests/connector/test-global-cli.sh
+bash tests/connector/test-control-entry.sh
+bash tests/connector/test-container-install.sh
+bash tests/connector/test-standalone-install.sh
+bash tests/connector/test-windows-files.sh
+bash tests/connector/test-skill-package.sh
 ```
 
 - 测试不依赖真实中心：每个测试套件用 `openssl` 在 `src/connector/tmp/` 临时生成 CA/服务端证书，启动本地 fake HTTPS 中心（实现 heartbeat/ingest/tickets redeem 三个连接器协议端点），连接器进程内启动（或由 CLI/打包验证以子进程启动），存储与数据均在 `tmp/` 临时目录，结束清理。
-- 测试覆盖：固定快照向量（`spec/fixtures/snapshot-hash-v1.json` 两向量 + 乱序/请求元数据不影响 hash）、本机来源（回环允许、非回环拒绝且伪造转发头无效）、正向接入（创建/更新/幂等/密级继承/移除-恢复/历史保留）、负向接入（结构/版本/空列表/L3-L4/字段/路径/标签/重复 path/hash 不匹配/文件缺失/密级变更/高于最高密级/认证组合/中心错误透传）、原子写与并发读者、同项目冲突/不同项目并行/锁释放、崩溃恢复（pending submitted/prepared/缺清单/损坏/临时文件）、取数（核销、错误映射、并发一次性、blob 缺失/篡改、响应不匹配、CORS、无 Range/ZIP、不回传下载结果）、心跳（字段/周期/失败重试/中心宕机恢复）、CLI（命令面/退出码/stdin/--pat/env/错误不泄密）、敏感信息（日志/错误/problem 不含 PAT/凭据/ticket/内容/请求体）。
-- 打包相关测试（`test/package-*.test.ts`）覆盖运行时版本/校验和解析、镜像选择与离线模式、Linux wrapper 与 Windows launcher 的参数转发/退出码、入口脚本内容与包内容禁止项；测试不访问网络。
-- 测试文件与说明见 `tests/connector/README.md`。
+- 测试覆盖：固定快照向量（`spec/fixtures/snapshot-hash-v1.json` 两向量 + 乱序/请求元数据不影响 hash）、本机来源（回环允许、非回环拒绝且伪造转发头无效）、正向接入（创建/更新/幂等/密级继承/移除-恢复/历史保留）、负向接入（结构/版本/空列表/L3-L4/字段/路径/标签/重复 path/hash 不匹配/文件缺失/密级变更/高于最高密级/认证组合/中心错误透传）、原子写与并发读者、同项目冲突/不同项目并行/锁释放、跨进程项目锁（并发冲突、租约过期接管、owner 防误删、崩溃释放）、崩溃恢复（pending submitted/prepared/缺清单/损坏/临时文件）、取数（核销、错误映射、并发一次性、blob 缺失/篡改、响应不匹配、CORS、无 Range/ZIP、不回传下载结果）、心跳（字段/周期/失败重试/中心宕机恢复）、CLI（命令面/退出码/stdin/--pat/env/`--direct`/错误不泄密）、`status`/`info` JSON 与 `online` 三态、敏感信息（日志/错误/problem 不含 PAT/凭据/ticket/内容/请求体）。
+- 打包相关测试（`test/package-*.test.ts`）覆盖运行时版本/校验和解析、镜像选择与离线模式、Linux wrapper 与 Windows launcher 的参数转发/退出码、入口脚本内容、Windows 模板编码与包内容禁止项（含不得含 `skills/`）；测试不访问网络。
+- `tests/connector/test-*.sh` 覆盖全局 CLI（帮助/版本/退出码、实例选择顺序、指针权限与安全校验、`use`、冲突与 `--cli-dir`/`--force-cli`、PATH 提示）、实例控制入口与 Windows 模板（命令面、`status`/`info` JSON、`online` 三态、启停不删数据、卸载默认保留数据与多实例保护、容器 `ingest` 宿主路径挂载）、容器/独立包安装器与全局 CLI 集成（布局、升级、`--reconfigure`、形态切换拒绝、卸载）、Windows 模板静态检查（编码、冲突、PATH、指针、卸载归属）与 SKILL 独立包校验。
+- 测试文件与说明见 [tests/connector/README.md](../tests/connector/README.md)。
 - 非回环来源测试需要本机存在一个非回环 IPv4 地址（自动读取网卡）；没有时该用例会跳过。IPv6 `::1` 的判定由单元测试覆盖。
 
 ## 10. 已知遗留与风险
 
-- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY）与 macOS 未验证（见 §7.3）；Windows 包本身的结构、哈希与入口脚本由 Linux 自动化检查，真实运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，未完成前不写“Windows 已验证”。
+- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY/托盘/全局 CLI PATH 与指针 ACL/安装卸载）与 macOS 未验证（见 §7.4）；Windows 包本身的结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，真实运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，未完成前不写“Windows 已验证”。
+- 容器形态下 Docker 或镜像不可用时，`status --json` 走固定字段回退（`online:"unknown"`），无法校验损坏的 `connector.json`；`ingest` 的宿主路径挂载依赖 Docker 与连接器镜像可用。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
-- 本地项目锁仅进程内有效；多实例共享 `storage_dir` 不受支持。
+- 跨进程项目锁在 Linux 上覆盖常驻连接器与容器一次性 `ingest --direct` 进程；Windows 上的文件锁/租约实机行为未验证。不要并发启动多个常驻连接器共享同一 `storage_dir`；`storage.init` 的启动恢复仍假定由单个常驻服务独占执行。多个实例共享同一全局 CLI 位置时，卸载按当前指针状态保守处理：指针指向其他安装或无效时保留 CLI 与指针。
+- 升级时显式改变 `--cli-dir`/`-CliDir` 不会自动删除原位置由本项目安装的 CLI 与 PATH 项；卸载只清理 `install.env` 记录的当前位置。
 - `storage_dir` 所在磁盘写满、目录权限错误等 I/O 故障只做错误映射与恢复语义处理，未做容量预警。
 - 心跳使用 `statfs` 估算文件系统容量/占用；在特殊文件系统上可能失败并回退 `0/0`（日志可见心跳被中心接受）。
-- 连接器与真实中心的联调由后端 E2E 与 `scripts/e2e-installers.sh` 验证；本组件的单元/集成测试使用 fake center。
+- 安装后全局 CLI 与包内 wrapper 同名但命令面不同；`setup` 自身打印的 `serve --config`/`ingest --config` 是包内直接运行方式，安装后请使用全局 CLI 的 `start`/`status`/`ingest --request`。
+- 连接器与真实中心的联调由后端 E2E 与 `scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 验证；本组件的单元/集成测试使用 fake center。
 - 连接器不实现审计、用户/授权管理或连接器生命周期管理；这些都在中心。

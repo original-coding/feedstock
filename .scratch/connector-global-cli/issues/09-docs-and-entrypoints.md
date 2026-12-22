@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: integration
 Blocked by: none（依赖 01–07 已合并；与 08 并行）
@@ -50,3 +50,51 @@ T08 聚焦测试与分项门禁；本任务与 08 并行，负责把 01–07 的
 - 若修改 `docs/data-governance.md`，`bash scripts/package-skills.sh` 通过并记录最新包摘要。
 
 ## Comments
+
+### 交付记录（implementer，分支 `t09-docs`）
+
+- 分支：`t09-docs`（基于 `integration/connector-global-cli@008c5a4`）。提交：
+  - `fe20998 docs(connector): 同步全局 CLI、实例控制、安装/卸载与 SKILL 独立交付文档`
+  - `54b6df5 docs(connector): 同步跨进程项目锁与容器 ingest 直接执行语义`
+  - `6f38b75 Merge branch 'integration/connector-global-cli' into t09-docs`（合入 T08 `00b77a3`：测试/门禁与产品最小修复）
+  - `2aa8327 docs(connector): 对齐实栈行为（独立包布局、--direct 冲突与同版本升级说明）`
+  - 最终验收记录与本 ticket 更新为紧随其后的文档提交（分支 HEAD；不改变连接器包输入路径）。
+- 未改产品代码/测试脚本（T08 范围）与 `docs/data-governance.md` 的业务规则；仅更新文档、`tests/connector/README.md` 与本 ticket。
+- 改动文件（文档与 README 共 21 个）：`README.md`、`AGENTS.md`、`docs/README.md`、`docs/current.md`、`docs/connector.md`、`docs/connector-container.md`、`docs/connector-setup.md`、`docs/deployment.md`、`docs/windows-connector-acceptance.md`、`docs/design/windows-connector-tray.md`、`docs/design/README.md`、`docs/design/acceptance.md`、`docs/design/systems/connector.md`、`docs/design/systems/platform.md`、`docs/mcp.md`、`docs/backlog.md`、`docs/adr/0007-mvp-deployment-and-verification-scope.md`、`docs/data-governance.md`、`docs/acceptance-record.md`、`src/connector/README.md`、`tests/connector/README.md`。
+
+#### 1. 关键决策与文档口径
+
+- **两类 `feedstock-connector` 明确区分**：包内 CLI（`bin/feedstock-connector` / Windows 包根 `.cmd`，`setup`/`serve`/`ingest`）与安装后的全局 CLI（`status`/`info`/`setup`/`start`/`stop`/`restart`/`ingest`/`logs`/`use`/`uninstall`/`help`/`--version`）；`setup` 自身打印的 `serve --config`/`ingest --config` 作为包内直接运行方式保留，安装后主流程统一写为全局 CLI。
+- **SKILL 独立交付**：单包 `feedstock-data-governance.zip`，连接器操作只调用全局 CLI；连接器包/安装布局不含 `skills/`；CLI 缺失或未 setup 停止提示；不提供检索 SKILL。
+- **T08 产品修复同步**：跨进程项目锁（`locks/<projectKey>/`，默认 30s 租约；`storage.init` 仍由单个常驻服务启动时执行）、容器 `ingest` 在存在额外宿主只读挂载时 `--direct` 直接执行接入管道（仅 `/data` 或无 `local_disk_path` 仍走常驻本地 API；`--direct` 冲突输出 problem JSON、无 `Retry-After` 头）、独立包升级未显式 `--cli-dir` 保留原 CLI 位置、独立包布局不含 `install-info.txt`、同版本容器升级可能保持同一容器。
+- **`docs/data-governance.md` 唯一改动**：全量快照并发说明改为“项目接入使用跨进程项目锁；常驻连接器与容器一次性 `ingest` 进程可共享 `storage_dir`，不要并发启动多个常驻连接器共享同一目录”，其余业务规则/CLI-only 内容未改。因该文档原样进入 SKILL 包，包大小/hash 由 `bf4ab328…`（52,607B）变为 `a920cb01…`（52,655B）。
+- **未重跑分项如实标注**：`docs/acceptance-record.md` 按“本轮实际执行的连接器/安装器/离线包/SKILL/打包/文档门禁 + 未在本轮重跑的 Go/契约/MCP/语义召回/Web/全量 `e2e.sh --with-gates` 沿用既有基线”的口径重写；不保留旧包大小/哈希/断言数；Windows 原生、系统信任 root、L5、人工验收环境未更新等列入未完成项。
+- 未触碰人工验收环境；`README` 86/120 行、`AGENTS` 100/180 行；`docs/` 与入口清理了检索 SKILL、连接器包 skills、`connector.sh up/down`、`down --volumes`、旧布局/旧直跑流程等描述（`.scratch/` 与本 ticket 除外）。
+
+#### 2. 最终 HEAD 验证结果（提交 `2aa8327`，2026-12-22 17:24–17:31 Asia/Shanghai）
+
+| 命令 | 退出码 / 耗时 | 结果摘要 |
+| --- | --- | --- |
+| `cd src/connector && npm test` | 0 / 9s | 201 tests / 201 pass，0 fail/skip |
+| `cd src/connector && npm run typecheck` | 0 / 1s | 通过 |
+| `bash tests/connector/test-control-entry.sh` | 0 / 9s | 389 passed，0 failed |
+| `bash tests/connector/test-global-cli.sh` | 0 / 7s | pass: 649，fail: 0 |
+| `bash tests/connector/test-container-install.sh` | 0 / 4s | pass: 313，fail: 0 |
+| `bash tests/connector/test-standalone-install.sh` | 0 / 13s | pass: 297，fail: 0 |
+| `bash tests/connector/test-windows-files.sh` | 0 / 1s | 93 passed，0 failed |
+| `bash tests/connector/test-skill-package.sh` | 0 / 1s | 通过（含 `--format tar.gz`） |
+| `bash scripts/package-skills.sh` | 0 / <1s | 仅 `feedstock-data-governance.zip`：9 文件、52,655B、sha256 `a920cb016fb388c70be2a457f6732ab0371b04c2f3a342e3bc8c272d2be72146`；固定用例 38/38 |
+| `bash scripts/package-connector.sh` | 0 / 20s | `verify: PASS`；Linux 33 文件 44,073,980B sha256 `6baacdfbf5aa6ca3cdb9afb3141a180c46daa1d96dc6e5b67fe6fd0198ab8684`；Windows 41 文件 33,365,716B sha256 `cf8a9cce4fd90b40baac0e9bf21c7e2a7ebc0b0919d450b371d6f36b11ccc6e8`；Windows 原生 SKIPPED |
+| `bash scripts/e2e-installers.sh` | 0 / 97s（验证 54.4s） | 先跑 6 个连接器测试；22/22 通过；中心发布包 6,080,413B sha256 `c73656341f84bad004ec1fdc80ad7b301bd8704eb193996269579c96b8246e62`；敏感扫描 93 目标/11 秘密/5 类兜底 → 0 命中；清理无残留；9143/9644 空闲；开发栈与人工验收栈健康 |
+| `bash scripts/e2e-offline-packages.sh` | 0 / 153s | 连接器容器包 11 文件 70,577,401B sha256 `16a8e3fa91abdbb140df72cb07c73898963fec6bd317572403e856aac15a5413`；中心离线包 390,970,714B sha256 `367ac06475ebe37ba7cc83098460ec2feab12d817637578fd46774f8ed61de8e`；敏感扫描 40 目标/10 秘密/5 类兜底 → 0 命中；容器安装/升级/卸载/重装、在线三态与宿主路径 ingest 全部通过；无残留；9153/9654 空闲 |
+| `bash scripts/check-docs.sh` | 0 / <1s | OK（80 个 Markdown、797 条相对链接；README 86/120、AGENTS 100/180） |
+| `git -c core.whitespace=cr-at-eol diff --check` | 0 | 通过 |
+
+- 说明：T08 在其分支 `4474ce8` 上已取得同套门禁结果；本记录数字均为合并后最终 HEAD `2aa8327` 重新实测。包哈希随文档内容与 commit 变化，已按最终 HEAD 刷新；`docs/acceptance-record.md` 记录本轮实际数字与未重跑项。
+- 未运行：`bash scripts/e2e.sh --with-gates`、Go/契约/MCP/语义召回/Web/Embedding 分项与 Windows 实机；理由与未完成项见 `docs/acceptance-record.md` 第 1.3/3 节。
+
+#### 3. 遗留 / 待 lead 项
+
+1. 本 ticket 与 `docs/acceptance-record.md` 的最终提交只改文档与 ticket，不改连接器包输入路径（`docs/connector.md`、`docs/connector-setup.md` 已固定在 `2aa8327`）；lead 合并后 `e2e-installers.sh` 会按输入路径 diff 复用包，无需重打连接器包。
+2. 若 lead 后续运行全量 `e2e.sh --with-gates` 或重打包/镜像，请按新结果刷新 `docs/acceptance-record.md` 对应行与产物摘要。
+3. Windows 原生实机验收、系统信任 root 路径、L5、真实多机/NAT、人工验收环境更新仍未完成；不得据此记录宣称通过。

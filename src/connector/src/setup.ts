@@ -6,10 +6,12 @@ import {
   accessSync,
   chmodSync,
   constants,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -1461,6 +1463,30 @@ interface Artifact {
   label: string;
 }
 
+function installBundledSkills(layout: SetupLayout, io: SetupIo): void {
+  if (process.env.FEEDSTOCK_CONNECTOR_SKIP_SKILLS === '1') return;
+  const sourceRoot = resolve(__dirname, '..', 'skills');
+  const skillNames = ['feedstock-data-governance', 'feedstock-retrieval'];
+  if (!skillNames.every((name) => existsSync(join(sourceRoot, name, 'SKILL.md')))) return;
+  const destination = join(layout.installDir, 'skills');
+  const temporary = join(layout.installDir, `.skills.new.${process.pid}.${randomBytes(6).toString('hex')}`);
+  try {
+    rmSync(temporary, { recursive: true, force: true });
+    cpSync(sourceRoot, temporary, { recursive: true });
+    rmSync(destination, { recursive: true, force: true });
+    renameSync(temporary, destination);
+  } catch (err) {
+    try {
+      rmSync(temporary, { recursive: true, force: true });
+    } catch {
+      /* best effort cleanup */
+    }
+    const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+    throw new SetupError(`技能目录安装失败: ${destination}${typeof code === 'string' ? `（${code}）` : ''}`, 1);
+  }
+  io.stdout(`已安装技能目录: ${destination}\n`);
+}
+
 function commitArtifacts(artifacts: Artifact[], storageDir: string): void {
   try {
     mkdirSync(storageDir, { recursive: true, mode: 0o700 });
@@ -2038,6 +2064,8 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     if (err instanceof ConfigError) throw new SetupError(`写入后的配置校验失败：${err.message}`, 2);
     throw err;
   }
+
+  installBundledSkills(layout, io);
 
   // --- optional system trust installation (best effort, reported honestly)
   let systemTrustResult: SystemTrustResult | undefined;

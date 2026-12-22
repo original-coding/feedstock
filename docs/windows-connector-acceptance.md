@@ -14,7 +14,7 @@
 
 在带空格路径（如 `C:\Users\<user>\feedstock connector\`）解压后逐项确认：
 
-- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`feedstock-connector-tray.cmd`、`feedstock-connector-tray.ps1`、`install-connector-windows.cmd`、`install-connector-windows.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
+- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`feedstock-connector-tray.cmd`、`feedstock-connector-tray.ps1`、`install-connector-windows.cmd`、`install-connector-windows.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`skills/feedstock-data-governance/SKILL.md`、`skills/feedstock-retrieval/SKILL.md`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
 - [ ] 包内无 `node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
 - [ ] `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
 - [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
@@ -75,7 +75,8 @@
 - [ ] 开始菜单出现托盘快捷方式；安装脚本默认不自动启动托盘，用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
 - [ ] 托盘菜单 `Status` 显示运行状态；`Open log` 能打开 `logs\connector.out.log`；`Open data directory` 打开 `data\`；`Restart connector` 重启子进程且中心连接器仍 online；`Exit` 停止子进程、托盘退出并清理 PID 文件；任务管理器无残留 `node.exe`。
 - [ ] 刷新中心连接器详情，状态为 online；`ingest` 使用 `app\feedstock-connector.cmd ingest --config <InstallDir>\data\connector.json ...` 成功；ticket 下载与 SHA-256 校验通过。
-- [ ] 升级：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新，`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；中心连接器 ID/凭据不变并恢复 online。
+- [ ] 升级：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新，`skills\` 随新包整体替换，`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；中心连接器 ID/凭据不变并恢复 online。
+- [ ] 技能目录位于 `<安装目录>\skills`（不在 `app\` 或 `data\` 内）；通过目录链接外部使用后升级，原链接仍指向新技能版本；技能配置读取 `<安装目录>\data\connector.json` 与 `data\secrets\pat.txt`。
 - [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置），旧服务停止后新配置可启动。
 - [ ] `-AutoStart` 创建当前用户启动文件夹快捷方式；注销/重新登录后托盘自动启动、连接器 online；`-NoAutoStart` 移除启动项。
 - [ ] 托盘菜单 `Start with Windows` 可切换启动文件夹快捷方式：勾选后注销/登录自动启动，取消勾选后重启不再自启；重新打开托盘时菜单勾选状态与实际快捷方式一致。

@@ -34,8 +34,10 @@ node dist/cli.js setup [选项...]          # 源码构建产物等价入口
     tls.crt               0600  连接器 TLS 叶子证书
     tls.key               0600  TLS 私钥（仅本机生成或用户提供，绝不发送给中心）
   storage/                0700  连接器本地存储根目录
+  skills/                 0755  随连接器包安装/更新的 Agent SKILL（不在 data/ 内）
 ```
 
+- 独立连接器包的 `setup` 会把包内 `skills/` 安装/更新到 `<install-dir>/skills/`（容器安装由连接器安装器负责同样布局）；外部 agent 可通过技能目录链接使用，技能配置跟随安装目录中的 `connector.json` 与 `secrets/pat.txt`。
 - `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
 - 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
 - 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。

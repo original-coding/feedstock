@@ -24,6 +24,7 @@ bin/feedstock-connector          入口 wrapper（setup / serve / ingest / --hel
 runtime/bin/node                 内置官方 Linux x64 Node 运行时
 runtime/LICENSE                  Node 运行时许可证
 dist/                            编译后的连接器代码（server.js / cli.js 等）
+skills/                          Agent SKILL（feedstock-data-governance、feedstock-retrieval）
 docs/connector.md                实现与协议说明（参考副本）
 docs/connector-setup.md          终端 setup 说明（参考副本）
 config.example.json              示例配置（手工配置用；setup 会生成实际配置）
@@ -41,6 +42,7 @@ bin/feedstock-connector.cjs      .cmd/.ps1 共用的分发脚本（serve → ser
 runtime/node.exe                 内置官方 Windows x64 Node 运行时
 runtime/LICENSE                  Node 运行时许可证
 dist/                            编译后的连接器代码（与 Linux 包一致）
+skills/                          Agent SKILL（与 Linux 包一致）
 docs/connector.md
 docs/connector-setup.md
 config.example.json
@@ -80,7 +82,7 @@ BUILD-INFO.json
      --public-fetch-url https://connector.example.internal:9044/v1/files/content
    ```
 
-   setup 写入 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`；
+   setup 写入 `connector.json`（0600，不含 PAT）、`secrets/pat.txt`、`secrets/ca.crt`、`secrets/tls.crt`、`secrets/tls.key` 与 `storage/`，并把包内 `skills/` 安装到 `<install-dir>/skills/`（配置跟随安装目录）；
    CA 指纹核对、系统信任、已有证书/组织 CA、所有权约束与续期见 `docs/connector-setup.md`。
 
 3. 启动服务（前台；单端口 HTTPS，接入 + 取数）：

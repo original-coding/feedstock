@@ -177,6 +177,8 @@ required = [
     'README.md',
     'docs/connector.md',
     'docs/connector-setup.md',
+    'skills/feedstock-data-governance/SKILL.md',
+    'skills/feedstock-retrieval/SKILL.md',
     'BUILD-INFO.json',
 ]
 with zipfile.ZipFile(path) as zf:

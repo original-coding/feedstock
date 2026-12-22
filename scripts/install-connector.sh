@@ -11,10 +11,10 @@
 #   - 不打印密码、PAT、连接器凭据或私钥；setup 的交互/非交互参数通过 `--` 透传。
 #
 # 用法：
-#   bash scripts/install-connector.sh [安装选项] [-- <setup 参数...>]
+#   bash install-connector.sh [安装选项] [-- <setup 参数...>]
 #   默认交互式：依次询问安装目录、项目名、端口；已有安装会询问升级/重新配置/取消，首次安装会确认；
 #   setup 继续交互询问中心地址、CA、账户/PAT、对外取数地址等。自动化请加 --non-interactive。
-#   bash scripts/install-connector.sh --non-interactive \
+#   bash install-connector.sh --non-interactive \
 #     --install-dir $HOME/.local/share/feedstock-connector --center-url https://center.example:9043 ...
 #
 # 安装选项：
@@ -33,7 +33,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
-SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+if [ -f "$SCRIPT_DIR/RELEASE-INFO" ]; then
+  SOURCE_ROOT="$SCRIPT_DIR"
+else
+  SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+fi
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
 ok()   { printf '  ok  %s\n' "$*" >&2; }
@@ -712,7 +716,7 @@ feedstock 连接器安装管理入口（读取 $INSTALL_DIR 下的 install.env /
   help, --help                   显示本帮助
 
 说明:
-  - 升级：解压新发布包，对原安装目录重跑 scripts/install-connector.sh；data/ 保留，skills/ 随包更新。
+  - 升级：解压新发布包，对原安装目录重跑 install-connector.sh；data/ 保留，skills/ 随包更新。
   - 连接器容器使用 host 网络，直接监听宿主端口 $CONNECTOR_PORT。
   - 完整文档：$APP_DIR/docs/connector-setup.md、$APP_DIR/docs/connector.md
 EOF

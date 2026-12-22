@@ -13,7 +13,7 @@ bash scripts/package-connector-container.sh
 ```
 
 - 从已提交 git 快照取连接器源码，构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
-- 最终包只包含安装/运行所需文件：`scripts/install-connector.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`skills/`（`feedstock-data-governance` 与 `feedstock-retrieval`）、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`config.example.json`、README/AGENTS 或镜像构建文件。目标机不需要 Node/npm。
+- 最终包只包含安装/运行所需文件：`install-connector.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`skills/`（`feedstock-data-governance` 与 `feedstock-retrieval`）、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`config.example.json`、README/AGENTS 或镜像构建文件。目标机不需要 Node/npm。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前 HEAD 版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
 - 首次构建需要的来源与 `docs/deployment.md` 一致（Node 基础镜像、npm 源；可用 `NODE_IMAGE`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK` 覆盖）。
@@ -23,7 +23,7 @@ bash scripts/package-connector-container.sh
 ```bash
 tar -xzf feedstock-connector-<version>-linux-<arch>.tar.gz
 cd feedstock-connector-<version>
-bash scripts/install-connector.sh
+bash install-connector.sh
 ```
 
 安装器默认是交互式：不加 `--non-interactive` 时依次询问安装目录、Compose 项目名与端口（默认 9044）；首次安装会再次确认，已有安装会询问“1) 升级并复用现有配置（不重新运行 setup，默认）、2) 升级并重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT/连接器）、3) 取消”。确认后加载镜像，并通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等）。首次安装后才启动常驻服务。
@@ -31,7 +31,7 @@ bash scripts/install-connector.sh
 非交互安装（自动化）：
 
 ```bash
-bash scripts/install-connector.sh --non-interactive \
+bash install-connector.sh --non-interactive \
   --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 \
   -- --non-interactive \
   --center-url https://center.example.internal:9043 \
@@ -43,7 +43,7 @@ bash scripts/install-connector.sh --non-interactive \
 - 安装选项（`--install-dir`、`--project-name`、`--port`、`--reconfigure`、`--non-interactive`）由安装器处理；`--` 之后的参数原样传给连接器 `setup`。
 - 数据目录固定挂载到容器 `/data`，安装器会拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数。
 - 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或修改配置时，可在交互菜单中选择“升级并重新运行 setup”，或非交互加 `--reconfigure`（安装器会先停服，再重跑 setup；setup 会从 `data/` 中的原有 `connector.json`、`secrets/pat.txt` 与 `secrets/ca.crt` 读取默认值，默认复用已有连接器身份和 PAT）。
-- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `scripts/install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。
+- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。
 - `--install-system-ca` 在容器内不可用；请使用 `--ca-fingerprint`/`--ca-file`，并在调用方/浏览器另行信任部署 CA。
 
 ### 2.1 CA 与证书

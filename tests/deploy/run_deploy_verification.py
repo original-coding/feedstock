@@ -417,8 +417,8 @@ def preflight(ctx: DeployCtx) -> None:
         tops = [p for p in dst.iterdir() if p.is_dir()]
         must(len(tops) == 1, "中心发布包顶层目录不唯一")
         ctx.center_pkg_dir = tops[0]
-        ctx.center_script = ctx.center_pkg_dir / "scripts" / "install-center.sh"
-        must(ctx.center_script.is_file(), "中心发布包缺少 scripts/install-center.sh")
+        ctx.center_script = ctx.center_pkg_dir / "install-center.sh"
+        must(ctx.center_script.is_file(), "中心发布包缺少 install-center.sh")
         must((ctx.center_pkg_dir / "RELEASE-INFO").is_file(), "中心发布包缺少 RELEASE-INFO")
         ctx.release_info = H.load_env_file(ctx.center_pkg_dir / "RELEASE-INFO")
         expect(ctx.release_info.get("name") == "feedstock-center", "RELEASE-INFO name 非 feedstock-center")

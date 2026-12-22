@@ -7,7 +7,7 @@
 # 行为：
 #   - 先用 scripts/package-center.sh 从 git 已提交快照生成完整源码，仅用于构建 center/embedding 镜像
 #     （标签 feedstock-center:<version>、feedstock-embedding:<version>）。
-#   - 最终发布包只含安装/运行所需文件（安装器、证书脚本、Compose、安装文档）与镜像；不含
+#   - 最终发布包只含安装/运行所需文件（一级目录安装器、证书脚本、Compose、安装文档）与镜像；不含
 #     src/web/go.mod/go.sum/spec/Dockerfile 等源码构建文件，因此目标机不支持从源码构建镜像。
 #   - 镜像 docker save 到包内 images/。
 #   - 写入 images/manifest.env（架构、镜像名、文件路径）与更新后的 RELEASE-INFO。
@@ -92,7 +92,7 @@ SRC_TAR="$(ls "$SRC_PKG_DIR"/feedstock-center-"$VERSION".tar.gz 2>/dev/null | he
 tar -xzf "$SRC_TAR" -C "$BUILD_SRC"
 PKG="$BUILD_SRC/feedstock-center-${VERSION}"
 [ -d "$PKG" ] || die "源码包顶层目录不是 feedstock-center-${VERSION}"
-[ -f "$PKG/scripts/install-center.sh" ] || die "源码包缺少 scripts/install-center.sh"
+[ -f "$PKG/install-center.sh" ] || die "源码包缺少 install-center.sh"
 
 CENTER_REF="feedstock-center:${VERSION}"
 EMBEDDING_REF="feedstock-embedding:${VERSION}"
@@ -166,7 +166,10 @@ git -C "$ROOT" archive --format=tar "$COMMIT" -- \
   docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml \
   docs/center-install.md | tar -xf - -C "$RUNTIME_PKG" \
   || die "复制离线包安装文件失败（请确认提交 ${VERSION} 包含所需文件）"
-for req in scripts/install-center.sh scripts/gen-certs.sh docker/compose.yaml \
+if [ -f "$RUNTIME_PKG/scripts/install-center.sh" ]; then
+  mv "$RUNTIME_PKG/scripts/install-center.sh" "$RUNTIME_PKG/install-center.sh"
+fi
+for req in install-center.sh scripts/gen-certs.sh docker/compose.yaml \
   docker/compose.host-data.yaml docker/compose.connector-ca.yaml docs/center-install.md; do
   [ -f "$RUNTIME_PKG/$req" ] || die "离线包缺少必需文件: $req"
 done
@@ -212,8 +215,8 @@ VERIFY="$WORK/verify"
 mkdir -p "$VERIFY"
 tar -xzf "$ARCHIVE" -C "$VERIFY" || die "离线发布包解压失败"
 VTOP="$VERIFY/feedstock-center-${VERSION}"
-bash -n "$VTOP/scripts/install-center.sh" || die "离线发布包内安装器语法错误"
-bash "$VTOP/scripts/install-center.sh" --help >/dev/null 2>&1 || die "离线发布包内安装器 --help 失败"
+bash -n "$VTOP/install-center.sh" || die "离线发布包内安装器语法错误"
+bash "$VTOP/install-center.sh" --help >/dev/null 2>&1 || die "离线发布包内安装器 --help 失败"
 for f in images/manifest.env images/center.tar images/embedding.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "离线发布包缺少 $f"
 done
@@ -241,7 +244,7 @@ INFO="$OUT_DIR/package-info.txt"
   printf 'embedding_image: %s\n' "$EMBEDDING_REF"
   printf 'center_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/center.tar" | awk '{print $1}')"
   printf 'embedding_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/embedding.tar" | awk '{print $1}')"
-  printf 'install_hint: tar -xzf %s && cd feedstock-center-%s && bash scripts/install-center.sh --help\n' "$(basename "$ARCHIVE")" "$VERSION"
+  printf 'install_hint: tar -xzf %s && cd feedstock-center-%s && bash install-center.sh --help\n' "$(basename "$ARCHIVE")" "$VERSION"
 } >"$INFO"
 chmod 0644 "$INFO"
 
@@ -250,5 +253,5 @@ printf '  文件    %s\n' "$ARCHIVE"
 printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
 printf '  架构    %s\n' "$PLATFORM"
 printf '  sha256  %s\n' "$SHA"
-printf '  安装    tar -xzf %s && cd feedstock-center-%s && bash scripts/install-center.sh --non-interactive --install-dir <目录> ...\n' "$(basename "$ARCHIVE")" "$VERSION" >&2
+printf '  安装    tar -xzf %s && cd feedstock-center-%s && bash install-center.sh --non-interactive --install-dir <目录> ...\n' "$(basename "$ARCHIVE")" "$VERSION" >&2
 printf '  说明    仅包含安装/运行文件与预构建镜像；目标机不支持从源码构建。\n' >&2

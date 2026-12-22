@@ -17,7 +17,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
-SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+if [ -f "$SCRIPT_DIR/RELEASE-INFO" ]; then
+  SOURCE_ROOT="$SCRIPT_DIR"
+else
+  SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+fi
 
 # ---------------------------------------------------------------------------
 # 输出与错误
@@ -406,7 +410,7 @@ SET_HEALTH_TIMEOUT=0; CLI_HEALTH_TIMEOUT=""
 usage_full() {
   cat <<'EOF'
 用法:
-  bash scripts/install-center.sh [选项]
+  bash install-center.sh [选项]
 
 说明:
   - 仅支持 Linux；交互式安装/升级 feedstock 中心（Docker Compose）。
@@ -466,7 +470,7 @@ usage_full() {
   CENTER_INSTALL_HEALTH_TIMEOUT           健康检查等待秒数（默认 300）
 
 非交互示例:
-  bash scripts/install-center.sh --non-interactive \
+  bash install-center.sh --non-interactive \
     --install-dir $HOME/.local/share/feedstock-center --host center.example.internal --port 9043 \
     --project-name feedstock-center --admin-user admin \
     --tls-mode self-signed --issuance on \
@@ -2017,7 +2021,7 @@ feedstock 中心部署管理入口（读取 $INSTALL_DIR 下的 install.env / ce
   help, --help                   显示本帮助
 
 说明:
-  - 升级/重建镜像：从仓库或新发布包重新运行 scripts/install-center.sh（同一安装目录）；
+  - 升级/重建镜像：从仓库或新发布包重新运行 install-center.sh（同一安装目录）；
     默认重建镜像并保留数据目录、部署 CA、随机密钥与初始密码文件。
   - center 证书以单文件 bind mount 挂载，up/安装会重建 center 容器以加载最新证书（数据目录保留）。
   - down 默认保留数据目录 $DATA_DIR；down --volumes 才会删除数据库与 /data（不可恢复）。

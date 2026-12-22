@@ -8,14 +8,14 @@
 #   - 默认取已提交的 HEAD 快照（git archive），不包含未提交改动、tmp/、构建产物、测试目录（tests/、src/connector/test/、web/test/）与秘密；
 #     仓库固定测试 CA（docker/certs/test-ca.{crt,key}）不进入发布包；docker/certs/README.md 保留。
 #   - 发布包顶层目录 feedstock-center-<version>/，内含 src/、web/、docker/、scripts/、docs/、spec/、
-#     go.mod/go.sum/.dockerignore、README.md、AGENTS.md、scripts/install-center.sh 与 RELEASE-INFO。
+#     go.mod/go.sum/.dockerignore、README.md、AGENTS.md、install-center.sh 与 RELEASE-INFO。
 #   - 产出 tmp/center-package/feedstock-center-<version>.tar.gz 与 package-info.txt（大小、sha256、文件数、校验结果）。
 #   - 自动校验：禁止项扫描、必需文件检查、解压后安装器 --help、脚本语法检查、无私有密钥块。
 #
 # 安装（解压后）：
 #   tar -xzf feedstock-center-<version>.tar.gz && cd feedstock-center-<version>
-#   bash scripts/install-center.sh --help
-#   bash scripts/install-center.sh --non-interactive --install-dir $HOME/.local/share/feedstock-center ...
+#   bash install-center.sh --help
+#   bash install-center.sh --non-interactive --install-dir $HOME/.local/share/feedstock-center ...
 #
 # 完整说明：docs/center-install.md
 set -euo pipefail
@@ -83,6 +83,10 @@ mkdir -p "$PKG_DIR"
 log "导出已提交源码快照 ${REF}@${VERSION}（不含未提交改动、tmp/、构建产物与秘密）..."
 git -C "$ROOT" archive --format=tar "$COMMIT" -- "${INCLUDE_PATHS[@]}" | tar -xf - -C "$PKG_DIR" \
   || die "git archive 失败；请确认提交 ${VERSION} 包含完整源码"
+# 安装脚本放在解压后的一级目录；源码仓库仍保留 scripts/install-center.sh。
+if [ -f "$PKG_DIR/scripts/install-center.sh" ]; then
+  mv "$PKG_DIR/scripts/install-center.sh" "$PKG_DIR/install-center.sh"
+fi
 # 仓库固定测试 CA 不进入发布包（保留 docker/certs/README.md 供文档链接）。
 rm -f "$PKG_DIR/docker/certs/test-ca.crt" "$PKG_DIR/docker/certs/test-ca.key"
 rm -rf "$PKG_DIR/tmp" "$PKG_DIR/.scratch" "$PKG_DIR/tests" "$PKG_DIR/src/connector/test" "$PKG_DIR/web/test"
@@ -101,7 +105,7 @@ EOF
 chmod 0644 "$PKG_DIR/RELEASE-INFO"
 
 # 必需文件检查（安装/构建/文档）。
-for req in scripts/install-center.sh scripts/gen-certs.sh scripts/package-center.sh docker/compose.yaml \
+for req in install-center.sh scripts/gen-certs.sh scripts/package-center.sh docker/compose.yaml \
   docker/compose.connector-ca.yaml docker/compose.host-data.yaml docker/center.Dockerfile src/cmd/center web/package.json web/package-lock.json \
   go.mod go.sum .dockerignore docs/center-install.md RELEASE-INFO; do
   [ -e "$PKG_DIR/$req" ] || die "发布包缺少必需文件: $req（请确认提交 ${VERSION} 包含该文件）"
@@ -135,10 +139,10 @@ if grep -rqE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$TOP" 2>/dev/null; then
   rm -f "$TAR_TMP"
   die "发布包内容包含私有密钥块"
 fi
-for s in scripts/install-center.sh scripts/package-center.sh scripts/gen-certs.sh; do
+for s in install-center.sh scripts/package-center.sh scripts/gen-certs.sh; do
   bash -n "$TOP/$s" || die "解压后的脚本语法错误: $s"
 done
-HELP_OUT="$(bash "$TOP/scripts/install-center.sh" --help 2>&1)" || die "解压后的安装器 --help 失败: ${HELP_OUT:0:300}"
+HELP_OUT="$(bash "$TOP/install-center.sh" --help 2>&1)" || die "解压后的安装器 --help 失败: ${HELP_OUT:0:300}"
 for token in --install-dir --non-interactive --tls-mode --issuance .local/share/feedstock-center 9043 feedstock-center; do
   printf '%s' "$HELP_OUT" | grep -q -- "$token" || die "解压后的安装器 --help 缺少 $token"
 done
@@ -166,7 +170,7 @@ verify_help: ok
 verify_scripts_syntax: ok
 verify_no_private_key: ok
 verify_no_forbidden: ok
-install_hint: tar -xzf ${PKG_NAME}.tar.gz && cd ${PKG_NAME} && bash scripts/install-center.sh --help
+install_hint: tar -xzf ${PKG_NAME}.tar.gz && cd ${PKG_NAME} && bash install-center.sh --help
 EOF
 chmod 0644 "$INFO_FILE"
 ok "发布包: ${TAR}（${SIZE} 字节，${ENTRY_COUNT} 个文件，sha256=${SHA}）"
@@ -175,5 +179,5 @@ printf '\n发布包已生成（仅源码/脚本/文档；不含 tmp、构建产�
 printf '  文件    %s\n' "$TAR"
 printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
 printf '  sha256  %s\n' "$SHA"
-printf '  验证    tar -xzf %s && cd %s && bash scripts/install-center.sh --help\n' "$(basename "$TAR")" "$PKG_NAME"
-printf '  安装    bash scripts/install-center.sh --non-interactive --install-dir <目录> ...（见 --help 与 docs/center-install.md）\n' >&2
+printf '  验证    tar -xzf %s && cd %s && bash install-center.sh --help\n' "$(basename "$TAR")" "$PKG_NAME"
+printf '  安装    bash install-center.sh --non-interactive --install-dir <目录> ...（见 --help 与 docs/center-install.md）\n' >&2

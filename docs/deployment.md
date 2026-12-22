@@ -413,7 +413,7 @@ Linux 运维交付也可以使用连接器容器离线包：
 bash scripts/package-connector-container.sh   # → tmp/connector-container-package/
 tar -xzf feedstock-connector-<version>-linux-<arch>.tar.gz
 cd feedstock-connector-<version>
-bash scripts/install-connector.sh
+bash install-connector.sh
 ```
 
 - 安装器默认交互式（询问安装目录、项目、端口；已有安装询问升级复用现有配置/升级重新运行 setup/取消；`--non-interactive` 用于自动化）。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。

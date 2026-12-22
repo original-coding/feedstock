@@ -212,7 +212,7 @@ def main() -> int:
         ok(f"离线包就绪：中心 {center_tar.name}，连接器 {connector_tar.name}")
 
         log("安装中心（离线镜像、自签部署 CA、启用连接器证书签发）")
-        run(["bash", str(center_pkg / "scripts" / "install-center.sh"), "--non-interactive",
+        run(["bash", str(center_pkg / "install-center.sh"), "--non-interactive",
              "--install-dir", str(center_install), "--host", "127.0.0.1", "--port", str(args.center_port),
              "--project-name", center_project, "--tls-mode", "self-signed", "--issuance", "on"])
         run(["bash", str(center_install / "center.sh"), "status"])
@@ -252,7 +252,7 @@ def main() -> int:
         os.chmod(alice_pw_file, 0o600)
         os.chmod(alice_new_file, 0o600)
         conn_url = f"https://127.0.0.1:{args.connector_port}"
-        run(["bash", str(connector_pkg / "scripts" / "install-connector.sh"), "--non-interactive",
+        run(["bash", str(connector_pkg / "install-connector.sh"), "--non-interactive",
              "--install-dir", str(connector_install), "--port", str(args.connector_port),
              "--project-name", connector_project, "--", "--non-interactive",
              "--center-url", center_url, "--ca-fingerprint", ca_fp,
@@ -326,10 +326,10 @@ def main() -> int:
         ]
         center_before = data_marker(center_install, center_marker_rels)
         connector_before = data_marker(connector_install, connector_marker_rels)
-        run(["bash", str(center_pkg / "scripts" / "install-center.sh"), "--non-interactive",
+        run(["bash", str(center_pkg / "install-center.sh"), "--non-interactive",
              "--install-dir", str(center_install), "--host", "127.0.0.1", "--port", str(args.center_port),
              "--project-name", center_project, "--tls-mode", "self-signed", "--issuance", "on", "--no-build"])
-        run(["bash", str(connector_pkg / "scripts" / "install-connector.sh"), "--non-interactive",
+        run(["bash", str(connector_pkg / "install-connector.sh"), "--non-interactive",
              "--install-dir", str(connector_install), "--port", str(args.connector_port),
              "--project-name", connector_project])
         expect_eq(data_marker(center_install, center_marker_rels), center_before, "中心 data/ 升级保留")

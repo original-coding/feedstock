@@ -13,15 +13,15 @@
 
 - **契约**：OpenAPI、JSON Schema、快照与协议、错误码、示例、MCP 工具契约和契约测试。
 - **检索中心**：账号与登录、用户组、项目/文件模型、接入处理、索引检索、授权审批、策略裁决、ticket、审计、连接器管理与部署 CA/连接器证书签发。
-- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销和受控取数；Windows 另以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md)。
+- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销、受控取数，以及安装后的实例控制入口与全局 CLI `feedstock-connector`（安装/升级/启停/状态/卸载）；Linux 以容器或独立包后台运行，Windows 以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md) 与 [connector.md](../connector.md)。
 - **Embedding**：feedstock 自有的语义向量推理服务。
 - **Web**：数据发现、数据管理、审批、账户管理和审计查询界面。
-- **MCP 与 Agent 接入资产**：独立 agent 侧 MCP 进程（检索、项目详情、访问申请、直连下载）与可分发检索/数据治理 SKILL。
-- **平台与部署**：Docker Compose、本地验证脚本、端到端测试环境、中心 Linux 安装器与发布包、连接器 Linux/Windows 自包含包、部署说明。
+- **MCP 与 Agent 接入资产**：独立 agent 侧 MCP 进程（检索、项目详情、访问申请、直连下载）与独立分发的数据治理 SKILL（连接器操作只调用全局 CLI；不提供检索 SKILL）。
+- **平台与部署**：Docker Compose、本地验证脚本、端到端测试环境、中心 Linux 安装器与发布包、连接器 Linux 容器/独立包与 Windows 安装包、部署说明。
 
 整体解决方案中的数据质量评估、流程编排、模型网关、Agent 资产管理和其他业务系统接入不在本轮范围。
 
-当前版本包含 MCP 表面、检索/数据治理 SKILL、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、Linux 离线安装/更新包、Windows 连接器托盘后台应用与 Linux/Windows 自包含包；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0010](../adr/0010-mcp-surface.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
+当前版本包含 MCP 表面、数据治理 SKILL（独立交付）、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、连接器 Linux 容器/独立包与 Windows 安装包（含全局 CLI、实例控制入口与卸载）、Linux 离线安装/更新包、Windows 连接器托盘后台应用；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0010](../adr/0010-mcp-surface.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
 
 ## 2. 系统划分与依赖
 
@@ -29,11 +29,11 @@
 | --- | --- | --- | --- | --- |
 | 契约 | `spec/`、生成客户端、契约测试、`spec/mcp/` | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/`、`tests/mcp/` |
 | 检索中心 | 中心服务、PostgreSQL schema、HTTP API、部署 CA 签发 | 控制面：身份、授权、目录、检索、ticket、审计、证书签发 | 保存原文、直连外部业务系统、运行 MCP 协议 | `src/core/`、`src/surfaces/http/` |
-| 连接器 | Linux/Windows 自包含安装包、本机存储、终端 `setup` | 数据面：快照、原文、取数、状态上报、接入 CLI、终端配置与证书申请 | 全局授权裁决、搜索 | `src/connector/` |
-| MCP 与 Agent 接入资产 | `feedstock-mcp` 独立进程、SKILL 资源包 | 协议适配、参数映射、直连下载落盘与校验、工作流指引 | 业务裁决、直连数据库、保存原文 | `src/mcp/`、`src/cmd/feedstock-mcp/`、`.agents/skills/` |
+| 连接器 | Linux 容器/独立安装包、Windows 安装包、托盘应用、本机存储、终端 `setup`、全局 CLI 与实例控制入口 | 数据面：快照、原文、取数、状态上报、接入 CLI、终端配置与证书申请、安装/升级/启停/卸载 | 全局授权裁决、搜索 | `src/connector/`、`scripts/install-connector*.sh`、`scripts/connector-control.sh`、`scripts/connector-cli*.sh` |
+| MCP 与 Agent 接入资产 | `feedstock-mcp` 独立进程、数据治理 SKILL 资源包（独立分发） | 协议适配、参数映射、直连下载落盘与校验、工作流指引 | 业务裁决、直连数据库、保存原文 | `src/mcp/`、`src/cmd/feedstock-mcp/`、`.agents/skills/` |
 | Embedding | Python 推理服务 | 文本向量、模型版本和内部 HTTP 接口 | 业务索引、授权和检索裁决 | `src/embedding/` |
 | Web | 浏览器管理台 | 交互与展示、调用中心 API | 业务裁决、原文持久化 | `web/` |
-| 平台 | Compose、中心安装器、测试脚本、E2E | 可重复部署、安装与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/`、`tests/deploy/` |
+| 平台 | Compose、中心与连接器安装器、全局 CLI、测试脚本、E2E | 可重复部署、安装与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/`、`tests/deploy/`、`tests/connector/` |
 
 ```mermaid
 flowchart LR
@@ -71,7 +71,7 @@ flowchart LR
 
 以下事项不阻塞当前契约与实现，但会影响后续发布或验收结论：
 
-- 连接器与 MCP 包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；Linux/Windows 包已构建并做结构/哈希/入口检查，Windows 实机验收、代码签名、安装/升级与服务化仍需完成。
+- 连接器与 MCP 包的发布细节：形式已定为内置官方 Node LTS 运行时、不要求单文件；Linux 容器/独立包与 Windows 安装包已构建并完成 Linux 侧安装/升级/卸载与结构/哈希/编码检查；Windows 实机验收（安装/全局 CLI PATH/指针 ACL/托盘/卸载自删除）、代码签名与服务化仍需完成。
 - 中文关键词路线：已采用确定性词法归一化、名称/标签/路径多 token 覆盖与摘要关键词 CJK 二元 n-gram + BM25，不做词典/统计中文分词（[ADR-0012](../adr/0012-hybrid-retrieval-quality.md)）；真实业务语料到位后再评估分词、下推或查询改写。
 - Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段、证书签发与 SAN 策略已在 `spec` 与实现中确认。

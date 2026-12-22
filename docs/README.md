@@ -38,15 +38,15 @@
 - [MCP 接入指南](mcp.md)：agent 侧 MCP 的 stdio/HTTP 接入、CA 信任、四工具示例、权限/申请/下载校验语义与已知限制；契约见 [spec/mcp/](../spec/mcp/README.md)。
 - [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
 - [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
-- [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、SAN 限制与 Windows 说明。
-- [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包、安装/升级脚本、host 网络、持久化数据目录与 `connector.sh` 管理入口。
-- [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新脚本、`data\` 布局、启动项与验收边界。
-- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤与记录模板；未完成前不宣称 Windows 已验证。
+- [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
+- [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包（顶层 4 脚本）、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`ingest` 宿主路径挂载与卸载。
+- [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新/卸载脚本、实例控制入口、全局 CLI 与指针/PATH、`data\` 布局、启动项与验收边界。
+- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤（包/编码、安装/升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载）与记录模板；未完成前不宣称 Windows 已验证。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
 - [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
-- [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、CLI、打包与偏差。
+- [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、本地存储与恢复、包内 CLI、全局 CLI `feedstock-connector`、实例控制入口、安装/升级/卸载、容器 `ingest` 挂载、SKILL 独立交付、打包与偏差。
 - [中心目录、接入、嵌入索引与检索](catalog-search.md)：接入校验顺序、快照规范化、四类向量/8 通道 RRF/查询参数、可见性与检索语义、数据生命周期、实现取舍。
 - [Embedding 推理服务](embedding.md)：接口、模型与版本、配置、Docker、日志与遗留。
 - [Embedding 模型对比评测](embedding-eval.md)：合成中文回归集上的模型对比、资源指标与限制。
@@ -57,8 +57,9 @@
 
 - [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量；[spec/mcp/](../spec/mcp/README.md)：MCP 工具契约与示例。
 - `src/core/`（中心核心包，`src/core/policy/README.md`、`tests/center/README.md` 为策略与测试说明）；`src/surfaces/http/`（HTTP 表面）；`src/cmd/center/`（中心入口）；`src/sdk/`（生成物与无漂移检查）。
-- `src/mcp/README.md`、`tests/mcp/README.md`、`scripts/e2e-mcp.sh`（MCP 包、离线黑盒与实栈 E2E）；`.agents/skills/`（数据治理/检索 SKILL，`bash scripts/package-skills.sh` 打包）。
-- `src/connector/README.md`、`tests/connector/README.md`；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`（Linux 中心安装器与连接器包部署验证）。
+- `src/mcp/README.md`、`tests/mcp/README.md`、`scripts/e2e-mcp.sh`（MCP 包、离线黑盒与实栈 E2E）；`.agents/skills/`（数据治理 SKILL，独立交付；`bash scripts/package-skills.sh` 打包 `feedstock-data-governance.zip`）。
+- `src/connector/README.md`、`tests/connector/README.md`（连接器包、全局 CLI、实例控制入口、安装器与 SKILL 包测试）；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh`（Linux 中心安装器、连接器独立包与容器离线包部署验证）。
+- 连接器全局 CLI `feedstock-connector` 与实例控制入口说明见 [connector.md](connector.md) 第 6 节；安装形态与目录布局见第 7 节。
 
 ## 文档约定
 

@@ -1,32 +1,33 @@
 # 连接器测试说明
 
-连接器的源码、构建与测试都在 `src/connector/` 内；安装后的全局 CLI、安装辅助与实例控制入口的 shell 测试位于仓库根 `tests/connector/`（见下方“全局 CLI 与安装辅助测试”）：
-
-- 测试位置：`src/connector/test/`（`*.test.ts`，Node 内置 test runner + `tsx`）。
-- 测试辅助：`src/connector/test/helpers/`
-  - `certs.ts`：用 `openssl` 在 `src/connector/tmp/` 临时生成 CA、中心证书、连接器证书（SAN 含 `localhost`、`127.0.0.1`、`::1` 与当前主机非回环 IPv4）。
-  - `fake-center.ts`：本地 fake HTTPS 中心，实现连接器协议三个端点：`POST /api/v1/connector/heartbeat`、`POST /api/v1/connector/ingest`、`POST /api/v1/connector/tickets/redeem`；记录请求、维护项目/文件 ID 与一次性 ticket，可注入延迟、错误 problem、连接断开与畸形响应。
-  - `https-client.ts`：测试用 HTTPS 客户端（校验测试 CA）。
-  - `stack.ts`：临时目录 + fake center + 进程内连接器 + 快照/请求辅助。
-  - `tmp.ts`：临时目录工具（全部位于 `src/connector/tmp/`，不依赖系统 `/tmp`）。
-- 打包脚本与验证：`src/connector/scripts/package.mjs` + `src/connector/scripts/verify-package.ts`（Linux tar.gz 与 Windows zip；打包测试见 `test/package-*.test.ts`）。
+连接器的源码、构建与单元测试在 `src/connector/`；全局 CLI、实例控制入口、安装器与 SKILL 包的沙箱/静态测试位于仓库根 `tests/connector/`；真实部署栈验证见 `tests/deploy/README.md`。
 
 ## 运行
 
 ```sh
 cd src/connector
 npm install          # 首次（仅 typescript / @types/node / tsx）
-npm test             # pretest 会先 npm run build；随后跑 test/*.test.ts 全部用例
+npm test             # pretest 先 npm run build；随后跑 test/*.test.ts 全部用例
 npm run build
+npm run typecheck
 npm run package      # 产出 Linux tar.gz 与 Windows zip，下载/校验官方 Node 运行时并执行端到端校验
 npm run verify-package   # 重新校验 dist-package/ 下最新 Linux 与 Windows 产物（可用 --linux-only/--windows-only）
+
+# 仓库根：全局 CLI / 实例控制入口 / 安装器 / SKILL 包（不访问网络、不启动真实 Docker/中心，不触碰人工验收环境）
+bash tests/connector/test-global-cli.sh
+bash tests/connector/test-control-entry.sh
+bash tests/connector/test-container-install.sh
+bash tests/connector/test-standalone-install.sh
+bash tests/connector/test-windows-files.sh
+bash tests/connector/test-skill-package.sh
 ```
 
-- 测试不依赖真实中心、数据库、Docker 或外部网络；只依赖 Node 22 与 `openssl`（生成临时证书）和 Linux 文件系统语义。打包测试只验证运行时选择、校验和解析、镜像/离线逻辑、入口脚本与包内容规则，不访问网络；实际运行时下载/校验由 `npm run package` 执行。
-- 每次测试运行会在 `src/connector/tmp/` 创建临时目录（已 gitignore），用例结束清理。
+- 单元测试不依赖真实中心、数据库、Docker 或外部网络；只依赖 Node 22 与 `openssl`（生成临时证书）和 Linux 文件系统语义。打包测试只验证运行时选择、校验和解析、镜像/离线逻辑、入口脚本与包内容规则，不访问网络；实际运行时下载/校验由 `npm run package` 执行。
+- 每次测试运行会在 `src/connector/tmp/` 或仓库 `tmp/` 创建临时目录（已 gitignore），用例结束清理。
 - 非回环来源用例需要主机存在非回环 IPv4；若没有会自动跳过（`t.skip`），其余用例不跳过。
+- `tests/connector/test-*.sh` 仅依赖 bash、coreutils、node、python3、openssl 与系统 `tar`/`grep`/`sed`；`test-container-install.sh` 用本地 stub 替代 Docker，`test-standalone-install.sh` 用 stub 连接器/伪运行时。伪 TTY 交互用例需要 util-linux `script`，缺失时自动跳过并在输出中标注。Windows 原生执行不在 Linux 自动化范围。
 
-## 用例分组
+## 单元与集成测试（`src/connector/test/`）
 
 | 文件 | 覆盖 |
 | --- | --- |
@@ -41,34 +42,38 @@ npm run verify-package   # 重新校验 dist-package/ 下最新 Linux 与 Window
 | `ingest-recovery.test.ts` | 中心确认后切 `current` 前“崩溃”重启恢复（不重复提交）、启动恢复（submitted/prepared/缺清单/损坏/`tmp` 清理）、并发读者观察原子切换始终一致 |
 | `fetch.test.ts` | 成功流式返回完整字节与全部响应头/CORS/`Content-Disposition`、仅一次核销且不回传下载结果、中心拒绝映射（invalid/expired/used/503/凭据）、请求校验、blob 缺失/篡改失败且不返回数据、并发一次性核销、核销响应不匹配/畸形、Range 忽略与无 ZIP/多文件、CORS 预检/允许/不允许来源、更新后仅返回当前版本 |
 | `heartbeat.test.ts` | 启动即报与字段/周期、失败日志与重试、期间接入/取数可用、中心宕机恢复 |
-| `cli.test.ts` | CLI 仅暴露 ingest/help/version、文件/stdin/`--pat`/`FEEDSTOCK_PAT` 端到端、退出码 0/1/2、错误不泄露 PAT/凭据、`dist/server.js` 进程启动/服务/优雅退出/JSON 日志 |
+| `cli.test.ts` | 包内 CLI 仅暴露 ingest/setup/help/version、文件/stdin/`--pat`/`FEEDSTOCK_PAT` 端到端、退出码 0/1/2、错误不泄露 PAT/凭据、`dist/server.js` 进程启动/服务/优雅退出/JSON 日志 |
+| `instance-status.test.ts` | `dist/instance.js` 的 `status --json`/`info --json` 固定字段、`online` 三态（true/false/unknown）、进程状态合并、安装校验与错误退出码、容器 `--data-dir`/`--display-data-dir` 宿主路径映射、无 PAT/凭据/私钥/证书泄漏 |
 | `sensitive.test.ts` | 日志、problem、响应头不含 PAT/连接器凭据/ticket/请求体/文件内容/本地路径；请求 ID 注入无效；日志仅元数据 |
-| `setup-*.test.ts` | 终端 setup：交互/非交互、登录/改密、PAT/连接器创建与复用、所有权、CA 指纹/系统信任、自动签发/已有证书、预检、PAT 文件与 ingest 优先级、脱敏 |
+| `setup-*.test.ts` | 终端 setup：交互/非交互、登录/改密、PAT/连接器创建与复用、所有权、CA 指纹/系统信任、自动签发/已有证书、预检、PAT 文件与 ingest 优先级、脱敏；`setup-skills.test.ts` 断言 setup 不创建 `<install-dir>/skills` 并移除残留 |
 | `package-runtime.test.ts` | 运行时版本固定、官方 SHASUMS256 解析、镜像解析与离线模式、下载 URL 拼装 |
-| `package-entries.test.ts` | Linux wrapper 与 Windows launcher 的行为（setup/serve/ingest 分发、带空格参数、退出码、缺失运行时）；`.cmd`/`.ps1` 与 launcher 内容 |
-| `package-inspect.test.ts` | 包内容禁止项（node_modules、测试、源码、秘密、VCS/临时文件） |
+| `package-entries.test.ts` | Linux wrapper 与 Windows launcher 的行为（setup/serve/ingest 分发、带空格参数、退出码、缺失运行时）；Windows 条目（实例控制入口、全局 CLI 模板、托盘、安装/卸载脚本）内容与编码（ASCII/UTF-8 BOM + CRLF） |
+| `package-inspect.test.ts` | 包内容禁止项（`node_modules`、测试、源码、秘密、VCS/临时文件、`skills/`） |
 
-## 全局 CLI 与安装辅助测试
+## 全局 CLI、控制入口与安装器测试（`tests/connector/`）
 
-`tests/connector/test-global-cli.sh`（在仓库根运行；仅依赖 bash 与 coreutils，不访问网络、不启动 Docker/中心，临时文件位于仓库 `tmp/` 并在结束时清理）：
+| 脚本 | 重点覆盖 |
+| --- | --- |
+| `test-global-cli.sh` | `scripts/connector-cli.sh` 全局 dispatcher：无参数/`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`--version` 的退出码与中文输出（含示例、`--home`、`--json`）、未知命令/参数退出 2；实例选择顺序 `--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录；`--home`/环境变量不改写指针；指针权限（目录 0700、文件 0600）与非法指针（符号链接、相对路径、多行、空内容、NUL、非规范路径、非法安装）拒绝且给出下一步；`use` 校验/原子更新指针；参数转发（含空格、`--` 后 setup 参数、`ingest --request`）、退出码透传与 `--json` stdout 纯净。也覆盖 `scripts/connector-cli-install.sh`：root/普通用户默认位置与 `--cli-dir`、目标不存在/本项目 marker 自动更新/未知同名文件冲突（伪 TTY 交互询问、非交互拒绝、`--force-cli`、符号链接不写穿）、PATH 提示（不修改 profile）、版本占位符替换、`GLOBAL_CLI_PATH` 写入与指针更新；并对 Windows `feedstock-connector-cli.cmd`/`.ps1` 做编码、marker、中文帮助、实例选择/校验/`use`/转发/退出码静态断言 |
+| `test-control-entry.sh` | `scripts/connector-control.sh` 实例控制入口（stub Docker/app/CLI）：`help` 与子命令帮助/退出码、standalone 与 container 的 `status`/`info` JSON（固定字段、`online` 三态、无秘密）、`start`/`stop`/`restart` 保留 `data/`、`logs`、`setup`/`ingest` 参数与 TTY 约束、`uninstall`（默认保留/`--purge-data`/交互默认否/非交互拒绝/指针指向其他/非 marker CLI/默认探测/外部 data 拒绝/符号链接/残留目录）、容器 Docker fallback 与 `center_url` 脱敏、Windows `connector.cmd`/`connector.ps1` 静态契约（BOM/CRLF/命令映射/无 Service/无秘密） |
+| `test-container-install.sh` | `scripts/install-connector.sh` 容器安装器与 `scripts/package-connector-container.sh`：`--help`/相对 `--cli-dir`、首次安装布局/`install.env`/指针/全局 CLI、PATH 调用与 `status --json`/`info --json`/`--help`/`start`/`stop`/`restart`/`logs`/未知命令、升级保留 `data/` 与 `INSTALLED_AT`、残留 `skills/` 清理、`--reconfigure`、同目录形态切换拒绝、非交互冲突退出 3/`--force-cli`/`--cli-dir` 含空格、伪 TTY 交互冲突取消/确认、`ingest` 混合宿主路径/去重/含空格/`/data` 兼容/stdin 请求/全局 CLI `--home` 转发、相对/缺失/不可读/目录/系统路径/冒号/非法 JSON 拒绝、卸载默认保留数据/`--purge-data`/非交互确认/其他实例指针与 CLI 保护、敏感模式扫描 |
+| `test-standalone-install.sh` | `scripts/install-connector-standalone.sh` 独立包安装器：帮助/参数/受管 setup 参数/非空目录/形态切换/符号链接拒绝、首次安装布局/`install.env`/setup 参数/全局 CLI/指针/PATH 提示、`start`/`stop`/`restart` 与 pid/日志、升级保数据与残留目录清理、未 `--reconfigure` 变更端口拒绝、`--reconfigure` 换端口、卸载保留数据与 `--purge-data`、未知 CLI 冲突非交互拒绝/`--force-cli`/`--cli-dir` 含空格/默认 `~/.local/bin`、交互确认与冲突取消（伪 TTY）、setup/启动失败与恢复、打包产物顶层文件/BUILD-INFO 哈希/Windows 包不含 Linux 条目 |
+| `test-windows-files.sh` | Windows 包模板/安装器/卸载器静态测试：`.cmd`（ASCII + CRLF）与含中文 `.ps1`（UTF-8 BOM + CRLF）编码、全局 CLI 与控制入口的 marker/占位符/命令转发；安装器 `-CliDir`/`-ForceCli`、PATH 选择与回退、HKCU `Path` 保留类型、冲突处理、指针安全/ACL、`install.env` 字段、无 SKILL、卸载注册项/快捷方式；卸载器 `-Yes`/`-PurgeData`/交互确认、默认保留数据、CLI/指针/PATH 仅清本安装、归属核对、残留 skills 清理；打包配置与无秘密 |
+| `test-skill-package.sh` | `scripts/package-skills.sh` 与 SKILL 独立包：只生成 `feedstock-data-governance.zip`（`--format tar.gz` 时对应归档）、清理残留旧产物、包内 9 文件清单、无检索技能/无连接器程序/配置/安装路径/凭据、CLI-only 内容与停止提示、frontmatter/行数/schema 一致性、包内校验脚本与固定用例、`--format tar.gz` |
 
-```sh
-bash tests/connector/test-global-cli.sh
-```
+- 这些测试都在仓库 `tmp/` 下创建隔离的安装目录、`HOME`/`XDG_CONFIG_HOME`/`PATH` 与 stub，不触碰真实 `~/.local/bin`、`~/.config/feedstock-connector`、`/usr/local/bin`、开发栈或人工验收环境。
+- 用例数量随实现演进；以各脚本输出为准。运行单测与安装器测试时不要与 `scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 的临时栈并行占用同一端口。
 
-- 覆盖 `scripts/connector-cli.sh` 全局 dispatcher：无参数/`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`--version` 的退出码与中文输出（含示例、`--home`、`--json`）、未知命令/参数退出 2；实例选择顺序 `--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录；`--home`/环境变量不改写指针；指针权限（目录 0700、文件 0600）与非法指针（符号链接、相对路径、多行、空内容、NUL、非规范路径、非法安装）拒绝且给出下一步；`use` 校验/原子更新指针（拒绝符号链接与相对路径）；参数转发（含空格、`--` 后 setup 参数、`ingest --request`）、退出码透传与 `--json` stdout 纯净。
-- 覆盖 `scripts/connector-cli-install.sh` 安装辅助：root/普通用户默认位置与 `--cli-dir`、目标不存在/本项目 marker 自动更新/未知同名文件冲突（伪 TTY 交互询问 y 替换、n 或空回车取消、非交互拒绝并提示 `--cli-dir`/`--force-cli`、`--force-cli` 覆盖、符号链接不写穿）、`--non-interactive`、PATH 提示（不修改 profile）、版本占位符替换、`GLOBAL_CLI_PATH` 写入 `install.env`、指针更新及 `check`/`path`/`write-pointer`/`path-hint` 子命令；并验证安装器 `source` 后在 `set -euo pipefail` 下调用 `connector_cli_install`。
-- 对 `src/connector/windows/feedstock-connector-cli.cmd`（ASCII + CRLF）与 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF）做静态断言：marker、编码、中文帮助、实例选择/安装目录校验/指针校验/`use`/转发/退出码映射、无 secrets；Windows 原生执行保留人工验收（见 `docs/windows-connector-acceptance.md`，由文档任务整理）。
-- 伪 TTY 交互用例需要 util-linux `script`；缺失时跳过并在输出中标注，其余用例不受影响。
-
-## 手动验证
+## 手动验证与打包
 
 ```sh
 cd src/connector
 npm run package
 # 产物：dist-package/feedstock-connector-0.1.0-linux-x64.tar.gz 与 feedstock-connector-0.1.0-windows-x64.zip
-# 解压后可直接：
+# 解压后可直接验证包内应用入口：
 dist-package/verify-linux/feedstock-connector-0.1.0-linux-x64/bin/feedstock-connector --version
 ```
 
-打包验证（`scripts/verify-package.ts`）会自行生成临时证书、启动 fake HTTPS 中心：Linux 包完成 `setup`（非交互）→ 生成配置 `serve`/心跳/`ingest` → 停止与日志脱敏，以及 `serve`/`ingest`（created/unchanged）/ticket 核销取数流程；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、入口脚本与 launcher 转发（宿主 Node），Windows 原生执行明确标记跳过。仓库根 `bash scripts/package-connector.sh` 另产出 `tmp/connector-package/` 摘要并支持 `--smoke`。
+- 打包验证（`scripts/verify-package.ts`）自行生成临时证书、启动 fake HTTPS 中心：Linux 包完成 `--help`/`--version`/`setup --help`、顶层安装器/控制入口/全局 CLI 模板检查、独立包安装器全生命周期（布局、`install.env`、全局 CLI、指针、`status`/`info`、启停、升级保留数据、卸载）、非交互 `setup`、`serve`/心跳/`ingest`、ticket 核销取数、停止与日志脱敏，并断言包内无 `skills/`；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码，并用宿主 Node 交叉验证 launcher 转发；Windows 原生执行标记跳过。
+- 仓库根 `bash scripts/package-connector.sh` 另产出 `tmp/connector-package/` 摘要并支持 `--smoke`；`scripts/package-connector-container.sh` 产出容器离线包；`scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 在独立项目/端口执行真实安装/升级/卸载与 `ingest`，详见 [tests/deploy/README.md](../deploy/README.md)。
+- Windows 实机验收、真实多机/NAT、系统信任成功路径等人工项见 [docs/windows-connector-acceptance.md](../../docs/windows-connector-acceptance.md)；本目录的 Linux 静态测试不替代实机验收。

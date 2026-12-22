@@ -284,6 +284,19 @@ run_cli "$T_WORK" "$CLI_UNREPLACED" --version --home "$VER_INST"
 assert_rc "--version 后的 --home 退出 0" 0
 assert_eq "--home 在 --version 之后仍生效" "feedstock-connector 9.8.7" "$OUT"
 
+# --version 只接受全局 --home（及无副作用的 --json）；未知参数/多余命令参数退出 2。
+run_cli "$T_WORK" "$CLI_UNREPLACED" --version --bogus
+assert_rc "--version 未知参数退出 2" 2
+assert_contains "--version 未知参数带提示" "$ERR" "--version"
+assert_eq "--version 未知参数不写 stdout" "" "$OUT"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --version extra
+assert_rc "--version 多余位置参数退出 2" 2
+assert_contains "--version 多余位置参数带提示" "$ERR" "--help"
+assert_eq "--version 多余位置参数不写 stdout" "" "$OUT"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --version --home "$VER_INST" extra
+assert_rc "--version --home 后多余参数退出 2" 2
+assert_eq "--version --home 后多余参数不写 stdout" "" "$OUT"
+
 # 版本回退：当前实例指针指向的实例。
 VER_HOME="$TMP/ver-pointer-home"
 mkdir -p "$VER_HOME/.config/feedstock-connector"
@@ -1423,6 +1436,13 @@ assert_contains ".ps1 当前实例指针无 BOM/单行写入" "$WIN_PS1_TEXT" '(
 
 # 帮助/版本/use/转发/退出码映射。
 assert_contains ".ps1 实现 --version" "$WIN_PS1_TEXT" "'--version'"
+assert_contains ".ps1 --version 记录待输出版本标志" "$WIN_PS1_TEXT" '$wantVersion = $true'
+assert_contains ".ps1 --version 拒绝多余参数" "$WIN_PS1_TEXT" "--version 不接受多余参数"
+assert_contains ".ps1 --version 后仍按 --home 输出实例版本" "$WIN_PS1_TEXT" 'Show-Version -HomeOpt $optHome -HomeSet $optHomeSet'
+case "$WIN_PS1_TEXT" in
+  *'$wantVersion = $true'*'Show-Version -HomeOpt $optHome -HomeSet $optHomeSet'*) pass ".ps1 --version 在全局参数扫描完成后输出（尊重 --home）" ;;
+  *) fail ".ps1 --version 在全局参数扫描完成后输出（尊重 --home）" "Show-Version must appear after the wantVersion flag is recorded" ;;
+esac
 assert_contains ".ps1 版本回退读取 SOURCE_VERSION" "$WIN_PS1_TEXT" "SOURCE_VERSION"
 assert_contains ".ps1 版本缺失输出 unknown" "$WIN_PS1_TEXT" "'unknown'"
 assert_contains ".ps1 实现 help <命令>" "$WIN_PS1_TEXT" "'help'"

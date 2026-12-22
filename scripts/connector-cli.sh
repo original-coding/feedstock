@@ -991,19 +991,26 @@ main() {
         exit 0
         ;;
       --version)
-        # 继续向后扫描，使 --version 之后的 --home / --json 也能生效（--home 任意位置）。
+        # 继续向后扫描，使 --version 之后的 --home 也能生效（--home 任意位置）；其他参数一律拒绝。
         want_version=1
         shift
         ;;
       --)
-        if [ "$want_version" -eq 1 ]; then break; fi
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: --" "运行 feedstock-connector --help 查看用法"
+        fi
         usage_error "未知参数: --" "运行 feedstock-connector --help 查看用法"
         ;;
       -*)
-        if [ "$want_version" -eq 1 ]; then break; fi
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: $1" "运行 feedstock-connector --help 查看用法"
+        fi
         usage_error "未知参数: $1" "运行 feedstock-connector --help 查看用法"
         ;;
       *)
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: $1" "运行 feedstock-connector --help 查看用法"
+        fi
         break
         ;;
     esac

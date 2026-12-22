@@ -54,6 +54,7 @@ echo "== 校验压缩包清单、禁止模式与 CLI-only 内容 =="
 python3 - "$ROOT" "$OUT" "$EXTRACT" <<'PY'
 from __future__ import annotations
 
+import ast
 import re
 import sys
 import zipfile
@@ -132,6 +133,8 @@ REQUIRED_CONTENT = {
         "command -v feedstock-connector",
         "setup",
         "先安装连接器",
+        "停止",
+        "未完成 `setup`",
         "绝对路径",
         "check_ingest_request.py",
         "数据/项目所属账户",
@@ -144,6 +147,8 @@ REQUIRED_CONTENT = {
         "feedstock-connector ingest --request",
         "setup",
         "先安装连接器",
+        "停止",
+        "未完成 `setup`",
         "绝对路径",
         "check_ingest_request.py",
         "content_hash",
@@ -154,11 +159,19 @@ REQUIRED_CONTENT = {
         "feedstock-connector status --json",
         "feedstock-connector start",
         "feedstock-connector ingest --request",
+        "停止",
+        "未完成 setup",
         "绝对路径",
         "数据/项目所属账户",
     ],
     "assets/README.md": ["local_disk_path", "绝对"],
 }
+
+# 三处校验分工与最小收敛：
+# - scripts/package-skills.sh 的 content_checks 是打包期必需内容；
+# - .agents/skills/feedstock-data-governance/tests/run-tests.py 的 CLI_ONLY_REQUIRED 是源侧固定用例；
+# - 本测试独立复核最终压缩包，并断言上述两处的必需词都被本测试覆盖，避免规则漂移。
+CONVERGENCE_ERRORS: list[str] = []
 
 errors: list[str] = []
 
@@ -258,13 +271,56 @@ packed_schema = skill_root / "references/ingest-request.schema.json"
 if not packed_schema.is_file() or packed_schema.read_bytes() != source_schema.read_bytes():
     err("包内 ingest-request schema 与仓库 spec/schemas/ingest-request.json 不一致")
 
+# 三处必需词收敛检查（打包配置与源侧固定用例不得出现本测试未覆盖的必需词）。
+package_skills_source = (ROOT / "scripts/package-skills.sh").read_text(encoding="utf-8")
+checks_match = re.search(r'"content_checks":\s*\{(.*?)\n {8}\},', package_skills_source, re.S)
+if not checks_match:
+    CONVERGENCE_ERRORS.append("无法解析 scripts/package-skills.sh 的 content_checks")
+else:
+    checks_block = checks_match.group(1)
+    for rel_path in REQUIRED_CONTENT:
+        item_match = re.search(r'"%s":\s*\[(.*?)\]' % re.escape(rel_path), checks_block, re.S)
+        if not item_match:
+            continue
+        required_by_packager = set(re.findall(r'"([^"]+)"', item_match.group(1)))
+        uncovered = sorted(required_by_packager - set(REQUIRED_CONTENT[rel_path]))
+        if uncovered:
+            CONVERGENCE_ERRORS.append(f"scripts/package-skills.sh 对 {rel_path} 的必需内容未在本测试覆盖: {uncovered}")
+
+run_tests_source = (ROOT / ".agents/skills/feedstock-data-governance/tests/run-tests.py").read_text(encoding="utf-8")
+try:
+    run_tests_tree = ast.parse(run_tests_source)
+    cli_only_required = None
+    for node in run_tests_tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "CLI_ONLY_REQUIRED" for target in node.targets):
+            cli_only_required = ast.literal_eval(node.value)
+            break
+    if not isinstance(cli_only_required, dict):
+        CONVERGENCE_ERRORS.append("无法解析 run-tests.py 的 CLI_ONLY_REQUIRED")
+    else:
+        for rel_path, terms in cli_only_required.items():
+            if rel_path not in REQUIRED_CONTENT:
+                CONVERGENCE_ERRORS.append(f"run-tests.py 的 CLI_ONLY_REQUIRED 含本测试未覆盖的文件: {rel_path}")
+                continue
+            uncovered = sorted(set(terms) - set(REQUIRED_CONTENT[rel_path]))
+            if uncovered:
+                CONVERGENCE_ERRORS.append(f"run-tests.py 对 {rel_path} 的必需内容未在本测试覆盖: {uncovered}")
+except SyntaxError as exc:
+    CONVERGENCE_ERRORS.append(f"无法解析 run-tests.py: {exc}")
+
 if errors:
     print("[FAIL] SKILL 包校验失败：", file=sys.stderr)
     for item in errors:
         print(f"  - {item}", file=sys.stderr)
     sys.exit(1)
 
-print(f"[OK] 包清单/禁止模式/CLI-only 内容/frontmatter 校验通过（{len(texts)} 个文件，SKILL.md {len(lines)} 行）")
+if CONVERGENCE_ERRORS:
+    print("[FAIL] 三处 SKILL 必需词校验不一致：", file=sys.stderr)
+    for item in CONVERGENCE_ERRORS:
+        print(f"  - {item}", file=sys.stderr)
+    sys.exit(1)
+
+print(f"[OK] 包清单/禁止模式/CLI-only 内容/frontmatter/三处必需词收敛校验通过（{len(texts)} 个文件，SKILL.md {len(lines)} 行）")
 PY
 ok "压缩包内容校验通过"
 

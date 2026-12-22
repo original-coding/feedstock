@@ -334,7 +334,7 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 - **Windows 安装包**：解压后运行 `install-connector-windows.cmd`；选项 `-InstallDir`、`-CliDir`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`。安装器生成 `connector.cmd`/`.ps1`、安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`；升级保留 `data\`。卸载与人工验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。
 - **全局 CLI 与当前实例指针**：Linux 默认 root `/usr/local/bin/feedstock-connector`、普通用户 `$HOME/.local/bin/feedstock-connector`，`--cli-dir` 覆盖；不在 PATH 时只打印配置命令、不修改 profile。指针位于 `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`（目录 0700、文件 0600）。Windows 指针位于 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。安装/升级自动更新指针；`use` 校验后更新；`--home`/`FEEDSTOCK_CONNECTOR_HOME` 只临时选择实例。目标位置存在非本项目同名文件时：交互询问（默认取消），非交互拒绝并提示 `--cli-dir`/`--force-cli`（Windows `-CliDir`/`-ForceCli`）；不静默覆盖。
 - **未安装/手工配置场景**：仍可用包内 `bin/feedstock-connector setup --install-dir <数据目录>`（Windows 包根 `feedstock-connector.cmd setup`）直接生成配置、用 `serve --config` / `ingest --config` 运行；这是包内直接运行方式，安装后的日常管理请使用全局 CLI（`status`/`start`/`ingest --request`）。完整选项、CA 指纹核对、所有权约束、自动签发/已有证书、系统信任与续期见 [connector-setup.md](connector-setup.md)。
-- **升级与卸载**：对原安装目录重跑对应安装器保留 `data/`；`--reconfigure`/`-Reconfigure` 重新运行 setup。卸载统一为 `feedstock-connector uninstall [--purge-data] [--yes]`（或 `<安装目录>/connector.sh uninstall ...`、Windows 的 `connector.cmd uninstall`/`uninstall-connector-windows.cmd`）：默认保留 `data/`，仅 `--purge-data`/`-PurgeData` 删除数据；`--yes`/`-Yes` 跳过确认，非交互未显式确认退出 2。卸载只删除本项目 marker 全局 CLI 与指向自身的指针；指针指向其他安装或无效时保留 CLI 与指针（Windows 另按归属清理 PATH 项、快捷方式与卸载注册项）。
+- **升级与卸载**：对原安装目录重跑对应安装器保留 `data/`；`--reconfigure`/`-Reconfigure` 重新运行 setup。卸载统一为 `feedstock-connector uninstall [--purge-data] [--yes]`（或 `<安装目录>/connector.sh uninstall ...`、Windows 的 `connector.cmd uninstall`/`uninstall-connector-windows.cmd`）：默认保留 `data/`，仅 `--purge-data`/`-PurgeData` 删除数据；`--yes`/`-Yes` 跳过确认，非交互未显式确认退出 2。卸载仅在当前指针指向自身时删除本项目 marker 全局 CLI 与指针；指针缺失、指向其他安装或无效时保留 CLI 与指针并提示（Windows 另按归属清理 PATH 项、快捷方式与卸载注册项；升级未显式传 `-CliDir` 且旧 CLI 位置有效时沿用原位置）。
 
 ### 7.3 启动、管理与接入
 
@@ -605,7 +605,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | 安装/升级报全局 CLI 同名文件冲突 | 目标位置已有非本项目同名文件 | 交互确认替换；非交互改用 `--cli-dir`/`-CliDir` 或确认后加 `--force-cli`/`-ForceCli` |
 | `feedstock-connector status` 报实例非法/指针无效 | 安装目录缺少/损坏 `install.env`、`INSTALL_DIR` 不一致，或指针指向非安装目录/符号链接 | 用 `feedstock-connector --home <安装目录> status` 定位；必要时重装，或 `feedstock-connector use <安装目录>` 重新写入指针 |
 | 容器 `ingest` 报 `local_disk_path` 被拒绝 | 相对路径、容器系统路径、目录、含冒号或源文件不可读 | 改用连接器主机上的绝对普通文件路径（如 `/home/<用户>/...`、`/srv/...`），确认当前用户可读并重试 |
-| 卸载提示保留全局 CLI/指针 | 当前指针指向其他安装或指针无效 | 先用 `feedstock-connector use <安装目录>` 指向要卸载的实例，或核对归属后手动清理 |
+| 卸载提示保留全局 CLI/指针 | 当前指针缺失、指向其他安装或指针无效 | 先用 `feedstock-connector use <安装目录>` 指向要卸载的实例，或核对归属后手动清理 |
 | Windows 终端中 `feedstock-connector` 不可用 | HKCU `Path` 已追加但当前终端未刷新 | 重新打开终端；仍不可用时检查 `%LOCALAPPDATA%\Microsoft\WindowsApps` 或 `<InstallDir>\bin` 是否在用户 PATH |
 
 ---

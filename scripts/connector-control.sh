@@ -235,13 +235,32 @@ require_valid_install() {
 # ---------------------------------------------------------------------------
 
 json_escape() {
-  local s="${1-}"
-  s="${s//\\/\\\\}"
-  s="${s//\"/\\\"}"
-  s="${s//$'\n'/\\n}"
-  s="${s//$'\r'/\\r}"
-  s="${s//$'\t'/\\t}"
-  printf '%s' "$s"
+  # Escape a string for a JSON string literal: quotes, backslash, and every C0 control byte
+  # (newline/CR/tab use short forms; other control bytes use \u00XX so the output stays valid JSON).
+  local s="${1-}" out="" i=0 len c code
+  local LC_ALL=C
+  len=${#s}
+  while [ "$i" -lt "$len" ]; do
+    c="${s:i:1}"
+    case "$c" in
+      '\') out+='\\' ;;
+      '"') out+='\"' ;;
+      $'\n') out+='\n' ;;
+      $'\r') out+='\r' ;;
+      $'\t') out+='\t' ;;
+      *)
+        printf -v code '%d' "'$c" 2>/dev/null || code=63
+        if [ "$code" -lt 32 ]; then
+          printf -v c '\\u%04x' "$code"
+          out+="$c"
+        else
+          out+="$c"
+        fi
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
 }
 
 process_state_label() {
@@ -878,6 +897,15 @@ cmd_setup() {
     forwarded+=("$arg")
   done
 
+  # `setup -- --help` is a literal argument forwarded after the separator: show the same help as
+  # `setup --help` instead of failing the TTY requirement.
+  for arg in ${forwarded[@]+"${forwarded[@]}"}; do
+    if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+      setup_help
+      return $?
+    fi
+  done
+
   local non_interactive=0
   for arg in ${forwarded[@]+"${forwarded[@]}"}; do
     [ "$arg" = "--non-interactive" ] && non_interactive=1
@@ -1006,6 +1034,13 @@ parse_ingest_args() {
 }
 
 cmd_ingest() {
+  local arg
+  for arg in "$@"; do
+    if [ "$arg" = "--help" ] || [ "$arg" = "-h" ]; then
+      print_help_ingest
+      return 0
+    fi
+  done
   case "$INSTALL_KIND" in
     standalone) cmd_ingest_standalone "$@" ;;
     container) cmd_ingest_container "$@" ;;
@@ -1091,7 +1126,7 @@ container_ingest_scan_local_paths() { # request_file paths_out
 }
 
 container_ingest_validate_local_path() { # path
-  local p="$1" first=""
+  local p="$1" first="" canon=""
   # 规范性与可安全挂载性：拒绝控制字符、冒号（Docker -v 参数分隔符）与非规范路径。
   case "$p" in
     *$'\n'*|*$'\r'*|*$'\t'*)
@@ -1100,15 +1135,16 @@ container_ingest_validate_local_path() { # path
     *:*)
       usage_error "local_disk_path 包含冒号（:），无法构造容器只读挂载：$p" "请把源文件放到不含冒号的路径后重试：feedstock-connector ingest --request <文件>"
       ;;
-    /|*/..|*/../*|*/./*|*/.|*//*)
-      usage_error "local_disk_path 必须是规范化的绝对文件路径（不能包含 .、..、// 或指向目录）：$p" "请改为具体普通文件的绝对路径后重试：feedstock-connector ingest --request <文件>"
+    /|*/..|*/../*|*/./*|*/.|*//*|*/)
+      usage_error "local_disk_path 必须是规范化的绝对文件路径（不能包含 .、..、//、末尾 / 或指向目录）：$p" "请改为具体普通文件的绝对路径后重试：feedstock-connector ingest --request <文件>"
       ;;
     /*) ;;
     *)
       usage_error "接入请求包含相对 local_disk_path：$p" "请改用连接器主机上的绝对路径（例如 /home/<用户>/...）；请求文件不会被修改。"
       ;;
   esac
-  # 容器内 /data 已由数据目录挂载提供，直接使用，不再单独挂载。
+  # 容器内 /data 已由数据目录挂载提供（含其下真实普通文件），规范路径直接使用，不再单独挂载。
+  # 注意：必须先完成上面的规范化检查，避免 /data/ 之类的路径提前放行。
   case "$p" in
     /data|/data/*) return 0 ;;
   esac
@@ -1127,6 +1163,12 @@ container_ingest_validate_local_path() { # path
         "请将要接入的源文件放到数据目录或普通数据路径（例如 /home/<用户>/...、/srv/...），不要指向容器系统目录。"
       ;;
   esac
+  # 挂载路径必须与真实路径一致：拒绝符号链接（含父目录中的符号链接分量），避免借链接绕过黑名单。
+  canon="$(readlink -f -- "$p" 2>/dev/null || true)"
+  if [ -n "$canon" ] && [ "$canon" != "$p" ]; then
+    usage_error "local_disk_path 必须是规范真实路径（不能是符号链接或包含符号链接分量）：$p" \
+      "请把源文件放到普通数据目录并使用真实绝对路径后重试（不要使用符号链接）：feedstock-connector ingest --request <文件>"
+  fi
   if [ ! -e "$p" ]; then
     die "接入请求引用的源文件不存在：$p" \
       "请确认 local_disk_path 是连接器主机上的绝对路径且文件存在，然后重试：feedstock-connector ingest --request <文件>"
@@ -1446,16 +1488,23 @@ cmd_uninstall() {
   must_remove_path "$INSTALL_DIR/install.env"
   must_remove_path "$INSTALL_DIR/connector.sh"
 
-  # Global CLI: only marker-owned files, and only when the pointer does not target another install.
+  # Global CLI and pointer: only remove them when the current pointer points at this install.
+  # A missing pointer cannot prove ownership of the shared CLI, so keep the CLI and prompt the user.
   local candidate
   case "$pstate" in
     other)
       warn "当前实例指针指向其他安装（$ptr），为避免影响其他实例，保留全局 CLI 与当前指针。"
+      warn "下一步：确认没有其他实例使用同一 CLI 后，可手动删除本项目全局 CLI（${GLOBAL_CLI_PATH:-默认位置的 feedstock-connector}）与指针（$ptr）。"
       ;;
     invalid)
       warn "当前实例指针文件无效（$ptr），为避免误删其他实例的全局 CLI，保留全局 CLI 与当前指针。"
+      warn "下一步：修复或移除该指针文件后，再决定是否手动删除本项目全局 CLI（${GLOBAL_CLI_PATH:-默认位置的 feedstock-connector}）。"
       ;;
-    missing|self)
+    missing)
+      warn "当前实例指针缺失（$ptr），无法确认是否还有其他实例依赖同一全局 CLI；已保留全局 CLI 与指针。"
+      warn "下一步：确认没有其他连接器实例后，再手动删除本项目全局 CLI（${GLOBAL_CLI_PATH:-默认位置的 feedstock-connector}）。"
+      ;;
+    self)
       while IFS= read -r candidate; do
         [ -n "$candidate" ] || continue
         if is_managed_cli "$candidate"; then
@@ -1470,7 +1519,7 @@ cmd_uninstall() {
           printf '保留非本项目生成的全局 CLI：%s\n' "$candidate"
         fi
       done < <(global_cli_candidates)
-      if [ "$pstate" = "self" ] && [ -n "$ptr" ] && [ -f "$ptr" ] && [ ! -L "$ptr" ]; then
+      if [ -n "$ptr" ] && [ -f "$ptr" ] && [ ! -L "$ptr" ]; then
         rm -f -- "$ptr"
         printf '已移除当前实例指针：%s\n' "$ptr"
       fi
@@ -1806,14 +1855,22 @@ print_command_help() {
 main() {
   local -a raw=("$@")
   local -a args=()
-  local global_json=0 help_requested=0 version_requested=0 token
-  for token in "${raw[@]}"; do
+  local global_json=0 help_requested=0 version_requested=0 token i=0 n=${#raw[@]}
+  while [ "$i" -lt "$n" ]; do
+    token="${raw[$i]}"
     case "$token" in
       --json) global_json=1 ;;
       --help|-h) help_requested=1 ;;
       --version|-V) version_requested=1 ;;
+      --)
+        # A literal `--` ends the global option scan; every remaining token (including `--`) is
+        # forwarded as command arguments so setup/ingest can consume the first separator.
+        args+=("${raw[@]:$i}")
+        break
+        ;;
       *) args+=("$token") ;;
     esac
+    i=$((i + 1))
   done
 
   if [ "$version_requested" -eq 1 ] && [ "$help_requested" -eq 0 ] && [ "$global_json" -eq 0 ]; then

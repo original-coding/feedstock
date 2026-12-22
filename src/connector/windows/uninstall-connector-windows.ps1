@@ -258,22 +258,51 @@ function Get-PointerState {
   return @{ Status = 'other'; Path = $ptr; Value = $norm; Reason = '' }
 }
 
+function Get-ConnectorCommandPatterns {
+  param([string]$ConfigPath)
+  $escapedConfig = [Management.Automation.WildcardPattern]::Escape($ConfigPath)
+  return @('*server.js*', ('*' + $escapedConfig + '*'))
+}
+
+function Get-TrayCommandPatterns {
+  param([string]$TrayScript, [string]$InstallDir)
+  $escapedTray = [Management.Automation.WildcardPattern]::Escape($TrayScript)
+  $escapedInstall = [Management.Automation.WildcardPattern]::Escape($InstallDir)
+  return @(('*' + $escapedTray + '*'), ('*' + $escapedInstall + '*'))
+}
+
 function Stop-ProcessFromPidFile {
-  param([string]$Path)
+  param([string]$Path, [string]$ProcessName, [string[]]$CommandPatterns)
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $raw = Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($raw -and $raw.Trim() -match '^\d+$') {
-    $processId = [int]$raw.Trim()
-    $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if ($proc) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+  if ($raw -and ([string]$raw).Trim() -match '^\d+$') {
+    $processId = [int](([string]$raw).Trim())
+    if ($processId -gt 1) {
+      $owned = $false
+      # 按命令行核对归属，避免 pid 被复用后误杀其他进程；CIM 不可用时保守不杀，仅清理 pid 文件。
+      try {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop
+        if ($null -ne $info -and $info.Name -and $info.CommandLine) {
+          $nameOk = ([string]$info.Name -ieq $ProcessName)
+          $matchOk = $true
+          foreach ($pattern in $CommandPatterns) {
+            if (([string]$info.CommandLine) -notlike $pattern) { $matchOk = $false }
+          }
+          if ($nameOk -and $matchOk) { $owned = $true }
+        }
+      } catch {
+        $owned = $false
+      }
+      if ($owned) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+    }
   }
   Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
 function Stop-Existing {
-  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript)
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid')
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid')
+  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript, [string]$InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid') -ProcessName 'powershell.exe' -CommandPatterns (Get-TrayCommandPatterns -TrayScript $TrayScript -InstallDir $InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid') -ProcessName 'node.exe' -CommandPatterns (Get-ConnectorCommandPatterns -ConfigPath $ConfigPath)
   try {
     $pattern = '*' + [Management.Automation.WildcardPattern]::Escape($ConfigPath) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
@@ -387,7 +416,7 @@ if (-not $Yes) {
 
 try {
   $pointer = Get-PointerState
-  Stop-Existing -LogDir $LogDir -ConfigPath (Join-Path $DataDir 'connector.json') -TrayScript $TrayScript
+  Stop-Existing -LogDir $LogDir -ConfigPath (Join-Path $DataDir 'connector.json') -TrayScript $TrayScript -InstallDir $InstallDir
   Start-Sleep -Milliseconds 300
 
   $programs = [Environment]::GetFolderPath('Programs')
@@ -470,8 +499,13 @@ try {
 
   if ($pointer.Status -eq 'other') {
     Write-Host "已保留全局 CLI 与当前实例指针：当前指针指向其他安装（$($pointer.Value)），避免影响其他实例。"
+    Write-Host '下一步：确认没有其他实例使用同一 CLI 后，可手动删除本项目全局 CLI 与配套 feedstock-connector-cli.ps1。'
   } elseif ($pointer.Status -eq 'invalid') {
     Write-Host "已保留全局 CLI 与当前实例指针：指针文件无效（$($pointer.Reason)），为避免误删其他实例保留。如有需要请手动检查：$($pointer.Path)"
+    Write-Host '下一步：修复或移除该指针文件后，再决定是否手动删除本项目全局 CLI 与配套 feedstock-connector-cli.ps1。'
+  } elseif ($pointer.Status -eq 'missing') {
+    Write-Host "已保留全局 CLI 与用户 PATH：当前实例指针缺失（$($pointer.Path)），无法确认是否还有其他实例依赖同一 CLI；为避免误删其他实例，未删除全局 CLI、配套 feedstock-connector-cli.ps1 或 PATH 项。"
+    Write-Host '下一步：确认没有其他连接器实例使用同一 CLI 后，再手动删除本项目全局 CLI（记录于 install.env 的 GLOBAL_CLI_PATH）与配套 feedstock-connector-cli.ps1。'
   } else {
     $cliCandidates = @()
     if ($globalCliPath.Length -gt 0) {

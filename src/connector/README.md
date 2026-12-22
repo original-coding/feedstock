@@ -125,8 +125,8 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 feedstock-connector uninstall                # 交互确认；默认保留 data\
 ```
 
-- 安装选项：`-InstallDir`、`-CliDir`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`。安装器生成 `<InstallDir>\connector.cmd`/`.ps1`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path` 并提示重开终端）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。
-- 卸载：`feedstock-connector uninstall [--purge-data] [--yes]` 或 `uninstall-connector-windows.cmd [-PurgeData] [-Yes]`；默认保留 `data\`，`-PurgeData` 删除数据、`-Yes` 跳过确认；按归属清理本项目全局 CLI、配套 ps1、PATH 项、指针、快捷方式与卸载注册项，不误删其他实例。
+- 安装选项：`-InstallDir`、`-CliDir`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`。安装器生成 `<InstallDir>\connector.cmd`/`.ps1`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path` 并提示重开终端）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未传 `-CliDir` 且旧 CLI 位置存在、为本项目 marker CLI 时沿用原位置；显式 `-CliDir` 以新值为准。
+- 卸载：`feedstock-connector uninstall [--purge-data] [--yes]` 或 `uninstall-connector-windows.cmd [-PurgeData] [-Yes]`；默认保留 `data\`，`-PurgeData` 删除数据、`-Yes` 跳过确认；按归属清理本项目全局 CLI、配套 ps1、PATH 项、快捷方式与卸载注册项；仅当前指针指向本安装时清理全局 CLI 与指针，指针缺失/无效/指向其他安装时保留并提示，不误删其他实例。
 - 包内直接运行：包根 `.\feedstock-connector.cmd setup` / `serve --config ...` / `ingest --config ...`；Windows 默认端口 `9045`，`--ca-source system` 或 `--install-system-ca` 可把部署 CA 安装到当前用户受信任根（`certutil -user -addstore Root`）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 托盘应用：开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动；`-Start` 安装后立即启动，`-AutoStart`/`-NoAutoStart` 或托盘菜单 `Start with Windows` 管理开机自启；`connector.cmd start/stop/restart` 复用托盘与进程管理。设计见仓库 `docs/design/windows-connector-tray.md`，实机验收见 `docs/windows-connector-acceptance.md`。
 

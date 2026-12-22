@@ -133,20 +133,47 @@ function Require-Configured {
 # Process helpers (tray app + connector pid; no Windows Service)
 # ---------------------------------------------------------------------------
 
+function Get-ConnectorCommandPatterns {
+  $escapedConfig = [Management.Automation.WildcardPattern]::Escape($script:ConfigPath)
+  return @('*server.js*', ('*' + $escapedConfig + '*'))
+}
+
+function Get-TrayCommandPatterns {
+  $escapedTray = [Management.Automation.WildcardPattern]::Escape($script:TrayScript)
+  $escapedInstall = [Management.Automation.WildcardPattern]::Escape($script:InstallDir)
+  return @(('*' + $escapedTray + '*'), ('*' + $escapedInstall + '*'))
+}
+
 function Stop-ProcessFromPidFile {
-  param([string]$Path)
+  param([string]$Path, [string]$ProcessName, [string[]]$CommandPatterns)
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $raw = Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($raw -and ([string]$raw).Trim() -match '^\d+$') {
     $processId = [int](([string]$raw).Trim())
-    $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if ($proc) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+    if ($processId -gt 1) {
+      $owned = $false
+      # 按命令行核对归属，避免 pid 被复用后误杀其他进程；CIM 不可用时保守不杀，仅清理 pid 文件。
+      try {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop
+        if ($null -ne $info -and $info.Name -and $info.CommandLine) {
+          $nameOk = ([string]$info.Name -ieq $ProcessName)
+          $matchOk = $true
+          foreach ($pattern in $CommandPatterns) {
+            if (([string]$info.CommandLine) -notlike $pattern) { $matchOk = $false }
+          }
+          if ($nameOk -and $matchOk) { $owned = $true }
+        }
+      } catch {
+        $owned = $false
+      }
+      if ($owned) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+    }
   }
   Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
 function Stop-TrayProcess {
-  Stop-ProcessFromPidFile -Path $script:TrayPid
+  Stop-ProcessFromPidFile -Path $script:TrayPid -ProcessName 'powershell.exe' -CommandPatterns (Get-TrayCommandPatterns)
   try {
     $trayPattern = '*' + [Management.Automation.WildcardPattern]::Escape($script:TrayScript) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
@@ -156,8 +183,8 @@ function Stop-TrayProcess {
 }
 
 function Stop-ConnectorProcesses {
-  Stop-ProcessFromPidFile -Path $script:TrayPid
-  Stop-ProcessFromPidFile -Path $script:ConnectorPid
+  Stop-ProcessFromPidFile -Path $script:TrayPid -ProcessName 'powershell.exe' -CommandPatterns (Get-TrayCommandPatterns)
+  Stop-ProcessFromPidFile -Path $script:ConnectorPid -ProcessName 'node.exe' -CommandPatterns (Get-ConnectorCommandPatterns)
   try {
     $pattern = '*' + [Management.Automation.WildcardPattern]::Escape($script:ConfigPath) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
@@ -345,13 +372,24 @@ function Invoke-Setup {
   param([string[]]$Arguments)
   $managed = @('--install-dir', '--config', '--secrets-dir', '--storage-dir', '--listen-port')
   $forwarded = @()
+  $literalSeen = $false
   foreach ($arg in $Arguments) {
     $name = [string]$arg
+    if (-not $literalSeen -and $name -eq '--') {
+      # Consume the first literal `--` forwarded by the global CLI; it is not passed to cli.js.
+      $literalSeen = $true
+      continue
+    }
     if ($name -like '--*=*') { $name = $name.Substring(0, $name.IndexOf('=')) }
     if ($managed -contains $name) {
       Fail-Usage "setup 参数 $arg 由实例控制入口管理（数据目录固定为 $($script:DataDir)，监听端口由安装器配置）" '请去掉该参数后重试：feedstock-connector setup'
     }
     $forwarded += [string]$arg
+  }
+  if ($forwarded -contains '--help' -or $forwarded -contains '-h') {
+    # `setup -- --help`: show setup help instead of failing the interactive TTY requirement.
+    Show-CommandHelp -Topic 'setup'
+    exit 0
   }
   $nonInteractive = $forwarded -contains '--non-interactive'
   if (-not $nonInteractive) {
@@ -390,15 +428,27 @@ function Invoke-Setup {
 
 function Invoke-Ingest {
   param([string[]]$Arguments)
+  if ($Arguments -contains '--help' -or $Arguments -contains '-h') {
+    # `ingest -- --help`: show ingest help instead of treating --help as an unknown option.
+    Show-CommandHelp -Topic 'ingest'
+    exit 0
+  }
   $request = ''
   $requestSet = $false
   $pat = ''
   $patSet = $false
   $patFile = ''
   $patFileSet = $false
+  $literalSeen = $false
   $index = 0
   while ($index -lt $Arguments.Count) {
     $arg = [string]$Arguments[$index]
+    if (-not $literalSeen -and $arg -eq '--') {
+      # Consume the first literal `--` forwarded by the global CLI; it is not passed to cli.js.
+      $literalSeen = $true
+      $index += 1
+      continue
+    }
     if ($arg -eq '--request') {
       if ($index + 1 -ge $Arguments.Count) { Fail-Usage '--request 需要文件路径' '示例：feedstock-connector ingest --request request.json' }
       $request = [string]$Arguments[$index + 1]; $requestSet = $true; $index += 2
@@ -772,11 +822,22 @@ $GlobalJson = $false
 $HelpRequested = $false
 $VersionRequested = $false
 $Rest = @()
-foreach ($token in $CliArgs) {
+$scanIndex = 0
+while ($scanIndex -lt $CliArgs.Count) {
+  $token = [string]$CliArgs[$scanIndex]
+  if ($token -eq '--') {
+    # A literal `--` ends global option scanning; keep it and all following tokens as command args.
+    while ($scanIndex -lt $CliArgs.Count) {
+      $Rest += [string]$CliArgs[$scanIndex]
+      $scanIndex += 1
+    }
+    break
+  }
   if ($token -eq '--json') { $GlobalJson = $true }
   elseif ($token -eq '--help' -or $token -eq '-h') { $HelpRequested = $true }
   elseif ($token -eq '--version' -or $token -eq '-V') { $VersionRequested = $true }
-  else { $Rest += [string]$token }
+  else { $Rest += $token }
+  $scanIndex += 1
 }
 
 try {

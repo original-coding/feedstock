@@ -933,6 +933,14 @@ printf 'unreadable\n' >"$FILE_UNREADABLE"
 printf 'local data\n' >"$DATA_FILE"
 chmod 0644 "$FILE_A" "$FILE_SPACE" "$FILE_COLON" "$DATA_FILE"
 chmod 0000 "$FILE_UNREADABLE"
+LINK_SYSTEM="$HOST_SRC/link-to-system"
+LINK_FILE="$HOST_SRC/link-to-file"
+LINK_DIR="$TMP/link-src"
+DATA_LINK="$INSTALL_A/data/fixture/link.md"
+ln -s /etc/hostname "$LINK_SYSTEM"
+ln -s "$FILE_A" "$LINK_FILE"
+ln -s "$HOST_SRC" "$LINK_DIR"
+ln -s /etc/hostname "$DATA_LINK"
 
 # 5.1 混合请求：重复宿主路径去重、含空格路径、data/ 下宿主路径、字面 /data 路径。
 REQ_MIX="$TMP/req-mix.json"
@@ -1042,6 +1050,37 @@ assert_not_contains "系统路径拒绝时不泄露宿主目录列表" "$ERR" "$
 REQ_COLON="$TMP/req-colon.json"
 make_request "$REQ_COLON" "colon.md::$FILE_COLON"
 expect_ingest_reject "含冒号路径" "$REQ_COLON" "冒号" 2
+
+# 符号链接与非规范路径：拒绝任何符号链接分量（不能借链接绕过容器系统路径黑名单）。
+REQ_SYMLINK_SYS="$TMP/req-symlink-sys.json"
+make_request "$REQ_SYMLINK_SYS" "link.md::$LINK_SYSTEM"
+expect_ingest_reject "符号链接指向系统路径" "$REQ_SYMLINK_SYS" "符号链接" 2
+assert_contains "符号链接拒绝提示规范真实路径" "$ERR" "规范真实路径"
+assert_contains "符号链接拒绝提示不要使用符号链接" "$ERR" "不要使用符号链接"
+
+REQ_SYMLINK_FILE="$TMP/req-symlink-file.json"
+make_request "$REQ_SYMLINK_FILE" "link.md::$LINK_FILE"
+expect_ingest_reject "符号链接指向普通文件" "$REQ_SYMLINK_FILE" "符号链接" 2
+
+REQ_SYMLINK_DIR="$TMP/req-symlink-dir.json"
+make_request "$REQ_SYMLINK_DIR" "link.md::$LINK_DIR/a.md"
+expect_ingest_reject "路径含符号链接目录" "$REQ_SYMLINK_DIR" "符号链接" 2
+
+REQ_DATA_SYMLINK="$TMP/req-data-symlink.json"
+make_request "$REQ_DATA_SYMLINK" "link.md::$DATA_LINK"
+expect_ingest_reject "数据目录内符号链接" "$REQ_DATA_SYMLINK" "符号链接" 2
+assert_not_contains "数据目录符号链接拒绝时不挂载宿主文件" "$(cat "$DOCKER_LOG")" "-v $DATA_LINK:$DATA_LINK:ro"
+
+# 尾随 / 属于非规范化路径（用法错误退出 2），不会提前按 /data 放行，也不会误报“不存在”。
+REQ_DATA_SLASH="$TMP/req-data-slash.json"
+make_request "$REQ_DATA_SLASH" "hello.txt::/data/"
+expect_ingest_reject "/data/ 尾随斜杠" "$REQ_DATA_SLASH" "规范化" 2
+assert_contains "/data/ 拒绝提示末尾 /" "$ERR" "末尾 /"
+
+REQ_FILE_SLASH="$TMP/req-file-slash.json"
+make_request "$REQ_FILE_SLASH" "a.md::$FILE_A/"
+expect_ingest_reject "普通文件尾随斜杠" "$REQ_FILE_SLASH" "规范化" 2
+assert_not_contains "尾随斜杠拒绝时不误报不存在" "$ERR" "不存在"
 
 REQ_BADJSON="$TMP/req-badjson.json"
 printf '{"files":[{"local_disk_path":"%s"}\n' "$FILE_A" >"$REQ_BADJSON"

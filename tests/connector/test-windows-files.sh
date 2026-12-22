@@ -162,6 +162,33 @@ function main() {
     'app\\runtime\\node.exe',
   ], 'connector.ps1: 公共命令/卸载映射/状态查询接线');
   checkAbsent(connectorPs1.text, ['New-Service', 'Start-Service', 'sc.exe', '--volumes'], 'connector.ps1: 不注册 Windows Service、不删数据卷');
+  checkContains(connectorPs1.text, [
+    'function Stop-ProcessFromPidFile',
+    '-ProcessName',
+    'CommandPatterns',
+    'Get-ConnectorCommandPatterns',
+    'Get-TrayCommandPatterns',
+    "'node.exe'",
+    "'powershell.exe'",
+    "'*server.js*'",
+    '$script:ConfigPath',
+    '$script:TrayScript',
+    '$script:InstallDir',
+    '保守不杀',
+    'if ($owned) { Stop-Process',
+    'Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop',
+  ], 'connector.ps1: pid 文件杀进程前按命令行核对归属（connector/tray 分别匹配），CIM 不可用保守不杀');
+  checkRegex(connectorPs1.text, /function Stop-ProcessFromPidFile[\s\S]{0,1800}?Win32_Process -Filter "ProcessId = \$processId"[\s\S]{0,1200}?CommandLine[\s\S]{0,600}?if \(\$owned\) \{ Stop-Process/, 'connector.ps1: Stop-ProcessFromPidFile 仅在命令行归属匹配后调用 Stop-Process');
+  checkContains(connectorPs1.text, [
+    'if ($token -eq \'--\')',
+    '$scanIndex',
+    'if (-not $literalSeen -and $name -eq \'--\')',
+    'if (-not $literalSeen -and $arg -eq \'--\')',
+    "if ($forwarded -contains '--help' -or $forwarded -contains '-h')",
+    "if ($Arguments -contains '--help' -or $Arguments -contains '-h')",
+    "Show-CommandHelp -Topic 'setup'",
+    "Show-CommandHelp -Topic 'ingest'",
+  ], 'connector.ps1: 全局扫描遇字面 -- 停止；setup/ingest 消费首个 -- 并处理 --help');
   checkNoSecrets(connectorPs1.text, 'connector.ps1: 无秘密');
 
   const cliCmdLines = cliCmd.text.split('\r\n');
@@ -307,6 +334,32 @@ function main() {
     '-Yes',
   ], 'install: 快捷方式/卸载注册项（UninstallString/QuietUninstallString 指向卸载器与参数）');
   checkContains(installPs1.text, ['全局 CLI', '实例控制入口', '当前实例指针', '下一步'], 'install: 中文输出/install-info 覆盖新命令面');
+  checkContains(installPs1.text, [
+    'function Stop-ProcessFromPidFile',
+    '-ProcessName',
+    'CommandPatterns',
+    'Get-ConnectorCommandPatterns',
+    'Get-TrayCommandPatterns',
+    "'node.exe'",
+    "'powershell.exe'",
+    "'*server.js*'",
+    '保守不杀',
+    'if ($owned) { Stop-Process',
+    'Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop',
+    'Stop-Existing -LogDir $LogDir -ConfigPath $ConfigPath -TrayScript $TrayScript -InstallDir $InstallDir',
+  ], 'install: 升级/重装停旧进程前按 pid 命令行归属核对，CIM 不可用保守不杀');
+  checkContains(installPs1.text, [
+    'Get-LegacyCliDir',
+    '$OldEnv',
+    "Get-EnvValue -Map $OldEnv -Key 'GLOBAL_CLI_PATH'",
+    "Get-EnvValue -Map $OldEnv -Key 'CLI_DIR'",
+    "(Get-ConflictState $legacyCmd) -ne 'managed'",
+    "Source = 'legacy'",
+    'Select-CliDir -Requested $CliDir -InstallDir $InstallDir -LegacyDir $legacyCliDir',
+    'if ([string]::IsNullOrWhiteSpace($CliDir)) {',
+    'Get-LegacyCliDir -OldEnv $oldEnv',
+  ], 'install: 升级未传 -CliDir 时沿用旧 marker CLI 位置（显式 -CliDir 优先）');
+  checkRegex(installPs1.text, /Select-CliDir -Requested \$CliDir -InstallDir \$InstallDir -LegacyDir \$legacyCliDir/, 'install: Select-CliDir 接收旧 CLI 位置并保持显式 -CliDir 优先');
   checkNoSecrets(installPs1.text, 'install: 无秘密');
 
   checkContains(installCmd.text, ['%~dp0install-connector-windows.ps1', '%*', 'powershell.exe', 'ERRORLEVEL'], 'install-connector-windows.cmd: 透传参数与退出码');
@@ -396,6 +449,28 @@ function main() {
     '保留非本安装',
   ], 'uninstall: 快捷方式与卸载注册项按 InstallLocation/目标核对归属，避免多实例误删');
   checkContains(uninstallPs1.text, ['全局 CLI', '当前实例指针', '数据目录'], 'uninstall: 中文输出说明 CLI/指针/数据保留');
+  checkContains(uninstallPs1.text, [
+    'function Stop-ProcessFromPidFile',
+    '-ProcessName',
+    'CommandPatterns',
+    'Get-ConnectorCommandPatterns',
+    'Get-TrayCommandPatterns',
+    "'node.exe'",
+    "'powershell.exe'",
+    "'*server.js*'",
+    '保守不杀',
+    'if ($owned) { Stop-Process',
+    'Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop',
+    'Stop-Existing -LogDir $LogDir -ConfigPath (Join-Path $DataDir \'connector.json\') -TrayScript $TrayScript -InstallDir $InstallDir',
+  ], 'uninstall: 卸载停进程前按 pid 命令行归属核对，CIM 不可用保守不杀');
+  checkContains(uninstallPs1.text, [
+    "elseif ($pointer.Status -eq 'missing')",
+    '当前实例指针缺失',
+    '已保留全局 CLI 与用户 PATH',
+    '未删除全局 CLI',
+    '确认没有其他连接器实例使用同一 CLI',
+  ], 'uninstall: 指针缺失时保守保留全局 CLI/配套 ps1/PATH 并提示下一步');
+  checkRegex(uninstallPs1.text, /elseif \(\$pointer\.Status -eq 'missing'\)[\s\S]{0,1200}?\} else \{[\s\S]{0,2000}?Test-ManagedCliFile/, 'uninstall: 仅指针 self 分支删除全局 CLI；missing 分支不进入清理');
   checkAbsent(uninstallPs1.text, [
     'SKILLS_DIR',
     'setx',

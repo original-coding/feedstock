@@ -107,7 +107,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 - 后台进程：托盘以隐藏窗口启动包内 `runtime\node.exe app\dist\server.js --config data\connector.json`，不打开终端窗口；子进程 stdout/stderr 写入 `logs\connector.out.log`/`connector.err.log`。
 - 托盘菜单：`Status`（进程/配置状态）、`Open log`、`Open data directory`、`Restart connector`、`Start with Windows`（可选开机自启动复选开关）、`Exit`；双击托盘图标显示状态。
 - 生命周期：托盘启动连接器；退出菜单时停止连接器；定时检查子进程是否退出，退出时提示查看日志（不自动无限重启，避免配置错误导致重启风暴）。
-- PID 文件：`logs\tray.pid`、`logs\connector.pid` 供实例控制入口/安装/卸载脚本核对归属并清理旧进程；托盘正常退出时删除自己的 PID 文件。
+- PID 文件：`logs\tray.pid`、`logs\connector.pid` 供实例控制入口/安装/卸载脚本核对归属并清理旧进程：kill 前按 CIM 命令行核对（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；托盘正常退出时删除自己的 PID 文件。
 - 运行用户：当前 Windows 用户；不需要管理员。`data\` 的访问控制依赖用户目录 ACL，不依赖 POSIX 权限位。
 - 日志：连接器日志仍为 JSON lines；托盘不写秘密。日志轮转不在本版本范围，容量由部署方处理。
 
@@ -124,7 +124,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 - 入口：`feedstock-connector uninstall [--purge-data] [--yes]`、`<InstallDir>\connector.cmd uninstall ...`、开始菜单卸载快捷方式、Windows“应用和功能”，或 `uninstall-connector-windows.cmd [-PurgeData] [-Yes]`。`uninstall-connector-windows.cmd` 透传 `%*`。
 - 确认：交互模式先确认卸载（默认否），答否输出“已取消，未做任何更改”退出 0；`-PurgeData` 交互再次确认（默认否，答否改为保留数据继续卸载）；非交互未 `-Yes` 退出 2 并提示追加 `-Yes`；`-Yes` 跳过全部确认。数据目录不在安装目录内且要求删除时在确认前退出 2。
 - 清理顺序：先停托盘/连接器（pid + CIM 命令行匹配）→ 按归属删除快捷方式（读取 `.lnk` 目标/参数，匹配本安装 tray/卸载脚本或 `-"<InstallDir>"`，不匹配则保留并提示）→ 按归属卸载注册项（`InstallLocation` 等于本安装，或缺失时 `UninstallString` 含本安装卸载脚本才删，否则保留并提示）→ 曾随包安装的 `skills\`、`data\skills\` 与 `.skills.*`/`.app.*` 残留 → `app\`、`logs\`、`connector.cmd`/`.ps1`、`install.env`、`install-info.txt`、卸载脚本自身（重解析点只删链接；被占用时提示关闭终端后手动删除）→ 全局 CLI/PATH/指针 → 数据目录 → 空安装目录/空 `<InstallDir>\bin`/空指针目录。
-- 指针状态（`self`/`missing`/`other`/`invalid`，校验规则同全局 CLI）：`other` 或 `invalid` 时保留全局 CLI、PATH 与指针并输出原因；`missing`/`self` 时只删除记录的 `GLOBAL_CLI_PATH`（或缺失记录时保守探测 `%LOCALAPPDATA%\Microsoft\WindowsApps\feedstock-connector.cmd` 与 `<InstallDir>\bin\feedstock-connector.cmd`），且仅当主文件为普通文件、非重解析点、含 `rem feedstock-connector-managed: v1` 整行，记录的 `CLI_DIR`（若有）与其父目录一致；配套 `feedstock-connector-cli.ps1` 仅在首行 marker、含 `rem` 子串且与记录的 `GLOBAL_CLI_HELPER` 一致时删除。
+- 指针状态（`self`/`missing`/`other`/`invalid`，校验规则同全局 CLI）：`other`、`invalid` 或 `missing` 时保守保留全局 CLI、配套 ps1、PATH 与指针并输出原因与下一步（缺失指针无法证明共享 CLI 的归属）；仅 `self` 时删除记录的 `GLOBAL_CLI_PATH`（或缺失记录时保守探测 `%LOCALAPPDATA%\Microsoft\WindowsApps\feedstock-connector.cmd` 与 `<InstallDir>\bin\feedstock-connector.cmd`），且仅当主文件为普通文件、非重解析点、含 `rem feedstock-connector-managed: v1` 整行，记录的 `CLI_DIR`（若有）与其父目录一致；配套 `feedstock-connector-cli.ps1` 仅在首行 marker、含 `rem` 子串且与记录的 `GLOBAL_CLI_HELPER` 一致时删除；PATH 项仅在 `self` 且记录一致时移除。
 - PATH：仅当 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录记录一致时，按精确目录（展开环境变量、忽略大小写/尾 `\`）从 HKCU `Path` 移除匹配项，保留其他项、顺序、空项与值类型；失败仅警告并给出手动移除提示。
 - 数据：默认保留 `data\` 并输出下一步；仅 `-PurgeData`/`--purge-data` 删除解析出的数据目录（默认 `<InstallDir>\data`；`CONNECTOR_DATA_DIR`/`DATA_DIR` 若指向安装目录内也按解析值处理），删除前校验位于安装目录内；`Remove-PathSafe` 不跟随重解析点。指针仅在 `self` 时删除；指针目录仅在非安装目录且清空后删除。
 - 多实例：固定名快捷方式与卸载注册项按归属核对，避免误删其他安装；多个实例同时存在时 Windows“应用和功能”只显示最后安装的实例。

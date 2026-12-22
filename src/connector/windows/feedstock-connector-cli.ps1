@@ -765,6 +765,7 @@ try {
   $optHome = ''
   $optHomeSet = $false
   $optJson = $false
+  $wantVersion = $false
   $i = 0
   while ($i -lt $CliArgs.Count) {
     $a = [string]$CliArgs[$i]
@@ -801,16 +802,26 @@ try {
       exit 0
     }
     if ($a -eq '--version') {
-      Show-Version -HomeOpt $optHome -HomeSet $optHomeSet
-      exit 0
+      # 继续扫描后续 --home，使 `--version --home <目录>` 输出该实例版本；其他多余参数一律拒绝。
+      $wantVersion = $true
+      $i += 1
+      continue
     }
     if ($a -eq '--') {
+      if ($wantVersion) { Fail-Usage '--version 不接受多余参数: --' '运行 feedstock-connector --help 查看用法' }
       Fail-Usage '未知参数: --' '运行 feedstock-connector --help 查看用法'
     }
     if ($a.StartsWith('-')) {
+      if ($wantVersion) { Fail-Usage "--version 不接受多余参数: $a" '运行 feedstock-connector --help 查看用法' }
       Fail-Usage "未知参数: $a" '运行 feedstock-connector --help 查看用法'
     }
+    if ($wantVersion) { Fail-Usage "--version 不接受多余参数: $a" '运行 feedstock-connector --help 查看用法' }
     break
+  }
+
+  if ($wantVersion) {
+    Show-Version -HomeOpt $optHome -HomeSet $optHomeSet
+    exit 0
   }
 
   if ($i -ge $CliArgs.Count) {

@@ -825,6 +825,16 @@ assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT
 assert_not_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"--"' "setup never forwards the literal -- to cli.js"
 run_entry "$ROOT_DIR" setup -- --install-dir /tmp/elsewhere
 assert_eq "2" "$RUN_RC" "managed setup arguments after -- are still rejected"
+
+# The global argument scan stops at a literal `--`: --json/--help after it belong to the command.
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" setup -- --non-interactive --json
+assert_eq "0" "$RUN_RC" "setup -- --json exits 0"
+assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT_DIR/data"'","--non-interactive","--json"]' "setup forwards --json after the literal -- separator"
+assert_not_contains "$RUN_OUT$RUN_ERR" "仅支持 status 与 info" "post--- --json is not treated as a global --json misuse"
+run_entry "$ROOT_DIR" setup -- --help
+assert_eq "0" "$RUN_RC" "setup -- --help exits 0"
+assert_contains "$RUN_OUT" "STUB_SETUP_HELP" "setup -- --help displays setup help"
 : >"$FAKE_CLI_ARGS_LOG"
 
 # Managed path/port args are rejected before invoking setup.
@@ -896,6 +906,10 @@ printf '{"via":"separator"}\n' >"$DIR/separator-request.json"
 run_entry "$ROOT_DIR" ingest -- --request "$DIR/separator-request.json"
 assert_eq "0" "$RUN_RC" "ingest with a literal -- separator exits 0"
 assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["ingest","--config","'"$ROOT_DIR/data/connector.json"'","--request","'"$DIR/separator-request.json"'","--pat-file","'"$ROOT_DIR/data/secrets/pat.txt"'"]' "ingest consumes the global CLI -- separator"
+run_entry "$ROOT_DIR" ingest -- --help
+assert_eq "0" "$RUN_RC" "ingest -- --help exits 0"
+assert_contains "$RUN_OUT" "feedstock-connector ingest" "ingest -- --help displays ingest help"
+assert_contains "$RUN_OUT" "--request" "ingest -- --help documents --request"
 
 : >"$FAKE_CLI_ARGS_LOG"
 run_entry "$ROOT_DIR" ingest
@@ -1016,6 +1030,22 @@ assert_eq "$OTHER_DIR" "$(cat "$POINTER")" "uninstall does not rewrite the other
 assert_file_absent "$ROOT_DIR/app" "uninstall with pointer->other still removes this install's app/"
 assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "uninstall with pointer->other keeps this install's data/"
 assert_contains "$RUN_OUT$RUN_ERR" "其他安装" "uninstall explains why the CLI/pointer were kept"
+
+# (g2) missing current pointer: conservatively keep the marker-owned CLI and do not remove files outside the install.
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
+CLI="$DIR/bin/feedstock-connector"
+CASE_HOME="$DIR/home"; mkdir -p "$CASE_HOME/.config/feedstock-connector"
+POINTER="$CASE_HOME/.config/feedstock-connector/current"
+rm -f "$POINTER"
+TEST_HOME="$CASE_HOME" run_entry "$ROOT_DIR" uninstall --yes -- "XDG_CONFIG_HOME=$CASE_HOME/.config"
+assert_eq "0" "$RUN_RC" "uninstall with a missing pointer exits 0"
+assert_file_exists "$CLI" "uninstall keeps the global CLI when the current pointer is missing"
+assert_file_absent "$POINTER" "uninstall with a missing pointer does not create a pointer"
+assert_file_absent "$ROOT_DIR/app" "uninstall with a missing pointer still removes this install's app/"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "uninstall with a missing pointer keeps this install's data/"
+assert_contains "$RUN_OUT$RUN_ERR" "指针缺失" "uninstall with a missing pointer explains why the CLI was kept"
+assert_contains "$RUN_OUT$RUN_ERR" "保留全局 CLI" "uninstall with a missing pointer reports keeping the global CLI"
+assert_contains "$RUN_OUT$RUN_ERR" "下一步" "uninstall with a missing pointer gives a next step"
 
 # (h) a non-marker global CLI is never deleted, even when the pointer points at this install.
 DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
@@ -1308,6 +1338,29 @@ assert_eq "unknown" "$(json_field "$TMP_ROOT/container-fallback2.json" online)" 
 printf '1\n' >"$STATE/daemon.ok"
 printf '1\n' >"$STATE/image.present"
 
+# Fallback JSON escaping: quotes, backslashes, tabs and control characters in install paths must
+# still produce valid JSON (and round-trip) without changing exit codes or secret handling.
+SPECIAL_BASE="$TMP_ROOT/ctrl-\"q\"\\b-$(printf '\001')-$(printf '\t')"
+SPECIAL_ROOT="$(make_container_install "$SPECIAL_BASE")"
+rm -f "$STATE/image.present"
+run_entry "$SPECIAL_ROOT" status --json
+assert_eq "0" "$RUN_RC" "fallback status with quotes/backslashes/control characters exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/container-special-fallback.json"
+assert_valid_json "$TMP_ROOT/container-special-fallback.json" "fallback JSON escapes quotes/backslashes/control characters"
+assert_eq "$SPECIAL_ROOT" "$(json_field "$TMP_ROOT/container-special-fallback.json" install_dir)" "fallback JSON round-trips install_dir with special characters"
+assert_eq "$SPECIAL_ROOT/data/connector.json" "$(json_field "$TMP_ROOT/container-special-fallback.json" config_path)" "fallback JSON round-trips config_path with special characters"
+assert_eq "$SPECIAL_ROOT/data/secrets/pat.txt" "$(json_field "$TMP_ROOT/container-special-fallback.json" pat_file)" "fallback JSON round-trips pat_file with special characters"
+assert_eq "$SPECIAL_ROOT/connector.sh" "$(json_field "$TMP_ROOT/container-special-fallback.json" control_entry)" "fallback JSON round-trips control_entry with special characters"
+assert_eq "install_kind,install_dir,config_path,pat_file,center_url,process_state,online,control_entry" "$(json_keys "$TMP_ROOT/container-special-fallback.json")" "fallback status with special characters keeps the fixed 8 fields"
+assert_no_secrets "fallback status with special characters" "$RUN_OUT$RUN_ERR"
+run_entry "$SPECIAL_ROOT" info --json
+assert_eq "0" "$RUN_RC" "fallback info with quotes/backslashes/control characters exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/container-special-info-fallback.json"
+assert_valid_json "$TMP_ROOT/container-special-info-fallback.json" "fallback info JSON escapes quotes/backslashes/control characters"
+assert_eq "$SPECIAL_ROOT" "$(json_field "$TMP_ROOT/container-special-info-fallback.json" install_dir)" "fallback info JSON round-trips install_dir with special characters"
+assert_eq "1.2.3" "$(json_field "$TMP_ROOT/container-special-info-fallback.json" source_version)" "fallback info with special characters keeps source_version"
+printf '1\n' >"$STATE/image.present"
+
 # missing config must fail before any fallback JSON is emitted
 mv "$ROOT_DIR/data/connector.json" "$DIR/connector.json.bak"
 run_entry "$ROOT_DIR" status --json
@@ -1380,6 +1433,12 @@ if [ -f "$GLOBAL_CLI" ]; then
   GLOBAL_RC=$?
   assert_eq "0" "$GLOBAL_RC" "global CLI setup -- <args> exits 0"
   assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT_DIR/data"'","--non-interactive","--username","carol"]' "global CLI setup -- forwards setup args without the separator"
+  : >"$FAKE_CLI_ARGS_LOG"
+  env -i PATH="$PATH" HOME="$GLOBAL_HOME" FAKE_CLI_ARGS_LOG="$FAKE_CLI_ARGS_LOG" bash "$GLOBAL_CLI" --home "$ROOT_DIR" setup -- --non-interactive --json >"$DIR/global-setup-json.out" 2>"$DIR/global-setup-json.err"
+  GLOBAL_RC=$?
+  assert_eq "0" "$GLOBAL_RC" "global CLI setup -- --json exits 0"
+  assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT_DIR/data"'","--non-interactive","--json"]' "global CLI forwards --json after the literal separator to setup"
+  assert_not_contains "$(cat "$DIR/global-setup-json.err")" "仅支持 status 与 info" "global CLI does not treat post--- --json as a global option"
 
   REQUEST_FILE="$DIR/global-request.json"
   printf '{"global":true}\n' >"$REQUEST_FILE"
@@ -1448,6 +1507,36 @@ for (const needle of [
   'exit 2', 'exit 0', 'Get-CimInstance', 'Win32_Process', 'Start-Process', 'Stop-Process',
   'Test-Path -LiteralPath', 'install.env', 'install-info.txt', 'WorkingDirectory', 'PSScriptRoot',
   'feedstock-connector start', 'feedstock-connector logs --lines 100', 'feedstock-connector setup',
+  'Stop-ProcessFromPidFile', '-ProcessName', 'CommandPatterns', '保守不杀', 'if ($owned) { Stop-Process',
+  'literalSeen', "'--'", 'Show-CommandHelp -Topic',
+]) {
+  if (!text.includes(needle)) problems.push(`missing ${needle}`);
+}
+const pidHelperMatch = text.match(/function Stop-ProcessFromPidFile[\s\S]*?\r?\n\}/);
+if (!pidHelperMatch) {
+  problems.push('missing Stop-ProcessFromPidFile helper');
+} else {
+  const helper = pidHelperMatch[0];
+  for (const needle of [
+    'Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop',
+    'CommandLine',
+    '$ProcessName',
+    'CommandPatterns',
+    '保守不杀',
+    'if ($owned) { Stop-Process',
+  ]) {
+    if (!helper.includes(needle)) problems.push(`pid helper missing ${needle}`);
+  }
+  if (/if \(\$proc\) \{ Stop-Process/.test(helper)) problems.push('pid helper kills without command-line ownership check');
+}
+for (const needle of [
+  "if ($token -eq '--')",
+  "if (-not $literalSeen -and $name -eq '--')",
+  "if (-not $literalSeen -and $arg -eq '--')",
+  "if ($forwarded -contains '--help' -or $forwarded -contains '-h')",
+  "if ($Arguments -contains '--help' -or $Arguments -contains '-h')",
+  "Show-CommandHelp -Topic 'setup'",
+  "Show-CommandHelp -Topic 'ingest'",
 ]) {
   if (!text.includes(needle)) problems.push(`missing ${needle}`);
 }

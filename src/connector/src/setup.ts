@@ -6,7 +6,6 @@ import {
   accessSync,
   chmodSync,
   constants,
-  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -1560,28 +1559,10 @@ interface Artifact {
   label: string;
 }
 
-function installBundledSkills(layout: SetupLayout, io: SetupIo): void {
-  if (process.env.FEEDSTOCK_CONNECTOR_SKIP_SKILLS === '1') return;
-  const sourceRoot = resolve(__dirname, '..', 'skills');
-  const skillNames = ['feedstock-data-governance', 'feedstock-retrieval'];
-  if (!skillNames.every((name) => existsSync(join(sourceRoot, name, 'SKILL.md')))) return;
-  const destination = join(layout.installDir, 'skills');
-  const temporary = join(layout.installDir, `.skills.new.${process.pid}.${randomBytes(6).toString('hex')}`);
-  try {
-    rmSync(temporary, { recursive: true, force: true });
-    cpSync(sourceRoot, temporary, { recursive: true });
-    rmSync(destination, { recursive: true, force: true });
-    renameSync(temporary, destination);
-  } catch (err) {
-    try {
-      rmSync(temporary, { recursive: true, force: true });
-    } catch {
-      /* best effort cleanup */
-    }
-    const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
-    throw new SetupError(`技能目录安装失败: ${destination}${typeof code === 'string' ? `（${code}）` : ''}`, 1);
-  }
-  io.stdout(`已安装技能目录: ${destination}\n`);
+// Agent SKILLs are delivered in a separate package; setup never installs them. Upgrades drop the
+// legacy <install-dir>/skills directory that earlier versions copied next to the config.
+function removeLegacySkills(layout: SetupLayout): void {
+  rmSync(join(layout.installDir, 'skills'), { recursive: true, force: true });
 }
 
 function commitArtifacts(artifacts: Artifact[], storageDir: string): void {
@@ -2247,7 +2228,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     throw err;
   }
 
-  installBundledSkills(layout, io);
+  removeLegacySkills(layout);
 
   // --- optional system trust installation (best effort, reported honestly)
   let systemTrustResult: SystemTrustResult | undefined;

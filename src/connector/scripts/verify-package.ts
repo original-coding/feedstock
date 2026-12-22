@@ -71,8 +71,6 @@ const COMMON_REQUIRED = [
   'README.md',
   'docs/connector.md',
   'docs/connector-setup.md',
-  'skills/feedstock-data-governance/SKILL.md',
-  'skills/feedstock-retrieval/SKILL.md',
   'BUILD-INFO.json',
 ];
 const LINUX_REQUIRED = [...COMMON_REQUIRED, 'bin/feedstock-connector', 'runtime/bin/node', 'runtime/LICENSE'];
@@ -413,7 +411,7 @@ function collectSharedDigests(packageDir: string): Record<string, string> {
   const digests: Record<string, string> = {};
   for (const rel of walkFiles(packageDir)) {
     if (rel === 'BUILD-INFO.json') continue;
-    if (rel.startsWith('dist/') || rel.startsWith('docs/') || rel.startsWith('skills/') || rel === 'README.md' || rel === 'config.example.json') {
+    if (rel.startsWith('dist/') || rel.startsWith('docs/') || rel === 'README.md' || rel === 'config.example.json') {
       digests[rel] = sha256File(join(packageDir, rel));
     }
   }
@@ -535,6 +533,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     writeFileSync(patFile, `${setupPat}\n`, { mode: 0o600 });
     const port = await getFreePort('127.0.0.1');
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
+    // Simulate an upgrade from the old layout where skills/ lived next to connector.json.
+    mkdirSync(join(installDir, 'skills', 'feedstock-retrieval'), { recursive: true });
+    writeFileSync(join(installDir, 'skills', 'feedstock-retrieval', 'SKILL.md'), 'legacy skill\n');
 
     const setup = await runCapture(
       wrapper,
@@ -582,10 +583,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       if (!existsSync(file)) throw new Error(`packaged setup did not write ${file}`);
       if ((statSync(file).mode & 0o777) !== 0o600) throw new Error(`packaged setup output ${basename(file)} is not 0600`);
     }
-    for (const skill of ['feedstock-data-governance', 'feedstock-retrieval']) {
-      if (!existsSync(join(installDir, 'skills', skill, 'SKILL.md'))) {
-        throw new Error(`packaged setup did not install skill ${skill} into the install directory`);
-      }
+    if (existsSync(join(installDir, 'skills'))) {
+      throw new Error('packaged setup must not install skills or keep a legacy <install-dir>/skills directory');
     }
     if (readFileSync(patOut, 'utf8').trim() !== setupPat) throw new Error('packaged setup PAT file does not match the center-issued PAT');
     const rawConfigText = readFileSync(configPath, 'utf8');
@@ -925,13 +924,17 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'feedstock-connector-tray.ps1',
     '[switch]$Start',
     'Start with Windows',
-    'Update-Skills',
-    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    "Join-Path $InstallDir 'skills'",
     'uninstall-connector-windows.ps1',
     'Uninstall feedstock connector.lnk',
     'UninstallString',
   ]) {
     if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
+  }
+  for (const removed of ['Update-Skills', 'FEEDSTOCK_CONNECTOR_SKIP_SKILLS', 'SKILLS_DIR=', "Join-Path $PackageDir 'skills'"]) {
+    if (installPs1.includes(removed)) {
+      throw new Error(`Windows install-connector-windows.ps1 must not bundle or install agent skills (found ${removed})`);
+    }
   }
   if (!installPs1.includes('\r\n')) throw new Error('Windows install-connector-windows.ps1 should use CRLF line endings');
   const uninstallCmd = readFileSync(join(packageDir, 'uninstall-connector-windows.cmd'), 'utf8');
@@ -944,6 +947,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     '$PurgeData',
     'Uninstall\\feedstock-connector',
     'feedstock-connector-tray.ps1',
+    "Join-Path $InstallDir 'skills'",
     'Startup',
     'Remove-Item',
   ]) {

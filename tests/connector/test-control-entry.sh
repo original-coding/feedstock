@@ -1219,6 +1219,7 @@ DOCKER_LOG="$(cat "$FAKE_DOCKER_LOG")"
 assert_contains "$DOCKER_LOG" "run --rm -i --pull=never --network host" "container ingest runs an interactive one-shot container"
 assert_contains "$DOCKER_LOG" "-v $ROOT_DIR/data:/data" "container ingest mounts data writable"
 assert_contains "$DOCKER_LOG" "ingest --config /data/connector.json --request - --pat-file /data/secrets/pat.txt" "container ingest uses fixed /data paths and default PAT file"
+assert_not_contains "$DOCKER_LOG" "--direct" "container ingest without extra host mounts stays on the serve local API path"
 assert_eq '{"schema_version":"1","from":"container"}' "$(cat "$FAKE_DOCKER_STDIN" 2>/dev/null)" "container ingest pipes the request file to stdin"
 
 : >"$FAKE_DOCKER_LOG"

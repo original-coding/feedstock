@@ -1216,7 +1216,7 @@ cmd_ingest_container() {
   fi
 
   if grep -qF 'local_disk_path' "$request_file" 2>/dev/null; then
-    local paths_file="$INGEST_TMP_DIR/paths.bin" p
+    local paths_file="$INGEST_TMP_DIR/paths.bin" p extra_mounts=0
     local -A mount_seen=()
     : >"$paths_file"
     container_ingest_scan_local_paths "$request_file" "$paths_file"
@@ -1228,8 +1228,15 @@ cmd_ingest_container() {
       esac
       if [ -n "${mount_seen[$p]:-}" ]; then continue; fi
       mount_seen["$p"]=1
+      extra_mounts=$((extra_mounts + 1))
       dargs+=(-v "$p:$p:ro")
     done <"$paths_file"
+    # 只有确实新增了宿主文件只读挂载时才由一次性容器直接执行 ingest 管道（--direct）：常驻 serve
+    # 容器只挂载 /data，读不到这些宿主文件。无额外挂载（无 local_disk_path 或全部 /data/...）时
+    # 保持原有“一次性容器 → serve 本地 API”路径，沿用 serve 进程内行为与并发路径。
+    if [ "$extra_mounts" -gt 0 ]; then
+      cargs+=(--direct)
+    fi
   fi
 
   docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request_file"
@@ -1717,7 +1724,10 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
   - --request - 从 stdin 读取请求 JSON。
   - 容器形态把请求通过 stdin 传入一次性容器，并挂载 data/ 与 PAT 文件。
     - 请求中 files[].local_disk_path 为连接器主机绝对路径时，会把对应普通文件逐个只读挂载到容器内
-      同一绝对路径（不挂载整个宿主、不改写请求内容、重复路径只挂载一次）。
+      同一绝对路径（不挂载整个宿主、不改写请求内容、重复路径只挂载一次）；这些宿主文件由一次性
+      容器直接执行接入管道读取（同一共享 data/ 存储与中心客户端），并受跨进程项目锁保护。
+    - 请求不含需额外挂载的宿主文件（无 local_disk_path 或全部在 /data 下）时，仍经常驻连接器的
+      本地 API 处理，行为不变。
     - local_disk_path 已在 /data 下时直接使用（对应 data/ 已挂载到 /data），不额外挂载。
     - 相对路径、容器系统路径（如 /etc、/app、/usr、/var/run）、目录、含冒号的路径会被拒绝；
       源文件不存在或当前用户不可读时也会在启动容器前报错并给出下一步。

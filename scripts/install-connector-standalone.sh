@@ -117,6 +117,7 @@ setup 参数（放在 `--` 之后，原样透传）:
 首次安装与升级:
   - 首次安装：确认后运行 setup 配置连接器，随后启动后台服务并等待本地端口就绪。
   - 升级：对原安装目录重跑本脚本；data/ 保留并复用已有配置，只替换 app/ 并重启服务；
+    未显式传 --cli-dir 时沿用 install.env 中记录的全局 CLI 位置；
     缺少 data/connector.json 或指定 --reconfigure 时重新运行 setup（保留 data/，默认沿用已有配置）。
   - 变更监听端口需要同时使用 --reconfigure 重新运行 setup。
   - 不注册 systemd；后台进程 pid 位于 <安装目录>/.run/connector.pid，日志位于 <安装目录>/logs/。
@@ -766,6 +767,13 @@ main() {
   detect_source_version
   resolve_install_dir "$RAW_INSTALL_DIR"
   load_existing_state
+
+  # 升级未显式指定 --cli-dir 时沿用既有全局 CLI 位置，避免静默改变命令位置。
+  if [ "$SET_CLI_DIR" -eq 0 ] && [ -z "${CONNECTOR_INSTALL_CLI_DIR:-}" ] && [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_CLI_PATH" ]; then
+    case "$EX_CLI_PATH" in
+      /*/*) RAW_CLI_DIR="$(dirname "$EX_CLI_PATH")" ;;
+    esac
+  fi
 
   if [ "$NON_INTERACTIVE" -eq 0 ] && [ ! -t 0 ]; then
     usage_error "交互模式需要终端（stdin 不是 TTY）；自动化请加 --non-interactive" \

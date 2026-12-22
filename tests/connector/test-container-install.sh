@@ -950,6 +950,7 @@ assert_contains "ingest 输出 CLI 结果 JSON" "$OUT" '"status":"created"'
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_contains "ingest 使用固定 /data 配置与 stdin" "$INGEST_LINE" "ingest --config /data/connector.json --request -"
 assert_eq "ingest 请求内容原样经 stdin 传入" "$(sha256sum "$REQ_MIX" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
+assert_contains "新增宿主只读挂载时一次性容器直接执行接入管道（--direct）" "$INGEST_LINE" "--direct"
 assert_contains "ingest 把重复宿主文件只读挂载一次" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
 assert_eq "重复 local_disk_path 只构造一个挂载" "1" "$(count_occurrences "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro")"
 assert_contains "含空格宿主文件只读挂载" "$INGEST_LINE" "-v $FILE_SPACE:$FILE_SPACE:ro"
@@ -978,6 +979,7 @@ assert_rc "stdin ingest 退出 0" 0
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_contains "stdin ingest 挂载宿主文件" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
 assert_contains "stdin ingest 挂载第二个宿主文件" "$INGEST_LINE" "-v $FILE_SPACE:$FILE_SPACE:ro"
+assert_contains "stdin ingest 新增宿主挂载时使用 --direct" "$INGEST_LINE" "--direct"
 assert_eq "stdin ingest 请求内容原样传入" "$(sha256sum "$REQ_STDIN" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
 
 # 5.3 仅 /data 路径：扫描后不新增挂载，仍兼容旧用法。
@@ -990,6 +992,7 @@ assert_rc "仅 /data 路径 ingest 退出 0" 0
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_eq "仅 /data 路径只保留 data 挂载" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
 assert_not_contains "仅 /data 路径不额外只读挂载" "$INGEST_LINE" ":ro"
+assert_not_contains "仅 /data 路径不启用 --direct（走 serve 本地 API）" "$INGEST_LINE" "--direct"
 
 # 5.4 请求不含 local_disk_path：不启动额外扫描容器。
 REQ_PLAIN="$TMP/req-plain.json"
@@ -999,6 +1002,7 @@ rm -f "$DOCKER_STDIN"
 run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_PLAIN"
 assert_rc "无 local_disk_path 请求 ingest 退出 0" 0
 assert_not_contains "无 local_disk_path 时不运行扫描容器" "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_PATH_SCAN_V1"
+assert_not_contains "无 local_disk_path 时不启用 --direct（走 serve 本地 API）" "$(cat "$DOCKER_LOG")" "--direct"
 assert_eq "无 local_disk_path 时请求原样传入" "$(sha256sum "$REQ_PLAIN" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
 
 # 5.5 错误路径：相对路径、缺失、不可读、目录、容器系统路径、冒号、非法 JSON。
@@ -1063,6 +1067,7 @@ assert_rc "全局 CLI --home ingest 宿主路径请求退出 0" 0
 assert_contains "全局 CLI ingest 输出结果 JSON" "$OUT" '"status":"created"'
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_contains "全局 CLI ingest 同样挂载宿主文件" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
+assert_contains "全局 CLI 宿主路径 ingest 同样使用 --direct" "$INGEST_LINE" "--direct"
 assert_eq "全局 CLI ingest 请求内容原样传入" "$(sha256sum "$REQ_MIX" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
 assert_no_secrets "全局 CLI ingest 输出" "$OUT$ERR"
 

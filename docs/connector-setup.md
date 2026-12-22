@@ -65,7 +65,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 9. **登录与所有权**：选择登录时提示使用**连接器所属数据源账户**（不是管理员或共享服务账号）；若账户被要求改密，先引导改密并重新登录，再创建 PAT/连接器。setup 不保存用户密码。
 10. **签发/写入**：自动申请并校验证书，或校验已有证书；随后写入秘密文件与 `connector.json`，重新加载配置并输出下一步命令。
 
-已有安装目录中存在有效 `connector.json` 时，交互流程按原配置提供默认值：中心 URL、监听地址/端口、取数/API 地址、存储目录、allowed_origins、软件版本与心跳间隔均沿用原配置；连接器身份默认复用 `connector.json` 中的 `connector_id` + 凭据；PAT 默认复用 `secrets/pat.txt`；CA 信任来源默认复用安装目录中的 `secrets/ca.crt`。仍可逐项改为新建/下载/输入其他值。非交互重跑在未提供对应参数时同样复用这些已有值。
+已有安装目录中存在有效 `connector.json` 时，交互流程按原配置提供默认值：中心 URL、监听地址/端口、取数/API 地址、存储目录、allowed_origins、软件版本与心跳间隔均沿用原配置；连接器身份默认复用 `connector.json` 中的 `connector_id` + 凭据；PAT 默认复用 `secrets/pat.txt`；CA 信任来源默认复用安装目录中的 `secrets/ca.crt`；TLS 证书来源默认复用配置中已有的证书与私钥（文件存在时）。仍可逐项改为新建连接器、下载 CA、重新申请证书或输入其他值。非交互重跑在未提供对应参数时同样复用这些已有值。
 
 交互提示中按 `Ctrl+C` 或 `Ctrl+Z` 会中止 setup（退出码 130），不写入新配置。
 

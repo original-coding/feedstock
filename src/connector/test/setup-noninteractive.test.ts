@@ -267,6 +267,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     assert.equal(secondConfig.software_version, firstConfig.software_version);
     assert.equal(secondConfig.heartbeat_interval_ms, firstConfig.heartbeat_interval_ms);
     assert.equal(readFileSync(patOut, 'utf8').trim(), patToken);
+    assert.equal(center.requestsFor('/api/v1/ca').length, 1, 'reconfigure should reuse the existing CA file');
     const output = secondIo.stdout() + secondIo.stderr();
     assert.equal(output.includes(patToken), false, 'reconfigure output must not leak the PAT');
     assert.equal(output.includes(connector.credential), false, 'reconfigure output must not leak the connector credential');

@@ -594,6 +594,8 @@ interface ExistingSetupConfig {
     softwareVersion?: string;
     heartbeatIntervalMs?: number;
     caCertFile?: string;
+    tlsCertFile?: string;
+    tlsKeyFile?: string;
   };
 }
 
@@ -630,6 +632,14 @@ function readExistingSetupConfig(layout: SetupLayout): ExistingSetupConfig {
   if (typeof raw.ca_cert_file === 'string' && raw.ca_cert_file.length > 0) {
     const candidate = resolve(dirname(layout.configPath), raw.ca_cert_file);
     if (existsSync(candidate)) defaults.caCertFile = candidate;
+  }
+  if (typeof raw.tls_cert_file === 'string' && typeof raw.tls_key_file === 'string') {
+    const certCandidate = resolve(dirname(layout.configPath), raw.tls_cert_file);
+    const keyCandidate = resolve(dirname(layout.configPath), raw.tls_key_file);
+    if (existsSync(certCandidate) && existsSync(keyCandidate)) {
+      defaults.tlsCertFile = certCandidate;
+      defaults.tlsKeyFile = keyCandidate;
+    }
   }
   if (typeof raw.software_version === 'string') defaults.softwareVersion = safe(() => validateSoftwareVersion(raw.software_version as string));
   if (typeof raw.heartbeat_interval_ms === 'number' && Number.isInteger(raw.heartbeat_interval_ms)) {
@@ -1817,20 +1827,44 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
 
   // --- TLS source decision and validation of caller-provided certificate/key
   let tlsMode: 'issue' | 'existing';
+  let tlsCertPath = args.tlsCertFile;
+  let tlsKeyPath = args.tlsKeyFile;
+  const existingTlsReady = existing.defaults.tlsCertFile !== undefined && existing.defaults.tlsKeyFile !== undefined;
   if (args.tlsCertFile !== undefined || args.tlsKeyFile !== undefined) {
     tlsMode = 'existing';
   } else if (canPrompt) {
-    const choice = await promptChoice(
-      io,
-      canPrompt,
-      'TLS 证书来源',
-      [
-        { value: 'issue', label: '自动向部署 CA 申请证书（默认）' },
-        { value: 'existing', label: '使用已有证书和私钥（组织 CA 预签或手动签发）' },
-      ],
-      0,
-    );
-    tlsMode = choice === 'existing' ? 'existing' : 'issue';
+    if (existingTlsReady) {
+      const choice = await promptChoice(
+        io,
+        canPrompt,
+        'TLS 证书来源',
+        [
+          { value: 'reuse', label: '复用安装目录中的已有证书（默认）' },
+          { value: 'issue', label: '自动向部署 CA 申请/续期证书' },
+          { value: 'existing', label: '使用其他已有证书和私钥' },
+        ],
+        0,
+      );
+      if (choice === 'reuse') {
+        tlsMode = 'existing';
+        tlsCertPath = existing.defaults.tlsCertFile;
+        tlsKeyPath = existing.defaults.tlsKeyFile;
+      } else {
+        tlsMode = choice === 'issue' ? 'issue' : 'existing';
+      }
+    } else {
+      const choice = await promptChoice(
+        io,
+        canPrompt,
+        'TLS 证书来源',
+        [
+          { value: 'issue', label: '自动向部署 CA 申请证书（默认）' },
+          { value: 'existing', label: '使用已有证书和私钥（组织 CA 预签或手动签发）' },
+        ],
+        0,
+      );
+      tlsMode = choice === 'existing' ? 'existing' : 'issue';
+    }
   } else {
     tlsMode = 'issue';
   }
@@ -1839,8 +1873,8 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   let existingKeyPem: string | undefined;
   let existingTlsInfo: ValidatedCertificate | undefined;
   if (tlsMode === 'existing') {
-    let certPath = args.tlsCertFile;
-    let keyPath = args.tlsKeyFile;
+    let certPath = tlsCertPath;
+    let keyPath = tlsKeyPath;
     if (certPath === undefined || keyPath === undefined) {
       if (!canPrompt) {
         throw new SetupError('使用已有 TLS 证书时必须同时提供 --tls-cert-file 与 --tls-key-file', 2);

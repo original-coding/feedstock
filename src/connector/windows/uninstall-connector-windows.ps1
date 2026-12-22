@@ -65,9 +65,17 @@ try {
   $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector'
   if (Test-Path -LiteralPath $uninstallKey) { Remove-Item -LiteralPath $uninstallKey -Recurse -Force -ErrorAction SilentlyContinue }
 
+  # SKILLs are delivered separately; remove any legacy skills directory and interim copies.
+  foreach ($dir in @($InstallDir, (Join-Path $InstallDir 'data'))) {
+    foreach ($stale in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '.skills.new.*' -or $_.Name -like '.skills.old.*' })) {
+      Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
   foreach ($path in @(
     $AppDir,
     (Join-Path $InstallDir 'skills'),
+    (Join-Path $InstallDir 'data\skills'),
     $LogDir,
     (Join-Path $InstallDir 'install.env'),
     (Join-Path $InstallDir 'install-info.txt'),

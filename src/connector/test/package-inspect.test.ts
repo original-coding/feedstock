@@ -24,6 +24,22 @@ test('forbiddenPackageViolations accepts only distributable runtime, dist, docs 
   assert.deepEqual(forbiddenPackageViolations(allowed), []);
 });
 
+test('forbiddenPackageViolations rejects bundled agent skills', () => {
+  for (const entry of [
+    'skills/',
+    'skills/feedstock-data-governance/SKILL.md',
+    'skills/feedstock-retrieval/SKILL.md',
+    'dist/skills/feedstock-data-governance/SKILL.md',
+  ]) {
+    const violations = forbiddenPackageViolations([entry]);
+    assert.ok(violations.length >= 1, `expected a violation for ${entry}`);
+    assert.ok(
+      violations.some((violation) => /skill/i.test(violation)),
+      `expected a skills violation for ${entry}: [${violations.join('; ')}]`,
+    );
+  }
+});
+
 test('forbiddenPackageViolations flags node_modules, tests, sources, secrets and VCS metadata', () => {
   const cases: Array<[string, RegExp]> = [
     ['node_modules/typescript/index.js', /node_modules/i],

@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: deployment
 Blocked by: 01, 02, 06
@@ -74,3 +74,126 @@ Windows 独立包（`feedstock-connector-<version>-windows-x64.zip`）当前通�
 - 在 `Comments` 记录改动文件、静态验证结果、未实机验证项与 T08 文档/人工验收要点、给 T03/T04 的冲突协调说明。
 
 ## Comments
+
+### 2026-12-22 交付说明（impl-t05-windows-installer）
+
+- 分支：`t05-windows-installer`；实现提交：`ba0af49 feat(connector): Windows 安装器接入全局 CLI、控制入口与安全卸载`；合并集成分支提交：`943a5f8`（`integration/connector-global-cli` HEAD `2807bc4`，含 T03/T04）；本 ticket 的 `Status`/`Comments` 更新为紧随其后的文档提交。
+- 改动文件：
+  - `src/connector/windows/install-connector-windows.ps1`（重写，UTF-8 BOM + CRLF + 中文）
+  - `src/connector/windows/uninstall-connector-windows.ps1`（重写，UTF-8 BOM + CRLF + 中文）
+  - `src/connector/windows/install-connector-windows.cmd`、`uninstall-connector-windows.cmd`（ASCII + CRLF，透传 `%*`/退出码）
+  - `src/connector/windows/feedstock-connector-tray.cmd`、`feedstock-connector-tray.ps1`（仅统一为 CRLF，内容未改）
+  - `src/connector/scripts/package.mjs`：`WINDOWS_EXTRA_ENTRIES` 增至 10 项，新增 `WINDOWS_BOM_ENTRIES` 与 staging BOM/ASCII 守卫
+  - `src/connector/scripts/verify-package.ts`：Windows 必需项/编码/模板/安装器/卸载器静态断言与跳过项更新
+  - `scripts/package-connector.sh`：Windows 必需清单加入 4 个新条目
+  - `src/connector/test/package-entries.test.ts`：Windows 编码/内容断言更新（新增 3 个用例）
+  - `tests/connector/test-windows-files.sh`（新增，93 条静态断言）
+  - 未改：`connector.cmd`/`connector.ps1`（T01 模板已满足，静态契约无需修补）、`feedstock-connector-cli.cmd`/`.ps1`（T02 模板）、`docs/**`、`tests/deploy/**`、`.agents/**`、T03/T04 文件。
+
+#### 1. 安装器行为（`install-connector-windows.ps1`）
+
+- 参数：保留 `-InstallDir`/`-AutoStart`/`-NoAutoStart`/`-Start`/`-Reconfigure`/`-SetupArgs`；新增 `-CliDir <目录>`、`-ForceCli`。
+- 包校验：要求 `BUILD-INFO.json`、`connector.cmd`/`connector.ps1`、`feedstock-connector-cli.cmd`/`.ps1`、卸载脚本存在；校验 CLI 模板 marker、ASCII 与恰好 1 处 `@FEEDSTOCK_CONNECTOR_VERSION@`。
+- 安装目录：拒绝安装目录/`install.env`/指针的重解析点；已有安装须 `INSTALL_FORMAT=1` 且 `INSTALL_KIND` 为空（旧布局）或 `windows`；非空且非已有安装时仅允许 `current`（默认安装目录与指针同目录）、卸载后保留的 `data` 与旧布局/临时残留（`app`、`logs`、`bin`、`skills`、`.app.*`、`.skills.*`），其余拒绝。
+- 停旧进程 → `Update-App`（原子替换 `app\`）→ `Remove-LegacySkills`（`<InstallDir>\skills`、`<InstallDir>\data\skills`、`.skills.{new,old}.*`，重解析点只删链接）→ 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本 → 按需 setup（`app
+untime
+ode.exe app\dist\cli.js setup --install-dir <InstallDir>\data [$SetupArgs]`，不再设置 `FEEDSTOCK_CONNECTOR_SKIP_SKILLS`）→ 快捷方式/卸载注册项 → 全局 CLI/指针 → `install.env`/`install-info.txt` →（`-Start` 时）启动托盘。
+- 全局 CLI 目标：
+  - 优先候选：`%LOCALAPPDATA%\Microsoft\WindowsApps`（仅当存在且位于 HKCU 用户 `Path`），随后 HKCU 用户 `Path` 中按顺序存在、非重解析点、可写的目录（写探针验证）；找不到时回退并创建 `<InstallDir>in`；`-CliDir` 跳过搜索直接指定（不存在则创建，拒绝文件/重解析点/不可写）。
+  - 冲突：`missing`/`managed`（含 `rem feedstock-connector-managed: v1`）直接安装/更新；`directory` 一律拒绝（即使 `-ForceCli`）；`unknown`/`reparse`/`unreadable` 交互询问“清空并替换”（默认否/取消并终止安装，提示 `-CliDir`/`-ForceCli`）；非交互拒绝并提示 `-CliDir`/`-ForceCli`；`-ForceCli` 仅显式覆盖（重解析点先删链接，不写穿）。
+  - 写入：`feedstock-connector-cli.cmd` → `<cli-dir>eedstock-connector.cmd`（ASCII + CRLF），`feedstock-connector-cli.ps1` → `<cli-dir>eedstock-connector-cli.ps1`（替换唯一版本占位符，UTF-8 BOM + CRLF），均先写同目录临时文件再 `Move-Item -Force`；写后复核 marker。
+  - PATH：仅当目标目录既不在 HKCU 用户 `Path` 也不在当前会话 `PATH` 时，向 `HKCU\Environment\Path` 追加精确目录；直接读写注册表保留 `REG_EXPAND_SZ`/`REG_SZ` 值类型、原值、顺序与尾部空项，不使用 `setx`，不重复追加；升级同一目录时保留旧 `PATH_ENTRY_ADDED=1`；写入失败仅警告并提示手动加 PATH；需要时输出“请重新打开终端”。
+- 当前实例指针：`%LOCALAPPDATA%eedstock-connector\current`，UTF-8 无 BOM、`<规范绝对安装目录>\n`（LF，与 T02 写入一致）、临时文件 + 原子替换；拒绝指针目录/文件重解析点、目录/非普通文件、NUL/CR/LF 路径；写前校验 `install.env` 与 `connector.cmd` 存在；写后 best-effort `icacls` 收紧当前用户 ACL（目录 `(OI)(CI)F`、文件 `F`）。
+- `install.env` 字段（UTF-8 BOM + CRLF，T01/T02 解析器均容忍 BOM）：
+  `INSTALL_FORMAT=1`、`INSTALL_KIND=windows`、`INSTALL_DIR`、`APP_DIR`、`DATA_DIR`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`CONTROL_ENTRY`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`（T05 新增，记录同目录配套脚本）、`CLI_DIR`、`PATH_ENTRY_ADDED`（`1|0`）；不写 `SKILLS_DIR`。
+  `CONNECTOR_PORT` 默认 `9045`，升级时依次沿用旧 `install.env` 的 `CONNECTOR_PORT` 与已有 `connector.json` 的 `listen_port`（1..65535）。
+- 快捷方式/卸载注册项：`feedstock-connector-tray.lnk`、`Uninstall feedstock connector.lnk`、启动文件夹快捷方式；托盘/卸载快捷方式参数与 `UninstallString` 均带上 `-InstallDir "<InstallDir>"`（自定义安装目录也能正确卸载）；`UninstallString` 交互确认、`QuietUninstallString` 追加 `-Yes`；`InstallLocation` 写本安装目录。`-NoAutoStart` 仅删除属于本安装的启动快捷方式（核对目标/参数含本安装 tray 脚本、卸载脚本或 `-"<InstallDir>"`），否则保留并提示。
+- `install-info.txt` 与完成输出：中文，含安装目录、数据目录、实例控制入口、全局 CLI、当前指针、托盘、卸载命令/参数（默认保留数据）、常用命令；不含秘密。
+
+#### 2. 卸载器行为（`uninstall-connector-windows.ps1` / `.cmd`）
+
+- 参数：`-InstallDir`、`-PurgeData`、`-Yes`；`uninstall-connector-windows.cmd` 透传 `%*`；`connector.cmd uninstall --purge-data --yes` 经 T01 `connector.ps1` 映射为 `-PurgeData -Yes`。
+- 确认：交互（`[Console]::IsInputRedirected` 为假）先确认卸载（默认否，否则“已取消，未做任何更改”退出 0）；`-PurgeData` 交互再次确认（默认否，选否改为保留数据继续卸载）；非交互未 `-Yes` → 退出 2 并提示追加 `-Yes`；`-Yes` 跳过全部确认。数据目录不在安装目录内且传 `-PurgeData` 时在确认前退出 2。
+- 清理项：先停托盘/连接器（pid + CIM 命令行匹配）→ 按归属删除快捷方式（读取 `.lnk` 目标/参数，匹配本安装 tray/卸载脚本或 `-"<InstallDir>"`，不匹配则保留并提示）→ 卸载注册项（`InstallLocation` 等于本安装，或缺失时 `UninstallString` 含本安装卸载脚本才删，否则保留并提示）→ 旧 skills/临时残留（`skills`、`data\skills`、`.skills.{new,old}.*`、`.app.{new,old}.*`）→ `app\`、`logs\`、`connector.cmd`/`connector.ps1`、`install.env`、`install-info.txt`、卸载脚本自身（重解析点只删链接；残留时提示手动删除）→ 全局 CLI/PATH/指针 → 数据目录 → 空安装目录/空 `<InstallDir>in`/空指针目录。
+- 指针状态（`self`/`missing`/`other`/`invalid`，与 T01/T02 相同的校验：重解析点、NUL、多行、相对路径、非规范路径、空内容）：
+  - `other`（指向其他安装）或 `invalid`：保留全局 CLI、PATH、指针，并输出原因。
+  - `missing`/`self`：删除记录的 `GLOBAL_CLI_PATH`（或缺失记录时保守探测 `%LOCALAPPDATA%\Microsoft\WindowsAppseedstock-connector.cmd` 与 `<InstallDir>ineedstock-connector.cmd`）——仅当主文件为普通文件、非重解析点、含 `rem feedstock-connector-managed: v1` 整行，且记录的 `CLI_DIR`（若有）与其父目录一致；否则保留并提示。配套同目录 `feedstock-connector-cli.ps1` 仅在首行 `# feedstock-connector-managed: v1`、含 `rem` 子串且与记录的 `GLOBAL_CLI_HELPER`（若有）一致时删除。
+  - PATH：仅当 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录记录一致时，按精确目录（展开环境变量、忽略大小写/尾 `\`）从 HKCU `Path` 移除匹配项，保留其他项、顺序、空项与值类型（`REG_EXPAND_SZ`/`REG_SZ`）；失败仅警告并给出手动移除提示。
+  - 指针仅在 `self` 时删除；指针目录仅在非安装目录且清空后删除。
+- 数据：默认保留 `data\` 并输出下一步；仅 `-PurgeData` 删除解析出的数据目录（默认 `<InstallDir>\data`；`CONNECTOR_DATA_DIR`/`DATA_DIR` 若指向安装目录内也按解析值处理），删除前校验位于安装目录内；`Remove-PathSafe` 不跟随重解析点。
+- 中文输出：保留/删除数据、移除项、保留原因、下一步；不含秘密。
+
+#### 3. 打包与静态校验
+
+- `package.mjs`：`WINDOWS_EXTRA_ENTRIES` 10 项（`connector.cmd/.ps1`、`feedstock-connector-cli.cmd/.ps1`、tray、install、uninstall）；`WINDOWS_BOM_ENTRIES` 4 项（`connector.ps1`、`feedstock-connector-cli.ps1`、`install-connector-windows.ps1`、`uninstall-connector-windows.ps1`）；staging 读取字符串保留首部 `U+FEFF` 并重写为 BOM 字节，强制 `.cmd` ASCII、`.ps1` 保留 BOM，CRLF 归一化；包根 `feedstock-connector.cmd`（应用启动器）与全局 CLI 模板不冲突；包内 `skills` 仍由 `FORBIDDEN_SEGMENTS` 禁止。
+- `verify-package.ts`：`WINDOWS_REQUIRED` 加入 4 个新条目；新增 Windows 包无 `skills/` 显式断言；对全部 Windows 条目做 CRLF/ASCII/BOM 校验；新增 `connector.cmd`/`connector.ps1`、全局 CLI 模板（第 1/2 行 marker、唯一占位符、实例选择/转发）、安装器（`-CliDir`/`-ForceCli`、`INSTALL_KIND=windows`、`GLOBAL_CLI_PATH`/`CLI_DIR`/`PATH_ENTRY_ADDED`、`WindowsApps`/HKCU `Environment`/`ValueKind`/`ExpandString`、`icacls`、`-PurgeData`/`-Yes`、`QuietUninstallString`）与卸载器（`-Yes`、确认、指针状态、配套清理、PATH 记录、归属核对）静态断言；`WINDOWS_SKIPPED_ON_LINUX` 增加 CLI/PATH/指针 ACL/卸载确认与归属清理等原生项；保留 launcher 转发交叉检查与 BUILD-INFO 交叉检查。
+- `scripts/package-connector.sh`：Windows `required` 加入 4 个新条目；`skills` 禁止段保持不变。
+- `package-entries.test.ts`：期望 10 项并区分 `.cmd`（ASCII + CRLF + 无 BOM）与 `.ps1`（CRLF；中文模板 BOM；tray ASCII）；新增安装器/卸载器/控制入口/CLI 模板内容断言；保留并扩展无 SKILL 清理断言。
+- `tests/connector/test-windows-files.sh`（新增）：93 条静态断言，覆盖编码、marker/占位符、模板转发、安装器参数/字段/PATH/指针/冲突/卸载注册项、卸载器确认/数据/CLI/指针/PATH/归属/旧 skills、打包配置与无秘密。
+
+#### 4. 验证结果（本环境无 Windows/PowerShell，均为 Linux 静态与构建验证）
+
+- `bash tests/connector/test-windows-files.sh`：`93 passed, 0 failed`。
+- `bash tests/connector/test-control-entry.sh`：`388 passed, 0 failed`（T01 模板未改，静态契约保持）。
+- `bash tests/connector/test-global-cli.sh`：`pass: 649, fail: 0`（T02 模板未改）。
+- `cd src/connector && npm test`：`194 tests, 194 pass, 0 fail`（`package-entries.test.ts` 9/9）；`npm run typecheck`：rc=0。
+- 离线打包（`FEEDSTOCK_NODE_OFFLINE=1 FEEDSTOCK_NODE_CACHE_DIR=<main cache> npm run package`）：rc=0；Linux `29 files`、Windows `41 files`（新增 4 个条目）；`verify-package` 全 PASS，`[windows] control entry, global CLI, tray and install/uninstall scripts ok`、`layout ok (41 files; no tests, dependencies, secrets or host paths)`；Windows zip sha256 `472429bfc9f3ea48d37d228e029b7d5100ae4d63ae5946abbdbddc378b31c55c`（commit `ba0af49`）。
+- `bash scripts/package-connector.sh --no-build`：rc=0；Windows 包结构 `ok entries=41 root=feedstock-connector-0.1.0-windows-x64`；`verify: PASS`。
+- 产物字节检查（python zipfile）：Windows zip 无 `skills/`；`connector.cmd`/`feedstock-connector-cli.cmd`/tray `.cmd` 为 ASCII+CRLF 无 BOM；`connector.ps1`/`feedstock-connector-cli.ps1`/install/uninstall `.ps1` 为 UTF-8 BOM+CRLF 且含中文；tray `.ps1` ASCII+CRLF 无 BOM；全部无裸 LF。
+- `git -c core.whitespace=cr-at-eol diff --check`：通过。
+- 另：在临时 worktree 预演合并 `t04-standalone-installer`（`package.mjs` 同位置新增导出冲突，保留 `WINDOWS_BOM_ENTRIES` 与 `LINUX_INSTALLER_FILES` 两块；`verify-package.ts`/`package-connector.sh` 自动合并），合并后 `test-windows-files.sh` 93/93、`test-control-entry.sh` 388/388、`npm test` 194/194、`typecheck`、离线 `npm run package` + `verify-package`（Linux+Windows）全部通过；正式合并集成分支见文末。
+
+#### 5. 未实机验证项（Windows 原生，交 T08 人工验收）
+
+1. `install-connector-windows.cmd` 安装：中文输出在 PowerShell 5.1 下的显示；首次 setup（交互/`-SetupArgs` 非交互）与升级保留 `data\`、清理旧 `skills\`。
+2. 全局 CLI：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；不可写/不在用户 PATH 时回退 `<InstallDir>in` 并追加 HKCU `Path`（保留 `REG_EXPAND_SZ`/顺序、不重复），重开终端后 `feedstock-connector --help/--version/status --json/start/stop/restart/ingest/use/uninstall` 可用；`-CliDir`/`-ForceCli` 与未知同名文件交互/非交互/目录/重解析点行为。
+3. 指针：`%LOCALAPPDATA%eedstock-connector\current` 内容/UTF-8 无 BOM/换行/ACL（`icacls`），默认安装目录与 `current` 同目录时安装/升级/卸载；指针指向其他安装时卸载不误删 CLI/指针/PATH。
+4. 卸载：交互默认否、`-PurgeData` 二次确认、非交互未 `-Yes` 拒绝；默认保留 `data\`、`-PurgeData` 删除；`connector.cmd uninstall --purge-data --yes` 与快捷方式/Windows 设置卸载（`UninstallString`/`QuietUninstallString`）；运行中脚本自删除失败时提示与残留检查。
+5. 多实例：自定义 `-InstallDir`；固定名快捷方式/卸载注册项归属核对（另一安装的快捷方式/注册项不被误删）；`GLOBAL_CLI_PATH`/`CLI_DIR` 记录不一致时保守保留。
+6. 托盘启停（`connector.ps1 start/stop/restart`、`logs`）与 `install-connector-windows.cmd -Start/-AutoStart/-NoAutoStart`；开始菜单/启动快捷方式目标正确指向自定义安装目录。
+7. `-CliDir` 升级更换目录时的旧 CLI/PATH 残留（见风险 1）。
+
+#### 6. 给 T08 的文档/人工验收要点
+
+- 命令面：全局 `feedstock-connector`（T02）→ 实例控制入口 `<InstallDir>\connector.cmd`（T01）→ 卸载器；Windows 安装选项 `-InstallDir`/`-CliDir`/`-ForceCli`/`-AutoStart`/`-NoAutoStart`/`-Start`/`-Reconfigure`/`-SetupArgs`；卸载选项 `-PurgeData`/`-Yes` 与 `feedstock-connector uninstall [--purge-data] [--yes]`。
+- 安装布局：`app/`、`data/`、`logs/`、`connector.cmd`、`connector.ps1`、`uninstall-connector-windows.ps1`、`uninstall-connector-windows.cmd`、`install.env`、`install-info.txt`；全局 CLI 为 `<cli-dir>eedstock-connector.cmd` + `feedstock-connector-cli.ps1`；指针 `%LOCALAPPDATA%eedstock-connector\current`；包根 `feedstock-connector.cmd`/`.ps1` 仍是应用级启动器（`setup/serve/ingest`），与全局 CLI 不同名。
+- `install.env` 新字段：`INSTALL_KIND=windows`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`（默认 9045，随已有配置）、`CONTROL_ENTRY`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`；不再有 `SKILLS_DIR`。
+- 文档更新：`docs/connector.md`、`docs/connector-setup.md`、`docs/connector-container.md`、`docs/deployment.md`、`docs/windows-connector-acceptance.md`、`docs/design/windows-connector-tray.md`、`docs/acceptance-record.md`、`src/connector/README.md`、`tests/connector/README.md`（补 `test-windows-files.sh` 与 Windows 静态/人工验收说明）；`tests/deploy/run_offline_package_verification.py`、`run_deploy_verification.py` 的 Windows zip 断言加入 4 个新条目/无 skills/新命令面；`docs` 中旧 `app\feedstock-connector.cmd` 仅作为应用级 CLI 说明或移除。
+- 人工验收清单：本 Comments §5 的 7 项；验收记录中明确“Windows 原生执行未在 CI/Linux 实跑”。
+
+#### 7. 给 T03/T04 与合并协调
+
+- T03（容器安装器）未改 Windows 区域，无冲突。
+- T04（Linux 独立包）同时改 `package.mjs`/`verify-package.ts`/`scripts/package-connector.sh`：预演合并仅 `package.mjs` 在 `WINDOWS_EXTRA_ENTRIES` 之后新增导出处冲突（T05 的 `WINDOWS_BOM_ENTRIES` 与 T04 的 `LINUX_INSTALLER_FILES`/`LINUX_INSTALLER_SOURCES`）；解决方式为两块都保留；`verify-package.ts`（T04 导入 `LINUX_INSTALLER_FILES` + 我们导入 `WINDOWS_BOM_ENTRIES`/`WINDOWS_EXTRA_ENTRIES`，Linux/Windows 断言区域互不覆盖）与 `package-connector.sh`（T04 在 Linux 解压段新增断言、T05 在 Windows required 列表新增 4 项）自动合并通过。合并后已重跑上述测试与打包验证。
+- 与 T01/T02 接口：`connector.ps1` 未改（其 `-Yes`/`-PurgeData` 透传与 install.env 读取已满足）；`feedstock-connector-cli.ps1` 未改（占位符恰 1 处、marker/指针/实例校验按 T02 约定）；新增 `GLOBAL_CLI_HELPER` 字段仅 T05 安装器/卸载器读写，T01/T02 忽略未知字段。
+- 与 T06：`Remove-LegacySkills` 保留并扩展（含 `data\skills`、`.skills.*`）；包内禁止 `skills/` 断言保留。
+
+#### 8. 遗留 / 风险
+
+1. 升级时若 `-CliDir` 改变（或旧安装未记录 `CLI_DIR`/`GLOBAL_CLI_PATH`），旧位置的 marker CLI 与旧 PATH 项不会被自动清理（与 T02 风险 3 一致）；卸载只清当前 `install.env` 记录的位置。
+2. 卸载脚本在执行中删除自身（`uninstall-connector-windows.cmd`/`.ps1`、经 `connector.cmd` 调用时还有 `connector.cmd`/`.ps1`）在 Windows 上可能因文件占用失败；脚本会警告“无法移除文件（可能正在运行）；请关闭终端后手动删除”，安装目录此时保留。
+3. `%LOCALAPPDATA%\Microsoft\WindowsApps` 的可写性与写入 `.ps1` 辅助脚本后是否能被 PATH 直接解析、HKCU `Path` 变更后的终端刷新、`icacls` 在自定义目录/非 ASCII 用户名下的效果需 Windows 实机确认。
+4. 多实例仍共享固定名快捷方式与卸载注册项：安装会覆盖为本安装；卸载按归属核对避免误删；但多个实例同时存在时 Windows 设置只显示最后安装的实例。
+5. `install.env` 为 UTF-8 BOM；T01/T02 解析器已验证容忍；外部脚本（`deploy_helpers.load_env_file` 等 T08 更新范围）需确认 BOM 处理。
+6. `install-info.txt` 的字段/措辞为中文新命令面；T08 文档与旧断言若按英文旧字段匹配需同步。
+
+#### 9. 合并集成分支与最终验证（2026-12-22）
+
+- 合并：`git -C <t05 worktree> merge --no-edit integration/connector-global-cli`（集成 HEAD `2807bc4`，含 T03 容器安装器、T04 独立包安装器）；合并提交：`943a5f8`。
+- 冲突处理：
+  - `src/connector/scripts/package.mjs`：唯一冲突（`WINDOWS_EXTRA_ENTRIES` 之后新增导出的同一位置）。保留双方：T05 的 `WINDOWS_BOM_ENTRIES`（4 个中文 `.ps1`）与 T04 的 `LINUX_INSTALLER_FILES`/`LINUX_INSTALLER_SOURCES`；其余 Windows staging / Linux staging 逻辑不变。
+  - `src/connector/scripts/verify-package.ts`：自动合并。T04 的 `LINUX_INSTALLER_FILES` 导入与 Linux 断言、T05 的 `WINDOWS_BOM_ENTRIES`/`WINDOWS_EXTRA_ENTRIES` 导入与 Windows 断言并存；保留 `WINDOWS_REQUIRED` 10 项与 Windows 无 skills/编码/模板断言。
+  - `scripts/package-connector.sh`：自动合并。T04 的 Linux 顶层安装器/模板断言（解压段）与 T05 的 Windows `required` 新增 4 项并存；Linux/Windows 禁止 `skills` 检查保留。
+  - `package-entries.test.ts` 未与 T04 冲突；T04 的 `test-standalone-install.sh` 未因 Windows 包文件数（41 项）失败，无需改动其断言。
+- 合并后最终验证（全部在合并后的 worktree 执行，均通过）：
+  - `bash tests/connector/test-windows-files.sh`：`93 passed, 0 failed`。
+  - `bash tests/connector/test-control-entry.sh`：`388 passed, 0 failed`。
+  - `bash tests/connector/test-global-cli.sh`：`pass: 649, fail: 0`。
+  - `bash tests/connector/test-standalone-install.sh`（T04）：`pass: 297, fail: 0`。
+  - `bash tests/connector/test-container-install.sh`（T03）：`pass: 308, fail: 0`。
+  - `cd src/connector && npm test`：`194 tests, 194 pass, 0 fail`；`npm run typecheck`：rc=0。
+  - `bash scripts/check-docs.sh`：`docs-check: OK（80 个 Markdown，771 条相对链接；README 77/120 行，AGENTS 93/180 行）`。
+  - 离线打包（`FEEDSTOCK_NODE_OFFLINE=1 FEEDSTOCK_NODE_CACHE_DIR=<main cache> npm run package`）：rc=0；Linux 包 33 文件（含 T04 顶层安装器/控制/CLI 模板）、Windows 包 41 文件；`verify-package` 全 PASS（Linux 安装器生命周期 + Windows 结构/编码/模板/launcher 交叉检查）；Windows zip sha256 `1cb9010ef7b5c56a98e79e8b587b8850157ce8c84e1e121244583fc8dd25a5d0`（commit `b898f37`，含合并前 T05 实现与 T03/T04 改动）。
+  - `bash scripts/package-connector.sh --no-build`：rc=0；独立包顶层安装器/模板断言通过；Windows 包结构 `ok entries=41 root=feedstock-connector-0.1.0-windows-x64`；`verify: PASS`。
+  - `git -c core.whitespace=cr-at-eol diff --check`：合并前后均通过；无冲突标记残留。
+- 合并后仍未验证：Windows 原生执行（与 §5 相同，交 T08 人工验收）；T08 文档与 `tests/deploy` 更新不在本任务范围。

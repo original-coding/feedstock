@@ -1325,7 +1325,7 @@ assert_file "Windows 全局 CLI .ps1 模板存在" "$WIN_PS1"
 assert_no_file "仓库不直接提供 feedstock-connector.cmd（避免与包根应用启动器冲突）" "$WIN_DIR/feedstock-connector.cmd"
 
 # 编码约定：
-#   - .cmd 为 ASCII + CRLF（T05 安装为 PATH 目录中的 feedstock-connector.cmd）；
+#   - .cmd 为 ASCII + CRLF（Windows 安装器将其安装为 PATH 目录中的 feedstock-connector.cmd）；
 #   - .ps1 为 UTF-8 BOM + CRLF（PowerShell 5.1 解析中文需要 BOM），安装为 feedstock-connector-cli.ps1。
 assert_crlf ".cmd 使用 CRLF" "$WIN_CMD"
 assert_crlf ".ps1 使用 CRLF" "$WIN_PS1"

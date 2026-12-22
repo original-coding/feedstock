@@ -540,7 +540,7 @@ function Read-Pointer {
   return @{ Status = 'ok'; Value = $norm; Error = ''; Hint = '' }
 }
 
-# 尽最大努力用当前用户 ACL 保护指针目录与文件（失败不阻断；安装器/T05 也可再次收紧）。
+# 尽最大努力用当前用户 ACL 保护指针目录与文件（失败不阻断；安装器也可再次收紧）。
 function Protect-PointerAcl {
   param([string]$Dir, [string]$File)
   try {

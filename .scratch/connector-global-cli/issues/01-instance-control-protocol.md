@@ -174,7 +174,7 @@ help [命令]
 - 独立包另需：`app/runtime/bin/node` 与 `app/dist/{server,cli,instance}.js`（整份 dist 复制即可）；`.run/`、`logs/` 由入口按需创建。
 - 容器镜像必须由包含 `dist/instance.js` 的新 dist 重建；status/info 通过 `docker run --rm --pull=never --entrypoint node --network host --user <uid:gid> -v <data>:/data:ro <image> /app/dist/instance.js ...` 执行（镜像 `node:20-slim` 的 `node` 在 PATH；未改 `docker/connector-entrypoint.sh`，因为它只路由 serve/cli.js）。
 - 全局 CLI marker：Linux `# feedstock-connector-managed: v1`；Windows `rem feedstock-connector-managed: v1`（T02/T05 安装器负责写入/更新）。
-- 指针：Linux `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`，单行绝对安装目录；Windows `%LOCALAPPDATA%eedstock-connector\current`。T02/T03/T04/T05 写入；实例入口卸载只读并做上述安全判断。
+- 指针：Linux `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`，单行绝对安装目录；Windows `%LOCALAPPDATA%\feedstock-connector\current`。T02/T03/T04/T05 写入；实例入口卸载只读并做上述安全判断。
 
 #### 5. T03 / T04 / T05 / T08 接入要点与影响
 

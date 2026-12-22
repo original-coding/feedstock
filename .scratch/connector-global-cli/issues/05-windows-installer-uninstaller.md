@@ -12,6 +12,13 @@ Windows 独立包（`feedstock-connector-<version>-windows-x64.zip`）当前通�
 
 先读 `.scratch/connector-global-cli/spec.md` 第 3.1–3.8、4.3、6（T05）节、01/02/06 已合并的模板与 `Comments`，以及 `tmp/notes/connector-global-cli/03-windows-skills-tests.md`（若存在）。本环境没有 PowerShell/Windows，不能实机运行；必须做静态断言，并以文档/人工验收项覆盖原生行为。
 
+已合并的公共件（直接复用，不要重写）：
+- 实例控制入口模板：`src/connector/windows/connector.cmd`（ASCII+CRLF）+ `connector.ps1`（UTF-8 BOM+CRLF），由 T01 提供；安装为 `<InstallDir>\connector.cmd` + `<InstallDir>\connector.ps1`。`connector.ps1 uninstall` 会调用 `uninstall-connector-windows.ps1 -InstallDir ... [-PurgeData] [-Yes]`，**必须给卸载脚本增加 `[switch]$Yes`** 并实现交互/非交互/二次确认语义。
+- Windows 全局 CLI 模板：`src/connector/windows/feedstock-connector-cli.cmd`（ASCII+CRLF）+ `.ps1`（UTF-8 BOM+CRLF），由 T02 提供；安装映射必须为 `<cli-dir>\feedstock-connector.cmd` + `<cli-dir>\feedstock-connector-cli.ps1`（固定辅助名，`.cmd` 用 `%~dp0feedstock-connector-cli.ps1` 定位）；仅 `.ps1` 有 `@FEEDSTOCK_CONNECTOR_VERSION@` 一处占位符需替换为 `SOURCE_VERSION`；`.ps1` 首行 marker + 注释含 `rem feedstock-connector-managed: v1` 子串，`.cmd` 含 `rem feedstock-connector-managed: v1`（第 2 行）。
+- 卸载清理：全局 CLI 主文件 `feedstock-connector.cmd` 与同目录配套 `feedstock-connector-cli.ps1` 均需按 marker/`GLOBAL_CLI_PATH` 关系清理；指针 `%LOCALAPPDATA%\feedstock-connector\current` 仅当指向本安装时删除；`install.env` 记录 `GLOBAL_CLI_PATH`、`INSTALL_KIND=windows`、`DATA_DIR`、`CONNECTOR_DATA_DIR`（可选）、`CONNECTOR_PORT`、`SOURCE_VERSION`/`COMMIT`、PATH 追加记录（如 `CLI_DIR`/`PATH_ENTRY_ADDED`）；卸载脚本需兼容旧 `SKILLS_DIR` 缺失/旧布局。
+- T05 并行于 T04（Linux 独立包安装器）：T04 修改 `src/connector/scripts/package.mjs`、`verify-package.ts`、`scripts/package-connector.sh` 的 Linux/共享区域；本任务改 Windows 条目/断言区域，合并集成分支时如遇冲突保留双方意图；`package-entries.test.ts` 由本任务更新（T06 已把 `WINDOWS_EXTRA_ENTRIES` 期望改为 6 项；新增条目后更新；ASCII-only 断言按 `.cmd`/`.ps1` 区分，`.ps1` 允许 UTF-8 BOM+中文）。
+- 注意 `install.env` 由 PowerShell 5 写入可能带 UTF-8 BOM（解析需容错）；默认安装目录与指针文件同目录 `%LOCALAPPDATA%\feedstock-connector`，非空目录检测需允许 `current`。托盘无 CLI 开关，`connector.ps1` 的 start/stop/restart 可复用现有托盘/pid/CIM 停进程逻辑，必要时给托盘加最小参数支持并在 Comments 说明。
+
 ## 交付
 
 ### 1. 实例控制入口接入

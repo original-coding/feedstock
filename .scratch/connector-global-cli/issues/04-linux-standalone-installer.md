@@ -12,6 +12,13 @@ Linux 自包含连接器包（`scripts/package-connector.sh` 经 `src/connector/
 
 先读 `.scratch/connector-global-cli/spec.md` 第 3.1–3.8、4.2、6（T04）节、01/02/06 已合并代码与 `Comments`，以及 `tmp/notes/connector-global-cli/` 下的探索笔记（若存在）。
 
+已合并的公共件（直接复用，不要重写）：
+- 实例控制入口模板：`scripts/connector-control.sh`（T01；安装为 `<install-dir>/connector.sh`；standalone 分支已实现后台 `serve` + `.run/connector.pid` + `logs/`、`status/info --json`、`uninstall` 等）。
+- 全局 CLI 模板与安装辅助：`scripts/connector-cli.sh`、`scripts/connector-cli-install.sh`（T02；先写 `install.env` + `connector.sh` 后调用安装辅助；安装辅助更新 `GLOBAL_CLI_PATH` 与指针；详细接口见 T02 `Comments`）。
+- 安装包需自包含：`install-connector.sh` 顶层、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh` 均在包内；版本可从 `BUILD-INFO.json` 读取（包内 `runtime/bin/node` 可用；不要假设系统有 Node/Python）或打包时生成 `RELEASE-INFO`，由你选择并在 Comments 说明。
+- 现有 `scripts/e2e-installers.sh` 的 `connector_pkg_compatible` 与 `tests/deploy/run_deploy_verification.py` 仅比较 `src/connector` 的 commit；新增 `scripts/install-connector-standalone.sh` 后这些检查需扩展（T08 负责，本任务在 Comments 记录），否则旧包会被复用。
+- 当前 `src/connector/scripts/package.mjs` 已由 T06 禁止 `skills` 段并移除 `stageSkills`；`verify-package.ts` 已无 skills 断言。T05 并行改 Windows 安装器/Windows 条目；`package.mjs`/`verify-package.ts`/`scripts/package-connector.sh` 的 Windows 区域尽量少改，合并集成分支时如遇冲突保留双方意图。
+
 ## 交付
 
 ### 1. 新增 Linux 独立包安装器：`scripts/install-connector-standalone.sh`

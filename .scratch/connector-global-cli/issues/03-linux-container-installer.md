@@ -12,6 +12,12 @@ Linux 容器离线包（`scripts/package-connector-container.sh` 产出）安装
 
 先读 `.scratch/connector-global-cli/spec.md` 第 3.1–3.8、4.1、6（T03）节、01/02/06 已合并的代码与 `Comments`，以及 `tmp/notes/connector-global-cli/` 下的探索笔记（若存在）。
 
+已合并的公共件（直接复用，不要重写）：
+- 实例控制入口模板：`scripts/connector-control.sh`（T01；安装为 `<install-dir>/connector.sh`，容器分支已实现 `start/stop/restart/logs/setup/ingest/uninstall/status/info` 与容器内 `dist/instance.js` 查询；`ingest` 的宿主路径挂载为本任务新增）。
+- 全局 CLI 模板与安装辅助：`scripts/connector-cli.sh`、`scripts/connector-cli-install.sh`（T02；先写 `install.env` + `connector.sh` 后调用安装辅助；安装辅助会更新 `GLOBAL_CLI_PATH` 与指针；详细接口见 T02 `Comments`）。
+- 容器镜像必须重建以包含新的 `dist/instance.js`（`scripts/package-connector-container.sh` 默认从提交 `HEAD` 构建；不要把旧镜像包当作新功能验证）。
+- 旧 `tests/deploy/run_offline_package_verification.py` 中 `connector.sh down --volumes` 等旧命令断言属 T08；本任务可新增/运行自己的 `tests/connector/test-container-install.sh`，若进行实栈验证需自行用 `uninstall --purge-data --yes` 或 Compose 清理。
+
 ## 交付
 
 ### 1. `scripts/install-connector.sh`（容器安装器）

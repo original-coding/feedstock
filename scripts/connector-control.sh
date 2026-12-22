@@ -1716,6 +1716,25 @@ main() {
     fi
   fi
 
+  # The global CLI forwards a `--` separator literally for setup/ingest (its "literal args"
+  # convention); setup/ingest themselves do not take `--`, so drop the first separator here.
+  if [ "$cmd" = "setup" ] || [ "$cmd" = "ingest" ]; then
+    local -a stripped=()
+    local literal_sep=0
+    for token in ${args[@]+"${args[@]}"}; do
+      if [ "$literal_sep" -eq 0 ] && [ "$token" = "--" ]; then
+        literal_sep=1
+        continue
+      fi
+      stripped+=("$token")
+    done
+    if [ "${#stripped[@]}" -gt 0 ]; then
+      args=("${stripped[@]}")
+    else
+      args=()
+    fi
+  fi
+
   CURRENT_COMMAND="$cmd"
   load_state
   require_valid_install

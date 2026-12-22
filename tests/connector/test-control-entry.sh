@@ -467,10 +467,19 @@ run_entry() { # root args... [-- env...]
   shift
   local -a envs=()
   local -a args=()
-  local sep=0
-  for token in "$@"; do
-    if [ "$token" = "--" ]; then sep=1; continue; fi
+  local -a tokens=("$@")
+  local sep=0 idx=0 token
+  # A bare `--` is an env-assignment separator only when followed by VAR=value; otherwise it is a
+  # literal separator forwarded to the control entry (as the global CLI does for setup/ingest).
+  while [ "$idx" -lt "${#tokens[@]}" ]; do
+    token="${tokens[$idx]}"
+    if [ "$sep" -eq 0 ] && [ "$token" = "--" ] && [ $((idx + 1)) -lt "${#tokens[@]}" ] && [[ "${tokens[$((idx + 1))]}" == *=* ]]; then
+      sep=1
+      idx=$((idx + 1))
+      continue
+    fi
     if [ "$sep" -eq 0 ]; then args+=("$token"); else envs+=("$token"); fi
+    idx=$((idx + 1))
   done
   local out_file err_file stdin_src var
   out_file="$(mktemp "$TMP_ROOT/out.XXXXXX")"
@@ -808,6 +817,16 @@ assert_contains "$RUN_OUT" "feedstock-connector start" "setup when stopped sugge
 assert_file_absent "$ROOT_DIR/.run/connector.pid" "setup when stopped does not start the service"
 assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "setup preserves data/"
 
+# A literal `--` separator forwarded by the global CLI is consumed (not passed to setup).
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" setup -- --non-interactive --username bob
+assert_eq "0" "$RUN_RC" "setup with a literal -- separator exits 0"
+assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT_DIR/data"'","--non-interactive","--username","bob"]' "setup consumes the global CLI -- separator"
+assert_not_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"--"' "setup never forwards the literal -- to cli.js"
+run_entry "$ROOT_DIR" setup -- --install-dir /tmp/elsewhere
+assert_eq "2" "$RUN_RC" "managed setup arguments after -- are still rejected"
+: >"$FAKE_CLI_ARGS_LOG"
+
 # Managed path/port args are rejected before invoking setup.
 : >"$FAKE_CLI_ARGS_LOG"
 for bad_arg in "--install-dir=/tmp/elsewhere" "--config=/tmp/x.json" "--secrets-dir=/tmp/s" "--storage-dir=/tmp/st" "--listen-port=1"; do
@@ -871,6 +890,12 @@ printf 'fspat_custom_pat_0123456789\n' >"$CUSTOM_PAT"
 run_entry "$ROOT_DIR" ingest --request "$REQUEST_FILE" --pat-file "$CUSTOM_PAT"
 assert_eq "0" "$RUN_RC" "ingest --pat-file exits 0"
 assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '--pat-file","'"$CUSTOM_PAT"'"' "ingest honors a custom --pat-file"
+
+: >"$FAKE_CLI_ARGS_LOG"
+printf '{"via":"separator"}\n' >"$DIR/separator-request.json"
+run_entry "$ROOT_DIR" ingest -- --request "$DIR/separator-request.json"
+assert_eq "0" "$RUN_RC" "ingest with a literal -- separator exits 0"
+assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["ingest","--config","'"$ROOT_DIR/data/connector.json"'","--request","'"$DIR/separator-request.json"'","--pat-file","'"$ROOT_DIR/data/secrets/pat.txt"'"]' "ingest consumes the global CLI -- separator"
 
 : >"$FAKE_CLI_ARGS_LOG"
 run_entry "$ROOT_DIR" ingest
@@ -1331,7 +1356,45 @@ PATH="$ORIG_PATH"
 export PATH
 
 # ===========================================================================
-# 8. Windows instance control entry templates (static assertions)
+# 8. Global CLI (T02) + instance control entry integration smoke
+# ===========================================================================
+GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
+if [ -f "$GLOBAL_CLI" ]; then
+  DIR="$(new_case_dir)"
+  ROOT_DIR="$(make_standalone_install "$DIR")"
+  export FAKE_INSTANCE_ARGS_LOG="$DIR/instance-args.log"
+  export FAKE_CLI_ARGS_LOG="$DIR/cli-args.log"
+  touch "$FAKE_CLI_ARGS_LOG"
+  GLOBAL_HOME="$DIR/home"; mkdir -p "$GLOBAL_HOME"
+
+  GLOBAL_OUT="$(env -i PATH="$PATH" HOME="$GLOBAL_HOME" bash "$GLOBAL_CLI" --home "$ROOT_DIR" status --json 2>"$DIR/global.err")"
+  GLOBAL_RC=$?
+  assert_eq "0" "$GLOBAL_RC" "global CLI --home status --json exits 0"
+  printf '%s' "$GLOBAL_OUT" >"$TMP_ROOT/global-status.json"
+  assert_valid_json "$TMP_ROOT/global-status.json" "global CLI status --json stdout is JSON only"
+  assert_eq "standalone" "$(json_field "$TMP_ROOT/global-status.json" install_kind)" "global CLI status reaches this instance control entry"
+  assert_eq "" "$(cat "$DIR/global.err")" "global CLI status --json writes nothing to stderr"
+
+  env -i PATH="$PATH" HOME="$GLOBAL_HOME" FAKE_CLI_ARGS_LOG="$FAKE_CLI_ARGS_LOG" bash "$GLOBAL_CLI" --home "$ROOT_DIR" setup -- --non-interactive --username carol >"$DIR/global-setup.out" 2>"$DIR/global-setup.err"
+  GLOBAL_RC=$?
+  assert_eq "0" "$GLOBAL_RC" "global CLI setup -- <args> exits 0"
+  assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["setup","--install-dir","'"$ROOT_DIR/data"'","--non-interactive","--username","carol"]' "global CLI setup -- forwards setup args without the separator"
+
+  REQUEST_FILE="$DIR/global-request.json"
+  printf '{"global":true}\n' >"$REQUEST_FILE"
+  : >"$FAKE_CLI_ARGS_LOG"
+  env -i PATH="$PATH" HOME="$GLOBAL_HOME" FAKE_CLI_ARGS_LOG="$FAKE_CLI_ARGS_LOG" bash "$GLOBAL_CLI" --home "$ROOT_DIR" ingest -- --request "$REQUEST_FILE" >"$DIR/global-ingest.out" 2>"$DIR/global-ingest.err"
+  GLOBAL_RC=$?
+  assert_eq "0" "$GLOBAL_RC" "global CLI ingest -- --request exits 0"
+  assert_contains "$(cat "$DIR/global-ingest.out")" '"status":"created"' "global CLI ingest prints the CLI result JSON"
+  assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '["ingest","--config","'"$ROOT_DIR/data/connector.json"'","--request","'"$REQUEST_FILE"'","--pat-file","'"$ROOT_DIR/data/secrets/pat.txt"'"]' "global CLI ingest -- forwards ingest args without the separator"
+  unset FAKE_INSTANCE_ARGS_LOG FAKE_CLI_ARGS_LOG
+else
+  pass "global CLI integration smoke (skipped: scripts/connector-cli.sh not present on this branch)"
+fi
+
+# ===========================================================================
+# 9. Windows instance control entry templates (static assertions)
 # ===========================================================================
 if [ -f "$WIN_CMD" ] && [ -f "$WIN_PS1" ]; then
   pass "Windows control entry templates exist"

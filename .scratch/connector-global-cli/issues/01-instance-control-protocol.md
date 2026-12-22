@@ -181,16 +181,16 @@ help [命令]
 - **T03 容器安装器**：把 `scripts/connector-control.sh` 安装为 `<install-dir>/connector.sh`（0755）；写 `INSTALL_KIND=container`、`GLOBAL_CLI_PATH` 与上述字段；重建镜像使 `/app/dist/instance.js` 存在；旧 `up/down` 命令面移除；`tests/deploy` 旧 `down --volumes` 清理需改 `uninstall --purge-data --yes`。`setup --help` 依赖镜像内 `dist/cli.js`（已有）。
 - **T04 独立包安装器**：布局 `app/ data/ connector.sh install.env`；写 `INSTALL_KIND=standalone`、`DATA_DIR`/`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`SOURCE_VERSION`、`GLOBAL_CLI_PATH`；`app/` 含 `runtime/bin/node` 与完整 `dist/`（含 `instance.js`）；首次 setup 后启动后台服务；包内需带上 `scripts/connector-control.sh`（T04 负责 stage）。`logs/`、`.run/` 由入口创建。
 - **T05 Windows**：安装 `connector.cmd`+`connector.ps1` 到 `<InstallDir>\` 并纳入打包；二者不要与包根 launcher `feedstock-connector.cmd` 混淆（名称不同，不冲突）。编码：`connector.cmd` 为 ASCII+CRLF；`connector.ps1` 含中文，为 UTF-8 BOM+CRLF（PowerShell 5.1 要求）。若把 `connector.ps1` 加入 `WINDOWS_EXTRA_ENTRIES`，`package-entries.test.ts` 的 ASCII-only 断言需按文件区分；`package.mjs` 现有读写会保留 BOM 字符与 CRLF，但建议 T05 显式断言。卸载脚本需新增 `[switch]$Yes`（`-Yes`）并实现交互/非交互/二次确认语义；`-InstallDir` 已有。`start/stop` 复用托盘（`feedstock-connector-tray.ps1 -InstallDir`）与 `logs\connector.pid`/`logs\tray.pid`/CIM 命令行匹配；不改托盘内部实现即可工作。
-- **T08 测试与文档**：更新 `tests/deploy/run_offline_package_verification.py` 第 349 行 `connector.sh down --volumes`（现为未知命令退出 2、容器不会移除）→ 改 `uninstall --purge-data --yes` 或 `stop` + 清理；第 262 行 `connector.sh status` 仍可用（新语义：容器未运行/online unknown 时也退出 0），第 292 行 `ingest` 兼容；`run_deploy_verification.py` 未直接调用 connector.sh。更新 `docs/connector*.md`、`docs/windows-connector-acceptance.md`、`docs/deployment.md`（旧 `up/down --volumes`、`status --json` 字段/退出码、online 三态、卸载参数、Windows connector 入口与人工验收项）。`tests/connector/README.md` 补充控制入口/instance helper 测试说明（本任务未编辑）。
+- **T08 测试与文档**：更新 `tests/deploy/run_offline_package_verification.py` 第 345 行 `connector.sh down --volumes`（合并 T02/T06/T07 后的行号；现为未知命令退出 2、容器不会移除）→ 改 `uninstall --purge-data --yes` 或 `stop` + 清理；第 260 行 `connector.sh status` 仍可用（新语义：容器未运行/online unknown 时也退出 0），第 288 行 `ingest` 兼容；`run_deploy_verification.py` 未直接调用 connector.sh。更新 `docs/connector*.md`、`docs/windows-connector-acceptance.md`、`docs/deployment.md`（旧 `up/down --volumes`、`status --json` 字段/退出码、online 三态、卸载参数、Windows connector 入口与人工验收项）。`tests/connector/README.md` 补充控制入口/instance helper 测试说明（本任务未编辑）。
 - **旧 CLI 面未改**：`dist/cli.js` 仍只有 setup/ingest/help/version（无参数退出 2、英文帮助），`bin/feedstock-connector` 包 wrapper 与 `packageHelpText` 未改；`feedstock-connector status|info|start|...` 由 T02 全局 CLI + 本实例控制入口提供。若 T04/T08 希望包 wrapper 帮助体现新命令面，需自行更新 `package.mjs` 的 `packageHelpText`/`verify-package` 断言（未改以避免与 T04/T06 冲突）。`cli.test.ts` 保持不变且通过。
-- **基线失败（未编辑）**：`src/connector/test/package-entries.test.ts` 的 “Windows tray and install/update entries are present and ASCII-safe” 在集成基线即失败（`WINDOWS_EXTRA_ENTRIES` 已含 uninstall 两个文件，断言只期望 4 个），按 lead 要求留给 T05/T06。
+- **基线失败（合并前；已由 T06 修复）**：`src/connector/test/package-entries.test.ts` 的 “Windows tray and install/update entries are present and ASCII-safe” 在 T01 分支基线失败（`WINDOWS_EXTRA_ENTRIES` 已含 uninstall 两个文件，断言只期望 4 个）；按 lead 要求未编辑，合并 T06 后该断言已更新为 6 个条目，`npm test` 当前 192/192 通过。T05 若新增 `connector.ps1` 到 `WINDOWS_EXTRA_ENTRIES`，仍需处理 ASCII-only 断言。
 
 #### 6. 验证命令与结果
 
 - `bash -n scripts/connector-control.sh`：通过。
 - `bash tests/connector/test-control-entry.sh`：`373 passed, 0 failed`（stub Docker/app/CLI；覆盖 help/退出码、standalone/container status/info JSON、无秘密、start/stop/restart 保留 data、logs、setup/ingest 参数与 TTY、卸载默认保留/`--purge-data`/交互默认否/非交互拒绝/指针指向其他/非 marker CLI/默认探测/外部 data 拒绝/符号链接 app/旧 skills、容器 Docker fallback 与 center_url 脱敏、Windows 静态 BOM/CRLF/命令映射/无 Service/无秘密）。
 - `cd src/connector && npm run typecheck`：通过。
-- `cd src/connector && npm test`：`188 tests, 187 pass, 1 fail`；唯一失败为上述基线失败（未改）；新增 `instance-status.test.ts` 14/14 通过。
+- `cd src/connector && npm test`：合并前为 `188 tests, 187 pass, 1 fail`（基线失败，未改）；合并 T02/T06/T07 后为 `192 tests, 192 pass, 0 fail`；新增 `instance-status.test.ts` 14/14 通过。
 - 真实运行时冒烟（手工，未提交脚本）：临时 standalone 安装 + 真实 `dist/instance.js`/`dist/server.js`/`dist/cli.js`；`status --json`、`info --json`、`start`（真实 HTTPS 监听就绪）、running 状态、`logs`、`stop`（data 保留）、`uninstall --yes`（移除 app/入口/install.env/CLI/指针，保留 data）均符合预期。
 - 未验证：Windows 原生执行（本环境无 PowerShell/Windows）；真实 Docker 容器 online 查询与 compose 启停（留给 T03/T08/e2e）；`npm run package`/verify-package（未改打包脚本，`dist/instance.js` 随 dist 入包，由 T04/T05 验证）。
 
@@ -202,3 +202,12 @@ help [命令]
 4. 卸载 `--purge-data` 拒绝安装目录外的 data/（安全优先），此类自定义数据目录需手动删除。
 5. 指针状态 `invalid` 时保守保留 CLI 与指针；需用户修复/手动删除。
 6. `instance.js` 的 `--data-dir`/`--display-data-dir`/`--install-kind`/`--control-entry`/`--process-state`/`--source-version` 为控制入口内部参数（帮助中标注），全局 CLI 不暴露。
+
+#### 8. 合并集成分支后补充（T02/T06/T07 已合入）
+
+- 合并 `integration/connector-global-cli`（含 T02 全局 CLI、T06 移除 SKILL、T07 SKILL 包）无冲突；`bash tests/connector/test-control-entry.sh` 388 条断言全过（新增 T02 全局 CLI + 本控制入口的集成冒烟）；`bash tests/connector/test-global-cli.sh` 649 条全过；`cd src/connector && npm test` 192/192 通过；`npm run typecheck` 通过。
+- 与 T02 的接口对接：`scripts/connector-cli.sh` 对 `status`/`info` 追加 `--json` 后调用 `connector.sh status --json`；对其他命令原样转发；`setup`/`ingest` 的 `--` 之后参数按字面转发。本入口已在 `setup`/`ingest` 中消费首个 `--` 分隔符（不传给 `dist/cli.js`），并已用全局 CLI 实测 `feedstock-connector --home <dir> status --json`、`... setup -- --non-interactive ...`、`... ingest -- --request ...`。
+- T02 全局 CLI 对 `start`/`stop`/`restart` 做“无参数”校验，因此实例入口支持的 `start --timeout <秒>` / `restart --timeout <秒>` 是**直接调用 `<install-dir>/connector.sh` 时的可选扩展**，不经全局 CLI 转发；全局命令面与 spec 3.1 一致（`start`/`stop`/`restart` 无参数）。若 T08 认为需要全局暴露 `--timeout`，由 T02/T08 决定是否放宽校验并同步帮助/测试。
+- T02 的 `logs`/`uninstall` 参数校验与实例入口一致（`--lines`/`-f`、`--purge-data`/`--yes`）；`--json` 仅 `status`/`info`，两侧一致。
+- T06 合并后 `src/connector/src/setup.ts` 不再安装 SKILL；`package-entries.test.ts` 已包含 uninstall 两个 Windows 条目；`tests/connector/README.md` 已补充全局 CLI 测试说明（T08 可再补本任务新增的 `instance-status.test.ts` 与 `test-control-entry.sh`）。
+- T03/T04/T05 仍未合入：`scripts/install-connector.sh` 目前仍是旧内嵌 `connector.sh`（`up`/`down`）；`uninstall-connector-windows.ps1` 目前仍只有 `-PurgeData`（无 `-Yes`）；`tests/deploy/run_offline_package_verification.py` 仍使用 `connector.sh down --volumes`。以上均按上文接入要点由对应 ticket 处理。

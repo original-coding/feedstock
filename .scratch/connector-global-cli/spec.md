@@ -2,7 +2,7 @@
 
 > 本文为 `.scratch/connector-global-cli` 的实施规划。目标读者是实现该功能的 coding agent；本文自包含设计约束、接口、任务拆分和验收标准。
 >
-> 当前状态：设计已通过 grill 确认，尚未实施。
+> 当前状态：已实施于集成分支 `integration/connector-global-cli`。任务 01–08 按第 6 节完成；文档收口与代码评审修复另拆为 09、10（见 `issues/`）。自动化验收结果、门禁与未完成项见 [docs/acceptance-record.md](../../docs/acceptance-record.md)。
 
 ## 1. 目标
 

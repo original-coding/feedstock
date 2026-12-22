@@ -16,6 +16,7 @@ import {
   windowsCmdSource,
   windowsLauncherSource,
   windowsPs1Source,
+  WINDOWS_BOM_ENTRIES,
   WINDOWS_EXTRA_ENTRIES,
 } from '../scripts/package.mjs';
 
@@ -201,11 +202,28 @@ test('Windows cmd and PowerShell entries locate the bundled runtime and forward 
   assert.ok(launcher.includes('process.execPath'));
 });
 
-test('Windows tray and install/update entries are present and ASCII-safe', () => {
-  const dir = fileURLToPath(new URL('../windows/', import.meta.url));
+const WINDOWS_UTF8_PS1 = new Set([
+  'connector.ps1',
+  'feedstock-connector-cli.ps1',
+  'install-connector-windows.ps1',
+  'uninstall-connector-windows.ps1',
+]);
+
+function readWindowsEntry(name: string): { raw: string; text: string; hasBom: boolean } {
+  const buf = readFileSync(join(fileURLToPath(new URL('../windows/', import.meta.url)), name));
+  const raw = buf.toString('utf8');
+  const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
+  return { raw, text: hasBom ? raw.slice(1) : raw, hasBom };
+}
+
+test('Windows tray, control-entry, global-CLI and install/update entries carry Windows encodings', () => {
   assert.deepEqual(
     WINDOWS_EXTRA_ENTRIES.slice().sort(),
     [
+      'connector.cmd',
+      'connector.ps1',
+      'feedstock-connector-cli.cmd',
+      'feedstock-connector-cli.ps1',
       'feedstock-connector-tray.cmd',
       'feedstock-connector-tray.ps1',
       'install-connector-windows.cmd',
@@ -214,27 +232,238 @@ test('Windows tray and install/update entries are present and ASCII-safe', () =>
       'uninstall-connector-windows.ps1',
     ],
   );
+  assert.deepEqual(
+    WINDOWS_BOM_ENTRIES.slice().sort(),
+    ['connector.ps1', 'feedstock-connector-cli.ps1', 'install-connector-windows.ps1', 'uninstall-connector-windows.ps1'].sort(),
+  );
   for (const name of WINDOWS_EXTRA_ENTRIES) {
-    const text = readFileSync(join(dir, name), 'utf8');
-    assert.ok(!/[^\x00-\x7F]/.test(text), `${name} should be ASCII-only for Windows PowerShell 5.1`);
+    const { raw, text, hasBom } = readWindowsEntry(name);
+    assert.ok(!raw.includes('\0'), `${name} must not contain NUL`);
+    assert.ok(raw.includes('\r\n'), `${name} should use CRLF line endings`);
+    assert.ok(!/[\r\n]/.test(raw.replace(/\r\n/g, '')), `${name} should not contain bare LF or CR`);
+    if (name.endsWith('.cmd')) {
+      assert.ok(!/[^\x00-\x7F]/.test(raw), `${name} (.cmd) must be ASCII-only`);
+      assert.equal(hasBom, false, `${name} (.cmd) must not carry a UTF-8 BOM`);
+    } else if (WINDOWS_UTF8_PS1.has(name)) {
+      assert.equal(hasBom, true, `${name} needs a UTF-8 BOM for Chinese text under PowerShell 5.1`);
+      assert.ok(/[^\x00-\x7F]/.test(text), `${name} should carry Chinese help/messages`);
+    } else {
+      assert.ok(!/[^\x00-\x7F]/.test(raw), `${name} should stay ASCII-only`);
+      assert.equal(hasBom, false, `${name} should not carry a UTF-8 BOM`);
+    }
   }
-  const tray = readFileSync(join(dir, 'feedstock-connector-tray.ps1'), 'utf8');
+
+  const tray = readWindowsEntry('feedstock-connector-tray.ps1').text;
   for (const needle of ['NotifyIcon', 'Application]::Run', 'runtime\\node.exe', 'connector.json', 'ShowBalloonTip']) {
     assert.ok(tray.includes(needle), `tray script should contain ${needle}`);
   }
-  const install = readFileSync(join(dir, 'install-connector-windows.ps1'), 'utf8');
-  for (const needle of ['LOCALAPPDATA', 'install.env', 'install-info.txt', '--install-dir', 'WScript.Shell', 'Startup', 'feedstock-connector-tray.ps1', '[switch]$Start']) {
+  const trayCmd = readWindowsEntry('feedstock-connector-tray.cmd').text;
+  assert.ok(trayCmd.includes('powershell.exe') && trayCmd.includes('-WindowStyle Hidden'));
+  const installCmd = readWindowsEntry('install-connector-windows.cmd').text;
+  assert.ok(installCmd.includes('install-connector-windows.ps1'));
+
+  const connectorCmd = readWindowsEntry('connector.cmd');
+  for (const needle of ['%~dp0connector.ps1', '%*', 'exit /b', 'ERRORLEVEL', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+    assert.ok(connectorCmd.text.includes(needle), `connector.cmd should contain ${needle}`);
+  }
+  const connectorPs1 = readWindowsEntry('connector.ps1').text;
+  for (const needle of [
+    'feedstock 连接器实例控制入口',
+    'connector.cmd',
+    'uninstall-connector-windows.ps1',
+    '-PurgeData',
+    '-Yes',
+    'dist\\instance.js',
+    'app\\runtime\\node.exe',
+  ]) {
+    assert.ok(connectorPs1.includes(needle), `connector.ps1 should contain ${needle}`);
+  }
+
+  const cliCmd = readWindowsEntry('feedstock-connector-cli.cmd');
+  assert.equal(cliCmd.text.split('\r\n')[1], 'rem feedstock-connector-managed: v1');
+  assert.deepEqual(cliCmd.text.split('@FEEDSTOCK_CONNECTOR_VERSION@'), [cliCmd.text]);
+  for (const needle of ['%~dp0feedstock-connector-cli.ps1', '%*', 'exit /b', 'powershell.exe']) {
+    assert.ok(cliCmd.text.includes(needle), `feedstock-connector-cli.cmd should contain ${needle}`);
+  }
+  const cliPs1 = readWindowsEntry('feedstock-connector-cli.ps1').text;
+  assert.equal(cliPs1.split('\r\n')[0], '# feedstock-connector-managed: v1');
+  assert.ok(cliPs1.includes('rem feedstock-connector-managed: v1'));
+  assert.equal(cliPs1.split('@FEEDSTOCK_CONNECTOR_VERSION@').length - 1, 1, 'version placeholder must occur exactly once');
+  for (const needle of [
+    'feedstock-connector.cmd',
+    'LOCALAPPDATA',
+    'current',
+    'INSTALL_KIND',
+    'connector.cmd',
+    '--home',
+    '--json',
+    'use',
+    'uninstall',
+  ]) {
+    assert.ok(cliPs1.includes(needle), `feedstock-connector-cli.ps1 should contain ${needle}`);
+  }
+});
+
+test('Windows installer wires control entry, global CLI, pointer, PATH and install.env', () => {
+  const install = readWindowsEntry('install-connector-windows.ps1').text;
+  for (const needle of [
+    '[string]$InstallDir',
+    '[string]$CliDir',
+    '[switch]$ForceCli',
+    '[switch]$AutoStart',
+    '[switch]$NoAutoStart',
+    '[switch]$Start',
+    '[switch]$Reconfigure',
+    '[string[]]$SetupArgs',
+    'BUILD-INFO.json',
+    '--install-dir',
+    'WScript.Shell',
+    'Startup',
+    'feedstock-connector-tray.ps1',
+    'Start with Windows',
+    'Uninstall feedstock connector.lnk',
+    'UninstallString',
+    'QuietUninstallString',
+    'InstallLocation',
+    'uninstall-connector-windows.ps1',
+    'uninstall-connector-windows.cmd',
+    "'INSTALL_FORMAT=1'",
+    "'INSTALL_KIND=windows'",
+    'INSTALL_DIR=',
+    'APP_DIR=',
+    'DATA_DIR=',
+    'CONNECTOR_DATA_DIR=',
+    'CONNECTOR_PORT=',
+    'CONTROL_ENTRY=',
+    'SOURCE_VERSION=',
+    'SOURCE_COMMIT=',
+    'UPDATED_AT=',
+    'GLOBAL_CLI_PATH=',
+    'GLOBAL_CLI_HELPER=',
+    'CLI_DIR=',
+    'PATH_ENTRY_ADDED=',
+    '9045',
+    "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
+    'Microsoft\\WindowsApps',
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'LOCALAPPDATA',
+    "'current'",
+    'icacls',
+    'UTF8Encoding($false)',
+    'rem feedstock-connector-managed: v1',
+    '@FEEDSTOCK_CONNECTOR_VERSION@',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    'feedstock-connector-cli.cmd',
+    'connector.cmd',
+    'connector.ps1',
+    '-ForceCli',
+    '-CliDir',
+    '-PurgeData',
+    '-Yes',
+    '清空并替换',
+    'IsInputRedirected',
+    'Read-Host',
+    '重新打开终端',
+  ]) {
     assert.ok(install.includes(needle), `installer should contain ${needle}`);
   }
-  const trayCmd = readFileSync(join(dir, 'feedstock-connector-tray.cmd'), 'utf8');
-  assert.ok(trayCmd.includes('powershell.exe') && trayCmd.includes('-WindowStyle Hidden'));
-  const installCmd = readFileSync(join(dir, 'install-connector-windows.cmd'), 'utf8');
-  assert.ok(installCmd.includes('install-connector-windows.ps1'));
+  for (const removed of [
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'SKILLS_DIR',
+    '$SkillsDir',
+    'setx',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
+    assert.equal(install.includes(removed), false, `installer should no longer contain ${removed}`);
+  }
+  assert.ok(install.indexOf("'INSTALL_FORMAT=1'") < install.lastIndexOf('Write-Pointer -InstallDir'), 'install.env must be written before the pointer');
+});
+
+test('Windows uninstaller supports -Yes/-PurgeData, confirms, and cleans CLI/pointer/PATH safely', () => {
+  const uninstall = readWindowsEntry('uninstall-connector-windows.ps1').text;
+  for (const needle of [
+    '[string]$InstallDir',
+    '[switch]$PurgeData',
+    '[switch]$Yes',
+    'IsInputRedirected',
+    'Read-Host',
+    '非交互模式卸载需要显式确认',
+    '确认卸载',
+    '已取消，未做任何更改',
+    '确认删除数据',
+    '$PurgeData = $false',
+    '数据目录已保留',
+    '数据目录已删除',
+    'GLOBAL_CLI_PATH',
+    'CLI_DIR',
+    'PATH_ENTRY_ADDED',
+    'rem feedstock-connector-managed: v1',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    "'self'",
+    "'other'",
+    "'invalid'",
+    "'missing'",
+    '保留全局 CLI',
+    '当前实例指针',
+    "'current'",
+    'InstallLocation',
+    'UninstallString',
+    "Uninstall\\feedstock-connector",
+    'Startup',
+    'WScript.Shell',
+    'Uninstall feedstock connector.lnk',
+    'feedstock-connector-tray.ps1',
+    '保留非本安装',
+    'connector.cmd',
+    'connector.ps1',
+    'install.env',
+    'install-info.txt',
+    'uninstall-connector-windows.ps1',
+    'uninstall-connector-windows.cmd',
+    "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
+    '.skills.new.*',
+    '.skills.old.*',
+    "Join-Path $InstallDir 'data'",
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'Test-PathInsideDir',
+    'Remove-PathSafe',
+    '非交互',
+    '下一步',
+  ]) {
+    assert.ok(uninstall.includes(needle), `uninstaller should contain ${needle}`);
+  }
+  for (const removed of [
+    'SKILLS_DIR',
+    'setx',
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
+    assert.equal(uninstall.includes(removed), false, `uninstaller should no longer contain ${removed}`);
+  }
 });
 
 test('Windows install/uninstall scripts no longer bundle skills and clean up the legacy skills directory', () => {
-  const dir = fileURLToPath(new URL('../windows/', import.meta.url));
-  const install = readFileSync(join(dir, 'install-connector-windows.ps1'), 'utf8');
+  const install = readWindowsEntry('install-connector-windows.ps1').text;
   for (const removed of [
     'Update-Skills',
     'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
@@ -244,14 +473,12 @@ test('Windows install/uninstall scripts no longer bundle skills and clean up the
   ]) {
     assert.equal(install.includes(removed), false, `installer should no longer contain ${removed}`);
   }
-  assert.ok(
-    install.includes("Join-Path $InstallDir 'skills'"),
-    'installer should remove the legacy <InstallDir>\\skills directory on upgrade',
-  );
-  const uninstall = readFileSync(join(dir, 'uninstall-connector-windows.ps1'), 'utf8');
+  for (const cleanup of ["Join-Path $InstallDir 'skills'", "Join-Path $InstallDir 'data\\skills'", '.skills.new.*', '.skills.old.*']) {
+    assert.ok(install.includes(cleanup), `installer should clean legacy skills via ${cleanup}`);
+  }
+  const uninstall = readWindowsEntry('uninstall-connector-windows.ps1').text;
   assert.equal(uninstall.includes('SKILLS_DIR'), false);
-  assert.ok(
-    uninstall.includes("Join-Path $InstallDir 'skills'"),
-    'uninstaller should remove the legacy <InstallDir>\\skills directory',
-  );
+  for (const cleanup of ["Join-Path $InstallDir 'skills'", "Join-Path $InstallDir 'data\\skills'", '.skills.new.*', '.skills.old.*']) {
+    assert.ok(uninstall.includes(cleanup), `uninstaller should clean legacy skills via ${cleanup}`);
+  }
 });

@@ -51,14 +51,29 @@ export const DEFAULT_NODE_MIRRORS = [
   'https://mirrors.tuna.tsinghua.edu.cn/nodejs-release',
 ];
 const RUNTIME_PLATFORMS = new Set(['linux', 'windows']);
-/** Windows-only tray/install/update entries copied into the Windows package (CRLF normalized). */
+/**
+ * Windows-only entries copied into the Windows package root (CRLF normalized):
+ * instance control entry, global CLI templates, tray app and install/update/uninstall scripts.
+ */
 export const WINDOWS_EXTRA_ENTRIES = [
+  'connector.cmd',
+  'connector.ps1',
+  'feedstock-connector-cli.cmd',
+  'feedstock-connector-cli.ps1',
   'feedstock-connector-tray.ps1',
   'feedstock-connector-tray.cmd',
   'install-connector-windows.ps1',
   'install-connector-windows.cmd',
   'uninstall-connector-windows.ps1',
   'uninstall-connector-windows.cmd',
+];
+
+/** Windows `.ps1` entries with Chinese text whose leading UTF-8 BOM must survive staging (PowerShell 5.1). */
+export const WINDOWS_BOM_ENTRIES = [
+  'connector.ps1',
+  'feedstock-connector-cli.ps1',
+  'install-connector-windows.ps1',
+  'uninstall-connector-windows.ps1',
 ];
 
 // ---------------------------------------------------------------------------
@@ -683,7 +698,16 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
   for (const name of WINDOWS_EXTRA_ENTRIES) {
     const source = join(root, 'windows', name);
     if (!existsSync(source)) fail(`missing windows/${name}`);
-    const content = readFileSync(source, 'utf8').replace(/\r?\n/g, '\r\n');
+    const raw = readFileSync(source, 'utf8');
+    // readFileSync keeps a leading U+FEFF; writing the string back re-emits the UTF-8 BOM bytes.
+    const hasBom = raw.charCodeAt(0) === 0xfeff;
+    if (WINDOWS_BOM_ENTRIES.includes(name) && !hasBom) {
+      fail(`windows/${name} must keep a UTF-8 BOM (PowerShell 5.1 parses Chinese text as ANSI without it)`);
+    }
+    if (name.endsWith('.cmd') && /[^\x00-\x7F]/.test(raw)) {
+      fail(`windows/${name} must stay ASCII-only`);
+    }
+    const content = raw.replace(/\r?\n/g, '\r\n');
     writeFileSync(join(stagingDir, name), content);
     chmodSync(join(stagingDir, name), 0o644);
   }

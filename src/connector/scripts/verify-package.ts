@@ -50,6 +50,8 @@ import {
   runtimeBinaryPath,
   runtimeVersionTag,
   RUNTIME_VERSION,
+  WINDOWS_BOM_ENTRIES,
+  WINDOWS_EXTRA_ENTRIES,
 } from './package.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -78,6 +80,10 @@ const WINDOWS_REQUIRED = [
   ...COMMON_REQUIRED,
   'feedstock-connector.cmd',
   'feedstock-connector.ps1',
+  'connector.cmd',
+  'connector.ps1',
+  'feedstock-connector-cli.cmd',
+  'feedstock-connector-cli.ps1',
   'feedstock-connector-tray.cmd',
   'feedstock-connector-tray.ps1',
   'install-connector-windows.cmd',
@@ -90,12 +96,15 @@ const WINDOWS_REQUIRED = [
 ];
 
 const WINDOWS_SKIPPED_ON_LINUX = [
-  'feedstock-connector.cmd execution (requires Windows cmd.exe)',
-  'feedstock-connector.ps1 execution (requires Windows PowerShell)',
+  'feedstock-connector.cmd/connector.cmd/feedstock-connector-cli.cmd execution (requires Windows cmd.exe)',
+  'feedstock-connector.ps1/connector.ps1/feedstock-connector-cli.ps1 execution (requires Windows PowerShell 5.1)',
   'tray app (WinForms NotifyIcon), installer/update script and startup shortcut (requires Windows PowerShell)',
   'runtime/node.exe execution (Windows PE runtime)',
   'Windows certificate store / system trust installation (certutil)',
-  'interactive setup TTY prompts and Windows path/ACL behavior',
+  'interactive setup TTY prompts and Windows path behavior',
+  'global CLI target selection (WindowsApps/user PATH), HKCU Path update, -CliDir/-ForceCli conflict prompts (requires Windows PowerShell)',
+  'current-instance pointer ACL (icacls) and pointer reparse-point checks (requires Windows)',
+  'uninstall confirmation, -Yes/-PurgeData semantics, PATH/CLI/pointer cleanup and shortcut/registry ownership checks (requires Windows PowerShell)',
 ];
 
 const USAGE = `Usage: node --import tsx scripts/verify-package.ts [--linux-only|--windows-only] [tar.gz] [zip]
@@ -856,8 +865,36 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   checkPeExecutable(nodeExe);
   log(`[windows] bundled runtime/node.exe is a Windows PE executable matching BUILD-INFO (${info.runtime.binary_sha256.slice(0, 12)}...)`);
 
-  // --- entry script content
-  const cmd = readFileSync(join(packageDir, 'feedstock-connector.cmd'), 'utf8');
+  // --- encodings, control entry, global CLI, tray and install/uninstall content
+  const skillEntries = files.filter((rel) => rel.split('/').includes('skills'));
+  if (skillEntries.length > 0) {
+    throw new Error(`Windows package must not contain skills/ (found ${skillEntries.slice(0, 3).join(', ')})`);
+  }
+  const windowsEntry = (name: string): { raw: string; text: string; hasBom: boolean } => {
+    const raw = readFileSync(join(packageDir, name), 'utf8');
+    const hasBom = raw.startsWith('\uFEFF');
+    return { raw, text: hasBom ? raw.slice(1) : raw, hasBom };
+  };
+  for (const name of [...WINDOWS_EXTRA_ENTRIES, 'feedstock-connector.cmd', 'feedstock-connector.ps1']) {
+    const { raw, text, hasBom } = windowsEntry(name);
+    if (!raw.includes('\r\n') || /[\r\n]/.test(raw.replace(/\r\n/g, ''))) {
+      throw new Error(`Windows ${name} must use CRLF line endings only`);
+    }
+    if (name.endsWith('.cmd')) {
+      if (/[^\x00-\x7F]/.test(raw)) throw new Error(`Windows ${name} (.cmd) must be ASCII-only`);
+      if (hasBom) throw new Error(`Windows ${name} (.cmd) must not carry a UTF-8 BOM`);
+      continue;
+    }
+    if (WINDOWS_BOM_ENTRIES.includes(name)) {
+      if (!hasBom) throw new Error(`Windows ${name} must keep its UTF-8 BOM for PowerShell 5.1`);
+      if (!/[^\x00-\x7F]/.test(text)) throw new Error(`Windows ${name} should contain the Chinese messages that need the BOM`);
+    } else {
+      if (hasBom) throw new Error(`Windows ${name} should not carry a UTF-8 BOM`);
+      if (/[^\x00-\x7F]/.test(text)) throw new Error(`Windows ${name} contains non-ASCII text without a BOM`);
+    }
+  }
+
+  const cmd = windowsEntry('feedstock-connector.cmd').text;
   for (const required of [
     '%~dp0',
     'runtime\\node.exe',
@@ -869,8 +906,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!cmd.includes(required)) throw new Error(`Windows feedstock-connector.cmd missing ${required}`);
   }
-  if (!cmd.includes('\r\n')) throw new Error('Windows feedstock-connector.cmd should use CRLF line endings');
-  const ps1 = readFileSync(join(packageDir, 'feedstock-connector.ps1'), 'utf8');
+  const ps1 = windowsEntry('feedstock-connector.ps1').text;
   for (const required of [
     '$PSScriptRoot',
     'Test-Path -LiteralPath',
@@ -881,7 +917,69 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!ps1.includes(required)) throw new Error(`Windows feedstock-connector.ps1 missing ${required}`);
   }
-  const trayCmd = readFileSync(join(packageDir, 'feedstock-connector-tray.cmd'), 'utf8');
+  const connectorCmd = windowsEntry('connector.cmd').text;
+  for (const required of [
+    '%~dp0connector.ps1',
+    '%*',
+    'set "RC=%ERRORLEVEL%"',
+    'exit /b %RC%',
+    'powershell.exe',
+    '-ExecutionPolicy Bypass',
+  ]) {
+    if (!connectorCmd.includes(required)) throw new Error(`Windows connector.cmd missing ${required}`);
+  }
+  const connectorPs1 = windowsEntry('connector.ps1').text;
+  for (const required of [
+    'feedstock 连接器实例控制入口',
+    'connector.cmd',
+    'uninstall-connector-windows.ps1',
+    '-PurgeData',
+    '-Yes',
+    'dist\\instance.js',
+    'app\\runtime\\node.exe',
+    'connector.pid',
+    'tray.pid',
+    'Win32_Process',
+  ]) {
+    if (!connectorPs1.includes(required)) throw new Error(`Windows connector.ps1 missing ${required}`);
+  }
+  for (const forbidden of ['New-Service', 'Start-Service', 'sc.exe', '--volumes']) {
+    if (connectorPs1.includes(forbidden)) throw new Error(`Windows connector.ps1 must not contain ${forbidden} (no Windows Service, no data volume removal)`);
+  }
+  const cliCmd = windowsEntry('feedstock-connector-cli.cmd');
+  if (cliCmd.text.split(/\r\n/)[1] !== 'rem feedstock-connector-managed: v1') {
+    throw new Error('Windows feedstock-connector-cli.cmd must carry the project marker on line 2');
+  }
+  for (const required of ['%~dp0feedstock-connector-cli.ps1', '%*', 'exit /b', 'powershell.exe']) {
+    if (!cliCmd.text.includes(required)) throw new Error(`Windows feedstock-connector-cli.cmd missing ${required}`);
+  }
+  if (cliCmd.text.includes('@FEEDSTOCK_CONNECTOR_VERSION@')) {
+    throw new Error('Windows feedstock-connector-cli.cmd must not contain the version placeholder');
+  }
+  const cliPs1 = windowsEntry('feedstock-connector-cli.ps1');
+  if (cliPs1.text.split(/\r\n/)[0] !== '# feedstock-connector-managed: v1') {
+    throw new Error('Windows feedstock-connector-cli.ps1 must carry the project marker on line 1');
+  }
+  if (!cliPs1.text.includes('rem feedstock-connector-managed: v1')) {
+    throw new Error('Windows feedstock-connector-cli.ps1 must keep the rem marker substring for ownership checks');
+  }
+  if (cliPs1.text.split('@FEEDSTOCK_CONNECTOR_VERSION@').length - 1 !== 1) {
+    throw new Error('Windows feedstock-connector-cli.ps1 must contain exactly one @FEEDSTOCK_CONNECTOR_VERSION@ placeholder');
+  }
+  for (const required of [
+    'feedstock-connector.cmd',
+    'LOCALAPPDATA',
+    'current',
+    'INSTALL_KIND',
+    'connector.cmd',
+    '--home',
+    '--json',
+    'use',
+    'uninstall',
+  ]) {
+    if (!cliPs1.text.includes(required)) throw new Error(`Windows feedstock-connector-cli.ps1 missing ${required}`);
+  }
+  const trayCmd = windowsEntry('feedstock-connector-tray.cmd').text;
   for (const required of [
     '%~dp0',
     'feedstock-connector-tray.ps1',
@@ -891,8 +989,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!trayCmd.includes(required)) throw new Error(`Windows feedstock-connector-tray.cmd missing ${required}`);
   }
-  if (!trayCmd.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.cmd should use CRLF line endings');
-  const trayPs1 = readFileSync(join(packageDir, 'feedstock-connector-tray.ps1'), 'utf8');
+  const trayPs1 = windowsEntry('feedstock-connector-tray.ps1').text;
   for (const required of [
     'System.Windows.Forms.NotifyIcon',
     'Application]::Run',
@@ -906,13 +1003,11 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
   }
-  if (!trayPs1.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.ps1 should use CRLF line endings');
-  const installCmd = readFileSync(join(packageDir, 'install-connector-windows.cmd'), 'utf8');
-  for (const required of ['%~dp0', 'install-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+  const installCmd = windowsEntry('install-connector-windows.cmd').text;
+  for (const required of ['%~dp0', 'install-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass', '%*']) {
     if (!installCmd.includes(required)) throw new Error(`Windows install-connector-windows.cmd missing ${required}`);
   }
-  if (!installCmd.includes('\r\n')) throw new Error('Windows install-connector-windows.cmd should use CRLF line endings');
-  const installPs1 = readFileSync(join(packageDir, 'install-connector-windows.ps1'), 'utf8');
+  const installPs1 = windowsEntry('install-connector-windows.ps1').text;
   for (const required of [
     'LOCALAPPDATA',
     'BUILD-INFO.json',
@@ -923,37 +1018,135 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Startup',
     'feedstock-connector-tray.ps1',
     '[switch]$Start',
+    '[string]$CliDir',
+    '[switch]$ForceCli',
     'Start with Windows',
     "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
     'uninstall-connector-windows.ps1',
     'Uninstall feedstock connector.lnk',
+    'InstallLocation',
     'UninstallString',
+    'QuietUninstallString',
+    "'INSTALL_FORMAT=1'",
+    "'INSTALL_KIND=windows'",
+    'INSTALL_DIR=',
+    'APP_DIR=',
+    'DATA_DIR=',
+    'CONNECTOR_DATA_DIR=',
+    'CONNECTOR_PORT=',
+    'CONTROL_ENTRY=',
+    'SOURCE_VERSION=',
+    'SOURCE_COMMIT=',
+    'UPDATED_AT=',
+    'GLOBAL_CLI_PATH=',
+    'GLOBAL_CLI_HELPER=',
+    'CLI_DIR=',
+    'PATH_ENTRY_ADDED=',
+    '9045',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    'feedstock-connector-cli.cmd',
+    'connector.cmd',
+    'connector.ps1',
+    'Microsoft\\WindowsApps',
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'icacls',
+    'UTF8Encoding($false)',
+    '@FEEDSTOCK_CONNECTOR_VERSION@',
+    'rem feedstock-connector-managed: v1',
+    '-CliDir',
+    '-ForceCli',
+    '清空并替换',
+    'IsInputRedirected',
+    'Read-Host',
+    '重新打开终端',
+    '-PurgeData',
+    '-Yes',
   ]) {
     if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
   }
-  for (const removed of ['Update-Skills', 'FEEDSTOCK_CONNECTOR_SKIP_SKILLS', 'SKILLS_DIR=', "Join-Path $PackageDir 'skills'"]) {
+  for (const removed of [
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'SKILLS_DIR',
+    '$SkillsDir',
+    'setx',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
     if (installPs1.includes(removed)) {
-      throw new Error(`Windows install-connector-windows.ps1 must not bundle or install agent skills (found ${removed})`);
+      throw new Error(`Windows install-connector-windows.ps1 must not contain ${removed} (no SKILL handling, no setx, no Windows Service)`);
     }
   }
-  if (!installPs1.includes('\r\n')) throw new Error('Windows install-connector-windows.ps1 should use CRLF line endings');
-  const uninstallCmd = readFileSync(join(packageDir, 'uninstall-connector-windows.cmd'), 'utf8');
-  for (const required of ['%~dp0', 'uninstall-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+  const uninstallCmd = windowsEntry('uninstall-connector-windows.cmd').text;
+  for (const required of ['%~dp0', 'uninstall-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass', '%*']) {
     if (!uninstallCmd.includes(required)) throw new Error(`Windows uninstall-connector-windows.cmd missing ${required}`);
   }
-  if (!uninstallCmd.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.cmd should use CRLF line endings');
-  const uninstallPs1 = readFileSync(join(packageDir, 'uninstall-connector-windows.ps1'), 'utf8');
+  const uninstallPs1 = windowsEntry('uninstall-connector-windows.ps1').text;
   for (const required of [
     '$PurgeData',
+    '[switch]$Yes',
     'Uninstall\\feedstock-connector',
     'feedstock-connector-tray.ps1',
     "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
     'Startup',
     'Remove-Item',
+    'IsInputRedirected',
+    'Read-Host',
+    '非交互模式卸载需要显式确认',
+    '确认删除数据',
+    '$PurgeData = $false',
+    'GLOBAL_CLI_PATH',
+    'CLI_DIR',
+    'PATH_ENTRY_ADDED',
+    'rem feedstock-connector-managed: v1',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    "'self'",
+    "'other'",
+    "'invalid'",
+    "'missing'",
+    '保留全局 CLI',
+    '当前实例指针',
+    'InstallLocation',
+    'UninstallString',
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'Test-PathInsideDir',
+    'Remove-PathSafe',
+    'Test-ManagedCliFile',
+    'Test-ShortcutOwnedByInstall',
+    '保留非本安装',
+    '数据目录已保留',
+    '数据目录已删除',
   ]) {
     if (!uninstallPs1.includes(required)) throw new Error(`Windows uninstall-connector-windows.ps1 missing ${required}`);
   }
-  if (!uninstallPs1.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.ps1 should use CRLF line endings');
+  for (const removed of [
+    'SKILLS_DIR',
+    'setx',
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
+    if (uninstallPs1.includes(removed)) {
+      throw new Error(`Windows uninstall-connector-windows.ps1 must not contain ${removed} (no SKILL handling, no setx, no Windows Service)`);
+    }
+  }
   const launcherPath = join(packageDir, 'bin', 'feedstock-connector.cjs');
   const launcherText = readFileSync(launcherPath, 'utf8');
   for (const required of [
@@ -969,7 +1162,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   }
   const syntax = execFileSync(process.execPath, ['--check', launcherPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   void syntax;
-  log('[windows] entry, tray and install scripts ok (runtime dispatch, WinForms tray/install structure, CRLF)');
+  log('[windows] control entry, global CLI, tray and install/uninstall scripts ok (encodings, markers, mappings, CRLF)');
 
   // --- launcher behavior cross-check with the host Node runtime (the shared dispatch layer only;
   //     this is not a Windows runtime test).

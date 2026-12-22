@@ -168,6 +168,10 @@ path = sys.argv[1]
 required = [
     'feedstock-connector.cmd',
     'feedstock-connector.ps1',
+    'connector.cmd',
+    'connector.ps1',
+    'feedstock-connector-cli.cmd',
+    'feedstock-connector-cli.ps1',
     'bin/feedstock-connector.cjs',
     'runtime/node.exe',
     'runtime/LICENSE',

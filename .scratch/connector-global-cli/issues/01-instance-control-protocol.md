@@ -76,7 +76,7 @@ help
   - 生成临时安装目录，覆盖 `container` 与 `standalone` 两种 `INSTALL_KIND`；
   - `status --json` 字段与无秘密；`info --json`；`start/stop/restart` 不删除 `data/`；`logs` 参数；`uninstall` 默认保留数据、`--purge-data` 删除、交互确认默认否、非交互无 `--yes` 拒绝、只删除 marker 匹配的全局 CLI、指针指向其他安装时不误删；
   - `help`/`--help`/未知命令退出码。
-- 测试脚本应可在仓库根直接运行（例如 `bash tests/connector/test-control-entry.sh`），并在 `tests/connector/README.md` 增加一条说明（README 由本任务小幅更新；T08 会再整理）。
+- 测试脚本应可在仓库根直接运行（例如 `bash tests/connector/test-control-entry.sh`）。`tests/connector/README.md` 由 T02/T08 统一更新，本任务不编辑该文件，在 Comments 记录建议说明即可。
 
 ## 验收
 

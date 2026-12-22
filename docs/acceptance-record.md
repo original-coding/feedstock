@@ -65,7 +65,7 @@
 
 | 验证项 | 命令 | 结果 |
 | --- | --- | --- |
-| 系统依赖（全量列表） | `bash scripts/setup-env.sh --full` | 通过 apt 安装 `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`xz-utils`、`docker.io`（29.1.3）、`docker-compose-v2`（2.40.3）；Docker CLI 可访问宿主 daemon |
+| 系统依赖（全量列表） | `bash scripts/setup-env.sh --full` | 通过 apt 安装 `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`docker.io`（29.1.3）、`docker-compose-v2`（2.40.3）；Docker CLI 可访问宿主 daemon |
 | 项目工具链（默认列表，随 `--full` 一并验证） | `bash scripts/setup-env.sh --full`；`bash scripts/setup-env.sh --check` | Go 1.23.6、Node 22.22.2、npm 10.9.7、uv 0.11.15、Python 3.12.13 位于 `tmp/.toolchain`；`--check` 通过；项目工具不写入系统目录 |
 | Go 构建 | `bash scripts/run.sh go build ./...` | 通过 |
 | 连接器 | `npm ci`；`bash scripts/run.sh npm test` | 172 passed / 0 failed；权限相关用例在非 root 用户下通过 |
@@ -74,7 +74,7 @@
 | 连接器容器离线包 | `bash scripts/package-connector-container.sh` | 镜像与离线包生成成功 |
 | 中心离线包 | `bash scripts/package-center-offline.sh` | center/embedding 镜像构建、镜像保存与离线包生成成功 |
 
-**说明**：`setup-env.sh` 默认只准备项目内 Go/Node/uv/Python；`--full` 才把缺失的系统依赖安装到系统（Ubuntu `apt`），不会把系统依赖放进项目目录。Docker/curl/git 等默认假定存在；非 root 使用 Docker 时需按主机方式加入 Docker 组。容器验证中的非 root 用户与 Docker socket 组属于验证环境适配，不代表另一个项目内安装步骤。
+**说明**：`setup-env.sh` 默认只准备项目内 Go/Node/uv/Python；`--full` 才把缺失的系统依赖安装到系统（Ubuntu `apt`），不会把系统依赖放进项目目录。系统依赖仅在对应命令缺失时安装；命令存在但不可用时只报告并保留现有安装，不覆盖 Docker CE/Desktop 等，Compose 仅对 Ubuntu `docker.io` 补装。Docker/curl/git 等默认假定存在；非 root 使用 Docker 时需按主机方式加入 Docker 组。容器验证中的非 root 用户与 Docker socket 组属于验证环境适配，不代表另一个项目内安装步骤。
 
 ### 1.2 检索质量专项
 

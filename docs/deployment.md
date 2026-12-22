@@ -15,14 +15,14 @@
 | 操作系统 | Linux（WSL2 可用）；当前在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
 | Docker | Docker 29+ 与 `docker compose` 插件 | 开发栈、离线包与 Go 集成测试需要；`--full` 会安装 Ubuntu 22.04 的 `docker.io`、`docker-compose-v2`；如本机已有 Docker 可跳过 |
 | 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
-| 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 | 项目工具由 `bash scripts/setup-env.sh` 安装到 `tmp/.toolchain`（已 gitignore）；`--full` 可将缺失的系统依赖安装到系统 |
+| 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 | 项目工具由 `bash scripts/setup-env.sh` 安装到 `tmp/.toolchain`（已 gitignore）；`--full` 只安装缺失的系统依赖，不覆盖已有安装 |
 | 网络 | 首次构建需访问：`golang.google.cn`（Go 工具链）、`goproxy.cn`（Go 模块）、`registry.npmjs.org` 或 `registry.npmmirror.com`（npm）、`pypi.org`（Python 依赖）、`hf-mirror.com`（embedding 模型） | 全部可通过构建参数/环境变量覆盖；Docker Hub 直连不可达时使用本机已有基础镜像 |
 | 端口 | 宿主机仅需 `8443`（center）与 `9443`（连接器）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口（连接器仍为 9443） |
 | 浏览器（Web 验收） | Chrome/Edge + 信任组织 CA（见第 3 节） | 自动化用 Playwright + `ignoreHTTPSErrors`（仅测试） |
 
 ### 1.1 项目工具链与干净 Ubuntu 22.04
 
-> 工具链由 `bash scripts/setup-env.sh` 统一准备：默认下载 Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 到仓库 `tmp/.toolchain`，不写入系统；`--full`（需要 root 或 sudo）额外用 apt 把缺失的 `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`xz-utils`、`docker.io`、`docker-compose-v2` 安装到系统。Docker/curl/git 等系统依赖默认假定存在，缺省只提示，不会自动修改系统。项目脚本通过 `scripts/lib.sh` 自动加载工具链；交互式直接执行命令时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`。
+> 工具链由 `bash scripts/setup-env.sh` 统一准备：默认下载 Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 到仓库 `tmp/.toolchain`，不写入系统；`--full`（需要 root 或 sudo）额外用 apt **只安装缺失的** `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`docker.io`、`docker-compose-v2`；已有命令但不可用时只报告并保留现有安装，不覆盖 Docker CE/Desktop 等。只有确认现有 Docker 来自 Ubuntu `docker.io` 时，才补装 `docker-compose-v2`。Docker/curl/git 等系统依赖默认假定存在，缺省只提示，不会自动修改系统。项目脚本通过 `scripts/lib.sh` 自动加载工具链；交互式直接执行命令时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`。
 >
 > 已在干净 `ubuntu:22.04` 容器验证：`bash scripts/setup-env.sh --full` 后，Go/Node/uv/Python 项目工具链安装到 `tmp/.toolchain`；`go build ./...`、连接器 `npm ci && npm test`（172/172）、Web `npm ci && npm run check`（74/74 + build）、`scripts/package-connector.sh`、`scripts/package-connector-container.sh`、`scripts/package-center-offline.sh` 均通过。详见 [acceptance-record.md](acceptance-record.md) 第 1.4 节。
 

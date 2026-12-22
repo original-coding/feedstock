@@ -8,8 +8,10 @@
 #   Go、Node、uv、Python；不写入系统目录。
 #
 # 全量列表（--full，可选，apt 安装到系统，不进入项目目录）：
-#   ca-certificates、curl、git、python3、openssl、tar、gzip、xz-utils、
+#   ca-certificates、curl、git、python3、openssl、tar、gzip、
 #   docker.io、docker-compose-v2；仅在缺失时安装（需要 root 或 sudo）。
+#   已有命令但不可用时只报告并保留现有安装，不会覆盖 Docker CE/Desktop 等。
+#   只有现有 Docker 确认来自 Ubuntu docker.io 时，才会补装 docker-compose-v2。
 #
 # 行为：
 #   - 按 scripts/toolchain.env 下载官方工具链，写入仓库 tmp/.toolchain；
@@ -33,7 +35,7 @@ FULL=0
 
 # 默认安装列表（项目目录）与全量列表（系统 apt 包）。
 PROJECT_TOOLS=(go node uv python)
-SYSTEM_PACKAGES=(ca-certificates curl git python3 openssl tar gzip xz-utils docker.io docker-compose-v2)
+SYSTEM_PACKAGES=(ca-certificates curl git python3 openssl tar gzip docker.io docker-compose-v2)
 
 log()  { if [ "$QUIET" -eq 0 ]; then printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; fi; }
 ok()   { if [ "$QUIET" -eq 0 ]; then printf '  ok  %s\n' "$*" >&2; fi; }
@@ -89,6 +91,22 @@ python_ok() {
     && [ -x "$TC/bin/python${PYTHON_VERSION}" ]
 }
 
+tool_usable() {
+  local cmd="$1"
+  case "$cmd" in
+    openssl) openssl version >/dev/null 2>&1 ;;
+    uname) uname -s >/dev/null 2>&1 ;;
+    mktemp) mktemp --version >/dev/null 2>&1 ;;
+    *) "$cmd" --version >/dev/null 2>&1 ;;
+  esac
+}
+
+docker_pkg_installed() {
+  command -v dpkg-query >/dev/null 2>&1 || return 1
+  dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q '^install ok installed'
+}
+
+# 只返回需要 apt 安装的缺失包。命令存在但不可用时不返回，避免覆盖现有安装。
 system_missing_packages() {
   local -a missing=()
   command -v curl >/dev/null 2>&1 || missing+=(curl)
@@ -97,10 +115,15 @@ system_missing_packages() {
   command -v openssl >/dev/null 2>&1 || missing+=(openssl)
   command -v tar >/dev/null 2>&1 || missing+=(tar)
   command -v gzip >/dev/null 2>&1 || missing+=(gzip)
-  command -v xz >/dev/null 2>&1 || missing+=(xz-utils)
   [ -s /etc/ssl/certs/ca-certificates.crt ] || missing+=(ca-certificates)
-  command -v docker >/dev/null 2>&1 || missing+=(docker.io)
-  docker compose version >/dev/null 2>&1 || missing+=(docker-compose-v2)
+  if ! command -v docker >/dev/null 2>&1; then
+    missing+=(docker.io docker-compose-v2)
+  elif tool_usable docker && ! docker compose version >/dev/null 2>&1; then
+    # 只有确认是 Ubuntu docker.io 安装时才补装配套 Compose，避免覆盖 Docker CE/Desktop。
+    if docker_pkg_installed; then
+      missing+=(docker-compose-v2)
+    fi
+  fi
   if [ "${#missing[@]}" -gt 0 ]; then
     printf '%s\n' "${missing[@]}"
   fi
@@ -121,7 +144,7 @@ install_system_packages() {
   local -a missing
   mapfile -t missing < <(system_missing_packages)
   if [ "${#missing[@]}" -eq 0 ]; then
-    log "系统依赖已齐全（全量列表: ${SYSTEM_PACKAGES[*]}）"
+    log "未发现需要安装的缺失系统包（现有工具不会被覆盖）"
     return 0
   fi
   log "安装系统依赖到系统（不动项目目录）: ${missing[*]}"
@@ -136,10 +159,29 @@ check_system_tools() {
   local -a missing
   mapfile -t missing < <(system_missing_packages)
   if [ "${#missing[@]}" -gt 0 ]; then
-    warn "系统依赖缺失: ${missing[*]}；运行 bash scripts/setup-env.sh --full 可 apt 安装到系统"
+    warn "系统依赖缺失: ${missing[*]}；运行 bash scripts/setup-env.sh --full 可只安装缺失项"
   fi
-  if command -v docker >/dev/null 2>&1 && ! docker info >/dev/null 2>&1; then
-    warn "Docker 已安装但当前用户无法访问 daemon（请检查 Docker 服务或 docker 组）"
+  local c
+  for c in curl git python3 openssl tar gzip; do
+    if command -v "$c" >/dev/null 2>&1 && ! tool_usable "$c"; then
+      warn "系统依赖 $c 存在但不可用；不会覆盖现有安装，请按现有安装方式修复"
+    fi
+  done
+  if command -v docker >/dev/null 2>&1; then
+    if ! tool_usable docker; then
+      warn "系统依赖 docker 存在但不可用；不会覆盖现有安装，请按现有安装方式修复"
+    else
+      if ! docker info >/dev/null 2>&1; then
+        warn "Docker 已安装但当前用户无法访问 daemon（请检查 Docker 服务或 docker 组）"
+      fi
+      if ! docker compose version >/dev/null 2>&1; then
+        if docker_pkg_installed; then
+          warn "Docker 来自 Ubuntu docker.io，但缺少 Compose 插件；--full 只会补装 docker-compose-v2"
+        else
+          warn "Docker 已安装但缺少 Compose 插件；现有 Docker 不是 Ubuntu docker.io 安装，脚本不会安装 docker-compose-v2（请按现有 Docker 安装方式补装插件）"
+        fi
+      fi
+    fi
   fi
 }
 
@@ -148,6 +190,9 @@ if [ "$CHECK" -eq 1 ]; then
   for c in curl tar gzip sha256sum uname mktemp; do
     if ! command -v "$c" >/dev/null 2>&1; then
       printf '缺少系统命令: %s\n' "$c" >&2
+      missing=1
+    elif ! tool_usable "$c"; then
+      printf '系统命令存在但不可用: %s\n' "$c" >&2
       missing=1
     fi
   done
@@ -172,6 +217,9 @@ fi
 for c in curl tar gzip sha256sum uname mktemp; do
   if ! command -v "$c" >/dev/null 2>&1; then
     die "缺少系统命令: $c；运行 bash scripts/setup-env.sh --full 可 apt 安装系统依赖，或按 docs/deployment.md 第 1 节手动安装"
+  fi
+  if ! tool_usable "$c"; then
+    die "系统命令存在但不可用: $c；不会覆盖现有安装，请按现有安装方式修复"
   fi
 done
 

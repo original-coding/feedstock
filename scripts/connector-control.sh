@@ -1657,8 +1657,23 @@ cmd_mcp() { # json_flag args...
     usage_error "mcp 未知子命令：$1" "运行 feedstock-connector mcp --help 查看用法。"
   fi
   shift
-  if [ "$#" -gt 0 ]; then
-    usage_error "mcp config 未知参数：$1" "运行 feedstock-connector mcp --help 查看用法。"
+  local client_flag=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --client)
+        if [ "$client_flag" -eq 1 ]; then
+          usage_error "mcp config 重复参数：--client" "运行 feedstock-connector mcp --help 查看用法。"
+        fi
+        client_flag=1
+        ;;
+      *)
+        usage_error "mcp config 未知参数：$1" "运行 feedstock-connector mcp --help 查看用法。"
+        ;;
+    esac
+    shift
+  done
+  if [ "$client_flag" -eq 1 ] && [ "$json_flag" -eq 1 ]; then
+    usage_error "mcp config 不能同时使用 --client 与 --json" "请只选择一种输出方式：--client 可直接粘贴到本机客户端，--json 用于诊断/自动化。"
   fi
 
   local cfg="$CONNECTOR_DATA_DIR/connector.json"
@@ -1692,6 +1707,21 @@ cmd_mcp() { # json_flag args...
     printf '注意：connector.json 的 listen_host=%s 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。\n' "$listen_host" >&2
   fi
 
+  if [ "$client_flag" -eq 1 ]; then
+    # 可直接粘贴到本机 MCP 客户端的完整 JSON：顶层 mcpServers，服务条目仅 url/headers（无 type）。
+    printf '{\n'
+    printf '  "mcpServers": {\n'
+    printf '    "feedstock_mcp": {\n'
+    printf '      "url": "%s",\n' "$(json_escape "$url")"
+    printf '      "headers": {\n'
+    printf '        "Authorization": "Bearer %s"\n' "$(json_escape "$pat")"
+    printf '      }\n'
+    printf '    }\n'
+    printf '  }\n'
+    printf '}\n'
+    return 0
+  fi
+
   if [ "$json_flag" -eq 1 ]; then
     printf '{\n'
     printf '  "transport": "streamable-http",\n'
@@ -1711,9 +1741,8 @@ cmd_mcp() { # json_flag args...
     fi
     printf '  "data_dir": "%s",\n' "$(json_escape "$data_dir")"
     printf '  "download_command": "%s",\n' "$(json_escape "$download_cmd")"
-    printf '  "mcp_servers": {\n'
+    printf '  "mcpServers": {\n'
     printf '    "feedstock_mcp": {\n'
-    printf '      "type": "http",\n'
     printf '      "url": "%s",\n' "$(json_escape "$url")"
     printf '      "headers": {\n'
     printf '        "Authorization": "Bearer %s"\n' "$(json_escape "$pat")"
@@ -1745,17 +1774,17 @@ cmd_mcp() { # json_flag args...
     printf '                 （容器内挂载为 /data）\n'
   fi
   printf '  下载命令:      %s\n' "$download_cmd"
-  printf '  mcpServers 示例:\n'
+  printf '  mcpServers 示例（可直接粘贴到本机 MCP 客户端）:\n'
   printf '    {\n'
   printf '      "mcpServers": {\n'
   printf '        "feedstock_mcp": {\n'
-  printf '          "type": "http",\n'
   printf '          "url": "%s",\n' "$url"
   printf '          "headers": { "Authorization": "Bearer %s" }\n' "$pat"
   printf '        }\n'
   printf '      }\n'
   printf '    }\n'
   printf '  说明:          %s\n' "$instructions"
+  printf '  提示: 运行 feedstock-connector mcp config --client 可直接输出上述纯 JSON（stdout 无其他内容）。\n'
   printf '  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。\n'
   return 0
 }
@@ -2326,7 +2355,7 @@ print_help() {
   ingest --request <文件|-> [选项]  提交本机接入请求
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                     下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--json]               输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
+  mcp config [--client|--json]      输出本地 MCP 配置（--client 可直接粘贴；离线可用）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -2338,6 +2367,7 @@ print_help() {
   feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>
   feedstock-connector ingest --request request.json
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector mcp config --client
   feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
@@ -2586,35 +2616,40 @@ EOF
 
 print_help_mcp() {
   cat <<'EOF'
-用法: feedstock-connector mcp config [--json]
+用法: feedstock-connector mcp config [--client | --json]
 
 输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
 数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+
+选项:
+  --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
+                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；--client 与 --json 互斥
+  --json            以 JSON 输出完整诊断字段（stdout 仅 JSON；用于诊断/自动化，不保证整段可直接粘贴）
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h        显示本帮助
 
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、
     data/secrets/pat.txt 与 CA 文件（容器形态也不启动容器）。
   - PAT 缺失、不可读或为空时退出 2 并提示先完成 setup；PAT 过期/撤销无法离线判断，工具调用时由中心校验。
   - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示。
-  - 输出（--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
+  - 输出（--client、--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - --client 字段：mcpServers.feedstock_mcp.url、mcpServers.feedstock_mcp.headers.Authorization；
+    如客户端要求显式声明传输类型，可按其文档补 "type": "http"（默认不输出，以匹配常见客户端示例）。
   - --json 输出字段：transport、url、headers、ca_file、ca_fingerprint、data_dir、download_command、
-    mcp_servers、instructions（stdout 仅 JSON）。
+    mcpServers、instructions（stdout 仅 JSON）。
   - 下载不在 MCP 中提供；请在本机运行 feedstock-connector download（见 download_command）。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 
-选项:
-  --json            以 JSON 输出（stdout 仅 JSON）
-  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
-  --help, -h        显示本帮助
-
 示例:
   feedstock-connector mcp config
+  feedstock-connector mcp config --client
   feedstock-connector mcp config --json
-  feedstock-connector --home /opt/feedstock-connector mcp config --json
+  feedstock-connector --home /opt/feedstock-connector mcp config --client
 
 下一步:
-  客户端配置：将 mcpServers 片段写入本机 MCP 客户端（仅同主机使用）
+  客户端配置：将 mcp config --client 输出粘贴到本机 MCP 客户端（仅同主机使用）
   未完成配置：feedstock-connector setup
 EOF
 }

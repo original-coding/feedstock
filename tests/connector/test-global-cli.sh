@@ -877,6 +877,10 @@ run_cli "$T_WORK" "$CLI_UNREPLACED" mcp --help
 assert_rc "mcp --help 退出 0" 0
 assert_contains "mcp 帮助含用法" "$OUT" "用法: feedstock-connector mcp config"
 assert_contains "mcp 帮助含 --json" "$OUT" "--json"
+assert_contains "mcp 帮助含 --client" "$OUT" "--client"
+assert_contains "mcp 帮助说明 --client 可直接粘贴" "$OUT" "可直接粘贴"
+assert_contains "mcp 帮助含 mcpServers 字段" "$OUT" "mcpServers"
+assert_not_contains "mcp 帮助不再出现 mcp_servers" "$OUT" "mcp_servers"
 assert_contains "mcp 帮助含示例" "$OUT" "示例:"
 assert_contains "mcp 帮助含 --home" "$OUT" "--home"
 assert_contains "mcp 帮助提示敏感 PAT" "$OUT" "勿写入日志"
@@ -884,6 +888,7 @@ assert_contains "mcp 帮助提示 listen_host 必须覆盖 loopback" "$OUT" "lis
 run_cli "$T_WORK" "$CLI_UNREPLACED" help mcp
 assert_rc "help mcp 退出 0" 0
 assert_contains "help mcp 含用法" "$OUT" "用法: feedstock-connector mcp"
+assert_contains "help mcp 含 --client" "$OUT" "--client"
 assert_contains "help mcp 提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
 
 # download 转发：参数与 --json 透传，--home 只选实例。
@@ -930,6 +935,38 @@ assert_rc "mcp config 无 --json 退出 0" 0
 assert_eq "mcp config 无 --json 时只转发 mcp config" "CONTROL_ARG[0]=<mcp>" "$(printf '%s\n' "$OUT" | grep 'CONTROL_ARG\[0\]')"
 assert_not_contains "mcp config 无 --json 时不追加" "$OUT" "<--json>"
 
+# mcp config --client：--client 作为命令参数透传（不是全局参数/未知参数），不追加 --json。
+run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" mcp config --client
+assert_rc "mcp config --client 转发退出 0" 0
+assert_contains "mcp config --client 选中 --home 实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "mcp --client 转发命令" "$OUT" "CONTROL_ARG[0]=<mcp>"
+assert_contains "mcp --client 转发 config" "$OUT" "CONTROL_ARG[1]=<config>"
+assert_contains "mcp --client 转发 --client" "$OUT" "CONTROL_ARG[2]=<--client>"
+assert_not_contains "mcp config --client 不追加 --json" "$OUT" "<--json>"
+assert_not_contains "mcp config --client 不转发 --home" "$OUT" "<--home>"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config --client --home "$A_INST"
+assert_rc "mcp config --client 后置 --home 退出 0" 0
+assert_contains "mcp config --client 后置 --home 选中实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "mcp config --client 后置 --home 仍转发 --client" "$OUT" "CONTROL_ARG[2]=<--client>"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --client mcp config
+assert_rc "全局前置 --client 退出 2" 2
+assert_contains "全局前置 --client 提示未知参数" "$ERR" "未知参数"
+
+# 互斥/重复/未知参数：退出 2，不触达实例控制入口；--client 不能被当作 --json。
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config --client --json
+assert_rc "mcp config --client --json 退出 2" 2
+assert_contains "mcp config --client --json 中文提示" "$ERR" "不能同时使用 --client 与 --json"
+assert_not_contains "mcp config --client --json 不输出 stdout" "$OUT" "CONTROL_ARG"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --json mcp config --client
+assert_rc "全局 --json mcp config --client 退出 2" 2
+assert_contains "全局 --json 与 --client 中文提示" "$ERR" "不能同时使用 --client 与 --json"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config --client --client
+assert_rc "mcp config 重复 --client 退出 2" 2
+assert_contains "mcp config 重复 --client 提示" "$ERR" "重复参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config --bogus
+assert_rc "mcp config --bogus 退出 2" 2
+assert_contains "mcp config --bogus 提示" "$ERR" "未知参数"
+
 # 参数校验：未知参数/缺必填/非法 UUID/非法子命令退出 2，且不触达实例控制入口。
 run_cli "$T_WORK" "$CLI_UNREPLACED" download --bogus x
 assert_rc "download 未知参数退出 2" 2
@@ -966,6 +1003,9 @@ assert_rc "logs --json 仍退出 2" 2
 # 未选择/非法实例时，download/mcp 与既有命令一样退出 2。
 run_cli "$T_WORK" env -u FEEDSTOCK_CONNECTOR_HOME HOME="$TMP/empty-home" XDG_CONFIG_HOME="$TMP/empty-home/.config" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out ./x
 assert_rc "无有效实例时 download 退出 2" 2
+run_cli "$T_WORK" env -u FEEDSTOCK_CONNECTOR_HOME HOME="$TMP/empty-home" XDG_CONFIG_HOME="$TMP/empty-home/.config" "$CLI_UNREPLACED" mcp config --client
+assert_rc "无有效实例时 mcp config --client 退出 2" 2
+assert_not_contains "无有效实例时 mcp config --client 不输出 stdout" "$OUT" "CONTROL_ARG"
 
 # ---------------------------------------------------------------------------
 section "Linux 全局 CLI 安装辅助"
@@ -1570,6 +1610,10 @@ assert_contains ".ps1 help 参数过多退出 2" "$WIN_PS1_TEXT" "help 参数过
 assert_contains ".ps1 命令不接受多余参数" "$WIN_PS1_TEXT" "不接受参数"
 assert_contains ".ps1 --json 白名单含 download/mcp config" "$WIN_PS1_TEXT" "--json 仅适用于 status、info、download 与 mcp config 命令"
 assert_contains ".ps1 拒绝 --json 用于 start" "$WIN_PS1_TEXT" "'--json 仅适用于 status、info、download 与 mcp config 命令'"
+assert_contains ".ps1 帮助含 --client 可直接粘贴" "$WIN_PS1_TEXT" "可直接粘贴"
+assert_contains ".ps1 拒绝 --client 与 --json 同时使用" "$WIN_PS1_TEXT" "mcp config 不能同时使用 --client 与 --json"
+assert_contains ".ps1 Test-McpArgs 允许 --client" "$WIN_PS1_TEXT" "\$McpArgs[1] -ne '--client'"
+assert_contains ".ps1 mcp 转发保留 --client" "$WIN_PS1_TEXT" "foreach (\$x in \$cmdArgs) { \$forward += \$x }"
 assert_contains ".ps1 logs 校验 --lines" "$WIN_PS1_TEXT" "'--lines'"
 assert_contains ".ps1 logs 校验 --lines N 数字" "$WIN_PS1_TEXT" "非负整数"
 assert_contains ".ps1 logs 支持 -f/--follow" "$WIN_PS1_TEXT" "'--follow'"

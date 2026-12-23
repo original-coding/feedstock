@@ -199,12 +199,13 @@ function main() {
     "Show-CommandHelp -Topic 'mcp'",
     "'download'", "'mcp'",
     'feedstock-connector download --project-id <uuid> --file-id <uuid> --out',
-    'feedstock-connector mcp config',
-    '--force', '--json',
+    'feedstock-connector mcp config', 'feedstock-connector mcp config --client',
+    '--force', '--json', '--client',
     "Invoke-Download -Arguments $CmdArgs -Json $GlobalJson",
     "Invoke-McpConfig -Arguments $CmdArgs -Json $GlobalJson",
     '--json 仅支持 status、info、download 与 mcp config',
-    'streamable-http', 'mcp_servers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
+    'mcp config 不能同时使用 --client 与 --json',
+    'streamable-http', 'mcpServers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
     'PAT（敏感）', '勿写入日志',
     'feedstock-connector start',
     'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
@@ -214,6 +215,11 @@ function main() {
   checkRegex(connectorPs1.text, /\$loopbackHosts = @\('0\.0\.0\.0', '::', '127\.0\.0\.1', '::1', 'localhost', '::ffff:127\.0\.0\.1'\)[\s\S]{0,600}?\[Console\]::Error\.WriteLine\("注意：connector\.json 的 listen_host=/, 'connector.ps1: mcp config 对非 loopback listen_host 在 stderr 提示');
   checkRegex(connectorPs1.text, /function Invoke-Download[\s\S]{0,7000}?\$downloadArgs = @\(\$script:CliJs, 'download', '--config', \$script:ConfigPath, '--project-id', \$projectId, '--file-id', \$fileId, '--out', \$target\)/, 'connector.ps1: Invoke-Download 调用 app dist/cli.js download 到宿主目标');
   checkRegex(connectorPs1.text, /function Invoke-McpConfig[\s\S]{0,9000}?ConvertTo-Json -Depth 8/, 'connector.ps1: Invoke-McpConfig 离线输出 JSON（含敏感 PAT 按设计）');
+  // --client：顶层 mcpServers，feedstock_mcp 仅 url/headers（无 type）；--json 字段为 mcpServers 且无 mcp_servers。
+  checkRegex(connectorPs1.text, /\$serverEntry = \[ordered\]@\{\s*url = \$url\s*headers = \[ordered\]@\{ Authorization = "Bearer \$pat" \}\s*\}/, 'connector.ps1: mcp 服务条目只含 url 与 headers（无 type）');
+  checkRegex(connectorPs1.text, /if \(\$clientMode\) \{[\s\S]{0,500}?\$clientDoc = \[ordered\]@\{ mcpServers = \$serverMap \}[\s\S]{0,200}?ConvertTo-Json -Depth 8/, 'connector.ps1: --client 输出顶层 mcpServers 的完整 JSON');
+  checkRegex(connectorPs1.text, /mcpServers = \$serverMap/, 'connector.ps1: --json/人读示例使用 mcpServers 字段');
+  checkAbsent(connectorPs1.text, ['mcp_servers', "type = 'http'"], 'connector.ps1: 不再输出 mcp_servers 或条目 type');
   checkAbsent(connectorPs1.text, ['fspat_', 'fsc_', 'BEGIN PRIVATE KEY', 'BEGIN CERTIFICATE', '.download-tmp'], 'connector.ps1: download/mcp config 模板不含秘密/不写下载临时目录字样');
 
   checkContains(cliPs1.text, [
@@ -222,12 +228,17 @@ function main() {
     'function Test-McpArgs',
     '用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out',
     '用法: feedstock-connector mcp config',
+    '--client',
+    'mcp config --client',
+    'mcp config 不能同时使用 --client 与 --json',
+    "($cmdArgs -contains '--client')",
     '--json 仅适用于 status、info、download 与 mcp config 命令',
     "($cmd -eq 'download' -or $cmd -eq 'mcp')",
     'download 需要 --project-id <uuid>',
     'mcp 需要子命令 config',
     'listen_host 必须覆盖 loopback',
-  ], 'feedstock-connector-cli.ps1: download/mcp config 帮助、参数校验、--json 白名单与转发');
+  ], 'feedstock-connector-cli.ps1: download/mcp config 帮助、参数校验、--json 白名单、--client 与转发');
+  checkAbsent(cliPs1.text, ['mcp_servers'], 'feedstock-connector-cli.ps1: 帮助不再出现 mcp_servers');
 
   const cliCmdLines = cliCmd.text.split('\r\n');
   check(cliCmdLines[1] === 'rem feedstock-connector-managed: v1', 'feedstock-connector-cli.cmd: 第 2 行含项目 marker');

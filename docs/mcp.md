@@ -1,6 +1,6 @@
 # 本地 MCP 使用指南（连接器内嵌）
 
-> 面向使用者：为同主机 agent 接入连接器内嵌的本地 MCP，使用 `feedstock-connector mcp config` 获取配置，调用三个工具，并通过 `feedstock-connector download` 完成原文下载。
+> 面向使用者：为同主机 agent 接入连接器内嵌的本地 MCP，使用 `feedstock-connector mcp config --client` 获取可直接粘贴的客户端配置，调用三个工具，并通过 `feedstock-connector download` 完成原文下载。
 > 规范正文：[spec/mcp/README.md](../spec/mcp/README.md)（机器可读镜像：[tools.json](../spec/mcp/tools.json)、[server.json](../spec/mcp/server.json)、[errors.json](../spec/mcp/errors.json)、[examples/](../spec/mcp/examples/)）
 > 连接器与安装：[docs/connector.md](connector.md) · [docs/connector-setup.md](connector-setup.md) · [docs/connector-container.md](connector-container.md) · 业务规则：[docs/current.md](current.md) · 架构决策：[ADR-0013](adr/0013-connector-hosted-local-mcp.md)
 
@@ -33,7 +33,7 @@ MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST
 1. **连接器已安装、完成 setup 并运行中**：`feedstock-connector status --json` 的 `process_state` 为 `running`；未运行时 `feedstock-connector start` 启动。安装、配置与 CA/证书见 [docs/connector-setup.md](connector-setup.md) 与 [docs/connector-container.md](connector-container.md)。
 2. **监听地址覆盖 loopback**：连接器默认监听 `0.0.0.0`（容器/独立包）或本机配置地址；若 `listen_host` 只绑定非 loopback 地址，本地 MCP 不可用，需调整为覆盖 loopback 的监听地址。
 3. **连接器 PAT 已写入**：`data/secrets/pat.txt` 由 `setup` 写入（与数据接入使用同一数据源账户 PAT）。PAT 路径以 `connector.json` 所在目录为准（`<data>/secrets/pat.txt`，不随自定义 `storage_dir` 改变）；读取时跟随符号链接，最终目标必须是可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）；悬空链接、指向目录、不可读、为空或格式非法均按未配置处理：`/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示先完成 setup。
-4. **CA 信任**：调用方必须信任连接器的部署 CA（或组织 CA）。`mcp config --json` 输出 `ca_file`（配置了文件型 CA 且存在时）与 `ca_fingerprint`；系统信任模式下 `ca_file` 为 `null`。首次信任应核对指纹，不使用跳过 TLS 校验的客户端选项。部署 CA 获取与指纹核对见 [docs/connector-setup.md](connector-setup.md) 第 5 节。
+4. **CA 信任**：调用方必须信任连接器的部署 CA（或组织 CA）。`mcp config --json` 输出 `ca_file`（配置了文件型 CA 且存在时）与 `ca_fingerprint`，用于核对与配置 CA 信任；系统信任模式下 `ca_file` 为 `null`。`--client` 只输出客户端 JSON（`mcpServers`），不含 CA 字段，CA 需按客户端支持的方式另行配置。首次信任应核对指纹，不使用跳过 TLS 校验的客户端选项。部署 CA 获取与指纹核对见 [docs/connector-setup.md](connector-setup.md) 第 5 节。
 5. **MCP 客户端**：支持初始化握手的 MCP 修订（`2025-11-25` 或 `2025-06-18`）的 Streamable HTTP 客户端；仅支持 `2026-07-28` 的客户端不能接入。
 
 `initialize` 与 `tools/list` 只认证本地 PAT，不访问中心；工具调用才访问中心。中心不可达时 `/mcp` 仍可完成握手与列出工具，但工具调用返回 `mcp.center_unreachable`（或中心 problem）。
@@ -41,18 +41,36 @@ MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST
 ## 3. 获取本地 MCP 配置：`feedstock-connector mcp config`
 
 ```bash
-feedstock-connector mcp config            # 人读中文摘要
-feedstock-connector mcp config --json     # stdout 仅 JSON
+feedstock-connector mcp config --client   # stdout 仅可直接粘贴到本机 MCP 客户端的完整 JSON
+feedstock-connector mcp config            # 人读中文摘要（含可粘贴示例与 --client 提示）
+feedstock-connector mcp config --json     # stdout 仅完整诊断 JSON（自动化/诊断）
 feedstock-connector mcp --help            # 子命令帮助
 ```
 
+- **`--client`（客户端配置主流程）**：stdout 只输出一个完整、可直接粘贴的 JSON 对象，顶层为 `mcpServers`，服务 key 为 `feedstock_mcp`，服务条目只含 `url` 与 `headers`（`headers.Authorization`），**默认不输出 `type`**；不含人读文本、前后缀或诊断字段。`--client` 与 `--json` 互斥，同时使用退出 2 且 stdout 为空。
+- **`--json`（诊断/自动化）**：输出完整诊断字段（见下表），便于脚本读取 URL、PAT、CA、数据目录与下载命令；不保证整段可直接粘贴为客户端配置。
 - 离线可用：从安装目录读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA 文件；不要求连接器、Docker 或中心在线（容器形态也不启动容器）。
 - `--home <安装目录>` 或 `FEEDSTOCK_CONNECTOR_HOME` 选择其他实例，输出对应实例的 URL、PAT 与 CA；多实例各自使用自己的端口、配置、PAT 与 CA。
 - 未安装/未完成 setup 退出 2；PAT 缺失、不可读、为空或格式非法退出 2 并提示先完成 `feedstock-connector setup`。PAT 过期或撤销无法离线判断，配置仍会输出，工具调用时由中心报错。
-- **`listen_host` 提示**：若 `connector.json` 的 `listen_host` 仅绑定非 loopback 地址（不是 `0.0.0.0`/`::`/`127.0.0.1`/`::1`/`localhost`），本地 MCP 不可用；`mcp config` 仍在 stderr 输出中文提示，并把该说明附加到 `instructions`（JSON 字段与顺序不变）。`mcp --help` 同样提示该限制。
-- **输出含 PAT 明文**（按设计）；把人读输出或 JSON 写入日志、票据、仓库或共享位置会造成凭据泄露。自动化应只把配置传给本机客户端，不打印整段输出。
+- **`listen_host` 提示**：若 `connector.json` 的 `listen_host` 仅绑定非 loopback 地址（不是 `0.0.0.0`/`::`/`127.0.0.1`/`::1`/`localhost`），本地 MCP 不可用；`mcp config` 仍在 stderr 输出中文提示，并把该说明附加到 `--json` 的 `instructions`（JSON 字段与顺序不变）；`--client` 的 stdout 仍只有客户端 JSON，提示只写 stderr。`mcp --help` 同样提示该限制。
+- **输出含 PAT 明文**（按设计）；把人读输出、`--client` 或 `--json` 写入日志、票据、仓库或共享位置会造成凭据泄露。自动化应只把配置传给本机客户端，不打印整段输出。
 
-`--json` 字段：
+`--client` 输出示例（`<PAT>` 与端口按实例实际值替换；stdout 仅此 JSON）：
+
+```json
+{
+  "mcpServers": {
+    "feedstock_mcp": {
+      "url": "https://127.0.0.1:9044/mcp",
+      "headers": {
+        "Authorization": "Bearer <PAT>"
+      }
+    }
+  }
+}
+```
+
+`--json` 字段（诊断/自动化）：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -63,10 +81,10 @@ feedstock-connector mcp --help            # 子命令帮助
 | `ca_fingerprint` | CA 首张证书 DER 编码 SHA-256 小写十六进制；无法计算时为 `null` |
 | `data_dir` | 连接器数据目录的宿主路径（容器内挂载为 `/data`） |
 | `download_command` | 下载命令示例 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>` |
-| `mcp_servers` | 通用 `mcpServers` 片段，服务 key 为 `feedstock_mcp`，含 `type: "http"`、`url`、`headers` |
+| `mcpServers` | 与 `--client` 同构的 `mcpServers` 结构：服务 key 为 `feedstock_mcp`，条目仅 `url` 与 `headers`（无 `type`） |
 | `instructions` | 简短使用说明（检索/详情/申请走 MCP；下载走宿主机 CLI；仅同主机本地使用；`listen_host` 仅非 loopback 时附加本地 MCP 不可用提示） |
 
-示例（`<PAT>`、端口与 CA 按实例实际值替换）：
+`--json` 示例（`<PAT>`、端口与 CA 按实例实际值替换）：
 
 ```json
 {
@@ -79,9 +97,8 @@ feedstock-connector mcp --help            # 子命令帮助
   "ca_fingerprint": "<64位小写hex>",
   "data_dir": "/opt/feedstock-connector/data",
   "download_command": "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>",
-  "mcp_servers": {
+  "mcpServers": {
     "feedstock_mcp": {
-      "type": "http",
       "url": "https://127.0.0.1:9044/mcp",
       "headers": {
         "Authorization": "Bearer <PAT>"
@@ -94,13 +111,12 @@ feedstock-connector mcp --help            # 子命令帮助
 
 ## 4. 配置本机 MCP 客户端
 
-把 `mcp config --json` 的 `mcp_servers` 片段加入客户端配置；多数客户端使用 `mcpServers` 结构（若客户端使用其他字段或传输类型名称，按客户端文档映射同名配置：`type` 对应 Streamable HTTP，`url` 为端点，`headers` 原样发送）：
+主流程：运行 `feedstock-connector mcp config --client`，把 stdout 的完整 JSON 直接粘贴到本机 MCP 客户端的“添加 MCP 服务器/粘贴 JSON”处，或按客户端配置文件格式写入（顶层 `mcpServers`）：
 
 ```json
 {
   "mcpServers": {
     "feedstock_mcp": {
-      "type": "http",
       "url": "https://127.0.0.1:9044/mcp",
       "headers": {
         "Authorization": "Bearer <PAT>"
@@ -110,12 +126,11 @@ feedstock-connector mcp --help            # 子命令帮助
 }
 ```
 
-配置要点：
-
+- **字段映射**：默认输出与常见客户端的 `mcpServers.<name>.url` + `headers` 结构一致、不含 `type`。不同客户端可能要求显式声明传输类型（如 `"type": "http"`/`"streamable-http"`）或使用其他字段名/嵌套结构；按客户端文档映射即可：`url` 为端点、`headers` 原样发送、`type` 对应 Streamable HTTP（仅在客户端要求时补充）。`--json` 的 `mcpServers` 片段同构，但 `--json` 含诊断字段，整段不保证可直接粘贴；需要纯 JSON 时用 `--client`。
 - **仅同主机**：`url` 使用 loopback；不要改写成 LAN IP、域名或反向代理地址，非 loopback 对端会被拒绝（`403`）。
-- **PAT**：`headers.Authorization` 中的 PAT 即连接器 `data/secrets/pat.txt` 中的 token；客户端应把它保存在本机用户受保护配置中，不提交仓库、不写日志。轮换或重新运行 `setup` 更新 PAT 后，MCP 端立即使用新 PAT，客户端配置需同步更新；PAT 过期/撤销需重新创建并运行 `setup`。
-- **CA 信任**：客户端必须信任 `ca_file` 指向的部署 CA。支持自定义 CA 的客户端可配置 `ca_file`；Node 生态客户端可设置 `NODE_EXTRA_CA_CERTS=<ca_file>`；其他客户端可把 CA 导入系统/客户端信任库（与连接器 `setup --install-system-ca` 或浏览器信任方式一致）。不得通过关闭 TLS 校验绕过。`ca_file` 为 `null` 时说明使用系统信任或 CA 文件不可用，需按系统信任方式配置。
-- **多实例**：对每个实例分别运行 `feedstock-connector --home <安装目录> mcp config --json`，各自配置独立服务条目与 PAT；端口、CA 可不同。
+- **PAT**：`headers.Authorization` 中的 PAT 即连接器 `data/secrets/pat.txt` 中的 token；客户端应把它保存在本机用户受保护配置中，不提交仓库、不写日志。轮换或重新运行 `setup` 更新 PAT 后，MCP 端立即使用新 PAT，客户端配置需同步更新（重新运行 `mcp config --client`）；PAT 过期/撤销需重新创建并运行 `setup`。
+- **CA 信任**：客户端必须信任连接器的部署 CA。`ca_file` 与 `ca_fingerprint` 取自 `mcp config --json`（`--client` 不含 CA 字段）；支持自定义 CA 的客户端可配置 `ca_file`；Node 生态客户端可设置 `NODE_EXTRA_CA_CERTS=<ca_file>`；其他客户端可把 CA 导入系统/客户端信任库（与连接器 `setup --install-system-ca` 或浏览器信任方式一致）。不得通过关闭 TLS 校验绕过。`ca_file` 为 `null` 时说明使用系统信任或 CA 文件不可用，需按系统信任方式配置。
+- **多实例**：对每个实例分别运行 `feedstock-connector --home <安装目录> mcp config --client`，各自配置独立服务条目与 PAT；端口、CA 可不同。
 - **容器形态**：连接器使用 host 网络，宿主 agent 直接访问 `127.0.0.1:<CONNECTOR_PORT>`；`mcp config` 输出宿主 `data_dir` 与 CA 路径，`instructions` 注明容器内 `/data`。不需要进入容器运行 agent。
 - **Windows**：全局 CLI 与 `mcp config` 使用本机路径与 `https://127.0.0.1:<端口>/mcp`；Windows 实机客户端配置与验收尚未自动验证，见 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md)。
 
@@ -155,9 +170,9 @@ curl -sS https://127.0.0.1:9044/mcp \
 
 | 状态 / 现象 | 原因与处理 |
 | --- | --- |
-| 连接失败/超时 | 连接器未运行、`listen_host` 未覆盖 loopback、端口不是实例 `CONNECTOR_PORT`；`feedstock-connector status`/`start`，核对 `mcp config` 的 `url` |
+| 连接失败/超时 | 连接器未运行、`listen_host` 未覆盖 loopback、端口不是实例 `CONNECTOR_PORT`；`feedstock-connector status`/`start`，核对 `mcp config --client` 的 `url` |
 | `403 access.denied` | 请求来自非 loopback 地址，或带有 `Origin` 头；改用 `127.0.0.1`/`::1`，移除 `Origin`，不经过反向代理 |
-| `401 auth.login_required` / `401 auth.token_invalid` + `WWW-Authenticate` | 缺少/格式错误 `Authorization`，或 PAT 与 `data/secrets/pat.txt` 不匹配；重新执行 `mcp config` 核对 PAT |
+| `401 auth.login_required` / `401 auth.token_invalid` + `WWW-Authenticate` | 缺少/格式错误 `Authorization`，或 PAT 与 `data/secrets/pat.txt` 不匹配；重新执行 `mcp config --client` 核对 PAT |
 | `503 service.unavailable` | PAT 文件缺失、不可读、为空或格式非法；完成 `feedstock-connector setup` 并确认 `data/secrets/pat.txt` 可读 |
 | `405` + `Allow: POST` | 使用了 `GET`/`DELETE`/`OPTIONS` 等；MCP 只接受 `POST /mcp`，无 SSE、无会话 |
 | `404 resource.not_found` | 路径不是精确 `/mcp`（如 `/mcp/`） |

@@ -116,11 +116,19 @@ def assert_no_forbidden(res: Res, forbidden: list[str] | tuple[str, ...], label:
 class McpProbe:
     """针对单个连接器 `/mcp` 端点的真实 TLS/HTTP 客户端。"""
 
-    def __init__(self, url: str, pat: str, ca: Path | str | None, *, label: str = "mcp"):
+    def __init__(self, url: str, pat: str | None, ca: Path | str | None, *, label: str = "mcp",
+                 headers: dict[str, str] | None = None):
         self.url = url
         self.pat = pat
         self.ca = str(ca) if ca is not None else None
         self.label = label
+        self.headers = dict(headers or {})
+
+    @classmethod
+    def from_client_config(cls, client_config: dict, ca: Path | str | None, *, label: str = "mcp") -> "McpProbe":
+        """按 `mcp config --client` 输出的 `url`/`headers` 构建客户端（headers 原样发送）。"""
+        entry = client_config["mcpServers"]["feedstock_mcp"]
+        return cls(entry["url"], None, ca, label=label, headers=entry["headers"])
 
     def request(
         self,
@@ -138,7 +146,7 @@ class McpProbe:
         ca: str | None | object = "__default__",
         timeout: float = 30,
     ) -> Res:
-        h: dict[str, str] = {}
+        h: dict[str, str] = dict(self.headers)
         if content_type is not None:
             h["Content-Type"] = content_type
         if accept is not None:
@@ -148,7 +156,8 @@ class McpProbe:
                 h["Authorization"] = authorization
         elif pat is not None:
             token = self.pat if pat == "__default__" else pat
-            h["Authorization"] = f"Bearer {token}"
+            if token is not None:
+                h["Authorization"] = f"Bearer {token}"
         if protocol_version is not None:
             h["MCP-Protocol-Version"] = protocol_version
         if origin is not None:
@@ -597,13 +606,31 @@ def expect_tool_error(
 
 
 # ---------------------------------------------------------------------------
-# `feedstock-connector mcp config --json` 契约
+# `feedstock-connector mcp config` 契约（--json 完整诊断 / --client 可直接粘贴）
 # ---------------------------------------------------------------------------
 MCP_CONFIG_JSON_FIELDS = [
     "transport", "url", "headers", "ca_file", "ca_fingerprint", "data_dir",
-    "download_command", "mcp_servers", "instructions",
+    "download_command", "mcpServers", "instructions",
 ]
+MCP_CLIENT_TOP_LEVEL_FIELDS = ["mcpServers"]
+MCP_CLIENT_SERVER_KEY = "feedstock_mcp"
+MCP_CLIENT_ENTRY_FIELDS = ["url", "headers"]
 MCP_DOWNLOAD_COMMAND = "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"
+
+
+def assert_mcp_client_config_data(data: dict, *, label: str, port: int, pat: str) -> dict:
+    """断言 `mcp config --client` 输出：顶层仅 mcpServers，feedstock_mcp 仅 url/headers（无 type）。"""
+    expect(isinstance(data, dict), f"{label} 输出应为 JSON 对象")
+    expect_eq(list(data.keys()), MCP_CLIENT_TOP_LEVEL_FIELDS, f"{label} 顶层字段/顺序（仅 mcpServers）")
+    servers = data.get("mcpServers")
+    expect(isinstance(servers, dict), f"{label} mcpServers 应为对象")
+    expect_eq(list(servers.keys()), [MCP_CLIENT_SERVER_KEY], f"{label} 服务 key")
+    entry = servers.get(MCP_CLIENT_SERVER_KEY)
+    expect(isinstance(entry, dict), f"{label} feedstock_mcp 应为对象")
+    expect_eq(list(entry.keys()), MCP_CLIENT_ENTRY_FIELDS, f"{label} feedstock_mcp 字段/顺序（仅 url 与 headers，无 type）")
+    expect_eq(entry.get("url"), f"https://127.0.0.1:{port}/mcp", f"{label} url")
+    expect_eq(entry.get("headers"), {"Authorization": f"Bearer {pat}"}, f"{label} headers")
+    return entry
 
 
 def assert_mcp_config_data(
@@ -626,9 +653,10 @@ def assert_mcp_config_data(
     headers = {"Authorization": f"Bearer {pat}"}
     expect_json_equal(data.get("headers"), headers, f"{label} headers")
     expect_json_equal(
-        data.get("mcp_servers"), {"feedstock_mcp": {"type": "http", "url": url, "headers": headers}},
-        f"{label} mcp_servers",
+        data.get("mcpServers"), {"feedstock_mcp": {"url": url, "headers": headers}},
+        f"{label} mcpServers",
     )
+    expect("mcp_servers" not in data, f"{label} 不应再输出 mcp_servers")
     expect_eq(data.get("ca_file"), str(ca_file), f"{label} ca_file")
     expect_eq(
         data.get("ca_fingerprint"), H.cert_fingerprint(ca_file), f"{label} ca_fingerprint 应与 CA 独立重算一致"

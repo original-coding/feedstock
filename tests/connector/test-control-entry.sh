@@ -1873,9 +1873,14 @@ assert_contains "$RUN_OUT" "listen_host 必须覆盖 loopback" "help mcp documen
 run_entry "$ROOT_DIR" mcp --help
 assert_eq "0" "$RUN_RC" "mcp --help exits 0"
 assert_contains "$RUN_OUT" "用法: feedstock-connector mcp config" "mcp --help shows mcp usage"
+assert_contains "$RUN_OUT" "--client" "help mcp lists --client"
+assert_contains "$RUN_OUT" "可直接粘贴" "help mcp explains --client outputs pasteable client config"
+assert_contains "$RUN_OUT" "mcpServers" "help mcp mentions mcpServers"
+assert_not_contains "$RUN_OUT" "mcp_servers" "help mcp no longer mentions mcp_servers"
 run_entry "$ROOT_DIR" mcp config --help
 assert_eq "0" "$RUN_RC" "mcp config --help exits 0"
 assert_contains "$RUN_OUT" "--json" "mcp config --help lists --json"
+assert_contains "$RUN_OUT" "--client" "mcp config --help lists --client"
 run_entry "$ROOT_DIR" mcp
 assert_eq "2" "$RUN_RC" "mcp without subcommand exits 2"
 assert_contains "$RUN_ERR" "config" "mcp without subcommand points at config"
@@ -1905,7 +1910,7 @@ assert_eq "0" "$RUN_RC" "mcp config --json exits 0 offline without a running con
 assert_eq "" "$RUN_ERR" "mcp config --json writes nothing to stderr"
 printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config.json"
 assert_valid_json "$TMP_ROOT/mcp-config.json" "mcp config --json produces valid JSON"
-assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP_ROOT/mcp-config.json")" "mcp config exposes the documented fields"
+assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$(json_keys "$TMP_ROOT/mcp-config.json")" "mcp config exposes the documented fields"
 MCP_PORT="$(env_file_get_port "$ROOT_DIR/install.env")"
 assert_eq "streamable-http" "$(json_field "$TMP_ROOT/mcp-config.json" transport)" "mcp config transport is streamable-http"
 assert_eq "https://127.0.0.1:$MCP_PORT/mcp" "$(json_field "$TMP_ROOT/mcp-config.json" url)" "mcp config URL uses the configured connector port"
@@ -1920,16 +1925,20 @@ const fs = require('fs');
 const j = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const pat = process.argv[3];
 const auth = 'Bearer ' + pat;
+const entry = j.mcpServers && j.mcpServers.feedstock_mcp;
 const ok =
   j.headers && j.headers.Authorization === auth &&
-  j.mcp_servers && j.mcp_servers.feedstock_mcp &&
-  j.mcp_servers.feedstock_mcp.type === 'http' &&
-  j.mcp_servers.feedstock_mcp.url === j.url &&
-  j.mcp_servers.feedstock_mcp.headers && j.mcp_servers.feedstock_mcp.headers.Authorization === auth;
+  !('mcp_servers' in j) &&
+  Object.keys(j.mcpServers || {}).join(',') === 'feedstock_mcp' &&
+  entry && Object.keys(entry).join(',') === 'url,headers' &&
+  !('type' in entry) &&
+  entry.url === j.url &&
+  entry.headers && Object.keys(entry.headers).join(',') === 'Authorization' &&
+  entry.headers.Authorization === auth;
 process.stdout.write(ok ? 'ok' : 'bad');
 NODE_EOF
 )"
-assert_eq "ok" "$MCP_JSON_CHECK" "mcp config headers/mcp_servers carry the data-source PAT and endpoint"
+assert_eq "ok" "$MCP_JSON_CHECK" "mcp config headers/mcpServers carry the data-source PAT and endpoint without a type field"
 assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config --json includes the PAT by design"
 assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "mcp config does not leak the connector credential"
 assert_not_contains "$RUN_OUT" "BEGIN PRIVATE KEY" "mcp config does not leak a private key"
@@ -1959,9 +1968,103 @@ assert_contains "$RUN_OUT" "PAT（敏感）" "human mcp config marks the PAT as 
 assert_contains "$RUN_OUT" "勿写入日志" "human mcp config warns not to log the PAT"
 assert_contains "$RUN_OUT" "mcpServers 示例" "human mcp config shows the mcpServers snippet"
 assert_contains "$RUN_OUT" "feedstock_mcp" "human mcp config snippet uses the feedstock_mcp key"
+assert_contains "$RUN_OUT" "feedstock-connector mcp config --client" "human mcp config points at the pasteable --client mode"
+assert_not_contains "$RUN_OUT" '"type"' "human mcp config snippet omits the type field"
+assert_not_contains "$RUN_OUT" '"mcp_servers"' "human mcp config snippet uses mcpServers only"
 assert_contains "$RUN_OUT" "feedstock-connector download" "human mcp config shows the download command"
 assert_contains "$RUN_OUT" "$ROOT_DIR/data" "human mcp config shows data_dir"
 assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "human mcp config does not leak connector credential"
+
+# --- mcp config --client：stdout 仅可直接粘贴到客户端的完整 JSON（无 type）---
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "0" "$RUN_RC" "mcp config --client exits 0"
+assert_eq "" "$RUN_ERR" "mcp config --client writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-client.json"
+assert_valid_json "$TMP_ROOT/mcp-client.json" "mcp config --client outputs a complete JSON document"
+MCP_CLIENT_CHECK="$("$NODE_BIN" - "$TMP_ROOT/mcp-client.json" "$TMP_ROOT/mcp-config.json" "fspat_control_entry_secret_pat_0123456789" "$MCP_PORT" <<'NODE_EOF'
+const fs = require('fs');
+const client = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const full = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const pat = process.argv[4];
+const port = process.argv[5];
+const top = Object.keys(client);
+const entry = client.mcpServers && client.mcpServers.feedstock_mcp;
+const problems = [];
+if (top.length !== 1 || top[0] !== 'mcpServers') problems.push('top-level keys=' + top.join(','));
+if (!client.mcpServers || Object.keys(client.mcpServers).join(',') !== 'feedstock_mcp') problems.push('servers=' + Object.keys(client.mcpServers || {}).join(','));
+if (!entry) problems.push('missing feedstock_mcp');
+else {
+  if (Object.keys(entry).join(',') !== 'url,headers') problems.push('entry keys=' + Object.keys(entry).join(','));
+  if ('type' in entry) problems.push('entry has type');
+  if (entry.url !== 'https://127.0.0.1:' + port + '/mcp') problems.push('url=' + entry.url);
+  if (!entry.headers || Object.keys(entry.headers).join(',') !== 'Authorization') problems.push('headers keys');
+  if (!entry.headers || entry.headers.Authorization !== 'Bearer ' + pat) problems.push('authorization');
+}
+if ('mcp_servers' in full) problems.push('full has legacy mcp_servers');
+if (JSON.stringify(client.mcpServers) !== JSON.stringify(full.mcpServers)) problems.push('client mcpServers differs from --json mcpServers');
+process.stdout.write(problems.length ? problems.join('; ') : 'ok');
+NODE_EOF
+)"
+assert_eq "ok" "$MCP_CLIENT_CHECK" "mcp config --client is pasteable: mcpServers/feedstock_mcp with only url and headers (no type)"
+assert_not_contains "$RUN_OUT" "feedstock 本地 MCP 配置" "mcp config --client prints no human-readable text"
+assert_not_contains "$RUN_OUT" '"type"' "mcp config --client omits type"
+assert_not_contains "$RUN_OUT" '"mcp_servers"' "mcp config --client uses mcpServers only"
+assert_not_contains "$RUN_OUT" "mcpServers 示例" "mcp config --client prints no human example"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config --client includes the PAT by design (stdout is the pasteable config)"
+assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "mcp config --client does not leak the connector credential"
+
+# --home / FEEDSTOCK_CONNECTOR_HOME 选择实例：客户端 JSON 的 URL 取所选实例端口。
+MCP_B_DIR="$DIR/mcp-home-b"; mkdir -p "$MCP_B_DIR"
+MCP_B_ROOT="$(make_standalone_install "$MCP_B_DIR" 19777)"
+MCP_B_HOME="$DIR/mcp-client-home"; mkdir -p "$MCP_B_HOME"
+MCP_CLIENT_HOME_OUT="$(env -i PATH="$PATH" HOME="$MCP_B_HOME" bash "$GLOBAL_CLI" --home "$MCP_B_ROOT" mcp config --client 2>"$DIR/mcp-client-home.err")"
+MCP_CLIENT_HOME_RC=$?
+assert_eq "0" "$MCP_CLIENT_HOME_RC" "global CLI --home mcp config --client exits 0"
+assert_eq "" "$(cat "$DIR/mcp-client-home.err")" "global CLI --home mcp config --client writes nothing to stderr"
+printf '%s' "$MCP_CLIENT_HOME_OUT" >"$TMP_ROOT/mcp-client-home.json"
+assert_valid_json "$TMP_ROOT/mcp-client-home.json" "global CLI --home mcp config --client output is JSON"
+MCP_CLIENT_HOME_URL="$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.mcpServers.feedstock_mcp.url);' "$TMP_ROOT/mcp-client-home.json")"
+assert_eq "https://127.0.0.1:19777/mcp" "$MCP_CLIENT_HOME_URL" "global CLI --home mcp config --client selects the requested instance"
+MCP_CLIENT_ENV_OUT="$(env -i PATH="$PATH" HOME="$MCP_B_HOME" FEEDSTOCK_CONNECTOR_HOME="$MCP_B_ROOT" bash "$GLOBAL_CLI" mcp config --client 2>"$DIR/mcp-client-env.err")"
+MCP_CLIENT_ENV_RC=$?
+assert_eq "0" "$MCP_CLIENT_ENV_RC" "global CLI FEEDSTOCK_CONNECTOR_HOME mcp config --client exits 0"
+assert_eq "" "$(cat "$DIR/mcp-client-env.err")" "global CLI FEEDSTOCK_CONNECTOR_HOME mcp config --client writes nothing to stderr"
+printf '%s' "$MCP_CLIENT_ENV_OUT" >"$TMP_ROOT/mcp-client-env.json"
+assert_eq "https://127.0.0.1:19777/mcp" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.mcpServers.feedstock_mcp.url);' "$TMP_ROOT/mcp-client-env.json")" "FEEDSTOCK_CONNECTOR_HOME selects the instance for mcp config --client"
+
+# --client 与 --json 互斥：退出 2、stdout 为空、中文提示（直接入口与全局 CLI 一致）。
+run_entry "$ROOT_DIR" mcp config --client --json
+assert_eq "2" "$RUN_RC" "mcp config --client --json exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client --json writes no stdout"
+assert_contains "$RUN_ERR" "不能同时使用 --client 与 --json" "mcp config --client --json explains the conflict in Chinese"
+run_entry "$ROOT_DIR" mcp config --json --client
+assert_eq "2" "$RUN_RC" "mcp config --json --client exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --json --client writes no stdout"
+assert_contains "$RUN_ERR" "不能同时使用 --client 与 --json" "mcp config --json --client explains the conflict in Chinese"
+MCP_COMBO_OUT="$(env -i PATH="$PATH" HOME="$MCP_HOME" bash "$GLOBAL_CLI" --home "$ROOT_DIR" mcp config --client --json 2>"$DIR/mcp-combo.err")"
+MCP_COMBO_RC=$?
+assert_eq "2" "$MCP_COMBO_RC" "global CLI mcp config --client --json exits 2"
+assert_eq "" "$MCP_COMBO_OUT" "global CLI mcp config --client --json writes no stdout"
+assert_contains "$(cat "$DIR/mcp-combo.err")" "不能同时使用 --client 与 --json" "global CLI rejects --client with --json in Chinese"
+MCP_COMBO2_OUT="$(env -i PATH="$PATH" HOME="$MCP_HOME" bash "$GLOBAL_CLI" --json --home "$ROOT_DIR" mcp config --client 2>"$DIR/mcp-combo2.err")"
+MCP_COMBO2_RC=$?
+assert_eq "2" "$MCP_COMBO2_RC" "global CLI --json mcp config --client exits 2"
+assert_eq "" "$MCP_COMBO2_OUT" "global CLI --json mcp config --client writes no stdout"
+assert_contains "$(cat "$DIR/mcp-combo2.err")" "不能同时使用 --client 与 --json" "global CLI rejects global --json with --client"
+
+# 未知参数 / 重复 --client：退出 2、stdout 为空。
+run_entry "$ROOT_DIR" mcp config --client extra
+assert_eq "2" "$RUN_RC" "mcp config --client extra exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client extra writes no stdout"
+assert_contains "$RUN_ERR" "未知参数" "mcp config --client extra is rejected"
+run_entry "$ROOT_DIR" mcp config --client --bogus
+assert_eq "2" "$RUN_RC" "mcp config --client --bogus exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client --bogus writes no stdout"
+assert_contains "$RUN_ERR" "未知参数" "mcp config --client --bogus is rejected"
+run_entry "$ROOT_DIR" mcp config --client --client
+assert_eq "2" "$RUN_RC" "mcp config duplicate --client exits 2"
+assert_eq "" "$RUN_OUT" "mcp config duplicate --client writes no stdout"
+assert_contains "$RUN_ERR" "重复参数" "mcp config duplicate --client is rejected"
 
 # 端口优先级：config listen_port 覆盖 install.env CONNECTOR_PORT；缺失时回退 install.env，再回退 9044。
 cp "$ROOT_DIR/data/connector.json" "$DIR/config.port.bak"
@@ -1991,7 +2094,7 @@ run_entry "$ROOT_DIR" mcp config --json
 assert_eq "0" "$RUN_RC" "mcp config with non-loopback listen_host still exits 0"
 printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-nonloopback.json"
 assert_valid_json "$TMP_ROOT/mcp-config-nonloopback.json" "non-loopback listen_host still outputs JSON"
-assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP_ROOT/mcp-config-nonloopback.json")" "non-loopback listen_host keeps the documented JSON fields"
+assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$(json_keys "$TMP_ROOT/mcp-config-nonloopback.json")" "non-loopback listen_host keeps the documented JSON fields"
 assert_contains "$RUN_ERR" "listen_host=192.168.1.10" "non-loopback listen_host warning names the configured host"
 assert_contains "$RUN_ERR" "未覆盖 loopback" "non-loopback listen_host warning explains the loopback requirement"
 assert_contains "$RUN_ERR" "本地 MCP 不可用" "non-loopback listen_host warning says local MCP is unavailable"
@@ -2001,6 +2104,16 @@ run_entry "$ROOT_DIR" mcp config
 assert_eq "0" "$RUN_RC" "human mcp config with non-loopback listen_host exits 0"
 assert_contains "$RUN_ERR" "未覆盖 loopback" "human mcp config prints the non-loopback warning to stderr"
 assert_contains "$RUN_OUT" "未覆盖 loopback" "human mcp config instructions carry the warning"
+# --client：stdout 仍为纯客户端 JSON（无警告/说明），提示只写 stderr。
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "0" "$RUN_RC" "mcp config --client with non-loopback listen_host exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-client-nonloopback.json"
+assert_valid_json "$TMP_ROOT/mcp-client-nonloopback.json" "non-loopback mcp config --client still outputs pure JSON"
+assert_eq "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP_ROOT/mcp-client-nonloopback.json")" "non-loopback mcp config --client has only mcpServers at top level"
+assert_not_contains "$RUN_OUT" "未覆盖 loopback" "non-loopback mcp config --client keeps stdout free of the warning"
+assert_not_contains "$RUN_OUT" "feedstock 本地 MCP 配置" "non-loopback mcp config --client keeps stdout free of human text"
+assert_contains "$RUN_ERR" "listen_host=192.168.1.10" "non-loopback mcp config --client warning names the configured host"
+assert_contains "$RUN_ERR" "未覆盖 loopback" "non-loopback mcp config --client warning stays on stderr"
 cp "$DIR/config.listen.bak" "$ROOT_DIR/data/connector.json"
 
 # CA 文件存在时输出宿主路径与指纹；文件不存在时回退 null。
@@ -2029,6 +2142,11 @@ assert_eq "2" "$RUN_RC" "mcp config without PAT exits 2"
 assert_eq "" "$RUN_OUT" "mcp config without PAT writes no stdout"
 assert_contains "$RUN_ERR" "PAT" "mcp config without PAT explains the missing PAT"
 assert_contains "$RUN_ERR" "feedstock-connector setup" "mcp config without PAT points at setup"
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "2" "$RUN_RC" "mcp config --client without PAT exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client without PAT writes no stdout"
+assert_contains "$RUN_ERR" "PAT" "mcp config --client without PAT explains the missing PAT"
+assert_contains "$RUN_ERR" "feedstock-connector setup" "mcp config --client without PAT points at setup"
 : >"$ROOT_DIR/data/secrets/pat.txt"
 run_entry "$ROOT_DIR" mcp config --json
 assert_eq "2" "$RUN_RC" "mcp config with empty PAT exits 2"
@@ -2038,6 +2156,11 @@ run_entry "$ROOT_DIR" mcp config --json
 assert_eq "2" "$RUN_RC" "mcp config with invalid PAT exits 2"
 assert_contains "$RUN_ERR" "无效" "mcp config with invalid PAT says it is invalid"
 assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_has internal space" "mcp config invalid PAT error does not leak the PAT content"
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "2" "$RUN_RC" "mcp config --client with invalid PAT exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client with invalid PAT writes no stdout"
+assert_contains "$RUN_ERR" "无效" "mcp config --client with invalid PAT says it is invalid"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_has internal space" "mcp config --client invalid PAT error does not leak the PAT content"
 
 # PAT 符号链接：跟随到可读普通文件时接受；悬空链接与指向目录拒绝（与运行时/下载一致）。
 printf 'fspat_control_entry_secret_pat_0123456789\n' >"$DIR/pat.real"
@@ -2046,6 +2169,9 @@ ln -s "$DIR/pat.real" "$ROOT_DIR/data/secrets/pat.txt"
 run_entry "$ROOT_DIR" mcp config --json
 assert_eq "0" "$RUN_RC" "mcp config accepts a PAT symlink to a readable regular file"
 assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config reads the PAT through a symlink"
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "0" "$RUN_RC" "mcp config --client accepts a PAT symlink to a readable regular file"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config --client reads the PAT through a symlink"
 rm -f "$ROOT_DIR/data/secrets/pat.txt"
 ln -s "$DIR/missing-pat.txt" "$ROOT_DIR/data/secrets/pat.txt"
 run_entry "$ROOT_DIR" mcp config --json
@@ -2063,6 +2189,10 @@ mv "$ROOT_DIR/data/connector.json" "$DIR/config.mcp.bak"
 run_entry "$ROOT_DIR" mcp config --json
 assert_eq "2" "$RUN_RC" "mcp config without config exits 2"
 assert_contains "$RUN_ERR" "setup" "mcp config without config points at setup"
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "2" "$RUN_RC" "mcp config --client without config exits 2"
+assert_eq "" "$RUN_OUT" "mcp config --client without config writes no stdout"
+assert_contains "$RUN_ERR" "setup" "mcp config --client without config points at setup"
 mv "$DIR/config.mcp.bak" "$ROOT_DIR/data/connector.json"
 
 # --- mcp config：container 形态离线、不启动 Docker/容器；/data CA 映射到宿主路径 ---
@@ -2090,6 +2220,17 @@ if [ "$HAVE_OPENSSL" -eq 1 ]; then
   assert_eq "$CA_EXPECT" "$(json_field "$TMP_ROOT/mcp-config-container.json" ca_fingerprint)" "container mcp config computes the CA fingerprint"
 fi
 assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "container mcp config never invokes Docker"
+run_entry "$ROOT_DIR" mcp config --client
+assert_eq "0" "$RUN_RC" "container mcp config --client works offline without Docker"
+assert_eq "" "$RUN_ERR" "container mcp config --client writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-client-container.json"
+assert_valid_json "$TMP_ROOT/mcp-client-container.json" "container mcp config --client JSON is valid"
+assert_eq "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP_ROOT/mcp-client-container.json")" "container mcp config --client exposes only mcpServers at top level"
+assert_eq "https://127.0.0.1:19443/mcp" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(j.mcpServers.feedstock_mcp.url);' "$TMP_ROOT/mcp-client-container.json")" "container mcp config --client URL uses the container port"
+assert_eq "url,headers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j.mcpServers.feedstock_mcp).join(","));' "$TMP_ROOT/mcp-client-container.json")" "container mcp config --client entry has only url and headers"
+assert_not_contains "$RUN_OUT" '"type"' "container mcp config --client omits type"
+assert_not_contains "$RUN_OUT" '"mcp_servers"' "container mcp config --client uses mcpServers only"
+assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "container mcp config --client never invokes Docker"
 run_entry "$ROOT_DIR" mcp config
 assert_eq "0" "$RUN_RC" "container human mcp config exits 0"
 assert_contains "$RUN_OUT" "容器内挂载为 /data" "human container mcp config explains the /data view"
@@ -2544,14 +2685,27 @@ for (const needle of [
   'download', 'mcp', 'Invoke-Download', 'Invoke-McpConfig', '--force',
   'function Invoke-Download', 'function Invoke-McpConfig',
   "Show-CommandHelp -Topic 'download'", "Show-CommandHelp -Topic 'mcp'",
-  'feedstock-connector mcp config', '--json 仅支持 status、info、download 与 mcp config',
-  'streamable-http', 'mcp_servers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
+  'feedstock-connector mcp config', 'feedstock-connector mcp config --client', '--client',
+  '--json 仅支持 status、info、download 与 mcp config',
+  'streamable-http', 'mcpServers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
+  'mcp config 不能同时使用 --client 与 --json',
   'PAT（敏感）', '勿写入日志',
   'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
   'ReadAllBytes', 'UTF8Encoding($false, $true)', '令牌超过 4096 字节', 'IsWhiteSpace',
 ]) {
   if (!text.includes(needle)) problems.push(`missing ${needle}`);
 }
+// --client 输出无 type；--json 字段名改为 mcpServers，不再输出 mcp_servers。
+for (const forbidden of ['mcp_servers', "type = 'http'"]) {
+  if (text.includes(forbidden)) problems.push(`unexpected ${forbidden}`);
+}
+if (!/\$serverEntry = \[ordered\]@\{\s*url = \$url\s*headers = \[ordered\]@\{ Authorization = "Bearer \$pat" \}\s*\}/.test(text)) {
+  problems.push('mcp server entry must contain only url and headers (no type)');
+}
+if (!/if \(\$clientMode\) \{[\s\S]{0,500}?\$clientDoc = \[ordered\]@\{ mcpServers = \$serverMap \}[\s\S]{0,200}?ConvertTo-Json -Depth 8/.test(text)) {
+  problems.push('missing --client mcpServers output');
+}
+if (!/mcpServers = \$serverMap/.test(text)) problems.push('missing mcpServers in --json/human output');
 // CA 可读性：ca_file 只在 ReadAllText 成功后设置；读取失败时 ca_file/ca_fingerprint 为 null。
 if (!/try \{\s*\$pem = \[System\.IO\.File\]::ReadAllText\(\$caHost[\s\S]{0,160}?\$caFile = \$caHost[\s\S]{0,160}?\} catch \{[\s\S]{0,120}?\$caFile = \$null/.test(text)) {
   problems.push('CA readability: ca_file must only be set after a successful read and reset to null on read failure');

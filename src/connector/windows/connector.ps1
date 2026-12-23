@@ -610,9 +610,17 @@ function Invoke-McpConfig {
     Show-CommandHelp -Topic 'mcp'
     exit 0
   }
-  if ($Arguments.Count -eq 0) { Fail-Usage 'mcp 需要子命令 config' '示例：feedstock-connector mcp config [--json]' }
-  if ([string]$Arguments[0] -ne 'config') { Fail-Usage "mcp 未知子命令：$($Arguments[0])" '示例：feedstock-connector mcp config [--json]' }
-  if ($Arguments.Count -gt 1) { Fail-Usage "mcp config 未知参数：$($Arguments[1])" '运行 feedstock-connector mcp --help 查看用法。' }
+  if ($Arguments.Count -eq 0) { Fail-Usage 'mcp 需要子命令 config' '示例：feedstock-connector mcp config [--client | --json]' }
+  if ([string]$Arguments[0] -ne 'config') { Fail-Usage "mcp 未知子命令：$($Arguments[0])" '示例：feedstock-connector mcp config [--client | --json]' }
+  $clientMode = $false
+  if ($Arguments.Count -gt 1) {
+    if ([string]$Arguments[1] -eq '--client') { $clientMode = $true }
+    else { Fail-Usage "mcp config 未知参数：$($Arguments[1])" '运行 feedstock-connector mcp --help 查看用法。' }
+  }
+  if ($Arguments.Count -gt 2) { Fail-Usage "mcp config 未知参数：$($Arguments[2])" '运行 feedstock-connector mcp --help 查看用法。' }
+  if ($clientMode -and $Json) {
+    Fail-Usage 'mcp config 不能同时使用 --client 与 --json' '请只选择一种输出方式：--client 可直接粘贴到本机客户端，--json 用于诊断/自动化。'
+  }
   Require-Configured
 
   $patNext = '请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets\pat.txt。'
@@ -718,11 +726,16 @@ function Invoke-McpConfig {
     [Console]::Error.WriteLine("注意：connector.json 的 listen_host=$listenHost 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。")
   }
   $serverEntry = [ordered]@{
-    type = 'http'
     url = $url
     headers = [ordered]@{ Authorization = "Bearer $pat" }
   }
   $serverMap = [ordered]@{ feedstock_mcp = $serverEntry }
+
+  if ($clientMode) {
+    $clientDoc = [ordered]@{ mcpServers = $serverMap }
+    [Console]::Out.WriteLine(($clientDoc | ConvertTo-Json -Depth 8))
+    exit 0
+  }
 
   if ($Json) {
     $doc = [ordered]@{
@@ -733,7 +746,7 @@ function Invoke-McpConfig {
       ca_fingerprint = $caFp
       data_dir = $dataDir
       download_command = $downloadCommand
-      mcp_servers = $serverMap
+      mcpServers = $serverMap
       instructions = $instructions
     }
     [Console]::Out.WriteLine(($doc | ConvertTo-Json -Depth 8))
@@ -749,9 +762,10 @@ function Invoke-McpConfig {
   if ($null -ne $caFp) { [Console]::Out.WriteLine("  CA 指纹:       $caFp") } else { [Console]::Out.WriteLine('  CA 指纹:       （无法计算）') }
   [Console]::Out.WriteLine("  数据目录:      $dataDir")
   [Console]::Out.WriteLine("  下载命令:      $downloadCommand")
-  [Console]::Out.WriteLine('  mcpServers 示例:')
+  [Console]::Out.WriteLine('  mcpServers 示例（可直接粘贴到本机 MCP 客户端）:')
   $example = [ordered]@{ mcpServers = $serverMap }
   [Console]::Out.WriteLine(($example | ConvertTo-Json -Depth 8))
+  [Console]::Out.WriteLine('  提示: 运行 feedstock-connector mcp config --client 可直接输出上述纯 JSON（stdout 无其他内容）。')
   [Console]::Out.WriteLine("  说明:          $instructions")
   [Console]::Out.WriteLine('  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。')
   exit 0
@@ -862,7 +876,7 @@ function Show-Help {
   ingest --request <文件|-> [选项]  提交本机接入请求
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                     下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--json]               输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
+  mcp config [--client|--json]      输出本地 MCP 配置（--client 可直接粘贴到本机客户端；离线可用）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -874,6 +888,7 @@ function Show-Help {
   feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>
   feedstock-connector ingest --request request.json
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
+  feedstock-connector mcp config --client
   feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
@@ -1018,26 +1033,31 @@ function Show-CommandHelp {
     'mcp' {
       $__help11 = @'
 用法:
-  feedstock-connector mcp config [--json]
-  <InstallDir>\connector.cmd mcp config [--json]
+  feedstock-connector mcp config [--client | --json]
+  <InstallDir>\connector.cmd mcp config [--client | --json]
 
 输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
 数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
 
 选项:
-  --json            以 JSON 输出（stdout 仅 JSON）：transport、url、headers、ca_file、
-                    ca_fingerprint、data_dir、download_command、mcp_servers、instructions
+  --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
+                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；与 --json 互斥
+  --json            以 JSON 输出完整诊断字段（stdout 仅 JSON）：transport、url、headers、ca_file、
+                    ca_fingerprint、data_dir、download_command、mcpServers、instructions；
+                    用于诊断/自动化，不保证整段可直接粘贴
   --help, -h        显示本帮助
 
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
   - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
   - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示。
+    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
+  - 如客户端要求显式声明传输类型，可按其文档补 "type": "http"；字段名/结构不同时按客户端文档映射。
   - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 
 示例:
+  feedstock-connector mcp config --client
   feedstock-connector mcp config
   feedstock-connector mcp config --json
 '@

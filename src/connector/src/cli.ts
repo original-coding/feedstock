@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-// Local ingest CLI. It only wraps the connector's loopback ingest endpoint:
-//   feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT>]
-// plus --help and --version. There are deliberately no fetch/status/remote commands.
+// Connector runtime CLI. It wraps the connector's loopback ingest endpoint and provides the
+// internal download command invoked by the instance control entry:
+//   feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT>] [--pat-file <path>]
+//   feedstock-connector download --config <path> --project-id <uuid> --file-id <uuid> --out <path>
+// plus setup, --help and --version. There are deliberately no fetch/status/remote commands.
 
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { resolve } from 'node:path';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
+import { runDownload } from './download';
 import { runSetup } from './setup';
 import { PACKAGE_NAME, VERSION } from './version';
 
@@ -14,12 +17,15 @@ export const CLI_USAGE = `${PACKAGE_NAME} ${VERSION}
 
 Usage:
   ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
+  ${PACKAGE_NAME} download --config <path> --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
   ${PACKAGE_NAME} setup [options]
   ${PACKAGE_NAME} --help
   ${PACKAGE_NAME} --version
 
 Commands:
   ingest    Submit a project snapshot to the local connector ingest API (loopback HTTPS)
+  download  Download an authorized file via the center ticket flow and save it to a local path
+            (internal command invoked by the instance control entry / global CLI)
   setup     Configure a connector in the terminal and write connector.json, PAT and TLS files
             (run 'feedstock-connector setup --help' for setup options)
 
@@ -31,6 +37,16 @@ Options for ingest:
   --pat-file <path>  Read the user personal access token from a file (0600 recommended)
   --help, -h         Show this help
 
+Options for download:
+  --config <path>      Connector JSON configuration (required; PAT is read from
+                       <data>/secrets/pat.txt next to the configured storage directory)
+  --project-id <uuid>  Project ID (required)
+  --file-id <uuid>     File ID inside that project (required)
+  --out <path>         Target file path (required; relative paths resolve against the cwd)
+  --force              Replace an existing target file (never follows through symlinks)
+  --json               Print machine-readable result JSON on stdout
+  --help, -h           Show the download help
+
 Environment:
   FEEDSTOCK_PAT       User personal access token used when --pat/--pat-file is not given
   FEEDSTOCK_PAT_FILE  Path to a PAT file used when FEEDSTOCK_PAT is not set
@@ -41,8 +57,9 @@ Exit codes:
   2  usage or configuration error
 
 Notes:
-  This CLI only wraps the local ingest API. It does not expose retrieval or remote
-  management commands; those are provided by the center API and Web UI.
+  This CLI wraps the local ingest API and the internal download flow (used by the instance
+  control entry). It does not expose local retrieval or remote management commands; retrieval
+  is provided by the local MCP endpoint / center API / Web UI.
 `;
 
 export const INGEST_USAGE = `Usage:
@@ -62,13 +79,15 @@ does not appear in shell history or process arguments.
 `;
 
 export interface ParsedCliArgs {
-  command: 'ingest' | 'setup' | 'help' | 'version';
+  command: 'ingest' | 'download' | 'setup' | 'help' | 'version';
   configPath?: string;
   requestPath?: string;
   pat?: string;
   patFile?: string;
   /** Raw arguments after `setup`; parsed by the setup command itself. */
   setupArgv?: string[];
+  /** Raw arguments after `download`; parsed by the download command itself. */
+  downloadArgv?: string[];
   help?: boolean;
   error?: string;
 }
@@ -94,6 +113,7 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
   if (first === '--help' || first === '-h') return { command: 'help' };
   if (first === '--version' || first === '-V') return { command: 'version' };
   if (first === 'setup') return { command: 'setup', setupArgv: argv.slice(1) };
+  if (first === 'download') return { command: 'download', downloadArgv: argv.slice(1) };
   if (first !== 'ingest') {
     return { command: 'help', error: `unknown command: ${first}` };
   }
@@ -266,6 +286,9 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   }
   if (parsed.command === 'setup') {
     return await runSetup(parsed.setupArgv ?? []);
+  }
+  if (parsed.command === 'download') {
+    return await runDownload(parsed.downloadArgv ?? [], { stdout: io.stdout, stderr: io.stderr });
   }
   if (parsed.help) {
     io.stdout(INGEST_USAGE);

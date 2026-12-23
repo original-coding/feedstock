@@ -28,7 +28,7 @@ $script:VersionPlaceholder = '@FEEDSTOCK_CONNECTOR' + '_VERSION@'
 
 $script:Marker = '# feedstock-connector-managed: v1'
 $script:ValidKinds = @('container', 'standalone', 'windows')
-$script:KnownCommands = @('status', 'info', 'setup', 'start', 'stop', 'restart', 'ingest', 'logs', 'use', 'uninstall', 'help')
+$script:KnownCommands = @('status', 'info', 'setup', 'start', 'stop', 'restart', 'ingest', 'download', 'mcp', 'logs', 'use', 'uninstall', 'help')
 
 # ---------------------------------------------------------------------------
 # 基础输出
@@ -70,6 +70,8 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   feedstock-connector status --json
   feedstock-connector start
   feedstock-connector ingest --request .\ingest-request.json
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
+  feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector use "C:\Users\<you>\AppData\Local\feedstock-connector"
   feedstock-connector --home "D:\feedstock-connector" status --json
@@ -84,6 +86,9 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   stop                                停止当前实例（保留 data\）
   restart                             重启当前实例（保留 data\）
   ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
+  download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
+                                      下载已获授权的文件到本机路径（需要连接器运行中）
+  mcp config [--json]                 输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
   logs [--lines N] [-f]               查看当前实例日志
   use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
   uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data\）
@@ -98,12 +103,13 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
 
 全局参数:
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
-  --json              JSON 输出（仅 status、info 支持；stdout 只输出 JSON）
+  --json              JSON 输出（仅 status、info、download、mcp config 支持；stdout 只输出 JSON）
   -h, --help          显示帮助
   --version           显示版本
 
 说明:
   - 全局 CLI 只负责选择实例并转发命令；配置、PAT 与数据由实例目录内的 connector.cmd 处理，不在此读取或打印。
+  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
   - 安装目录须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.cmd 实例控制入口。
   - 退出码: 帮助/版本为 0；未知命令、非法参数或实例校验失败为 2；命令退出码由实例控制入口透传。
   - 示例路径可按实际安装位置替换；完整文档见安装目录 app\docs\connector.md。
@@ -172,7 +178,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
 说明:
   - setup 的详细参数（如 --center-url、--pat、--non-interactive）由实例控制入口透传给连接器运行时。
   - 全局 CLI 不读取或打印 PAT；交互式输入由 setup 自身完成。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'start' {
@@ -191,7 +197,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
 
 说明:
   - 启动不会删除 data\；启动后可用 feedstock-connector status 查看状态。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'stop' {
@@ -209,7 +215,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
 
 说明:
   - 停止后数据保留；需要彻底删除数据请使用 uninstall --purge-data。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'restart' {
@@ -226,7 +232,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
   feedstock-connector --home "D:\feedstock-connector" restart
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'ingest' {
@@ -249,7 +255,58 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 全局 CLI 不读取请求文件、配置或 PAT；退出码与错误信息由实例控制入口给出。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+'@
+    }
+    'download' {
+      Write-Out @'
+用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--home <安装目录>]
+
+下载已获授权的文件到本机指定路径：经中心校验并申请一次性 ticket，直连连接器取数并校验 SHA-256 后原子落盘。
+参数与错误由实例控制入口/连接器运行时处理；需要连接器正在运行。
+
+选项:
+  --project-id <uuid>  项目 ID（必填）
+  --file-id <uuid>     文件 ID（必填；必须属于该项目且当前账户有权取数）
+  --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
+  --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
+  --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
+  --home <安装目录>    仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md --force --json
+  feedstock-connector --home "D:\feedstock-connector" download --project-id <uuid> --file-id <uuid> --out .\report.md
+
+说明:
+  - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
+  - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+'@
+    }
+    'mcp' {
+      Write-Out @'
+用法: feedstock-connector mcp config [--json] [--home <安装目录>]
+
+输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
+数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+
+选项:
+  --json            以 JSON 输出（stdout 仅 JSON）：transport、url、headers、ca_file、
+                    ca_fingerprint、data_dir、download_command、mcp_servers、instructions
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h        显示本帮助
+
+示例:
+  feedstock-connector mcp config
+  feedstock-connector mcp config --json
+  feedstock-connector --home "D:\feedstock-connector" mcp config --json
+
+说明:
+  - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
+  - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
+  - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 '@
     }
     'logs' {
@@ -270,7 +327,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
   feedstock-connector --home "D:\feedstock-connector" logs --lines 100
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'use' {
@@ -293,7 +350,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
     须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.cmd。
   - 当前实例指针: %LOCALAPPDATA%\feedstock-connector\current（单行绝对路径，当前用户 ACL 保护）。
   - 校验或写入失败时退出 2，原指针保持不变。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'uninstall' {
@@ -316,7 +373,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 只删除带本项目 marker 的全局 CLI 文件；当前指针仅当指向本安装目录时才清除。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     'help' {
@@ -333,7 +390,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 也可使用 feedstock-connector <命令> --help 或 -h 查看指定命令帮助。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
     default {
@@ -757,6 +814,78 @@ function Test-UninstallArgs {
   }
 }
 
+function Test-DownloadArgs {
+  param([string[]]$DownloadArgs)
+  $projectId = ''
+  $fileId = ''
+  $out = ''
+  $sawProject = $false
+  $sawFile = $false
+  $sawOut = $false
+  $i = 0
+  while ($i -lt $DownloadArgs.Count) {
+    $a = [string]$DownloadArgs[$i]
+    if ($a -eq '--project-id') {
+      if ($i + 1 -ge $DownloadArgs.Count) { Fail-Usage 'download --project-id 需要一个 UUID' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $v = [string]$DownloadArgs[$i + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage 'download --project-id 需要一个 UUID' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $projectId = $v; $sawProject = $true; $i += 2
+    } elseif ($a -like '--project-id=*') {
+      $projectId = $a.Substring('--project-id='.Length)
+      if ([string]::IsNullOrEmpty($projectId)) { Fail-Usage 'download --project-id 不能为空' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $sawProject = $true; $i += 1
+    } elseif ($a -eq '--file-id') {
+      if ($i + 1 -ge $DownloadArgs.Count) { Fail-Usage 'download --file-id 需要一个 UUID' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $v = [string]$DownloadArgs[$i + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage 'download --file-id 需要一个 UUID' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $fileId = $v; $sawFile = $true; $i += 2
+    } elseif ($a -like '--file-id=*') {
+      $fileId = $a.Substring('--file-id='.Length)
+      if ([string]::IsNullOrEmpty($fileId)) { Fail-Usage 'download --file-id 不能为空' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $sawFile = $true; $i += 1
+    } elseif ($a -eq '--out') {
+      if ($i + 1 -ge $DownloadArgs.Count) { Fail-Usage 'download --out 需要一个文件路径' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $v = [string]$DownloadArgs[$i + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage 'download --out 需要一个文件路径' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $out = $v; $sawOut = $true; $i += 2
+    } elseif ($a -like '--out=*') {
+      $out = $a.Substring('--out='.Length)
+      if ([string]::IsNullOrEmpty($out)) { Fail-Usage 'download --out 必须是非空文件路径' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $sawOut = $true; $i += 1
+    } elseif ($a -eq '--force') {
+      $i += 1
+    } elseif ($a.StartsWith('-')) {
+      Fail-Usage "download 未知参数: $a" '运行 feedstock-connector download --help 查看用法'
+    } else {
+      Fail-Usage "download 不接受位置参数: $a" '运行 feedstock-connector download --help 查看用法'
+    }
+  }
+  if (-not $sawProject) { Fail-Usage 'download 需要 --project-id <uuid>' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+  if (-not $sawFile) { Fail-Usage 'download 需要 --file-id <uuid>' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+  if (-not $sawOut) { Fail-Usage 'download 需要 --out <目标文件路径>' '示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+  $uuidPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  if ($projectId -notmatch $uuidPattern -or $fileId -notmatch $uuidPattern) {
+    Fail-Usage 'download 的项目/文件 ID 必须是 UUID' '请传入合法的 UUID 后重试: feedstock-connector download --help'
+  }
+  if ($out -match '[\x00-\x1f]') {
+    Fail-Usage 'download --out 包含不允许的控制字符' '请改用不含控制字符的文件路径后重试'
+  }
+  if ($out -eq '.' -or $out -eq '..' -or $out.EndsWith('/') -or $out.EndsWith('\')) {
+    Fail-Usage "download --out 必须是文件路径（不能是目录或以分隔符结尾）: $out" '请将 --out 改为具体文件路径后重试'
+  }
+  $leaf = [System.IO.Path]::GetFileName($out)
+  if ([string]::IsNullOrEmpty($leaf) -or $leaf -eq '.' -or $leaf -eq '..') {
+    Fail-Usage "download --out 必须是文件路径（不能是目录）: $out" '请将 --out 改为具体文件路径后重试'
+  }
+}
+
+function Test-McpArgs {
+  param([string[]]$McpArgs)
+  if ($McpArgs.Count -eq 0) { Fail-Usage 'mcp 需要子命令 config' '示例: feedstock-connector mcp config [--json]' }
+  if ($McpArgs[0] -ne 'config') { Fail-Usage "mcp 未知子命令: $($McpArgs[0])" '示例: feedstock-connector mcp config [--json]' }
+  if ($McpArgs.Count -gt 1) { Fail-Usage "mcp config 未知参数: $($McpArgs[1])" '运行 feedstock-connector mcp --help 查看用法' }
+}
+
 # ---------------------------------------------------------------------------
 # 入口
 # ---------------------------------------------------------------------------
@@ -919,8 +1048,8 @@ try {
   }
   $cmdArgs = @($cmdArgsList)
 
-  if ($optJson -and ($cmd -ne 'status') -and ($cmd -ne 'info')) {
-    Fail-Usage '--json 仅适用于 status 与 info 命令' "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法"
+  if ($optJson -and ($cmd -notin @('status', 'info', 'download', 'mcp'))) {
+    Fail-Usage '--json 仅适用于 status、info、download 与 mcp config 命令' "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法"
   }
 
   if ($cmd -eq 'status' -or $cmd -eq 'info' -or $cmd -eq 'start' -or $cmd -eq 'stop' -or $cmd -eq 'restart') {
@@ -937,6 +1066,10 @@ try {
     if ($cmdArgs.Count -eq 0) {
       Fail-Usage 'ingest 需要参数（--request <文件>）' '例如: feedstock-connector ingest --request .\ingest-request.json'
     }
+  } elseif ($cmd -eq 'download') {
+    Test-DownloadArgs -DownloadArgs $cmdArgs
+  } elseif ($cmd -eq 'mcp') {
+    Test-McpArgs -McpArgs $cmdArgs
   }
 
   $res = Resolve-Instance -Quiet $false -HomeOpt $optHome -HomeSet $optHomeSet
@@ -951,6 +1084,7 @@ try {
   } else {
     $forward += $cmd
     foreach ($x in $cmdArgs) { $forward += $x }
+    if ($optJson -and ($cmd -eq 'download' -or $cmd -eq 'mcp')) { $forward += '--json' }
   }
 
   $control = Join-Path $res.Dir 'connector.cmd'

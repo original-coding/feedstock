@@ -90,7 +90,7 @@ function writeRequest(stack: Stack, project: string, content: string): { file: s
   return { file, request: snap.request };
 }
 
-test('CLI surface: help/version and only the ingest command are exposed', async () => {
+test('CLI surface: help/version expose ingest and the internal download command only', async () => {
   const help = await runCli(['--help']);
   assert.equal(help.status, 0, help.stderr);
   assert.match(help.stdout, /ingest/);
@@ -98,10 +98,13 @@ test('CLI surface: help/version and only the ingest command are exposed', async 
   assert.match(help.stdout, /--request <path\|->/);
   assert.equal(help.stdout.includes('--direct'), false, 'the removed --direct option must not be advertised');
   assert.match(help.stdout, /FEEDSTOCK_PAT/);
+  assert.match(help.stdout, /download --config <path> --project-id <uuid> --file-id <uuid> --out <path>/);
+  assert.match(help.stdout, /--force/);
   // No retrieval/status/remote-management commands are advertised.
-  for (const word of ['fetch', 'status', 'serve', 'download', 'upload']) {
+  for (const word of ['fetch', 'status', 'serve', 'upload']) {
     assert.equal(new RegExp(`\\b${word}\\b`, 'i').test(help.stdout), false, `help must not advertise ${word}`);
   }
+  assert.equal(help.stdout.includes('mcp config'), false, 'the runtime CLI does not provide mcp config');
 
   const version = await runCli(['--version']);
   assert.equal(version.status, 0, version.stderr);
@@ -111,7 +114,14 @@ test('CLI surface: help/version and only the ingest command are exposed', async 
   assert.equal(ingestHelp.status, 0, ingestHelp.stderr);
   assert.match(ingestHelp.stdout, /ingest --config <path> --request <path\|->/);
 
-  for (const command of ['fetch', 'status', 'serve', 'list', 'download', 'remote']) {
+  const downloadHelp = await runCli(['download', '--help']);
+  assert.equal(downloadHelp.status, 0, downloadHelp.stderr);
+  assert.match(downloadHelp.stdout, /download --project-id <uuid> --file-id <uuid> --out <目标文件路径>/);
+  assert.match(downloadHelp.stdout, /--force/);
+  assert.match(downloadHelp.stdout, /--json/);
+  assert.match(downloadHelp.stdout, /--help/);
+
+  for (const command of ['fetch', 'status', 'serve', 'list', 'mcp', 'remote']) {
     const res = await runCli([command, '--config', 'x']);
     assert.equal(res.status, 2, `${command}: ${res.stderr}`);
     assert.match(res.stderr, /unknown command/);

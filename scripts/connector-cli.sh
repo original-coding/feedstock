@@ -53,7 +53,7 @@ global_options_help() {
   cat <<'EOF'
 全局参数:
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针（也可用环境变量 FEEDSTOCK_CONNECTOR_HOME）
-  --json              JSON 输出（仅 status、info 支持；stdout 只输出 JSON）
+  --json              JSON 输出（仅 status、info、download、mcp config 支持；stdout 只输出 JSON）
   -h, --help          显示帮助
   --version           显示版本
 EOF
@@ -74,6 +74,8 @@ feedstock-connector — feedstock 连接器全局 CLI
   feedstock-connector status --json
   feedstock-connector start
   feedstock-connector ingest --request ./ingest-request.json
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector use /opt/feedstock-connector
   feedstock-connector --home /opt/feedstock-connector status --json
@@ -88,6 +90,9 @@ feedstock-connector — feedstock 连接器全局 CLI
   stop                                停止当前实例（保留 data/）
   restart                             重启当前实例（保留 data/）
   ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
+  download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
+                                      下载已获授权的文件到本机路径（需要连接器运行中）
+  mcp config [--json]                 输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
   logs [--lines N] [-f]               查看当前实例日志
   use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
   uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data/）
@@ -102,12 +107,13 @@ feedstock-connector — feedstock 连接器全局 CLI
 
 全局参数:
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
-  --json              JSON 输出（仅 status、info 支持；stdout 只输出 JSON）
+  --json              JSON 输出（仅 status、info、download、mcp config 支持；stdout 只输出 JSON）
   -h, --help          显示帮助
   --version           显示版本
 
 说明:
   - 全局 CLI 只负责选择实例并转发命令；配置、PAT 与数据由实例目录内的 connector.sh 处理，不在此读取或打印。
+  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
   - 安装目录须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.sh 实例控制入口。
   - 退出码: 帮助/版本为 0；未知命令、非法参数或实例校验失败为 2；命令退出码由实例控制入口透传。
   - 示例中的路径可按实际安装位置替换；完整文档见安装目录 app/docs/connector.md。
@@ -176,7 +182,7 @@ setup 参数原样透传给实例控制入口（<安装目录>/connector.sh setu
 说明:
   - setup 的详细参数（如 --center-url、--pat、--non-interactive）由实例控制入口透传给连接器运行时。
   - 全局 CLI 不读取或打印 PAT；交互式输入由 setup 自身完成。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     start)
@@ -195,7 +201,7 @@ EOF
 
 说明:
   - 启动不会删除 data/；启动后可用 feedstock-connector status 查看状态。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     stop)
@@ -213,7 +219,7 @@ EOF
 
 说明:
   - 停止后数据保留；需要彻底删除数据请使用 uninstall --purge-data。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     restart)
@@ -230,7 +236,7 @@ EOF
   feedstock-connector --home /opt/feedstock-connector restart
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     ingest)
@@ -253,7 +259,59 @@ ingest 参数原样透传给实例控制入口（<安装目录>/connector.sh ing
 
 说明:
   - 全局 CLI 不读取请求文件、配置或 PAT；退出码与错误信息由实例控制入口给出。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+EOF
+      ;;
+    download)
+      cat <<'EOF'
+用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--home <安装目录>]
+
+下载已获授权的文件到本机指定路径：经中心校验并申请一次性 ticket，直连连接器取数并校验 SHA-256 后原子落盘。
+参数与错误由实例控制入口/连接器运行时处理；需要连接器正在运行。
+
+选项:
+  --project-id <uuid>  项目 ID（必填）
+  --file-id <uuid>     文件 ID（必填；必须属于该项目且当前账户有权取数）
+  --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
+  --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
+  --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
+  --home <安装目录>    仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md --force --json
+  feedstock-connector --home /opt/feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+
+说明:
+  - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
+  - 容器形态通过 <data>/.download-tmp/<任务ID>/ 由容器取数后再校验/原子复制到宿主目标。
+  - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+EOF
+      ;;
+    mcp)
+      cat <<'EOF'
+用法: feedstock-connector mcp config [--json] [--home <安装目录>]
+
+输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
+数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+
+选项:
+  --json            以 JSON 输出（stdout 仅 JSON）：transport、url、headers、ca_file、
+                    ca_fingerprint、data_dir、download_command、mcp_servers、instructions
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h        显示本帮助
+
+示例:
+  feedstock-connector mcp config
+  feedstock-connector mcp config --json
+  feedstock-connector --home /opt/feedstock-connector mcp config --json
+
+说明:
+  - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
+  - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
+  - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 EOF
       ;;
     logs)
@@ -274,7 +332,7 @@ EOF
   feedstock-connector --home /opt/feedstock-connector logs --lines 100
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     use)
@@ -297,7 +355,7 @@ EOF
     与 connector.sh。
   - 当前实例指针: ${XDG_CONFIG_HOME:-~/.config}/feedstock-connector/current（目录 0700、文件 0600）。
   - 校验或写入失败时退出 2，原指针保持不变。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     uninstall)
@@ -320,7 +378,7 @@ EOF
 
 说明:
   - 只删除带本项目 marker 的全局 CLI 文件；当前指针仅当指向本安装目录时才清除。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     help)
@@ -337,7 +395,7 @@ EOF
 
 说明:
   - 也可使用 `feedstock-connector <命令> --help` 或 `-h` 查看指定命令帮助。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 EOF
       ;;
     *)
@@ -349,7 +407,7 @@ EOF
 
 is_known_cmd() {
   case "${1:-}" in
-    status|info|setup|start|stop|restart|ingest|logs|use|uninstall|help) return 0 ;;
+    status|info|setup|start|stop|restart|ingest|download|mcp|logs|use|uninstall|help) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -935,6 +993,95 @@ validate_uninstall_args() {
   done
 }
 
+validate_download_args() {
+  local -a args=("$@")
+  local i=0 n=${#args[@]} pid="" fid="" out="" saw_pid=0 saw_fid=0 saw_out=0 v
+  while [ "$i" -lt "$n" ]; do
+    case "${args[$i]}" in
+      --project-id)
+        if [ $((i + 1)) -ge "$n" ] || [ -z "${args[$((i + 1))]}" ] || [ "${args[$((i + 1))]#--}" != "${args[$((i + 1))]}" ]; then
+          usage_error "download --project-id 需要一个 UUID" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        fi
+        pid="${args[$((i + 1))]}"; saw_pid=1; i=$((i + 2))
+        ;;
+      --project-id=*)
+        pid="${args[$i]#--project-id=}"
+        [ -n "$pid" ] || usage_error "download --project-id 不能为空" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        saw_pid=1; i=$((i + 1))
+        ;;
+      --file-id)
+        if [ $((i + 1)) -ge "$n" ] || [ -z "${args[$((i + 1))]}" ] || [ "${args[$((i + 1))]#--}" != "${args[$((i + 1))]}" ]; then
+          usage_error "download --file-id 需要一个 UUID" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        fi
+        fid="${args[$((i + 1))]}"; saw_fid=1; i=$((i + 2))
+        ;;
+      --file-id=*)
+        fid="${args[$i]#--file-id=}"
+        [ -n "$fid" ] || usage_error "download --file-id 不能为空" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        saw_fid=1; i=$((i + 1))
+        ;;
+      --out)
+        if [ $((i + 1)) -ge "$n" ] || [ -z "${args[$((i + 1))]}" ] || [ "${args[$((i + 1))]#--}" != "${args[$((i + 1))]}" ]; then
+          usage_error "download --out 需要一个文件路径" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        fi
+        out="${args[$((i + 1))]}"; saw_out=1; i=$((i + 2))
+        ;;
+      --out=*)
+        out="${args[$i]#--out=}"
+        [ -n "$out" ] || usage_error "download --out 必须是非空文件路径" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+        saw_out=1; i=$((i + 1))
+        ;;
+      --force)
+        i=$((i + 1))
+        ;;
+      --)
+        usage_error "download 未知参数: --" "运行 feedstock-connector download --help 查看用法"
+        ;;
+      -*)
+        usage_error "download 未知参数: ${args[$i]}" "运行 feedstock-connector download --help 查看用法"
+        ;;
+      *)
+        usage_error "download 不接受位置参数: ${args[$i]}" "运行 feedstock-connector download --help 查看用法"
+        ;;
+    esac
+  done
+  if [ "$saw_pid" -ne 1 ]; then
+    usage_error "download 需要 --project-id <uuid>" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+  fi
+  if [ "$saw_fid" -ne 1 ]; then
+    usage_error "download 需要 --file-id <uuid>" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+  fi
+  if [ "$saw_out" -ne 1 ]; then
+    usage_error "download 需要 --out <目标文件路径>" "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+  fi
+  for v in "$pid" "$fid"; do
+    if ! [[ "$v" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+      usage_error "download 的项目/文件 ID 必须是 UUID: $v" "请传入合法的 UUID 后重试: feedstock-connector download --help"
+    fi
+  done
+  case "$out" in
+    *[[:cntrl:]]*) usage_error "download --out 包含不允许的控制字符" "请改用不含控制字符的文件路径后重试" ;;
+    */|*'\\') usage_error "download --out 必须是文件路径（不能是目录或以分隔符结尾）: $out" "请将 --out 改为具体文件路径后重试" ;;
+  esac
+  v="${out##*/}"
+  case "$v" in
+    ''|.|..) usage_error "download --out 必须是文件路径（不能是目录）: $out" "请将 --out 改为具体文件路径后重试" ;;
+  esac
+}
+
+validate_mcp_args() {
+  local -a args=("$@")
+  if [ "${#args[@]}" -eq 0 ]; then
+    usage_error "mcp 需要子命令 config" "示例: feedstock-connector mcp config [--json]"
+  fi
+  if [ "${args[0]}" != "config" ]; then
+    usage_error "mcp 未知子命令: ${args[0]}" "示例: feedstock-connector mcp config [--json]"
+  fi
+  if [ "${#args[@]}" -gt 1 ]; then
+    usage_error "mcp config 未知参数: ${args[1]}" "运行 feedstock-connector mcp --help 查看用法"
+  fi
+}
+
 forward_to_control() {
   local cmd="$1"
   shift
@@ -943,6 +1090,10 @@ forward_to_control() {
   case "$cmd" in
     status|info)
       argv=("$cmd")
+      if [ "$OPT_JSON" -eq 1 ]; then argv+=("--json"); fi
+      ;;
+    download|mcp)
+      argv=("$cmd" "$@")
       if [ "$OPT_JSON" -eq 1 ]; then argv+=("--json"); fi
       ;;
     *)
@@ -1040,8 +1191,8 @@ main() {
 
   if [ "$OPT_JSON" -eq 1 ]; then
     case "$cmd" in
-      status|info) ;;
-      *) usage_error "--json 仅适用于 status 与 info 命令" "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法" ;;
+      status|info|download|mcp) ;;
+      *) usage_error "--json 仅适用于 status、info、download 与 mcp config 命令" "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法" ;;
     esac
   fi
 
@@ -1063,6 +1214,12 @@ main() {
       if [ "${#CMD_ARGS[@]}" -eq 0 ]; then
         usage_error "ingest 需要参数（--request <文件>）" "例如: feedstock-connector ingest --request ./ingest-request.json"
       fi
+      ;;
+    download)
+      validate_download_args ${CMD_ARGS[@]+"${CMD_ARGS[@]}"}
+      ;;
+    mcp)
+      validate_mcp_args ${CMD_ARGS[@]+"${CMD_ARGS[@]}"}
       ;;
     setup)
       ;;

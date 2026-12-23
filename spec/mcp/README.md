@@ -80,7 +80,7 @@
 ### 3.3 运行前提与配置
 
 - `/mcp` 随连接器运行；连接器未运行或 `listen_host` 未覆盖 loopback 时不可用。无需额外端口、进程或配置文件。
-- 本地 MCP 的客户端配置由全局 CLI `feedstock-connector mcp config [--json]` 输出（URL、`Authorization`、CA、数据目录、下载命令与 `mcpServers` 片段）；该命令离线读取安装目录与 PAT 文件，不要求连接器或中心在线。
+- 本地 MCP 的客户端配置由全局 CLI `feedstock-connector mcp config [--client | --json]` 输出：`--client` 在 stdout 输出可直接粘贴的完整客户端 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅含 `url` 与 `headers`，默认不输出 `type`）；`--json` 输出完整诊断字段（URL、`Authorization`、CA、数据目录、下载命令、`mcpServers` 与 `instructions`），用于诊断/自动化；两者互斥。该命令离线读取安装目录与 PAT 文件，不要求连接器或中心在线。
 - **出站 TLS/CA**：工具调用中心沿用连接器配置的 `center_url` 与 `ca_cert_file`（未配置时为系统信任根）；校验证书链与主机名，最低 TLS 1.2；不跟随重定向、不读取代理环境变量。中心不可达返回工具错误 `mcp.center_unreachable`，不泄露 URL 或网络细节。
 
 ## 4. 协议、传输与版本
@@ -376,7 +376,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [
 ```
 
 - 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
-- `feedstock-connector mcp config [--json]` 输出 `download_command` 与 `mcpServers` 配置片段，供本地客户端与调用方配置。
+- `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（无 `type`）；`--json` 输出 `download_command` 与同构 `mcpServers` 片段及诊断字段，供本地客户端与调用方配置。
 
 ## 7. 溯源字段
 

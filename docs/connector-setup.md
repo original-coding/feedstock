@@ -1,21 +1,32 @@
 # 连接器终端配置（setup）
 
-> 状态：当前实现 · 2026-12-18
-> 相关文档：[连接器实现与协议](connector.md) · [中心 Linux 安装](center-install.md) · [部署与证书](deployment.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
+> 状态：当前实现 · 2026-12-22
+> 相关文档：[连接器实现与协议](connector.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [部署与证书](deployment.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
 
-`feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；完成后按输出的下一步命令启动连接器并执行本机接入。
+`feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；安装器会以 `--install-dir <安装目录>/data` 调用 setup，安装完成后由全局 CLI 管理实例（`feedstock-connector status`/`start`/`ingest --request`）。
 
-本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为见 [connector.md](connector.md)，中心部署与证书安装见 [center-install.md](center-install.md) 与 [deployment.md](deployment.md)。
+本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为、全局 CLI 与实例控制入口见 [connector.md](connector.md)，中心部署与证书安装见 [center-install.md](center-install.md) 与 [deployment.md](deployment.md)。
 
 ## 1. 前置条件与命令入口
 
+安装后（推荐）：
+
 ```sh
-feedstock-connector setup                 # 交互式（需要 TTY）
-feedstock-connector setup --help          # 全部选项与退出码
+feedstock-connector setup                 # 全局 CLI；交互式（需要 TTY）
+feedstock-connector setup --help          # 全局简版中文帮助（完整选项见本文与包内 setup --help）
 feedstock-connector setup --non-interactive <选项...>   # 自动化/测试
-node dist/cli.js setup [选项...]          # 源码构建产物等价入口
 ```
 
+直接调用包内入口（手工排障或未安装场景）：
+
+```sh
+./bin/feedstock-connector setup [选项...]              # Linux 包内 wrapper
+.\feedstock-connector.cmd setup [选项...]              # Windows 包根应用入口
+<安装目录>/connector.sh setup [选项...]                # 实例控制入口（Windows: connector.cmd）
+node dist/cli.js setup [选项...]                       # 源码构建产物等价入口
+```
+
+- 安装后的日常管理使用全局 CLI（`feedstock-connector status/start/stop/restart/logs/ingest/uninstall`）；`setup` 成功后打印的 `feedstock-connector serve --config ...` 与 `feedstock-connector ingest --config ...` 是**包内直接运行方式**，适用于未安装布局或手工排障；安装后请用全局 CLI 的 `start`/`status`/`ingest --request`。全局 CLI 的 `setup --help` 输出中文简版帮助（说明 `--` 透传、常用示例与完整选项入口）；完整选项见本文与包内 `setup --help`。直接调用实例控制入口 `<安装目录>/connector.sh setup --help`（Windows `<InstallDir>\connector.cmd setup --help`）会委托 `dist/cli.js setup --help`（容器形态在 Docker/镜像可用时委托镜像内帮助）。
 - 交互模式：`--non-interactive` 未设置且 stdin 是 TTY。提示为中文，密码/PAT/连接器凭据提示不回显。
 - 非交互模式：`--non-interactive` 或 stdin 不是 TTY。缺少必需输入直接失败（退出码 2），不会等待输入。
 - 前置条件：中心已启动且可从连接器主机通过 HTTPS 访问；已有中心安装器输出的部署 CA 指纹或 CA 文件（或部署 CA 已安装到系统信任）；连接器所属数据源账户的 PAT 或用户名/密码。
@@ -23,7 +34,7 @@ node dist/cli.js setup [选项...]          # 源码构建产物等价入口
 
 ## 2. 产物、目录与权限
 
-默认布局（`--install-dir` 缺省时取当前目录；只提供 `--config` 时取其所在目录）：
+默认布局（`--install-dir` 缺省时取当前目录；只提供 `--config` 时取其所在目录；安装器布局下 `--install-dir` 为 `<安装目录>/data`）：
 
 ```
 <install-dir>/
@@ -34,19 +45,28 @@ node dist/cli.js setup [选项...]          # 源码构建产物等价入口
     tls.crt               0600  连接器 TLS 叶子证书
     tls.key               0600  TLS 私钥（仅本机生成或用户提供，绝不发送给中心）
   storage/                0700  连接器本地存储根目录
-  skills/                 0755  随连接器包安装/更新的 Agent SKILL（不在 data/ 内）
 ```
 
-- 独立连接器包的 `setup` 会把包内 `skills/` 安装/更新到 `<install-dir>/skills/`（容器安装由连接器安装器负责同样布局）；外部 agent 可通过技能目录链接使用，技能配置跟随安装目录中的 `connector.json` 与 `secrets/pat.txt`。
+- `setup` 不安装、不读取任何技能目录；连接器包与安装布局不包含 `skills/`。数据治理 SKILL 独立打包交付（见 [data-governance.md](data-governance.md)），只通过全局 CLI 使用连接器。
 - `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
 - 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
 - 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。
-- setup 不启动连接器服务，也不写入 `storage/` 之外的数据。成功后输出启动命令与各文件路径，例如：
+- setup 不启动连接器服务，也不写入 `storage/` 之外的数据。成功后输出启动命令与各文件路径。安装布局下使用全局 CLI 管理：
+
+```sh
+feedstock-connector status
+feedstock-connector start
+feedstock-connector ingest --request ./request.json
+```
+
+setup 自身打印的下一步是包内直接运行方式（未安装布局或手工排障时使用）：
 
 ```sh
 feedstock-connector serve --config "/abs/path/connector.json"
 feedstock-connector ingest --config "/abs/path/connector.json" --request request.json --pat-file "/abs/path/secrets/pat.txt"
 ```
+
+这两组命令中的 `feedstock-connector` 分别指全局 CLI 与包内 wrapper，命令面不同；安装后请使用全局 CLI 的 `start`/`status`/`ingest --request`（见 [connector.md](connector.md) 第 6 节）。
 
 退出码：`0` 成功；`1` 中心/认证/所有权/CA 信任/TLS 签发失败；`2` 用法、输入、本地路径/端口或已有证书校验错误。
 
@@ -185,24 +205,21 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 ## 7. PAT 文件与 `ingest`
 
 - setup 把 PAT 写入 `<pat-output-file>`（默认 `secrets/pat.txt`，`0600`），内容为单个 token 加换行；`connector.json` 与服务启动配置**不包含 PAT**。
-- `ingest` 新增 PAT 文件读取，并保持原有 `--pat` 与 `FEEDSTOCK_PAT` 行为。优先级：
-
-  ```text
-  --pat <PAT>  >  --pat-file <path>  >  FEEDSTOCK_PAT  >  FEEDSTOCK_PAT_FILE
-  ```
-
-- `--pat-file` 读取 UTF-8 文件并去除首尾空白；空文件、不可读文件、或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
+- 安装后的接入通过全局 CLI：`feedstock-connector ingest --request <ingest-request.json>`。实例控制入口读取 `data/connector.json` 与默认 `data/secrets/pat.txt`，无需也无法在命令行传入配置路径；`--pat-file`/`--pat` 仍可在需要时覆盖。
+- 包内 `ingest` 与 `dist/cli.js ingest` 保留 `--config` 与 PAT 读取：优先级 `--pat <PAT>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；`--pat-file` 读取 UTF-8 文件并去除首尾空白，空文件、不可读文件或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
 - 推荐用法（避免 PAT 进入命令行参数、shell 历史或日志）：
 
   ```sh
-  feedstock-connector ingest --config /etc/feedstock/connector.json \
+  # 安装布局（推荐）：CLI 从实例内部读取配置与 PAT
+  feedstock-connector ingest --request request.json
+
+  # 包内直接运行 / 排障：显式传配置与 PAT 文件
+  ./bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json \
     --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
-  # 或
-  FEEDSTOCK_PAT_FILE=/etc/feedstock/connector/secrets/pat.txt \
-    feedstock-connector ingest --config /etc/feedstock/connector.json --request request.json
   ```
 
-- 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。已有 `--pat`/`FEEDSTOCK_PAT` 仍可用；setup 生成的 PAT 文件可直接用于 `ingest`。
+- 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。`setup` 生成的 PAT 文件由实例控制入口自动读取；包内直接运行时可直接作为 `--pat-file`。
+- `ingest` 的请求文件是连接器主机上的文件；`local_disk_path` 使用连接器主机规范真实绝对路径（不能是符号链接或包含符号链接分量）。容器形态会把请求引用的宿主普通文件只读挂载进容器，独立包/Windows 直接读取宿主路径；`/data/...` 兼容用法仅适用于容器形态。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
 - **已知限制**：归属要求由流程与 `setup` 的 owner 校验保证；中心 `POST /api/v1/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验。首次接入后应核对项目 `owner`（见 [data-governance.md](data-governance.md) 第 7.1 节）。
 
 ## 8. TLS 证书：自动签发、已有证书与组织 CA
@@ -255,9 +272,9 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
 - 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
 - 生产端口：Windows 连接器 setup 默认监听 `9045`，Linux 容器默认 `9044`；与开发 `9443,9444`、人工验收 `9543,9544` 等环境端口隔离。可用 `--listen-port` 显式覆盖。
-- 入口：发布包的 Windows `.cmd`/PowerShell 入口把 `setup` 参数转发到 `dist/cli.js`；本仓库提供 `dist/cli.js setup` 等价入口。Windows 实机安装、证书信任与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与命令行行为。
-- Windows 托盘安装/更新包：包内 `install-connector-windows.cmd` 可把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`），保留 `<安装目录>\data` 中的配置与秘密，并以托盘应用后台运行；安装脚本首次可调用 `setup --install-dir <安装目录>\data`。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
-- 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md)。
+- 入口：包根 `feedstock-connector.cmd`/`.ps1` 是应用入口，把 `setup` 参数转发到 `dist/cli.js`；安装后 `<InstallDir>\connector.cmd` 是实例控制入口，PATH 中的全局 `feedstock-connector.cmd` 转发到该入口。`feedstock-connector setup --help` 显示全局简版帮助（完整选项见本文与包内 `feedstock-connector.cmd setup --help`）；直接调用 `<InstallDir>\connector.cmd setup --help` 会委托 `app\dist\cli.js setup --help`。Windows 实机安装、证书信任、全局 CLI PATH 与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与静态脚本。
+- Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data`，保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器新增 `-CliDir`/`-ForceCli`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
+- 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md) 第 7.4 节。
 
 ## 10. SAN 与同机部署限制
 
@@ -275,14 +292,14 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 
 已知限制：
 
-- setup 不启动服务、不注册 systemd/Windows Service、不自动续期；续期通过重新运行 setup。
+- setup 不启动服务、不注册 systemd/Windows Service、不自动续期；续期通过重新运行 setup。安装后的启停、日志与卸载由全局 CLI/实例控制入口负责。
 - 不实现 CRL/OCSP/在线吊销与证书查询；不处理 CA 私钥；不提供 CSR/待签公钥单独输出模式。
-- `--install-system-ca` 仅覆盖 Linux Debian/RHEL 系（需 root）与 Windows 当前用户根存储；其他平台/权限不足时明确提示未安装与手工命令。
+- `--install-system-ca` 仅覆盖 Linux Debian/RHEL 系（需 root）与 Windows 当前用户根存储；其他平台/权限不足时明确提示未安装与手工命令；容器形态不支持该选项（提示并忽略）。
 - `--ca-source system` 依赖 `/api/v1/ca` 可用来获取校验证书链；若中心未暴露 `/ca` 请使用 `--ca-file`。
 - 监听端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。
 - 重新运行 setup 会原子替换同一路径下的 `connector.json`、`secrets/*` 文件；旧文件不保留备份。
 - 中心侧资源不随本地失败自动回滚：若在创建 PAT 或连接器后证书签发/本地写入失败，已创建的 PAT 与连接器仍保留在中心；可复用已有 `connector_id`/凭据重试，或在中心撤销 PAT、重置连接器凭据后重试。
-- setup 的当前行为以本文为准；连接器协议与配置字段见 [connector.md](connector.md)，中心安装与 CA 管理见 [center-install.md](center-install.md)。
+- setup 的当前行为以本文为准；连接器协议与配置字段见 [connector.md](connector.md)，全局 CLI、实例控制入口与安装布局见 [connector.md](connector.md) 第 6–7 节，中心安装与 CA 管理见 [center-install.md](center-install.md)。
 
 常见错误与处理：
 
@@ -307,6 +324,14 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 cd src/connector
 npm test           # 构建 + 全部连接器测试（含 setup 交互/非交互、CA/TLS、所有权、PAT 文件与 ingest）
 npm run typecheck
+npm run verify-package   # 打包后对 fake 中心做安装器全生命周期/status/ingest/卸载校验
+
+# 仓库根：实例控制入口、全局 CLI 与安装器测试
+bash tests/connector/test-control-entry.sh
+bash tests/connector/test-global-cli.sh
+bash tests/connector/test-container-install.sh
+bash tests/connector/test-standalone-install.sh
+bash tests/connector/test-windows-files.sh
 ```
 
-测试覆盖：交互与非交互关键路径、登录与强制改密、创建/复用 PAT 与连接器、owner 不一致（含管理员）、CA 指纹缺失/不符/响应头不一致、`/ca` 503、已有 CA 文件与系统信任、证书签发成功/503/SAN 拒绝/响应不一致/私钥不匹配/过期、已有证书校验、0600 权限、目录不存在/不可写/端口占用、URL/端口/SAN 校验、Windows 路径逻辑与系统信任命令、`ingest` PAT 文件与优先级、输出与错误脱敏。
+测试覆盖：交互与非交互关键路径、登录与强制改密、创建/复用 PAT 与连接器、owner 不一致（含管理员）、CA 指纹缺失/不符/响应头不一致、`/ca` 503、已有 CA 文件与系统信任、证书签发成功/503/SAN 拒绝/响应不一致/私钥不匹配/过期、已有证书校验、0600 权限、目录不存在/不可写/端口占用、URL/端口/SAN 校验、Windows 路径逻辑与系统信任命令、`ingest` PAT 文件与优先级、输出与错误脱敏；全局 CLI/实例控制入口/安装器与 SKILL 包的测试覆盖见 [tests/connector/README.md](../tests/connector/README.md)。

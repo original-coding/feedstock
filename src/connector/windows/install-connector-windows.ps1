@@ -1,11 +1,15 @@
-# feedstock connector Windows install/update script (per-user, no administrator required).
-# Installs the package under %LOCALAPPDATA%\feedstock-connector by default, keeps the
-# persistent data directory, optionally runs setup, and creates a Start Menu shortcut.
-# The tray app is started by the user; use -Start to launch it immediately after install.
-# Auto-start at login is optional (-AutoStart or the tray menu).
+﻿# feedstock 连接器 Windows 安装/更新脚本（当前用户安装，无需管理员权限）。
+# 默认安装到 %LOCALAPPDATA%\feedstock-connector；升级时保留 data\。
+# 安装实例控制入口 <InstallDir>\connector.cmd 与全局 CLI feedstock-connector.cmd（优先当前用户
+# PATH 中可写目录，优先 %LOCALAPPDATA%\Microsoft\WindowsApps；否则回退 <InstallDir>\bin 并追加
+# HKCU Path），更新当前实例指针 %LOCALAPPDATA%\feedstock-connector\current，并按需执行 setup。
+# 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。
+# 本脚本不安装 Agent SKILL；升级时会清理旧 <InstallDir>\skills 与 <InstallDir>\data\skills。
 [CmdletBinding()]
 param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'feedstock-connector'),
+  [string]$CliDir = '',
+  [switch]$ForceCli,
   [switch]$AutoStart,
   [switch]$NoAutoStart,
   [switch]$Start,
@@ -15,35 +19,494 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PackageDir = $PSScriptRoot
+$CliMarker = 'rem feedstock-connector-managed: v1'
+$VersionPlaceholder = '@FEEDSTOCK_CONNECTOR_VERSION@'
+$DefaultPort = '9045'
+$GlobalCliCmdName = 'feedstock-connector.cmd'
+$GlobalCliHelperName = 'feedstock-connector-cli.ps1'
+
+function Test-Interactive {
+  try { return (-not [Console]::IsInputRedirected) } catch { return $false }
+}
+
+function Read-Confirm {
+  param([string]$Prompt)
+  if (-not (Test-Interactive)) { return $false }
+  try {
+    $answer = Read-Host ($Prompt + ' [y/N]')
+  } catch {
+    return $false
+  }
+  if ($null -eq $answer) { return $false }
+  $text = ([string]$answer).Trim().ToLowerInvariant()
+  return ($text -eq 'y' -or $text -eq 'yes' -or $text -eq '是')
+}
+
+function Get-ItemIfExists {
+  param([string]$Path)
+  if ([string]::IsNullOrEmpty($Path)) { return $null }
+  try {
+    return (Get-Item -LiteralPath $Path -Force -ErrorAction Stop)
+  } catch {
+    return $null
+  }
+}
+
+function Test-IsReparsePoint {
+  param([string]$Path)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item) { return $false }
+  return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Normalize-WinPath {
+  param([string]$Path)
+  if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+  $full = [System.IO.Path]::GetFullPath($Path)
+  if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+  return $full
+}
+
+function Test-SamePath {
+  param([string]$Left, [string]$Right)
+  if ([string]::IsNullOrEmpty($Left) -or [string]::IsNullOrEmpty($Right)) { return $false }
+  try {
+    $a = Normalize-WinPath $Left
+    $b = Normalize-WinPath $Right
+  } catch {
+    return $false
+  }
+  if ($a.Length -eq 0 -or $b.Length -eq 0) { return $false }
+  return [string]::Equals($a, $b, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-PathInsideDir {
+  param([string]$Parent, [string]$Child)
+  try {
+    $p = Normalize-WinPath $Parent
+    $c = Normalize-WinPath $Child
+  } catch {
+    return $false
+  }
+  if ($p.Length -eq 0 -or $c.Length -eq 0) { return $false }
+  if ([string]::Equals($p, $c, [System.StringComparison]::OrdinalIgnoreCase)) { return $false }
+  $prefix = $p
+  if (-not $prefix.EndsWith('\')) { $prefix = $prefix + '\' }
+  return $c.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Remove-PathSafe {
+  param([string]$Path)
+  if ([string]::IsNullOrEmpty($Path)) { return }
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item) { return }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    if ($item.PSIsContainer) {
+      [System.IO.Directory]::Delete($Path, $false)
+    } else {
+      [System.IO.File]::Delete($Path)
+    }
+    return
+  }
+  Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+function Read-InstallEnv {
+  param([string]$Path)
+  $map = @{}
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $map }
+  try {
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+  } catch {
+    return $map
+  }
+  if ($text.Length -gt 0 -and [int]$text[0] -eq 0xFEFF) { $text = $text.Substring(1) }
+  foreach ($line in ($text -split "`r?`n")) {
+    if ($null -eq $line) { continue }
+    $l = $line.Trim()
+    if ($l.Length -eq 0 -or $l.StartsWith('#')) { continue }
+    $idx = $l.IndexOf('=')
+    if ($idx -lt 1) { continue }
+    $key = $l.Substring(0, $idx).Trim()
+    $val = $l.Substring($idx + 1)
+    if ($val.Length -ge 2 -and $val.StartsWith('"') -and $val.EndsWith('"')) {
+      $val = $val.Substring(1, $val.Length - 2)
+      $val = $val.Replace('\\', '\').Replace('\"', '"').Replace('$$', '$')
+    } elseif ($val.Length -ge 2 -and $val.StartsWith("'") -and $val.EndsWith("'")) {
+      $val = $val.Substring(1, $val.Length - 2)
+    }
+    $map[$key] = $val
+  }
+  return $map
+}
+
+function Get-EnvValue {
+  param([hashtable]$Map, [string]$Key, [string]$Default = '')
+  if ($null -ne $Map -and $Map.ContainsKey($Key)) {
+    $value = [string]$Map[$Key]
+    if ($value.Length -gt 0) { return $value }
+  }
+  return $Default
+}
+
+# 读取 HKCU\Environment\Path 的原始值（不展开 %VAR%）与值类型，写入时保留 REG_EXPAND_SZ/REG_SZ。
+function Get-UserPathRaw {
+  $result = @{ Exists = $false; Value = ''; Kind = [Microsoft.Win32.RegistryValueKind]::ExpandString }
+  try {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $false)
+    if ($null -eq $key) { return $result }
+    try {
+      $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $kind = $key.GetValueKind('Path')
+    } catch {
+      $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+      $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    } finally {
+      $key.Close()
+    }
+    if ($null -eq $value) { return $result }
+    return @{ Exists = $true; Value = [string]$value; Kind = $kind }
+  } catch {
+    return $result
+  }
+}
+
+function Set-UserPathRaw {
+  param([string]$Value, [Microsoft.Win32.RegistryValueKind]$Kind, [bool]$Create = $false)
+  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+  if ($null -eq $key) {
+    if (-not $Create) { throw '无法打开用户环境变量注册表项 HKCU\Environment' }
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+  }
+  try {
+    $key.SetValue('Path', $Value, $Kind)
+  } finally {
+    $key.Close()
+  }
+}
+
+function Test-PathListContainsDir {
+  param([string]$PathValue, [string]$Dir)
+  if ([string]::IsNullOrEmpty($PathValue) -or [string]::IsNullOrWhiteSpace($Dir)) { return $false }
+  $target = ''
+  try { $target = Normalize-WinPath $Dir } catch { return $false }
+  if ($target.Length -eq 0) { return $false }
+  foreach ($part in ($PathValue -split ';')) {
+    $entry = ([string]$part).Trim()
+    if ($entry.Length -ge 2 -and $entry.StartsWith('"') -and $entry.EndsWith('"')) {
+      $entry = $entry.Substring(1, $entry.Length - 2)
+    }
+    if ($entry.Length -eq 0) { continue }
+    try { $entry = [Environment]::ExpandEnvironmentVariables($entry) } catch { continue }
+    if ($entry.Length -eq 0) { continue }
+    try { $norm = Normalize-WinPath $entry } catch { continue }
+    if ([string]::Equals($norm, $target, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+  }
+  return $false
+}
+
+function Test-DirectoryWritable {
+  param([string]$Dir)
+  if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+  $probe = Join-Path $Dir ('.feedstock-write-probe.' + [Guid]::NewGuid().ToString('N'))
+  try {
+    [System.IO.File]::WriteAllText($probe, 'probe', (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::Delete($probe)
+    return $true
+  } catch {
+    try {
+      if (Test-Path -LiteralPath $probe) { [System.IO.File]::Delete($probe) }
+    } catch {
+    }
+    return $false
+  }
+}
+
+function Get-CliCandidateDirs {
+  $result = @()
+  $seen = @()
+  $userPath = ''
+  try { $userPath = [string](Get-UserPathRaw).Value } catch { $userPath = '' }
+  $windowsApps = ''
+  if (-not [string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
+    $windowsApps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+  }
+  if ($windowsApps.Length -gt 0 -and (Test-Path -LiteralPath $windowsApps -PathType Container) -and (Test-PathListContainsDir $userPath $windowsApps)) {
+    if ($seen -notcontains $windowsApps) { $seen += $windowsApps; $result += $windowsApps }
+  }
+  foreach ($part in ($userPath -split ';')) {
+    $entry = ([string]$part).Trim()
+    if ($entry.Length -ge 2 -and $entry.StartsWith('"') -and $entry.EndsWith('"')) {
+      $entry = $entry.Substring(1, $entry.Length - 2)
+    }
+    if ($entry.Length -eq 0) { continue }
+    try { $entry = [Environment]::ExpandEnvironmentVariables($entry) } catch { continue }
+    if ($entry.Length -eq 0) { continue }
+    try { $norm = Normalize-WinPath $entry } catch { continue }
+    if ($norm.Length -eq 0) { continue }
+    if ($seen -notcontains $norm) { $seen += $norm; $result += $norm }
+  }
+  return $result
+}
+
+function Select-CliDir {
+  param([string]$Requested, [string]$InstallDir, [string]$LegacyDir = '')
+  if (-not [string]::IsNullOrWhiteSpace($Requested)) {
+    $dir = Normalize-WinPath $Requested
+    if ($dir.Length -eq 0) { throw "无效的 -CliDir：$Requested" }
+    if (Test-IsReparsePoint $dir) { throw "CLI 目标目录是符号链接（重解析点），已拒绝：$dir。请传入真实目录。" }
+    $item = Get-ItemIfExists $dir
+    if ($null -ne $item -and (-not $item.PSIsContainer)) { throw "CLI 目标路径已存在且不是目录：$dir。请传入目录。" }
+    return @{ Dir = $dir; Source = 'explicit' }
+  }
+  # 升级且未显式指定 -CliDir：旧 install.env 记录的 CLI 位置存在且为本项目 marker CLI 时沿用，
+  # 避免升级后把 CLI 装到默认位置、留下旧的 marker CLI/PATH 项。
+  if (-not [string]::IsNullOrWhiteSpace($LegacyDir)) {
+    return @{ Dir = $LegacyDir; Source = 'legacy' }
+  }
+  foreach ($candidate in @(Get-CliCandidateDirs)) {
+    if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+    if (Test-IsReparsePoint $candidate) { continue }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
+    if (Test-DirectoryWritable $candidate) { return @{ Dir = $candidate; Source = 'path' } }
+  }
+  $fallback = Join-Path $InstallDir 'bin'
+  if (Test-IsReparsePoint $fallback) { throw "回退 CLI 目录是符号链接（重解析点），已拒绝：$fallback。请改用 -CliDir <目录> 指定真实目录。" }
+  $item = Get-ItemIfExists $fallback
+  if ($null -ne $item -and (-not $item.PSIsContainer)) { throw "回退 CLI 路径已存在且不是目录：$fallback。请改用 -CliDir <目录>。" }
+  return @{ Dir = $fallback; Source = 'fallback' }
+}
+
+function Get-ConflictState {
+  param([string]$Path)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item) { return 'missing' }
+  if ($item.PSIsContainer) { return 'directory' }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'reparse' }
+  try {
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+  } catch {
+    return 'unreadable'
+  }
+  if ($text.IndexOf($CliMarker, [System.StringComparison]::Ordinal) -ge 0) { return 'managed' }
+  return 'unknown'
+}
+
+function Get-LegacyCliDir {
+  param([hashtable]$OldEnv)
+  $candidates = @()
+  $oldGlobalCli = Get-EnvValue -Map $OldEnv -Key 'GLOBAL_CLI_PATH'
+  if ($oldGlobalCli.Length -gt 0) {
+    try {
+      $globalParent = Split-Path -Parent $oldGlobalCli
+      if ($globalParent.Length -gt 0) { $candidates += $globalParent }
+    } catch {
+    }
+  }
+  $oldCliDir = Get-EnvValue -Map $OldEnv -Key 'CLI_DIR'
+  if ($oldCliDir.Length -gt 0) { $candidates += $oldCliDir }
+  $seen = @()
+  foreach ($raw in $candidates) {
+    if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+    $dir = ''
+    try {
+      $dir = Normalize-WinPath $raw
+    } catch {
+      continue
+    }
+    if ($dir.Length -eq 0) { continue }
+    if ($seen -contains $dir) { continue }
+    $seen += $dir
+    if (Test-IsReparsePoint $dir) { continue }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+    if (-not (Test-DirectoryWritable $dir)) { continue }
+    $legacyCmd = Join-Path $dir $GlobalCliCmdName
+    if ((Get-ConflictState $legacyCmd) -ne 'managed') { continue }
+    return $dir
+  }
+  return ''
+}
+
+function Resolve-CliConflicts {
+  param([string]$CmdPath, [string]$HelperPath, [bool]$AllowOverwrite)
+  $targets = @($CmdPath, $HelperPath)
+  $states = @{}
+  foreach ($target in $targets) {
+    $states[$target] = Get-ConflictState $target
+    if ($states[$target] -eq 'directory') {
+      throw "全局 CLI 目标同名路径是目录，无法安装（即使 -ForceCli 也不覆盖）：$target。请改用 -CliDir <目录> 指定其他目录。"
+    }
+  }
+  $blocked = @()
+  foreach ($target in $targets) {
+    $state = [string]$states[$target]
+    if ($state -eq 'missing' -or $state -eq 'managed') { continue }
+    $blocked += $target
+  }
+  if ($blocked.Count -eq 0) { return }
+  if ($AllowOverwrite) {
+    foreach ($target in $blocked) {
+      if (Test-IsReparsePoint $target) { [System.IO.File]::Delete($target) }
+    }
+    return
+  }
+  if (-not (Test-Interactive)) {
+    throw ("全局 CLI 目标位置存在非本项目文件：" + ($blocked -join '；') + "。非交互安装不会覆盖未知文件；请改用 -CliDir <目录>，或确认后加 -ForceCli。")
+  }
+  $replace = Read-Confirm ("以下同名文件不是本项目生成的全局 CLI：" + ($blocked -join '；') + "。是否清空并替换？选择否则不改动")
+  if (-not $replace) {
+    throw ("已取消全局 CLI 安装：目标位置存在非本项目文件（" + ($blocked -join '；') + "）。请改用 -CliDir <目录>，或确认后加 -ForceCli。")
+  }
+  foreach ($target in $blocked) {
+    if (Test-IsReparsePoint $target) { [System.IO.File]::Delete($target) }
+  }
+}
+
+function Write-Utf8Atomic {
+  param([string]$Path, [string]$Content, [bool]$WithBom)
+  $dir = Split-Path -Parent $Path
+  $tmp = Join-Path $dir ('.feedstock-cli.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  $encoding = New-Object System.Text.UTF8Encoding($WithBom)
+  try {
+    [System.IO.File]::WriteAllText($tmp, $Content, $encoding)
+    $existing = Get-ItemIfExists $Path
+    if ($null -ne $existing) {
+      if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        if ($existing.PSIsContainer) { throw "目标同名路径是目录：$Path" }
+        [System.IO.File]::Delete($Path)
+      }
+    }
+    Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+  } catch {
+    try {
+      if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    } catch {
+    }
+    throw
+  }
+}
+
+function Copy-FileAtomic {
+  param([string]$Source, [string]$Destination)
+  $dir = Split-Path -Parent $Destination
+  $tmp = Join-Path $dir ('.feedstock-copy.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+  try {
+    [System.IO.File]::Copy($Source, $tmp, $true)
+    $existing = Get-ItemIfExists $Destination
+    if ($null -ne $existing) {
+      if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        if ($existing.PSIsContainer) { throw "目标同名路径是目录：$Destination" }
+        [System.IO.File]::Delete($Destination)
+      }
+    }
+    Move-Item -LiteralPath $tmp -Destination $Destination -Force -ErrorAction Stop
+  } catch {
+    try {
+      if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    } catch {
+    }
+    throw
+  }
+}
+
+function Assert-InstallDirUsable {
+  param([string]$Dir)
+  $item = Get-ItemIfExists $Dir
+  if ($null -eq $item) { return }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "安装目录是符号链接（重解析点），已拒绝：$Dir。请使用真实目录。"
+  }
+  if (-not $item.PSIsContainer) {
+    throw "安装路径已存在且不是目录：$Dir。请改用其他 -InstallDir 或移除该文件。"
+  }
+  $envFile = Join-Path $Dir 'install.env'
+  $envItem = Get-ItemIfExists $envFile
+  if ($null -ne $envItem) {
+    if (($envItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+      throw "install.env 是符号链接（重解析点），已拒绝：$envFile。请修复或改用其他安装目录。"
+    }
+    if (-not $envItem.PSIsContainer) {
+      $existing = Read-InstallEnv -Path $envFile
+      $format = Get-EnvValue -Map $existing -Key 'INSTALL_FORMAT'
+      if ($format -ne '1') {
+        throw "已有安装状态无效（INSTALL_FORMAT 必须为 1）：$envFile。请修复或改用其他安装目录。"
+      }
+      $oldKind = Get-EnvValue -Map $existing -Key 'INSTALL_KIND'
+      if ($oldKind.Length -gt 0 -and $oldKind -ne 'windows') {
+        throw "目标目录已存在其它类型（$oldKind）的连接器安装：$Dir。请改用独立的安装目录。"
+      }
+      return
+    }
+  }
+  $entries = @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue)
+  foreach ($entry in $entries) {
+    $name = [string]$entry.Name
+    # 默认安装目录与当前实例指针同目录：允许 current；也允许卸载后保留的 data 与旧布局/临时残留。
+    if ($name -ieq 'current' -or $name -ieq 'data' -or $name -ieq 'logs' -or $name -ieq 'app' -or $name -ieq 'bin' -or $name -ieq 'skills') { continue }
+    if ($name -like '.skills.new.*' -or $name -like '.skills.old.*' -or $name -like '.app.new.*' -or $name -like '.app.old.*') { continue }
+    throw "目标目录非空且不是已有安装：$Dir（发现 $name）。请改用空目录或清理现有文件。"
+  }
+}
+
+function Get-ConnectorCommandPatterns {
+  param([string]$ConfigPath)
+  $escapedConfig = [Management.Automation.WildcardPattern]::Escape($ConfigPath)
+  return @('*server.js*', ('*' + $escapedConfig + '*'))
+}
+
+function Get-TrayCommandPatterns {
+  param([string]$TrayScript, [string]$InstallDir)
+  $escapedTray = [Management.Automation.WildcardPattern]::Escape($TrayScript)
+  $escapedInstall = [Management.Automation.WildcardPattern]::Escape($InstallDir)
+  return @(('*' + $escapedTray + '*'), ('*' + $escapedInstall + '*'))
+}
 
 function Stop-ProcessFromPidFile {
-  param([string]$Path)
+  param([string]$Path, [string]$ProcessName, [string[]]$CommandPatterns)
   if (-not (Test-Path -LiteralPath $Path)) { return }
   $raw = Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($raw -and $raw.Trim() -match '^\d+$') {
-    $processId = [int]$raw.Trim()
-    $proc = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if ($proc) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+  if ($raw -and ([string]$raw).Trim() -match '^\d+$') {
+    $processId = [int](([string]$raw).Trim())
+    if ($processId -gt 1) {
+      $owned = $false
+      # 按命令行核对归属，避免 pid 被复用后误杀其他进程；CIM 不可用时保守不杀，仅清理 pid 文件。
+      try {
+        $info = Get-CimInstance Win32_Process -Filter "ProcessId = $processId" -ErrorAction Stop
+        if ($null -ne $info -and $info.Name -and $info.CommandLine) {
+          $nameOk = ([string]$info.Name -ieq $ProcessName)
+          $matchOk = $true
+          foreach ($pattern in $CommandPatterns) {
+            if (([string]$info.CommandLine) -notlike $pattern) { $matchOk = $false }
+          }
+          if ($nameOk -and $matchOk) { $owned = $true }
+        }
+      } catch {
+        $owned = $false
+      }
+      if ($owned) { Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue }
+    }
   }
   Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
 }
 
 function Stop-Existing {
-  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript)
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid')
-  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid')
+  param([string]$LogDir, [string]$ConfigPath, [string]$TrayScript, [string]$InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'tray.pid') -ProcessName 'powershell.exe' -CommandPatterns (Get-TrayCommandPatterns -TrayScript $TrayScript -InstallDir $InstallDir)
+  Stop-ProcessFromPidFile (Join-Path $LogDir 'connector.pid') -ProcessName 'node.exe' -CommandPatterns (Get-ConnectorCommandPatterns -ConfigPath $ConfigPath)
   try {
     $pattern = '*' + [Management.Automation.WildcardPattern]::Escape($ConfigPath) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue |
       Where-Object { $_.CommandLine -and $_.CommandLine -like $pattern } |
       ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  } catch {}
+  } catch {
+  }
   try {
     $trayPattern = '*' + [Management.Automation.WildcardPattern]::Escape($TrayScript) + '*'
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
       Where-Object { $_.CommandLine -and $_.CommandLine -like $trayPattern } |
       ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-  } catch {}
+  } catch {
+  }
 }
 
 function New-Shortcut {
@@ -64,11 +527,28 @@ function New-Shortcut {
   $shortcut.Save()
 }
 
+function Test-ShortcutBelongsToInstall {
+  param([string]$Path, [string]$TrayScript, [string]$UninstallScript, [string]$InstallDir)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item -or $item.PSIsContainer) { return $false }
+  try {
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcut = $shell.CreateShortcut($Path)
+    $text = ([string]$shortcut.TargetPath) + ' ' + ([string]$shortcut.Arguments) + ' ' + ([string]$shortcut.WorkingDirectory)
+  } catch {
+    return $false
+  }
+  if ($text.IndexOf($TrayScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  if ($text.IndexOf($UninstallScript, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  if ($text.IndexOf(('"' + $InstallDir + '"'), [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+  return $false
+}
+
 function Update-App {
   param([string]$PackageDir, [string]$InstallDir, [string]$AppDir)
   $newApp = Join-Path $InstallDir ('.app.new.' + [Guid]::NewGuid().ToString('N'))
   $oldApp = Join-Path $InstallDir ('.app.old.' + [Guid]::NewGuid().ToString('N'))
-  if (Test-Path -LiteralPath $newApp) { Remove-Item -LiteralPath $newApp -Recurse -Force }
+  Remove-PathSafe $newApp
   New-Item -ItemType Directory -Force -Path $newApp | Out-Null
   foreach ($entry in @(
     'dist',
@@ -81,7 +561,7 @@ function Update-App {
   )) {
     $source = Join-Path $PackageDir $entry
     if (-not (Test-Path -LiteralPath $source)) {
-      throw "Package is missing $entry."
+      throw "安装包缺少 $entry。请重新解压完整的连接器包。"
     }
     Copy-Item -LiteralPath $source -Destination $newApp -Recurse -Force
   }
@@ -91,7 +571,7 @@ function Update-App {
     }
     Move-Item -LiteralPath $newApp -Destination $AppDir -Force
     if (Test-Path -LiteralPath $oldApp) {
-      Remove-Item -LiteralPath $oldApp -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-PathSafe $oldApp
     }
   } catch {
     if ((-not (Test-Path -LiteralPath $AppDir)) -and (Test-Path -LiteralPath $oldApp)) {
@@ -101,66 +581,213 @@ function Update-App {
   }
 }
 
-function Update-Skills {
-  param([string]$PackageDir, [string]$InstallDir)
-  $source = Join-Path $PackageDir 'skills'
-  foreach ($skill in @('feedstock-data-governance', 'feedstock-retrieval')) {
-    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $source $skill) 'SKILL.md'))) {
-      throw "Package is missing skills\$skill\SKILL.md."
+function Remove-LegacySkills {
+  param([string]$InstallDir)
+  $removed = $false
+  foreach ($legacy in @((Join-Path $InstallDir 'skills'), (Join-Path $InstallDir 'data\skills'))) {
+    if (Test-Path -LiteralPath $legacy) {
+      Remove-PathSafe $legacy
+      $removed = $true
     }
   }
-  $target = Join-Path $InstallDir 'skills'
-  $newSkills = Join-Path $InstallDir ('.skills.new.' + [Guid]::NewGuid().ToString('N'))
-  $oldSkills = Join-Path $InstallDir ('.skills.old.' + [Guid]::NewGuid().ToString('N'))
-  if (Test-Path -LiteralPath $newSkills) { Remove-Item -LiteralPath $newSkills -Recurse -Force }
-  Copy-Item -LiteralPath $source -Destination $newSkills -Recurse -Force
-  try {
-    if (Test-Path -LiteralPath $target) {
-      Move-Item -LiteralPath $target -Destination $oldSkills -Force
+  foreach ($dir in @($InstallDir, (Join-Path $InstallDir 'data'))) {
+    foreach ($stale in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -like '.skills.new.*' -or $_.Name -like '.skills.old.*' })) {
+      Remove-PathSafe $stale.FullName
     }
-    Move-Item -LiteralPath $newSkills -Destination $target -Force
-    if (Test-Path -LiteralPath $oldSkills) {
-      Remove-Item -LiteralPath $oldSkills -Recurse -Force -ErrorAction SilentlyContinue
-    }
-  } catch {
-    if ((-not (Test-Path -LiteralPath $target)) -and (Test-Path -LiteralPath $oldSkills)) {
-      Move-Item -LiteralPath $oldSkills -Destination $target -Force
-    }
-    throw
+  }
+  if ($removed) {
+    Write-Host '  已移除旧的 skills 目录（Agent SKILL 已独立交付）。'
   }
 }
 
+function Add-CliDirToUserPath {
+  param([string]$CliDir)
+  $state = Get-UserPathRaw
+  $userPath = [string]$state.Value
+  if (Test-PathListContainsDir $userPath $CliDir) {
+    return @{ Added = $false; Reopen = $false; Error = '' }
+  }
+  # 目录已在当前会话 PATH（例如机器级 PATH）时不改写 HKCU Path，卸载时也不应移除。
+  if (Test-PathListContainsDir ([string]$env:PATH) $CliDir) {
+    return @{ Added = $false; Reopen = $false; Error = '' }
+  }
+  $newValue = $CliDir
+  if (-not [string]::IsNullOrEmpty($userPath)) {
+    $trimmed = $userPath.TrimEnd(';')
+    if ($trimmed.Length -gt 0) { $newValue = $trimmed + ';' + $CliDir }
+  }
+  $kind = $state.Kind
+  if ($kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString -and $kind -ne [Microsoft.Win32.RegistryValueKind]::String) {
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+  }
+  try {
+    Set-UserPathRaw -Value $newValue -Kind $kind -Create $true
+    return @{ Added = $true; Reopen = $true; Error = '' }
+  } catch {
+    return @{ Added = $false; Reopen = $true; Error = [string]$_.Exception.Message }
+  }
+}
+
+function Protect-PointerAcl {
+  param([string]$Dir, [string]$File)
+  try {
+    $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    if ([string]::IsNullOrEmpty($owner)) { return }
+    & icacls.exe $Dir /inheritance:r /grant:r "${owner}:(OI)(CI)F" 2>$null | Out-Null
+    & icacls.exe $File /inheritance:r /grant:r "${owner}:F" 2>$null | Out-Null
+  } catch {
+  }
+}
+
+function Get-PointerPaths {
+  $local = $env:LOCALAPPDATA
+  if ([string]::IsNullOrEmpty($local)) { return @{ Ok = $false; Dir = ''; File = '' } }
+  $dir = Join-Path $local 'feedstock-connector'
+  return @{ Ok = $true; Dir = $dir; File = (Join-Path $dir 'current') }
+}
+
+function Write-Pointer {
+  param([string]$InstallDir)
+  $paths = Get-PointerPaths
+  if (-not $paths.Ok) { throw 'LOCALAPPDATA 未设置，无法写入当前实例指针。请设置 LOCALAPPDATA 后重试。' }
+  $dir = $paths.Dir
+  $ptr = $paths.File
+  if (Test-IsReparsePoint $dir) { throw "当前实例指针目录是符号链接（重解析点），已拒绝写入：$dir。请移除该链接后重试。" }
+  $dirItem = Get-ItemIfExists $dir
+  if ($null -ne $dirItem) {
+    if (-not $dirItem.PSIsContainer) { throw "当前实例指针路径不是目录：$dir。请检查并移除该路径后重试。" }
+  } else {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  }
+  if (Test-IsReparsePoint $ptr) { throw "当前实例指针是符号链接（重解析点），已拒绝覆盖：$ptr。请移除该链接后重试。" }
+  $ptrItem = Get-ItemIfExists $ptr
+  if ($null -ne $ptrItem -and $ptrItem.PSIsContainer) { throw "当前实例指针不是普通文件：$ptr。请检查并移除该路径后重试。" }
+  $canonical = Normalize-WinPath $InstallDir
+  if ($canonical.Length -eq 0 -or (-not [System.IO.Path]::IsPathRooted($canonical))) { throw "安装目录必须是绝对路径，无法写入当前实例指针：$InstallDir" }
+  if ($canonical.IndexOf([char]0) -ge 0 -or $canonical.IndexOf("`r") -ge 0 -or $canonical.IndexOf("`n") -ge 0) {
+    throw '安装目录包含非法控制字符，无法写入当前实例指针。'
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $canonical 'install.env') -PathType Leaf)) { throw "安装目录不是有效安装（缺少 install.env）：$canonical" }
+  if (-not (Test-Path -LiteralPath (Join-Path $canonical 'connector.cmd') -PathType Leaf)) { throw "安装目录不是有效安装（缺少 connector.cmd）：$canonical" }
+  $tmp = Join-Path $dir ('.current.' + [Guid]::NewGuid().ToString('N'))
+  $utf8 = New-Object System.Text.UTF8Encoding($false)
+  try {
+    [System.IO.File]::WriteAllText($tmp, ($canonical + "`n"), $utf8)
+    try {
+      Move-Item -LiteralPath $tmp -Destination $ptr -Force -ErrorAction Stop
+    } catch {
+      if (Test-Path -LiteralPath $ptr) { Remove-Item -LiteralPath $ptr -Force -ErrorAction Stop }
+      Move-Item -LiteralPath $tmp -Destination $ptr -Force -ErrorAction Stop
+    }
+  } catch {
+    try {
+      if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    } catch {
+    }
+    throw "更新当前实例指针失败：$ptr。请检查目录权限后重试。"
+  }
+  Protect-PointerAcl -Dir $dir -File $ptr
+}
+
 try {
-  if (-not (Test-Path -LiteralPath (Join-Path $PackageDir 'BUILD-INFO.json'))) {
-    throw 'Run this script from the extracted feedstock-connector package.'
+  if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
+    throw 'LOCALAPPDATA 未设置，无法确定默认安装目录、当前实例指针与用户 PATH。请设置 LOCALAPPDATA 后重试。'
+  }
+  if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw '安装目录不能为空。请传入 -InstallDir <目录>。' }
+  $buildInfoPath = Join-Path $PackageDir 'BUILD-INFO.json'
+  if (-not (Test-Path -LiteralPath $buildInfoPath -PathType Leaf)) {
+    throw '请从解压后的 feedstock 连接器包目录运行本脚本（缺少 BUILD-INFO.json）。'
+  }
+  $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
+  $version = [string]$buildInfo.version
+  if ([string]::IsNullOrWhiteSpace($version)) { throw 'BUILD-INFO.json 缺少 version。' }
+  if ($version -match '[\r\n\x00]') { throw 'BUILD-INFO.json 的 version 含非法字符。' }
+  $commit = [string]$buildInfo.commit
+  if ([string]::IsNullOrWhiteSpace($commit)) { $commit = 'unknown' }
+
+  foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $PackageDir $requiredEntry) -PathType Leaf)) {
+      throw "安装包缺少文件：$requiredEntry。请重新解压完整的连接器包。"
+    }
+  }
+  $cliCmdTemplate = Join-Path $PackageDir 'feedstock-connector-cli.cmd'
+  $cliHelperTemplate = Join-Path $PackageDir 'feedstock-connector-cli.ps1'
+  $cliCmdTemplateText = [System.IO.File]::ReadAllText($cliCmdTemplate, [System.Text.Encoding]::UTF8)
+  if ($cliCmdTemplateText.IndexOf($CliMarker, [System.StringComparison]::Ordinal) -lt 0) {
+    throw "全局 CLI 模板缺少所有权 marker：$cliCmdTemplate"
+  }
+  if ($cliCmdTemplateText -match '[^\x00-\x7F]') {
+    throw "全局 CLI 模板应为 ASCII：$cliCmdTemplate"
+  }
+  $cliHelperTemplateText = [System.IO.File]::ReadAllText($cliHelperTemplate, [System.Text.Encoding]::UTF8)
+  if ($cliHelperTemplateText.Length -gt 0 -and [int]$cliHelperTemplateText[0] -eq 0xFEFF) {
+    $cliHelperTemplateText = $cliHelperTemplateText.Substring(1)
+  }
+  $placeholderCount = ([regex]::Matches($cliHelperTemplateText, [regex]::Escape($VersionPlaceholder))).Count
+  if ($placeholderCount -ne 1) {
+    throw "全局 CLI 模板版本占位符数量异常（期望 1，实际 $placeholderCount）：$cliHelperTemplate"
   }
 
-  $InstallDir = [IO.Path]::GetFullPath($InstallDir)
+  $InstallDir = Normalize-WinPath $InstallDir
+  if ($InstallDir.Length -eq 0) { throw '安装目录非法。请传入 -InstallDir <目录>。' }
+  if ($AutoStart -and $NoAutoStart) { throw '不能同时使用 -AutoStart 与 -NoAutoStart。' }
   $AppDir = Join-Path $InstallDir 'app'
   $DataDir = Join-Path $InstallDir 'data'
   $LogDir = Join-Path $InstallDir 'logs'
-  $SkillsDir = Join-Path $InstallDir 'skills'
   $ConfigPath = Join-Path $DataDir 'connector.json'
   $TrayScript = Join-Path $AppDir 'feedstock-connector-tray.ps1'
   $UninstallScript = Join-Path $InstallDir 'uninstall-connector-windows.ps1'
-  $existingPidLogs = Join-Path $InstallDir 'logs'
+  $ControlCmd = Join-Path $InstallDir 'connector.cmd'
+  $ControlPs1 = Join-Path $InstallDir 'connector.ps1'
 
   $pkgFull = [IO.Path]::GetFullPath($PackageDir).TrimEnd('\')
-  $installFull = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
-  if ($pkgFull -eq $installFull -or $pkgFull.StartsWith($installFull + '\') -or $installFull.StartsWith($pkgFull + '\')) {
-    throw 'Extract the package outside the install directory, then run install-connector-windows.cmd.'
+  if ((Test-SamePath $pkgFull $InstallDir) -or (Test-PathInsideDir -Parent $InstallDir -Child $pkgFull) -or (Test-PathInsideDir -Parent $pkgFull -Child $InstallDir)) {
+    throw '请将安装包解压到安装目录之外，再运行 install-connector-windows.cmd。'
   }
-  if ($AutoStart -and $NoAutoStart) { throw 'Use either -AutoStart or -NoAutoStart, not both.' }
 
-  New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir, $existingPidLogs | Out-Null
-  Stop-Existing -LogDir $existingPidLogs -ConfigPath $ConfigPath -TrayScript $TrayScript
+  Assert-InstallDirUsable -Dir $InstallDir
+  $envFile = Join-Path $InstallDir 'install.env'
+  $oldEnv = Read-InstallEnv -Path $envFile
+
+  # 先完成 CLI 目标目录与冲突判定（含交互确认），避免装了一半才发现冲突；此时尚未改动安装目录。
+  $legacyCliDir = ''
+  if ([string]::IsNullOrWhiteSpace($CliDir)) {
+    $legacyCliDir = Get-LegacyCliDir -OldEnv $oldEnv
+  }
+  $cliPlan = Select-CliDir -Requested $CliDir -InstallDir $InstallDir -LegacyDir $legacyCliDir
+  $resolvedCliDir = [string]$cliPlan.Dir
+  $cliCmdPath = Join-Path $resolvedCliDir $GlobalCliCmdName
+  $cliHelperPath = Join-Path $resolvedCliDir $GlobalCliHelperName
+  Resolve-CliConflicts -CmdPath $cliCmdPath -HelperPath $cliHelperPath -AllowOverwrite ([bool]$ForceCli)
+  if (-not (Test-Path -LiteralPath $resolvedCliDir)) {
+    New-Item -ItemType Directory -Force -Path $resolvedCliDir | Out-Null
+  }
+  if (-not (Test-Path -LiteralPath $resolvedCliDir -PathType Container)) {
+    throw "CLI 目标目录不可用：$resolvedCliDir。请改用 -CliDir <目录>。"
+  }
+  if (-not (Test-DirectoryWritable $resolvedCliDir)) {
+    throw "CLI 目标目录不可写：$resolvedCliDir。请改用 -CliDir <目录> 指定可写目录。"
+  }
+
+  $oldCliDir = Get-EnvValue -Map $oldEnv -Key 'CLI_DIR'
+  if ($oldCliDir.Length -eq 0) {
+    $oldGlobalCli = Get-EnvValue -Map $oldEnv -Key 'GLOBAL_CLI_PATH'
+    if ($oldGlobalCli.Length -gt 0) {
+      try { $oldCliDir = Split-Path -Parent $oldGlobalCli } catch { $oldCliDir = '' }
+    }
+  }
+  $oldPathAdded = ((Get-EnvValue -Map $oldEnv -Key 'PATH_ENTRY_ADDED') -eq '1')
+
+  New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir, $LogDir | Out-Null
+  Stop-Existing -LogDir $LogDir -ConfigPath $ConfigPath -TrayScript $TrayScript -InstallDir $InstallDir
   Start-Sleep -Milliseconds 300
   Update-App -PackageDir $PackageDir -InstallDir $InstallDir -AppDir $AppDir
-  Update-Skills -PackageDir $PackageDir -InstallDir $InstallDir
+  Remove-LegacySkills -InstallDir $InstallDir
+  Copy-FileAtomic -Source (Join-Path $PackageDir 'connector.cmd') -Destination $ControlCmd
+  Copy-FileAtomic -Source (Join-Path $PackageDir 'connector.ps1') -Destination $ControlPs1
   foreach ($name in @('uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
-    $source = Join-Path $PackageDir $name
-    if (-not (Test-Path -LiteralPath $source)) { throw "Package is missing $name." }
-    Copy-Item -LiteralPath $source -Destination (Join-Path $InstallDir $name) -Force
+    Copy-FileAtomic -Source (Join-Path $PackageDir $name) -Destination (Join-Path $InstallDir $name)
   }
 
   $needSetup = $Reconfigure -or (-not (Test-Path -LiteralPath $ConfigPath))
@@ -168,22 +795,21 @@ try {
     $node = Join-Path $AppDir 'runtime\node.exe'
     $cli = Join-Path $AppDir 'dist\cli.js'
     $setup = @($cli, 'setup', '--install-dir', $DataDir) + $SetupArgs
-    $env:FEEDSTOCK_CONNECTOR_SKIP_SKILLS = '1'
     & $node @setup
     $setupExit = $LASTEXITCODE
-    Remove-Item Env:FEEDSTOCK_CONNECTOR_SKIP_SKILLS -ErrorAction SilentlyContinue
+    if ($null -eq $setupExit) { $setupExit = 1 }
     if ($setupExit -ne 0) {
-      throw "Connector setup failed with exit code $setupExit."
+      throw "连接器 setup 失败（退出码 $setupExit）。请根据上方提示修正后重新运行安装器。"
     }
   }
 
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $trayArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $TrayScript + '"'
+  $trayArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $TrayScript + '" -InstallDir "' + $InstallDir + '"'
   $programs = [Environment]::GetFolderPath('Programs')
   if ($programs) {
     New-Item -ItemType Directory -Force -Path $programs | Out-Null
     New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray'
-    $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '"'
+    $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '" -InstallDir "' + $InstallDir + '"'
     New-Shortcut -Path (Join-Path $programs 'Uninstall feedstock connector.lnk') -Target $powershell -Arguments $uninstallArgs -WorkingDirectory $InstallDir -Description 'Uninstall feedstock connector'
   }
   $startup = [Environment]::GetFolderPath('Startup')
@@ -191,69 +817,137 @@ try {
     New-Item -ItemType Directory -Force -Path $startup | Out-Null
     New-Shortcut -Path (Join-Path $startup 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray (autostart)'
   } elseif ($NoAutoStart -and $startup) {
-    Remove-Item -LiteralPath (Join-Path $startup 'feedstock-connector-tray.lnk') -Force -ErrorAction SilentlyContinue
+    $startupShortcut = Join-Path $startup 'feedstock-connector-tray.lnk'
+    if (Test-Path -LiteralPath $startupShortcut) {
+      if (Test-ShortcutBelongsToInstall -Path $startupShortcut -TrayScript $TrayScript -UninstallScript $UninstallScript -InstallDir $InstallDir) {
+        Remove-Item -LiteralPath $startupShortcut -Force -ErrorAction SilentlyContinue
+      } else {
+        Write-Host "保留非本安装的启动快捷方式：$startupShortcut" -ForegroundColor Yellow
+      }
+    }
   }
+
+  $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector'
+  $uninstallCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '" -InstallDir "' + $InstallDir + '"'
+  New-Item -Path $uninstallKey -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'feedstock connector' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value $version -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name Publisher -Value 'feedstock' -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $InstallDir -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name UninstallString -Value $uninstallCommand -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name QuietUninstallString -Value ($uninstallCommand + ' -Yes') -PropertyType String -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
+  New-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
+
+  # 安装全局 CLI：主文件保持 ASCII 字节（CRLF），辅助脚本替换版本占位符并保留 UTF-8 BOM + CRLF。
+  $cliCmdSource = $cliCmdTemplateText -replace "`r?`n", "`r`n"
+  Write-Utf8Atomic -Path $cliCmdPath -Content $cliCmdSource -WithBom $false
+  $helperSource = $cliHelperTemplateText.Replace($VersionPlaceholder, $version)
+  $helperSource = $helperSource -replace "`r?`n", "`r`n"
+  if ($helperSource.IndexOf($VersionPlaceholder, [System.StringComparison]::Ordinal) -ge 0) {
+    throw '全局 CLI 辅助脚本版本占位符替换失败。'
+  }
+  Write-Utf8Atomic -Path $cliHelperPath -Content $helperSource -WithBom $true
+  if ((Get-ConflictState $cliCmdPath) -ne 'managed') { throw "全局 CLI 主文件写入后缺少所有权 marker：$cliCmdPath" }
+  if ((Get-ConflictState $cliHelperPath) -ne 'managed') { throw "全局 CLI 辅助脚本写入后缺少所有权 marker：$cliHelperPath" }
+
+  $pathResult = Add-CliDirToUserPath -CliDir $resolvedCliDir
+  $pathAdded = [bool]$pathResult.Added
+  $pathError = [string]$pathResult.Error
+  if ($oldPathAdded -and (Test-SamePath $oldCliDir $resolvedCliDir)) { $pathAdded = $true }
+  if ($pathError.Length -gt 0) {
+    Write-Host ("警告：无法自动写入用户 PATH：" + $pathError) -ForegroundColor Yellow
+    Write-Host ("      请手动把目录加入用户环境变量 Path：" + $resolvedCliDir)
+  }
+  $pathAddedFlag = '0'
+  if ($pathAdded) { $pathAddedFlag = '1' }
+  $reopenNeeded = -not (Test-PathListContainsDir ([string]$env:PATH) $resolvedCliDir)
+
+  $port = $DefaultPort
+  $oldPort = Get-EnvValue -Map $oldEnv -Key 'CONNECTOR_PORT'
+  if ($oldPort -match '^\d+$') { $port = $oldPort }
+  # 已有 connector.json 时以其 listen_port 为准（升级保留现有端口配置）。
+  if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+    try {
+      $existingConfig = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
+      if ($null -ne $existingConfig.listen_port) {
+        $portText = [string]$existingConfig.listen_port
+        if ($portText -match '^\d+$' -and [int]$portText -ge 1 -and [int]$portText -le 65535) {
+          $port = [string][int]$portText
+        }
+      }
+    } catch {
+    }
+  }
+  $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+  $stateLines = @(
+    'INSTALL_FORMAT=1',
+    'INSTALL_KIND=windows',
+    "INSTALL_DIR=$InstallDir",
+    "APP_DIR=$AppDir",
+    "DATA_DIR=$DataDir",
+    "CONNECTOR_DATA_DIR=$DataDir",
+    "CONNECTOR_PORT=$port",
+    "CONTROL_ENTRY=$ControlCmd",
+    "SOURCE_VERSION=$version",
+    "SOURCE_COMMIT=$commit",
+    "UPDATED_AT=$now",
+    "GLOBAL_CLI_PATH=$cliCmdPath",
+    "GLOBAL_CLI_HELPER=$cliHelperPath",
+    "CLI_DIR=$resolvedCliDir",
+    "PATH_ENTRY_ADDED=$pathAddedFlag"
+  )
+  $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+  [System.IO.File]::WriteAllText($envFile, (($stateLines -join "`r`n") + "`r`n"), $utf8Bom)
+
+  $pointerPaths = Get-PointerPaths
+  $pointerDisplay = $pointerPaths.File
+  $infoLines = @(
+    'feedstock 连接器（Windows）',
+    "安装目录:     $InstallDir",
+    "数据目录:     $DataDir",
+    "实例控制入口: $ControlCmd",
+    "全局 CLI:     $cliCmdPath",
+    "当前实例指针: $pointerDisplay",
+    "托盘程序:     $TrayScript",
+    '卸载命令:     feedstock-connector uninstall（或 uninstall-connector-windows.cmd -PurgeData -Yes）',
+    '卸载参数:     --purge-data 删除数据（默认保留）；--yes 跳过交互确认',
+    '常用命令:     feedstock-connector status / start / stop / restart / logs / setup / ingest',
+    "版本:         $version",
+    "Commit:       $commit",
+    '托盘启动:     开始菜单快捷方式或 app\feedstock-connector-tray.cmd（用户启动）',
+    '自动启动:     可选：安装时传 -AutoStart，或托盘菜单 "Start with Windows"'
+  )
+  [System.IO.File]::WriteAllText((Join-Path $InstallDir 'install-info.txt'), (($infoLines -join "`r`n") + "`r`n"), $utf8Bom)
+
+  Write-Pointer -InstallDir $InstallDir
 
   if ($Start) {
     Start-Process -FilePath $powershell -ArgumentList $trayArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
     Start-Sleep -Milliseconds 500
   }
 
-  $buildInfo = Get-Content -LiteralPath (Join-Path $PackageDir 'BUILD-INFO.json') -Raw | ConvertFrom-Json
-  $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-
-  $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector'
-  New-Item -Path $uninstallKey -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name DisplayName -Value 'feedstock connector' -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name DisplayVersion -Value $buildInfo.version -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name Publisher -Value 'feedstock' -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name InstallLocation -Value $InstallDir -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name UninstallString -Value ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '"') -PropertyType String -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
-  New-ItemProperty -Path $uninstallKey -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
-  $stateLines = @(
-    'INSTALL_FORMAT=1',
-    "INSTALL_DIR=$InstallDir",
-    "APP_DIR=$AppDir",
-    "DATA_DIR=$DataDir",
-    "SKILLS_DIR=$SkillsDir",
-    "SOURCE_VERSION=$($buildInfo.version)",
-    "SOURCE_COMMIT=$($buildInfo.commit)",
-    "UPDATED_AT=$now"
-  )
-  Set-Content -LiteralPath (Join-Path $InstallDir 'install.env') -Value $stateLines -Encoding UTF8
-  $infoLines = @(
-    'feedstock connector (Windows tray)',
-    "Install dir: $InstallDir",
-    "App dir:     $AppDir",
-    "Data dir:    $DataDir",
-    "Skills dir:  $SkillsDir",
-    "Config:      $ConfigPath",
-    "Tray:        $TrayScript",
-    "Uninstall:   $UninstallScript",
-    "Version:     $($buildInfo.version)",
-    "Commit:      $($buildInfo.commit)",
-    'Tray start:  Start Menu shortcut, or app\feedstock-connector-tray.cmd (user-started)',
-    'Auto-start:  optional: install -AutoStart, or tray menu "Start with Windows"',
-    'CLI:         app\feedstock-connector.cmd setup|serve|ingest ...'
-  )
-  Set-Content -LiteralPath (Join-Path $InstallDir 'install-info.txt') -Value $infoLines -Encoding UTF8
-
-  Write-Host 'feedstock connector installed.'
-  Write-Host "  Install dir: $InstallDir"
-  Write-Host "  App dir:     $AppDir"
-  Write-Host "  Data dir:    $DataDir"
-  Write-Host "  Skills dir:  $SkillsDir"
-  Write-Host "  Tray:        $TrayScript"
-  Write-Host "  Uninstall:   $UninstallScript"
-  if ($needSetup) { Write-Host '  Setup:       completed' } else { Write-Host '  Setup:       existing configuration kept' }
-  if ($Start) {
-    Write-Host '  Tray:        started'
-  } else {
-    Write-Host '  Tray:        not started; launch the Start Menu shortcut or app\feedstock-connector-tray.cmd'
+  Write-Host 'feedstock 连接器安装完成。'
+  Write-Host "  安装目录:     $InstallDir"
+  Write-Host "  数据目录:     $DataDir"
+  Write-Host "  实例控制入口: $ControlCmd"
+  Write-Host "  全局 CLI:     $cliCmdPath"
+  if ($pathError.Length -gt 0) {
+    Write-Host ("  请手动将目录加入用户 PATH：" + $resolvedCliDir)
+  } elseif ($reopenNeeded) {
+    Write-Host '  请重新打开终端，使 feedstock-connector 命令进入 PATH。'
   }
-  Write-Host '  Auto-start:  optional; use -AutoStart or the tray menu "Start with Windows"'
+  if ($needSetup) { Write-Host '  Setup:        已完成' } else { Write-Host '  Setup:        保留现有配置' }
+  if ($Start) {
+    Write-Host '  托盘:         已启动'
+  } else {
+    Write-Host '  托盘:         未启动；请通过开始菜单快捷方式或 app\feedstock-connector-tray.cmd 启动'
+  }
+  Write-Host '  Auto-start:   可选；使用 -AutoStart 或托盘菜单 "Start with Windows"'
+  Write-Host '  下一步:       feedstock-connector status'
+  Write-Host '  卸载:         feedstock-connector uninstall（默认保留 data\）'
 } catch {
-  Write-Host ('ERROR: ' + $_.Exception.Message) -ForegroundColor Red
+  Write-Host ('错误：' + $_.Exception.Message) -ForegroundColor Red
+  Write-Host '下一步：请根据上面的提示修正后重新运行 install-connector-windows.cmd。'
   exit 1
 }

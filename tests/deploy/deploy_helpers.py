@@ -17,6 +17,35 @@ from pathlib import Path
 
 HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 
+# 独立包/Windows 包内容由这些仓库路径决定；任一路径与包内 BUILD-INFO commit 不一致即视为旧包。
+CONNECTOR_PACKAGE_INPUT_PATHS = (
+    "src/connector",
+    "scripts/install-connector-standalone.sh",
+    "scripts/install-connector.sh",
+    "scripts/connector-control.sh",
+    "scripts/connector-cli.sh",
+    "scripts/connector-cli-install.sh",
+    "scripts/package-connector.sh",
+    "docs/connector.md",
+    "docs/connector-setup.md",
+)
+
+# 容器离线包由 git 已提交快照构建；这些路径决定包内容与镜像。
+CONTAINER_PACKAGE_INPUT_PATHS = (
+    "src/connector",
+    "docker/connector.Dockerfile",
+    "docker/connector-entrypoint.sh",
+    "docker/connector-compose.yaml",
+    "scripts/install-connector.sh",
+    "scripts/connector-control.sh",
+    "scripts/connector-cli.sh",
+    "scripts/connector-cli-install.sh",
+    "scripts/package-connector-container.sh",
+    "docs/connector.md",
+    "docs/connector-setup.md",
+    "docs/center-install.md",
+)
+
 # 兜底模式（不依赖已知秘密字面量）。与 tests/e2e/logscan.py 保持一致并补充私钥标记。
 TOKEN_PATTERNS = {
     "pattern:fspat": re.compile(r"fspat_[A-Za-z0-9_-]{16,}"),
@@ -77,7 +106,8 @@ def load_env_file(path: Path | str) -> dict[str, str]:
     p = Path(path)
     if not p.is_file():
         return out
-    for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+    # install.env 可能由 PowerShell 写入并带 UTF-8 BOM；统一按 utf-8-sig 读取。
+    for line in p.read_text(encoding="utf-8-sig", errors="replace").splitlines():
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
@@ -295,7 +325,7 @@ def mode_of(path: Path | str) -> int:
 
 
 def inspect_zip(path: Path | str, required: list[str]) -> dict:
-    """只读检查 Windows zip：完整性、顶层目录、必需条目与禁止项（不执行其中任何内容）。"""
+    """只读检查 Windows zip：完整性、顶层目录、必需条目、编码与禁止项（不执行其中任何内容）。"""
     p = Path(path)
     with zipfile.ZipFile(p) as zf:
         bad = zf.testzip()
@@ -311,9 +341,19 @@ def inspect_zip(path: Path | str, required: list[str]) -> dict:
         raise ValueError(f"Windows 包缺少条目: {missing}")
     forbidden = [
         n for n in names
-        if any(seg in {"node_modules", "test", "tests", "secrets", "src"} for seg in n.split("/"))
+        if any(seg in {"node_modules", "test", "tests", "secrets", "src", "skills"} for seg in n.split("/"))
         or n.endswith(".test.js")
     ]
     if forbidden:
         raise ValueError(f"Windows 包包含禁止内容: {forbidden[:5]}")
-    return {"entries": len(names), "root": root, "size_bytes": p.stat().st_size, "sha256": sha256_file(p)}
+    return {
+        "entries": len(names),
+        "root": root,
+        "size_bytes": p.stat().st_size,
+        "sha256": sha256_file(p),
+        "names": sorted(n for n in names if n and not n.endswith("/")),
+    }
+
+
+def valid_package_commit(commit: str) -> bool:
+    return bool(re.match(r"^[0-9a-f]{40}$", (commit or "").lower()))

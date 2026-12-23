@@ -123,6 +123,20 @@ tar -xzf "$FINAL_TAR" -C "$UNPACK_DIR"
 TOP="$(find "$UNPACK_DIR" -mindepth 1 -maxdepth 1 -type d | head -n1 || true)"
 [ -n "$TOP" ] || TOP="$UNPACK_DIR"
 
+# 独立包顶层必须带安装器、实例控制入口与全局 CLI 模板（Linux 包；Windows 包不带）。
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+  [ -f "$TOP/$f" ] || die "解压后的 Linux 包缺少顶层 $f"
+done
+[ -x "$TOP/install-connector.sh" ] || die "解压后的 Linux 包 install-connector.sh 不可执行"
+INSTALLER_HELP_OUT="$(bash "$TOP/install-connector.sh" --help 2>&1)" || die "包内 install-connector.sh --help 失败: ${INSTALLER_HELP_OUT:0:300}"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--install-dir' || die "install-connector.sh --help 未列出 --install-dir"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--cli-dir' || die "install-connector.sh --help 未列出 --cli-dir"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--force-cli' || die "install-connector.sh --help 未列出 --force-cli"
+echo "$INSTALLER_HELP_OUT" | grep -q -- 'feedstock-connector' || die "install-connector.sh --help 未说明全局 CLI"
+echo "$INSTALLER_HELP_OUT" | grep -q -- 'uninstall' || die "install-connector.sh --help 未说明卸载"
+if echo "$INSTALLER_HELP_OUT" | grep -qE 'skills|技能'; then die "install-connector.sh --help 不应出现技能目录"; fi
+ok "独立包顶层安装器/控制入口/全局 CLI 模板通过（install-connector.sh --help）"
+
 WRAPPER="$(find "$UNPACK_DIR" -maxdepth 4 -type f -name 'feedstock-connector' | head -n1 || true)"
 CLI_JS="$(find "$UNPACK_DIR" -maxdepth 4 -type f -path '*/dist/cli.js' | head -n1 || true)"
 SERVER_JS="$(find "$UNPACK_DIR" -maxdepth 4 -type f -path '*/dist/server.js' | head -n1 || true)"
@@ -159,8 +173,8 @@ ok "解压后入口通过（--help 列出 setup/serve/ingest；--version；setup
 
 # 包内容快速核对（verify-package 已做完整检查；这里防止复制错产物）。
 TAR_LIST="$(tar -tzf "$FINAL_TAR")"
-if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src)(/|$)|\.test\.[a-z]+$' >/dev/null; then
-  die "Linux 包包含禁止内容（测试/依赖/秘密/源码）"
+if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src|skills)(/|$)|\.test\.[a-z]+$' >/dev/null; then
+  die "Linux 包包含禁止内容（测试/依赖/秘密/源码/SKILL）"
 fi
 WIN_STRUCTURE="$(python3 - "$FINAL_ZIP" <<'PY'
 import sys, zipfile
@@ -168,6 +182,10 @@ path = sys.argv[1]
 required = [
     'feedstock-connector.cmd',
     'feedstock-connector.ps1',
+    'connector.cmd',
+    'connector.ps1',
+    'feedstock-connector-cli.cmd',
+    'feedstock-connector-cli.ps1',
     'bin/feedstock-connector.cjs',
     'runtime/node.exe',
     'runtime/LICENSE',
@@ -177,8 +195,6 @@ required = [
     'README.md',
     'docs/connector.md',
     'docs/connector-setup.md',
-    'skills/feedstock-data-governance/SKILL.md',
-    'skills/feedstock-retrieval/SKILL.md',
     'BUILD-INFO.json',
 ]
 with zipfile.ZipFile(path) as zf:
@@ -195,7 +211,7 @@ with zipfile.ZipFile(path) as zf:
         raise SystemExit(f'missing Windows package entries: {missing}')
     forbidden = [
         name for name in names
-        if any(seg in {'node_modules', 'test', 'tests', 'secrets', 'src'} for seg in name.split('/'))
+        if any(seg in {'node_modules', 'test', 'tests', 'secrets', 'src', 'skills'} for seg in name.split('/'))
         or name.endswith('.test.js')
     ]
     if forbidden:
@@ -220,6 +236,7 @@ ok "Windows 包结构检查通过（${WIN_STRUCTURE}）"
   echo "cli_js: ${CLI_JS#$ROOT/}"
   echo "server_js: ${SERVER_JS#$ROOT/}"
   echo "help_ok: true"
+  echo "installer_help_ok: true"
   echo "setup_help_ok: true"
   echo "serve_help_ok: true"
   echo "windows_structure_ok: true"

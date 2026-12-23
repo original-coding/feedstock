@@ -51,8 +51,15 @@ export const DEFAULT_NODE_MIRRORS = [
   'https://mirrors.tuna.tsinghua.edu.cn/nodejs-release',
 ];
 const RUNTIME_PLATFORMS = new Set(['linux', 'windows']);
-/** Windows-only tray/install/update entries copied into the Windows package (CRLF normalized). */
+/**
+ * Windows-only entries copied into the Windows package root (CRLF normalized):
+ * instance control entry, global CLI templates, tray app and install/update/uninstall scripts.
+ */
 export const WINDOWS_EXTRA_ENTRIES = [
+  'connector.cmd',
+  'connector.ps1',
+  'feedstock-connector-cli.cmd',
+  'feedstock-connector-cli.ps1',
   'feedstock-connector-tray.ps1',
   'feedstock-connector-tray.cmd',
   'install-connector-windows.ps1',
@@ -61,6 +68,28 @@ export const WINDOWS_EXTRA_ENTRIES = [
   'uninstall-connector-windows.cmd',
 ];
 
+/** Windows `.ps1` entries with Chinese text whose leading UTF-8 BOM must survive staging (PowerShell 5.1). */
+export const WINDOWS_BOM_ENTRIES = [
+  'connector.ps1',
+  'feedstock-connector-cli.ps1',
+  'install-connector-windows.ps1',
+  'uninstall-connector-windows.ps1',
+];
+
+/** Top-level Linux installer/control/CLI scripts staged at the package root (never in the Windows zip). */
+export const LINUX_INSTALLER_FILES = [
+  'install-connector.sh',
+  'connector-control.sh',
+  'connector-cli.sh',
+  'connector-cli-install.sh',
+];
+
+const LINUX_INSTALLER_SOURCES = new Map([
+  ['install-connector.sh', 'scripts/install-connector-standalone.sh'],
+  ['connector-control.sh', 'scripts/connector-control.sh'],
+  ['connector-cli.sh', 'scripts/connector-cli.sh'],
+  ['connector-cli-install.sh', 'scripts/connector-cli-install.sh'],
+]);
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for tests and for scripts/verify-package.ts)
 // ---------------------------------------------------------------------------
@@ -285,6 +314,7 @@ const FORBIDDEN_SEGMENTS = new Map([
   ['tmp', 'temporary files must not be packaged'],
   ['secrets', 'secret material must not be packaged'],
   ['src', 'TypeScript sources must not be packaged (only compiled dist/)'],
+  ['skills', 'agent skills are delivered in the separate SKILL package and must not be bundled'],
 ]);
 
 /** Returns human-readable violations for package entries (files or directories). */
@@ -540,34 +570,6 @@ function checkPeExecutable(path) {
   }
 }
 
-function stageSkills(stagingDir) {
-  const outDir = join(root, 'tmp', `package-skills-${process.pid}-${Date.now()}`);
-  const skillNames = ['feedstock-data-governance', 'feedstock-retrieval'];
-  try {
-    const build = spawnSync(
-      'bash',
-      [join(repoRoot, 'scripts', 'package-skills.sh'), '--out-dir', outDir],
-      { cwd: repoRoot, encoding: 'utf8' },
-    );
-    if (build.error || build.status !== 0) {
-      fail(`unable to build agent skills: ${tail(build.error ? build.error.message : build.stderr || build.stdout)}`);
-    }
-    const skillsDir = join(stagingDir, 'skills');
-    mkdirSync(skillsDir, { recursive: true });
-    for (const name of skillNames) {
-      const archive = join(outDir, `${name}.zip`);
-      if (!existsSync(archive)) fail(`unable to build agent skills: missing ${name}.zip`);
-      const extract = spawnSync('python3', ['-m', 'zipfile', '-e', archive, skillsDir], { encoding: 'utf8' });
-      if (extract.error || extract.status !== 0) {
-        fail(`unable to stage agent skill ${name}: ${tail(extract.error ? extract.error.message : extract.stderr)}`);
-      }
-      if (!existsSync(join(skillsDir, name, 'SKILL.md'))) fail(`staged agent skill ${name} is missing SKILL.md`);
-    }
-  } finally {
-    rmSync(outDir, { recursive: true, force: true });
-  }
-}
-
 async function stageCommon(stagingDir, version) {
   mkdirSync(stagingDir, { recursive: true });
   cpSync(join(root, 'dist'), join(stagingDir, 'dist'), { recursive: true });
@@ -579,7 +581,6 @@ async function stageCommon(stagingDir, version) {
     if (!existsSync(source)) fail(`missing docs/${doc}`);
     copyFileSync(source, join(stagingDir, 'docs', doc));
   }
-  stageSkills(stagingDir);
   chmodSync(join(stagingDir, 'config.example.json'), 0o644);
   chmodSync(join(stagingDir, 'README.md'), 0o644);
   return stagingDir;
@@ -663,6 +664,16 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
   writeFileSync(wrapper, linuxWrapperSource(pkg.version));
   chmodSync(wrapper, 0o755);
 
+  // Top-level standalone installer, instance control entry and global CLI templates (Linux only).
+  for (const name of LINUX_INSTALLER_FILES) {
+    const sourceRel = LINUX_INSTALLER_SOURCES.get(name);
+    if (!sourceRel) fail(`missing installer source mapping for ${name}`);
+    const source = join(repoRoot, sourceRel);
+    if (!existsSync(source)) fail(`missing installer source ${sourceRel}`);
+    copyFileSync(source, join(stagingDir, name));
+    chmodSync(join(stagingDir, name), 0o755);
+  }
+
   const { info } = await finalizePackage({
     stagingDir,
     stagingParent,
@@ -711,7 +722,16 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
   for (const name of WINDOWS_EXTRA_ENTRIES) {
     const source = join(root, 'windows', name);
     if (!existsSync(source)) fail(`missing windows/${name}`);
-    const content = readFileSync(source, 'utf8').replace(/\r?\n/g, '\r\n');
+    const raw = readFileSync(source, 'utf8');
+    // readFileSync keeps a leading U+FEFF; writing the string back re-emits the UTF-8 BOM bytes.
+    const hasBom = raw.charCodeAt(0) === 0xfeff;
+    if (WINDOWS_BOM_ENTRIES.includes(name) && !hasBom) {
+      fail(`windows/${name} must keep a UTF-8 BOM (PowerShell 5.1 parses Chinese text as ANSI without it)`);
+    }
+    if (name.endsWith('.cmd') && /[^\x00-\x7F]/.test(raw)) {
+      fail(`windows/${name} must stay ASCII-only`);
+    }
+    const content = raw.replace(/\r?\n/g, '\r\n');
     writeFileSync(join(stagingDir, name), content);
     chmodSync(join(stagingDir, name), 0o644);
   }

@@ -44,12 +44,15 @@ import { certificateFingerprint } from '../src/setup-tls';
 import {
   expectedArchiveSha256,
   forbiddenPackageViolations,
+  LINUX_INSTALLER_FILES,
   normalizeNodeVersion,
   parseShasums,
   runtimeArchiveName,
   runtimeBinaryPath,
   runtimeVersionTag,
   RUNTIME_VERSION,
+  WINDOWS_BOM_ENTRIES,
+  WINDOWS_EXTRA_ENTRIES,
 } from './package.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
@@ -71,15 +74,24 @@ const COMMON_REQUIRED = [
   'README.md',
   'docs/connector.md',
   'docs/connector-setup.md',
-  'skills/feedstock-data-governance/SKILL.md',
-  'skills/feedstock-retrieval/SKILL.md',
   'BUILD-INFO.json',
 ];
-const LINUX_REQUIRED = [...COMMON_REQUIRED, 'bin/feedstock-connector', 'runtime/bin/node', 'runtime/LICENSE'];
+const LINUX_REQUIRED = [
+  ...COMMON_REQUIRED,
+  ...LINUX_INSTALLER_FILES,
+  'bin/feedstock-connector',
+  'dist/instance.js',
+  'runtime/bin/node',
+  'runtime/LICENSE',
+];
 const WINDOWS_REQUIRED = [
   ...COMMON_REQUIRED,
   'feedstock-connector.cmd',
   'feedstock-connector.ps1',
+  'connector.cmd',
+  'connector.ps1',
+  'feedstock-connector-cli.cmd',
+  'feedstock-connector-cli.ps1',
   'feedstock-connector-tray.cmd',
   'feedstock-connector-tray.ps1',
   'install-connector-windows.cmd',
@@ -92,12 +104,15 @@ const WINDOWS_REQUIRED = [
 ];
 
 const WINDOWS_SKIPPED_ON_LINUX = [
-  'feedstock-connector.cmd execution (requires Windows cmd.exe)',
-  'feedstock-connector.ps1 execution (requires Windows PowerShell)',
+  'feedstock-connector.cmd/connector.cmd/feedstock-connector-cli.cmd execution (requires Windows cmd.exe)',
+  'feedstock-connector.ps1/connector.ps1/feedstock-connector-cli.ps1 execution (requires Windows PowerShell 5.1)',
   'tray app (WinForms NotifyIcon), installer/update script and startup shortcut (requires Windows PowerShell)',
   'runtime/node.exe execution (Windows PE runtime)',
   'Windows certificate store / system trust installation (certutil)',
-  'interactive setup TTY prompts and Windows path/ACL behavior',
+  'interactive setup TTY prompts and Windows path behavior',
+  'global CLI target selection (WindowsApps/user PATH), HKCU Path update, -CliDir/-ForceCli conflict prompts (requires Windows PowerShell)',
+  'current-instance pointer ACL (icacls) and pointer reparse-point checks (requires Windows)',
+  'uninstall confirmation, -Yes/-PurgeData semantics, PATH/CLI/pointer cleanup and shortcut/registry ownership checks (requires Windows PowerShell)',
 ];
 
 const USAGE = `Usage: node --import tsx scripts/verify-package.ts [--linux-only|--windows-only] [tar.gz] [zip]
@@ -413,7 +428,7 @@ function collectSharedDigests(packageDir: string): Record<string, string> {
   const digests: Record<string, string> = {};
   for (const rel of walkFiles(packageDir)) {
     if (rel === 'BUILD-INFO.json') continue;
-    if (rel.startsWith('dist/') || rel.startsWith('docs/') || rel.startsWith('skills/') || rel === 'README.md' || rel === 'config.example.json') {
+    if (rel.startsWith('dist/') || rel.startsWith('docs/') || rel === 'README.md' || rel === 'config.example.json') {
       digests[rel] = sha256File(join(packageDir, rel));
     }
   }
@@ -521,6 +536,56 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   }
   log('[linux] wrapper surface ok (--help lists setup/serve/ingest, --version, setup/serve/ingest --help, exit codes 2, config-reading)');
 
+  // --- Top-level standalone installer and helper templates
+  const installer = join(packageDir, 'install-connector.sh');
+  for (const script of LINUX_INSTALLER_FILES) {
+    const file = join(packageDir, script);
+    if ((statSync(file).mode & 0o111) === 0) throw new Error(`Linux package ${script} is not executable`);
+    try {
+      execFileSync('bash', ['-n', file], { stdio: 'pipe' });
+    } catch {
+      throw new Error(`Linux package ${script} has a bash syntax error`);
+    }
+  }
+  const installerHelp = await runCapture('bash', [installer, '--help'], { cwd: packageDir, env });
+  if (installerHelp.status !== 0) {
+    throw new Error(`packaged install-connector.sh --help failed: status=${installerHelp.status} stderr=${tail(installerHelp.stderr)}`);
+  }
+  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数']) {
+    if (!installerHelp.stdout.includes(needle)) throw new Error(`packaged install-connector.sh --help missing ${needle}`);
+  }
+  if (/skills|技能/.test(installerHelp.stdout)) throw new Error('packaged install-connector.sh --help must not mention skills');
+  const installerUnknown = await runCapture('bash', [installer, '--definitely-not-an-option'], { cwd: packageDir, env });
+  if (installerUnknown.status !== 2) {
+    throw new Error(`packaged install-connector.sh unknown option should exit 2, got ${installerUnknown.status}`);
+  }
+  const guardBase = makeTempDir('pkgverify-installer-guard-');
+  try {
+    const guardedTarget = join(guardBase, 'never created');
+    const guarded = await runCapture(
+      'bash',
+      [
+        installer,
+        '--non-interactive',
+        '--install-dir',
+        guardedTarget,
+        '--port',
+        String(await getFreePort('127.0.0.1')),
+        '--',
+        '--listen-port',
+        '1234',
+      ],
+      { cwd: packageDir, env },
+    );
+    if (guarded.status !== 2) {
+      throw new Error(`packaged install-connector.sh should reject installer-managed setup args with exit 2, got ${guarded.status}`);
+    }
+    if (existsSync(guardedTarget)) throw new Error('packaged install-connector.sh created its target before rejecting installer-managed setup args');
+  } finally {
+    removeDir(guardBase);
+  }
+  log('[linux] installer surface ok (--help, exit codes, managed setup args rejected; helper scripts syntax ok)');
+
   // --- Setup lifecycle against a fake setup center (install dir and PAT path contain spaces)
   const setupBase = makeTempDir('pkgverify-setup-');
   const setupCenter = new FakeSetupCenter({ certs });
@@ -535,6 +600,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     writeFileSync(patFile, `${setupPat}\n`, { mode: 0o600 });
     const port = await getFreePort('127.0.0.1');
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
+    // Simulate an upgrade from the old layout where skills/ lived next to connector.json.
+    mkdirSync(join(installDir, 'skills', 'feedstock-retrieval'), { recursive: true });
+    writeFileSync(join(installDir, 'skills', 'feedstock-retrieval', 'SKILL.md'), 'legacy skill\n');
 
     const setup = await runCapture(
       wrapper,
@@ -582,10 +650,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       if (!existsSync(file)) throw new Error(`packaged setup did not write ${file}`);
       if ((statSync(file).mode & 0o777) !== 0o600) throw new Error(`packaged setup output ${basename(file)} is not 0600`);
     }
-    for (const skill of ['feedstock-data-governance', 'feedstock-retrieval']) {
-      if (!existsSync(join(installDir, 'skills', skill, 'SKILL.md'))) {
-        throw new Error(`packaged setup did not install skill ${skill} into the install directory`);
-      }
+    if (existsSync(join(installDir, 'skills'))) {
+      throw new Error('packaged setup must not install skills or keep a legacy <install-dir>/skills directory');
     }
     if (readFileSync(patOut, 'utf8').trim() !== setupPat) throw new Error('packaged setup PAT file does not match the center-issued PAT');
     const rawConfigText = readFileSync(configPath, 'utf8');
@@ -776,6 +842,256 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     removeDir(fetchBase);
   }
 
+  // --- Standalone installer lifecycle: top-level install-connector.sh -> app/data/connector.sh/install.env,
+  //     global CLI + current instance pointer, background start/stop/restart, upgrade preserving data/, uninstall.
+  const installerBase = makeTempDir('pkgverify-installer-');
+  const installerCenter = new FakeSetupCenter({ certs });
+  let installerInstallDir = '';
+  let installerPid = 0;
+  try {
+    await installerCenter.start();
+    const installerPat = installerCenter.mintPat('alice', 'package-installer-verify');
+    const home = join(installerBase, 'home');
+    const xdg = join(home, '.config');
+    const cliDir = join(home, '.local', 'bin');
+    mkdirSync(cliDir, { recursive: true });
+    const patFile = join(installerBase, 'alice pat.txt');
+    writeFileSync(patFile, `${installerPat}\n`, { mode: 0o600 });
+    const installDir = join(installerBase, 'install dir with spaces');
+    installerInstallDir = installDir;
+    const dataDir = join(installDir, 'data');
+    const port = await getFreePort('127.0.0.1');
+    const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
+    const installerEnv = cleanEnv({
+      HOME: home,
+      XDG_CONFIG_HOME: xdg,
+      PATH: `${cliDir}:${process.env.PATH ?? ''}`,
+    });
+    const cli = join(cliDir, 'feedstock-connector');
+    const control = join(installDir, 'connector.sh');
+    const pidFile = join(installDir, '.run', 'connector.pid');
+    const pointer = join(xdg, 'feedstock-connector', 'current');
+
+    const installRes = await runCapture(
+      'bash',
+      [
+        installer,
+        '--non-interactive',
+        '--install-dir',
+        installDir,
+        '--port',
+        String(port),
+        '--cli-dir',
+        cliDir,
+        '--',
+        '--center-url',
+        installerCenter.url,
+        '--ca-fingerprint',
+        caFingerprint,
+        '--pat-file',
+        patFile,
+        '--listen-host',
+        '127.0.0.1',
+        '--software-version',
+        '0.1.0-package-verify',
+      ],
+      { cwd: installerBase, env: installerEnv, timeoutMs: 120_000 },
+    );
+    if (installRes.status !== 0) {
+      throw new Error(`packaged installer failed: status=${installRes.status} stderr=${tail(installRes.stderr)} stdout=${tail(installRes.stdout)}`);
+    }
+    for (const secret of [installerPat, 'fspat_', 'BEGIN PRIVATE KEY', 'BEGIN RSA PRIVATE KEY']) {
+      if (installRes.stdout.includes(secret) || installRes.stderr.includes(secret)) {
+        throw new Error('packaged installer output leaked a secret');
+      }
+    }
+    for (const rel of [
+      'app/dist/server.js',
+      'app/dist/cli.js',
+      'app/dist/instance.js',
+      'app/runtime/bin/node',
+      'app/bin/feedstock-connector',
+      'app/docs/connector.md',
+      'app/config.example.json',
+      'data/connector.json',
+      'data/secrets/pat.txt',
+      'connector.sh',
+      'install.env',
+    ]) {
+      if (!existsSync(join(installDir, rel))) throw new Error(`packaged installer layout missing ${rel}`);
+    }
+    if ((statSync(control).mode & 0o111) === 0) throw new Error('installer connector.sh is not executable');
+    const envText = readFileSync(join(installDir, 'install.env'), 'utf8');
+    for (const needle of [
+      'INSTALL_FORMAT=1',
+      'INSTALL_KIND=standalone',
+      `CONNECTOR_PORT=${port}`,
+      `SOURCE_VERSION=${pkg.version}`,
+      `GLOBAL_CLI_PATH=${cli}`,
+    ]) {
+      if (!envText.includes(needle)) throw new Error(`installer install.env missing ${needle}`);
+    }
+    if (!existsSync(cli)) throw new Error('installer did not install the global CLI');
+    if (!readFileSync(cli, 'utf8').includes('# feedstock-connector-managed: v1')) {
+      throw new Error('installed global CLI is missing the ownership marker');
+    }
+    if (!existsSync(pointer) || readFileSync(pointer, 'utf8').trim() !== installDir) {
+      throw new Error('installer did not update the current instance pointer');
+    }
+    if (!existsSync(pidFile)) throw new Error('installer did not start the background connector (missing pid file)');
+    installerPid = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(installerPid) || installerPid <= 1) {
+      throw new Error(`installer wrote an invalid pid: ${String(installerPid)}`);
+    }
+    await waitFor(() => installerCenter.heartbeats.length >= 1, 10_000, 'installer-started connector heartbeat');
+    log('[linux] installer layout ok (app/data/connector.sh/install.env, global CLI, current pointer, background pid)');
+
+    const statusRes = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (statusRes.status !== 0) {
+      throw new Error(`installer status --json failed: status=${statusRes.status} stderr=${tail(statusRes.stderr)}`);
+    }
+    let installerStatus: any;
+    try {
+      installerStatus = JSON.parse(statusRes.stdout);
+    } catch {
+      throw new Error(`installer status --json did not print JSON: ${tail(statusRes.stdout)}`);
+    }
+    if (
+      installerStatus.install_kind !== 'standalone' ||
+      installerStatus.install_dir !== installDir ||
+      installerStatus.config_path !== join(dataDir, 'connector.json') ||
+      installerStatus.pat_file !== join(dataDir, 'secrets', 'pat.txt') ||
+      installerStatus.center_url !== installerCenter.url ||
+      installerStatus.process_state !== 'running' ||
+      installerStatus.online !== true ||
+      installerStatus.control_entry !== control
+    ) {
+      throw new Error(`installer status --json unexpected: ${tail(statusRes.stdout)}`);
+    }
+    for (const secret of [installerPat, 'fspat_', 'fsc_']) {
+      if (statusRes.stdout.includes(secret) || statusRes.stderr.includes(secret)) {
+        throw new Error('installer status output leaked a secret');
+      }
+    }
+    const infoRes = await runCapture(cli, ['info', '--json'], { cwd: installerBase, env: installerEnv });
+    if (infoRes.status !== 0) {
+      throw new Error(`installer info --json failed: status=${infoRes.status} stderr=${tail(infoRes.stderr)}`);
+    }
+    const installerInfo = JSON.parse(infoRes.stdout) as any;
+    if (installerInfo.install_kind !== 'standalone' || installerInfo.source_version !== pkg.version) {
+      throw new Error(`installer info --json unexpected: ${tail(infoRes.stdout)}`);
+    }
+    log('[linux] installer status/info --json ok (running, online true, no secrets)');
+
+    // stop/start/restart through the global CLI must keep data/.
+    const stopRes = await runCapture(cli, ['stop'], { cwd: installerBase, env: installerEnv });
+    if (stopRes.status !== 0) throw new Error(`installer stop failed: status=${stopRes.status} ${tail(stopRes.stderr)}`);
+    if (!existsSync(join(dataDir, 'connector.json'))) throw new Error('installer stop removed data/connector.json');
+    if (existsSync(pidFile)) throw new Error('installer stop left a stale pid file');
+    const stoppedStatus = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (stoppedStatus.status !== 0 || (JSON.parse(stoppedStatus.stdout) as any).process_state !== 'stopped') {
+      throw new Error(`installer status after stop unexpected: ${tail(stoppedStatus.stdout)} ${tail(stoppedStatus.stderr)}`);
+    }
+    const hbBeforeStart = installerCenter.heartbeats.length;
+    const startRes = await runCapture(cli, ['start'], { cwd: installerBase, env: installerEnv });
+    if (startRes.status !== 0) throw new Error(`installer start failed: status=${startRes.status} ${tail(startRes.stderr)}`);
+    await waitFor(() => installerCenter.heartbeats.length > hbBeforeStart, 10_000, 'heartbeat after installer start');
+    const pidAfterStart = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterStart) || pidAfterStart <= 1 || pidAfterStart === installerPid) {
+      throw new Error('installer start did not launch a new background process');
+    }
+    const restartRes = await runCapture(cli, ['restart'], { cwd: installerBase, env: installerEnv });
+    if (restartRes.status !== 0) throw new Error(`installer restart failed: status=${restartRes.status} ${tail(restartRes.stderr)}`);
+    const pidAfterRestart = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterRestart) || pidAfterRestart <= 1 || pidAfterRestart === pidAfterStart) {
+      throw new Error('installer restart did not replace the connector process');
+    }
+    installerPid = pidAfterRestart;
+    if (!existsSync(join(dataDir, 'connector.json')) || !existsSync(join(dataDir, 'secrets', 'pat.txt'))) {
+      throw new Error('installer restart removed data/ files');
+    }
+    log('[linux] installer stop/start/restart ok (pid/log lifecycle; data/ preserved)');
+
+    // Upgrade in place: data/ is retained, legacy skills directories are removed, config is not regenerated.
+    const configBefore = readFileSync(join(dataDir, 'connector.json'), 'utf8');
+    const connectorsBefore = installerCenter.connectors.size;
+    const pidBeforeUpgrade = installerPid;
+    mkdirSync(join(installDir, 'skills', 'legacy'), { recursive: true });
+    writeFileSync(join(installDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
+    mkdirSync(join(dataDir, 'skills', 'legacy'), { recursive: true });
+    writeFileSync(join(dataDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
+    const hbBeforeUpgrade = installerCenter.heartbeats.length;
+    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir], {
+      cwd: installerBase,
+      env: installerEnv,
+      timeoutMs: 120_000,
+    });
+    if (upgradeRes.status !== 0) {
+      throw new Error(`packaged installer upgrade failed: status=${upgradeRes.status} stderr=${tail(upgradeRes.stderr)} stdout=${tail(upgradeRes.stdout)}`);
+    }
+    if (readFileSync(join(dataDir, 'connector.json'), 'utf8') !== configBefore) {
+      throw new Error('installer upgrade changed data/connector.json instead of reusing the existing config');
+    }
+    if (existsSync(join(installDir, 'skills')) || existsSync(join(dataDir, 'skills'))) {
+      throw new Error('installer upgrade kept legacy skills directories');
+    }
+    if (installerCenter.connectors.size !== connectorsBefore) throw new Error('installer upgrade created a new connector');
+    const pidAfterUpgrade = Number(readFileSync(pidFile, 'utf8').trim());
+    if (!Number.isInteger(pidAfterUpgrade) || pidAfterUpgrade <= 1 || pidAfterUpgrade === pidBeforeUpgrade) {
+      throw new Error('installer upgrade did not restart the background connector');
+    }
+    installerPid = pidAfterUpgrade;
+    await waitFor(() => installerCenter.heartbeats.length > hbBeforeUpgrade, 10_000, 'heartbeat after installer upgrade');
+    const upgradeStatus = await runCapture(cli, ['status', '--json'], { cwd: installerBase, env: installerEnv });
+    if (upgradeStatus.status !== 0 || (JSON.parse(upgradeStatus.stdout) as any).process_state !== 'running') {
+      throw new Error(`installer status after upgrade unexpected: ${tail(upgradeStatus.stdout)} ${tail(upgradeStatus.stderr)}`);
+    }
+    log('[linux] installer upgrade ok (data/ retained, connector reused, legacy skills dirs removed)');
+
+    // Uninstall defaults to keeping data/ and removes the app, control entry, global CLI and pointer.
+    const uninstallRes = await runCapture(cli, ['uninstall', '--yes'], { cwd: installerBase, env: installerEnv, timeoutMs: 60_000 });
+    if (uninstallRes.status !== 0) {
+      throw new Error(`installer uninstall failed: status=${uninstallRes.status} stderr=${tail(uninstallRes.stderr)} stdout=${tail(uninstallRes.stdout)}`);
+    }
+    for (const rel of ['app', 'connector.sh', 'install.env', 'logs', '.run']) {
+      if (existsSync(join(installDir, rel))) throw new Error(`installer uninstall left ${rel}`);
+    }
+    if (!existsSync(join(dataDir, 'connector.json')) || !existsSync(join(dataDir, 'secrets', 'pat.txt'))) {
+      throw new Error('installer uninstall --yes did not preserve data/');
+    }
+    if (readdirSync(installDir).sort().join(',') !== 'data') {
+      throw new Error(`installer uninstall left unexpected entries in ${installDir}`);
+    }
+    if (existsSync(cli) || existsSync(pointer)) {
+      throw new Error('installer uninstall did not remove its global CLI and current pointer');
+    }
+    installerPid = 0;
+    log('[linux] installer uninstall ok (data/ preserved; app/control entry/CLI/pointer removed)');
+  } finally {
+    if (installerPid > 1) {
+      try {
+        process.kill(installerPid, 'SIGTERM');
+        await sleep(300);
+        process.kill(installerPid, 'SIGKILL');
+      } catch {
+        // already stopped
+      }
+    }
+    if (installerInstallDir) {
+      try {
+        const pidPath = join(installerInstallDir, '.run', 'connector.pid');
+        if (existsSync(pidPath)) {
+          const pid = Number(readFileSync(pidPath, 'utf8').trim());
+          if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+        }
+      } catch {
+        // already stopped
+      }
+    }
+    await installerCenter.stop();
+    removeDir(installerBase);
+  }
+
   return {
     platform: 'linux',
     artifactPath: tarPath,
@@ -857,8 +1173,36 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   checkPeExecutable(nodeExe);
   log(`[windows] bundled runtime/node.exe is a Windows PE executable matching BUILD-INFO (${info.runtime.binary_sha256.slice(0, 12)}...)`);
 
-  // --- entry script content
-  const cmd = readFileSync(join(packageDir, 'feedstock-connector.cmd'), 'utf8');
+  // --- encodings, control entry, global CLI, tray and install/uninstall content
+  const skillEntries = files.filter((rel) => rel.split('/').includes('skills'));
+  if (skillEntries.length > 0) {
+    throw new Error(`Windows package must not contain skills/ (found ${skillEntries.slice(0, 3).join(', ')})`);
+  }
+  const windowsEntry = (name: string): { raw: string; text: string; hasBom: boolean } => {
+    const raw = readFileSync(join(packageDir, name), 'utf8');
+    const hasBom = raw.startsWith('\uFEFF');
+    return { raw, text: hasBom ? raw.slice(1) : raw, hasBom };
+  };
+  for (const name of [...WINDOWS_EXTRA_ENTRIES, 'feedstock-connector.cmd', 'feedstock-connector.ps1']) {
+    const { raw, text, hasBom } = windowsEntry(name);
+    if (!raw.includes('\r\n') || /[\r\n]/.test(raw.replace(/\r\n/g, ''))) {
+      throw new Error(`Windows ${name} must use CRLF line endings only`);
+    }
+    if (name.endsWith('.cmd')) {
+      if (/[^\x00-\x7F]/.test(raw)) throw new Error(`Windows ${name} (.cmd) must be ASCII-only`);
+      if (hasBom) throw new Error(`Windows ${name} (.cmd) must not carry a UTF-8 BOM`);
+      continue;
+    }
+    if (WINDOWS_BOM_ENTRIES.includes(name)) {
+      if (!hasBom) throw new Error(`Windows ${name} must keep its UTF-8 BOM for PowerShell 5.1`);
+      if (!/[^\x00-\x7F]/.test(text)) throw new Error(`Windows ${name} should contain the Chinese messages that need the BOM`);
+    } else {
+      if (hasBom) throw new Error(`Windows ${name} should not carry a UTF-8 BOM`);
+      if (/[^\x00-\x7F]/.test(text)) throw new Error(`Windows ${name} contains non-ASCII text without a BOM`);
+    }
+  }
+
+  const cmd = windowsEntry('feedstock-connector.cmd').text;
   for (const required of [
     '%~dp0',
     'runtime\\node.exe',
@@ -870,8 +1214,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!cmd.includes(required)) throw new Error(`Windows feedstock-connector.cmd missing ${required}`);
   }
-  if (!cmd.includes('\r\n')) throw new Error('Windows feedstock-connector.cmd should use CRLF line endings');
-  const ps1 = readFileSync(join(packageDir, 'feedstock-connector.ps1'), 'utf8');
+  const ps1 = windowsEntry('feedstock-connector.ps1').text;
   for (const required of [
     '$PSScriptRoot',
     'Test-Path -LiteralPath',
@@ -882,7 +1225,69 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!ps1.includes(required)) throw new Error(`Windows feedstock-connector.ps1 missing ${required}`);
   }
-  const trayCmd = readFileSync(join(packageDir, 'feedstock-connector-tray.cmd'), 'utf8');
+  const connectorCmd = windowsEntry('connector.cmd').text;
+  for (const required of [
+    '%~dp0connector.ps1',
+    '%*',
+    'set "RC=%ERRORLEVEL%"',
+    'exit /b %RC%',
+    'powershell.exe',
+    '-ExecutionPolicy Bypass',
+  ]) {
+    if (!connectorCmd.includes(required)) throw new Error(`Windows connector.cmd missing ${required}`);
+  }
+  const connectorPs1 = windowsEntry('connector.ps1').text;
+  for (const required of [
+    'feedstock 连接器实例控制入口',
+    'connector.cmd',
+    'uninstall-connector-windows.ps1',
+    '-PurgeData',
+    '-Yes',
+    'dist\\instance.js',
+    'app\\runtime\\node.exe',
+    'connector.pid',
+    'tray.pid',
+    'Win32_Process',
+  ]) {
+    if (!connectorPs1.includes(required)) throw new Error(`Windows connector.ps1 missing ${required}`);
+  }
+  for (const forbidden of ['New-Service', 'Start-Service', 'sc.exe', '--volumes']) {
+    if (connectorPs1.includes(forbidden)) throw new Error(`Windows connector.ps1 must not contain ${forbidden} (no Windows Service, no data volume removal)`);
+  }
+  const cliCmd = windowsEntry('feedstock-connector-cli.cmd');
+  if (cliCmd.text.split(/\r\n/)[1] !== 'rem feedstock-connector-managed: v1') {
+    throw new Error('Windows feedstock-connector-cli.cmd must carry the project marker on line 2');
+  }
+  for (const required of ['%~dp0feedstock-connector-cli.ps1', '%*', 'exit /b', 'powershell.exe']) {
+    if (!cliCmd.text.includes(required)) throw new Error(`Windows feedstock-connector-cli.cmd missing ${required}`);
+  }
+  if (cliCmd.text.includes('@FEEDSTOCK_CONNECTOR_VERSION@')) {
+    throw new Error('Windows feedstock-connector-cli.cmd must not contain the version placeholder');
+  }
+  const cliPs1 = windowsEntry('feedstock-connector-cli.ps1');
+  if (cliPs1.text.split(/\r\n/)[0] !== '# feedstock-connector-managed: v1') {
+    throw new Error('Windows feedstock-connector-cli.ps1 must carry the project marker on line 1');
+  }
+  if (!cliPs1.text.includes('rem feedstock-connector-managed: v1')) {
+    throw new Error('Windows feedstock-connector-cli.ps1 must keep the rem marker substring for ownership checks');
+  }
+  if (cliPs1.text.split('@FEEDSTOCK_CONNECTOR_VERSION@').length - 1 !== 1) {
+    throw new Error('Windows feedstock-connector-cli.ps1 must contain exactly one @FEEDSTOCK_CONNECTOR_VERSION@ placeholder');
+  }
+  for (const required of [
+    'feedstock-connector.cmd',
+    'LOCALAPPDATA',
+    'current',
+    'INSTALL_KIND',
+    'connector.cmd',
+    '--home',
+    '--json',
+    'use',
+    'uninstall',
+  ]) {
+    if (!cliPs1.text.includes(required)) throw new Error(`Windows feedstock-connector-cli.ps1 missing ${required}`);
+  }
+  const trayCmd = windowsEntry('feedstock-connector-tray.cmd').text;
   for (const required of [
     '%~dp0',
     'feedstock-connector-tray.ps1',
@@ -892,8 +1297,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!trayCmd.includes(required)) throw new Error(`Windows feedstock-connector-tray.cmd missing ${required}`);
   }
-  if (!trayCmd.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.cmd should use CRLF line endings');
-  const trayPs1 = readFileSync(join(packageDir, 'feedstock-connector-tray.ps1'), 'utf8');
+  const trayPs1 = windowsEntry('feedstock-connector-tray.ps1').text;
   for (const required of [
     'System.Windows.Forms.NotifyIcon',
     'Application]::Run',
@@ -907,13 +1311,11 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   ]) {
     if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
   }
-  if (!trayPs1.includes('\r\n')) throw new Error('Windows feedstock-connector-tray.ps1 should use CRLF line endings');
-  const installCmd = readFileSync(join(packageDir, 'install-connector-windows.cmd'), 'utf8');
-  for (const required of ['%~dp0', 'install-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+  const installCmd = windowsEntry('install-connector-windows.cmd').text;
+  for (const required of ['%~dp0', 'install-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass', '%*']) {
     if (!installCmd.includes(required)) throw new Error(`Windows install-connector-windows.cmd missing ${required}`);
   }
-  if (!installCmd.includes('\r\n')) throw new Error('Windows install-connector-windows.cmd should use CRLF line endings');
-  const installPs1 = readFileSync(join(packageDir, 'install-connector-windows.ps1'), 'utf8');
+  const installPs1 = windowsEntry('install-connector-windows.ps1').text;
   for (const required of [
     'LOCALAPPDATA',
     'BUILD-INFO.json',
@@ -924,32 +1326,135 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Startup',
     'feedstock-connector-tray.ps1',
     '[switch]$Start',
+    '[string]$CliDir',
+    '[switch]$ForceCli',
     'Start with Windows',
-    'Update-Skills',
-    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
     'uninstall-connector-windows.ps1',
     'Uninstall feedstock connector.lnk',
+    'InstallLocation',
     'UninstallString',
+    'QuietUninstallString',
+    "'INSTALL_FORMAT=1'",
+    "'INSTALL_KIND=windows'",
+    'INSTALL_DIR=',
+    'APP_DIR=',
+    'DATA_DIR=',
+    'CONNECTOR_DATA_DIR=',
+    'CONNECTOR_PORT=',
+    'CONTROL_ENTRY=',
+    'SOURCE_VERSION=',
+    'SOURCE_COMMIT=',
+    'UPDATED_AT=',
+    'GLOBAL_CLI_PATH=',
+    'GLOBAL_CLI_HELPER=',
+    'CLI_DIR=',
+    'PATH_ENTRY_ADDED=',
+    '9045',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    'feedstock-connector-cli.cmd',
+    'connector.cmd',
+    'connector.ps1',
+    'Microsoft\\WindowsApps',
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'icacls',
+    'UTF8Encoding($false)',
+    '@FEEDSTOCK_CONNECTOR_VERSION@',
+    'rem feedstock-connector-managed: v1',
+    '-CliDir',
+    '-ForceCli',
+    '清空并替换',
+    'IsInputRedirected',
+    'Read-Host',
+    '重新打开终端',
+    '-PurgeData',
+    '-Yes',
   ]) {
     if (!installPs1.includes(required)) throw new Error(`Windows install-connector-windows.ps1 missing ${required}`);
   }
-  if (!installPs1.includes('\r\n')) throw new Error('Windows install-connector-windows.ps1 should use CRLF line endings');
-  const uninstallCmd = readFileSync(join(packageDir, 'uninstall-connector-windows.cmd'), 'utf8');
-  for (const required of ['%~dp0', 'uninstall-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass']) {
+  for (const removed of [
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'SKILLS_DIR',
+    '$SkillsDir',
+    'setx',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
+    if (installPs1.includes(removed)) {
+      throw new Error(`Windows install-connector-windows.ps1 must not contain ${removed} (no SKILL handling, no setx, no Windows Service)`);
+    }
+  }
+  const uninstallCmd = windowsEntry('uninstall-connector-windows.cmd').text;
+  for (const required of ['%~dp0', 'uninstall-connector-windows.ps1', 'powershell.exe', '-ExecutionPolicy Bypass', '%*']) {
     if (!uninstallCmd.includes(required)) throw new Error(`Windows uninstall-connector-windows.cmd missing ${required}`);
   }
-  if (!uninstallCmd.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.cmd should use CRLF line endings');
-  const uninstallPs1 = readFileSync(join(packageDir, 'uninstall-connector-windows.ps1'), 'utf8');
+  const uninstallPs1 = windowsEntry('uninstall-connector-windows.ps1').text;
   for (const required of [
     '$PurgeData',
+    '[switch]$Yes',
     'Uninstall\\feedstock-connector',
     'feedstock-connector-tray.ps1',
+    "Join-Path $InstallDir 'skills'",
+    "Join-Path $InstallDir 'data\\skills'",
     'Startup',
     'Remove-Item',
+    'IsInputRedirected',
+    'Read-Host',
+    '非交互模式卸载需要显式确认',
+    '确认删除数据',
+    '$PurgeData = $false',
+    'GLOBAL_CLI_PATH',
+    'CLI_DIR',
+    'PATH_ENTRY_ADDED',
+    'rem feedstock-connector-managed: v1',
+    'feedstock-connector.cmd',
+    'feedstock-connector-cli.ps1',
+    "'self'",
+    "'other'",
+    "'invalid'",
+    "'missing'",
+    '保留全局 CLI',
+    '当前实例指针',
+    'InstallLocation',
+    'UninstallString',
+    "OpenSubKey('Environment'",
+    "SetValue('Path'",
+    'GetValueKind',
+    'ExpandString',
+    'DoNotExpandEnvironmentNames',
+    'Test-PathInsideDir',
+    'Remove-PathSafe',
+    'Test-ManagedCliFile',
+    'Test-ShortcutOwnedByInstall',
+    '保留非本安装',
+    '数据目录已保留',
+    '数据目录已删除',
   ]) {
     if (!uninstallPs1.includes(required)) throw new Error(`Windows uninstall-connector-windows.ps1 missing ${required}`);
   }
-  if (!uninstallPs1.includes('\r\n')) throw new Error('Windows uninstall-connector-windows.ps1 should use CRLF line endings');
+  for (const removed of [
+    'SKILLS_DIR',
+    'setx',
+    'Update-Skills',
+    'FEEDSTOCK_CONNECTOR_SKIP_SKILLS',
+    'New-Service',
+    'Start-Service',
+    'sc.exe',
+    '--volumes',
+  ]) {
+    if (uninstallPs1.includes(removed)) {
+      throw new Error(`Windows uninstall-connector-windows.ps1 must not contain ${removed} (no SKILL handling, no setx, no Windows Service)`);
+    }
+  }
   const launcherPath = join(packageDir, 'bin', 'feedstock-connector.cjs');
   const launcherText = readFileSync(launcherPath, 'utf8');
   for (const required of [
@@ -965,7 +1470,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   }
   const syntax = execFileSync(process.execPath, ['--check', launcherPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   void syntax;
-  log('[windows] entry, tray and install scripts ok (runtime dispatch, WinForms tray/install structure, CRLF)');
+  log('[windows] control entry, global CLI, tray and install/uninstall scripts ok (encodings, markers, mappings, CRLF)');
 
   // --- launcher behavior cross-check with the host Node runtime (the shared dispatch layer only;
   //     this is not a Windows runtime test).

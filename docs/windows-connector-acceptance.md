@@ -1,6 +1,6 @@
 # Windows 连接器人工验收清单
 
-> 状态：**待人工执行**。本文是 Windows 连接器（含托盘应用与安装/更新脚本）的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、入口/托盘/安装脚本内容、CRLF 与 launcher 转发。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。设计见 [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)。
+> 状态：**待人工执行**。本文是 Windows 连接器（托盘应用、安装/更新/卸载脚本、实例控制入口与全局 CLI）的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、脚本内容与编码、CRLF、模板转发与静态契约。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。设计见 [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)。
 > 相关文档：[连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md) · [部署与验收手册](deployment.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
 
 ## 1. 验收环境与包
@@ -14,18 +14,23 @@
 
 在带空格路径（如 `C:\Users\<user>\feedstock connector\`）解压后逐项确认：
 
-- [ ] 包内包含 `feedstock-connector.cmd`、`feedstock-connector.ps1`、`feedstock-connector-tray.cmd`、`feedstock-connector-tray.ps1`、`install-connector-windows.cmd`、`install-connector-windows.ps1`、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`dist/`、`skills/feedstock-data-governance/SKILL.md`、`skills/feedstock-retrieval/SKILL.md`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
-- [ ] 包内无 `node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
-- [ ] `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
+- [ ] 包内包含 `feedstock-connector.cmd`/`.ps1`（包根应用入口，支持 `setup`/`serve`/`ingest`）、`connector.cmd`/`.ps1`（实例控制入口模板）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`（托盘应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新）、`uninstall-connector-windows.cmd`/`.ps1`（卸载）、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`runtime/LICENSE`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
+- [ ] 包内**不含** `skills/`、`node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
+- [ ] `.cmd` 为 ASCII + CRLF；含中文的 `.ps1`（`connector.ps1`、`feedstock-connector-cli.ps1`、`install-connector-windows.ps1`、`uninstall-connector-windows.ps1`）为 UTF-8 BOM + CRLF；在 Windows PowerShell 5.1 下中文帮助与提示显示正常、无乱码（BOM 生效）。
+- [ ] 包根 `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
 - [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
-- [ ] `.\feedstock-connector.ps1 --version` 可运行；PowerShell 执行策略受限时，确认文档提示改用 `.cmd` 或 `-ExecutionPolicy Bypass` 的方案有效。
+- [ ] `.\feedstock-connector.ps1 --version` 可运行；PowerShell 执行策略受限时，确认改用 `.cmd` 或 `-ExecutionPolicy Bypass` 的方案有效。
 
 ## 3. 交互式 `setup`
 
-Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/验收端口另见部署文档）；可用 `--listen-port` 显式覆盖。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行：
+Windows 生产默认监听端口为 `9045`（Linux 容器/独立包默认 `9044`，开发/验收端口另见部署文档）；可用 `--listen-port` 显式覆盖。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行。包未安装时可先用包根应用入口验证 `setup`；安装后请用全局 CLI 或 `<InstallDir>\connector.cmd`：
 
 ```powershell
+# 包内直接运行
 .\feedstock-connector.cmd setup --install-dir "C:\ProgramData\feedstock connector"
+
+# 安装后（推荐）
+feedstock-connector setup
 ```
 
 - [ ] 中文提示完整；密码/PAT/连接器凭据输入不回显；终端输出与日志无密码、PAT、连接器凭据或私钥。
@@ -35,58 +40,74 @@ Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/
 - [ ] 创建或复用命名 PAT 与连接器；复用已有连接器时，若登录账户不是 owner（含管理员尝试复用他人连接器），明确拒绝且不产生副作用；不转移所有权、不输出他人凭据明文。
 - [ ] 自动向部署 CA 申请连接器证书；若中心未启用签发（503）或拒绝 SAN，给出可操作提示，不静默降级；也可验证已有证书/组织 CA 预签路径（`--tls-cert-file`/`--tls-key-file`）。
 - [ ] 产物：`connector.json`（不含 PAT、密码、私钥）、`secrets/pat.txt`、`secrets/ca.crt`（或系统信任模式不写）、`secrets/tls.crt`、`secrets/tls.key`、`storage/`；确认秘密文件位置合理，非运行用户不可读（Windows 依赖目录 ACL；记录实际 ACL 设置）。
-- [ ] 输出下一步 `serve` 与 `ingest` 命令（带空格路径以引号显示）；`setup` 不自动启动服务。
+- [ ] `setup` 不自动启动服务；输出包内直接运行方式的下一步命令（`serve --config` / `ingest --config`），安装后则以 `feedstock-connector status`/`start`/`ingest --request` 为主。
 
-## 4. 启动、接入、检索与取数
+## 4. 安装、升级与全局 CLI
 
-```powershell
-.\feedstock-connector.cmd serve --config "C:\ProgramData\feedstock connector\connector.json"
-```
-
-- [ ] 中心连接器详情显示 `online=true`，`fetch_url` 与 `public_fetch_url` 一致；`software_version`、`last_seen_at` 正常。
-- [ ] 按 [docs/connector-setup.md](connector-setup.md) 与 [docs/data-governance.md](data-governance.md) 准备一个 L1 合成夹具项目，用包内 CLI 提交：
-
-  ```powershell
-  .\feedstock-connector.cmd ingest --config "C:\ProgramData\feedstock connector\connector.json" `
-    --request "C:\data\ingest-request.json" --pat-file "C:\ProgramData\feedstock connector\secrets\pat.txt"
-  ```
-
-- [ ] 接入返回 `created`（重试返回 `unchanged`）；中心检索（keyword 或 hybrid）命中项目；项目 owner 为数据源账户，`project_max_classification`、文件 hash、密级与访问状态正确。
-- [ ] 申请 ticket 并从连接器下载（可使用 Web 下载或 MCP/调用方直连），校验下载字节与 SHA-256 一致；`Content-Disposition`、CORS 头符合预期。
-- [ ] 中心/连接器日志与审计无 PAT、ticket、密码、连接器凭据或原文标记；日志中路径不含本地绝对路径（服务日志按既有约定）。
-
-## 5. 停止、续期与清理
-
-- [ ] 前台 `Ctrl+C` 停止 `serve`：服务优雅退出；记录 `.cmd` 是否提示“终止批处理操作吗”，以连接器进程实际退出、端口释放为准；确认无残留后台 `node.exe`。
-- [ ] 重新运行 `setup`（复用同一连接器与 PAT 并申请新证书）可完成续期/轮换；旧服务停止后新配置可直接启动。
-- [ ] 停止后清理测试项目（系统不提供删除入口；可保留或按测试环境重置）、临时请求与测试文件；不留下明文 secret 或后台进程。
-- [ ] 若需要移除已导入的当前用户根证书，记录实际命令与结果（`certutil -user -delstore Root <CA 名称或指纹>`）。
-
-## 5.1 托盘应用与安装/更新验收
-
-在带空格路径（如 `C:\Users\<user>\Downloads\feedstock connector\`）解压新包后执行：
+以带空格路径（如 `C:\Users\<user>\Downloads\feedstock connector\`）解压新包后执行：
 
 ```powershell
 .\install-connector-windows.cmd -InstallDir "%LOCALAPPDATA%\feedstock connector"
 ```
 
-- [ ] 安装脚本无需管理员权限；默认安装目录为 `%LOCALAPPDATA%\feedstock-connector`，可通过 `-InstallDir` 指定；带空格路径正常。
-- [ ] 首次安装且 `data\connector.json` 不存在时，脚本在控制台运行 `setup`（交互提示中文、密码/PAT 不回显）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`install.env`、`install-info.txt`。
-- [ ] 安装后 `app\` 仅包含运行时文件（`runtime\`、`dist\`、`bin\`、CLI/托盘入口脚本），不包含 `skills\`、`docs\`、`README.md`、`config.example.json`、安装脚本或源码/依赖缓存。
-- [ ] 开始菜单出现托盘快捷方式；安装脚本默认不自动启动托盘，用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动后无控制台窗口，托盘图标可见；`logs\tray.pid` 与 `logs\connector.pid` 存在且指向正确进程。
-- [ ] 托盘菜单 `Status` 显示运行状态；`Open log` 能打开 `logs\connector.out.log`；`Open data directory` 打开 `data\`；`Restart connector` 重启子进程且中心连接器仍 online；`Exit` 停止子进程、托盘退出并清理 PID 文件；任务管理器无残留 `node.exe`。
-- [ ] 刷新中心连接器详情，状态为 online；`ingest` 使用 `app\feedstock-connector.cmd ingest --config <InstallDir>\data\connector.json ...` 成功；ticket 下载与 SHA-256 校验通过。
-- [ ] 升级：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新，`skills\` 随新包整体替换，`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；中心连接器 ID/凭据不变并恢复 online。
-- [ ] 技能目录位于 `<安装目录>\skills`（不在 `app\` 或 `data\` 内）；通过目录链接外部使用后升级，原链接仍指向新技能版本；技能配置读取 `<安装目录>\data\connector.json` 与 `data\secrets\pat.txt`。
-- [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置），旧服务停止后新配置可启动。
-- [ ] `-AutoStart` 创建当前用户启动文件夹快捷方式；注销/重新登录后托盘自动启动、连接器 online；`-NoAutoStart` 移除启动项。
-- [ ] 托盘菜单 `Start with Windows` 可切换启动文件夹快捷方式：勾选后注销/登录自动启动，取消勾选后重启不再自启；重新打开托盘时菜单勾选状态与实际快捷方式一致。
-- [ ] 不传 `-Start` 时安装后不启动托盘，手动运行开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 可启动；传 `-Start` 时安装后立即启动托盘。
-- [ ] 秘密保护：`data\secrets\`、`connector.json` 不被其他普通用户读取（记录实际 ACL/继承设置）；日志、安装输出、`install-info.txt` 无 PAT/凭据/私钥/密码/原文。
-- [ ] 安装后 Windows“应用和功能”出现 feedstock connector 卸载项，开始菜单出现卸载快捷方式；运行卸载会停止托盘/连接器并移除 `app\`、`skills\`、`logs\`、快捷方式与注册项，`data\` 默认保留；`uninstall-connector-windows.cmd -PurgeData` 同时删除数据目录。
-- [ ] 停止托盘后，残留进程、`logs\*.pid` 与端口 9045 的清理结果符合预期。
+- [ ] 安装脚本无需管理员权限；默认安装目录 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定；带空格路径正常。
+- [ ] 首次安装且 `data\connector.json` 不存在时运行 `setup`（交互中文、密码/PAT 不回显；也可用 `-SetupArgs` 传非交互参数）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`connector.cmd`/`connector.ps1`、`uninstall-connector-windows.cmd`/`.ps1`、`install.env`、`install-info.txt`。
+- [ ] 安装后 `app\` 仅包含运行时文件（`runtime\`、`dist\`、`bin\`、`feedstock-connector*.cmd/.ps1`、托盘脚本），不包含 `skills\`、`docs\`、`README.md`、`config.example.json`、安装脚本或源码/依赖缓存。
+- [ ] `install.env`（UTF-8 BOM + CRLF）含 `INSTALL_FORMAT=1`、`INSTALL_KIND=windows`、`INSTALL_DIR`、`APP_DIR`、`DATA_DIR`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`CONTROL_ENTRY`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`；不含 `SKILLS_DIR`、PAT、连接器凭据或私钥。
+- [ ] `install-info.txt` 为中文非秘密摘要，含安装/数据目录、控制入口、全局 CLI、当前指针、托盘、卸载命令（默认保留数据）与常用命令。
+- [ ] **全局 CLI 位置与 PATH**：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`（若存在且位于 HKCU 用户 `Path`）；否则使用 HKCU 用户 `Path` 中首个存在、非重解析点、可写的目录；都不可用时回退创建 `<InstallDir>\bin`，将其追加到 HKCU `Path` 并提示重新打开终端。确认 HKCU `Path` 原有值、顺序、空项与 `REG_EXPAND_SZ`/`REG_SZ` 类型保持不变，未重复追加，未使用 `setx`。
+- [ ] 重新打开终端后 `Get-Command feedstock-connector` 指向 `<cli-dir>\feedstock-connector.cmd`；`<cli-dir>` 同时存在配套 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF，首行 `# feedstock-connector-managed: v1`）。
+- [ ] `feedstock-connector --help`/`-h`/`help`/`help status`/`status --help`/`--version` 可用，中文帮助含示例与 `--home`/`--json` 说明，退出码 0；无参数显示总帮助；未知命令/参数退出码 2；`--version --bogus`/`--version extra` 退出 2，`--version --home <InstallDir>` 输出该实例版本；`setup -- --non-interactive ...`/`ingest -- --request ...` 的字面 `--` 被实例控制入口消费且不传给 `cli.js`，`setup -- --help` 显示 setup 帮助。
+- [ ] `feedstock-connector status --json` 输出 8 个固定字段（`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`process_state`、`online`、`control_entry`），stdout 仅 JSON，无 PAT/连接器凭据/私钥/证书内容；`online` 可为 `true`、`false` 或 `"unknown"`，中心不可达时为 `"unknown"` 且命令仍退出 0。`info --json` 输出 8 个固定字段（含 `install_format`、`source_version`）。
+- [ ] `-CliDir <目录>` 覆盖 CLI 位置（不存在时创建；拒绝文件、重解析点、不可写目录）；`-ForceCli` 只对未知同名文件显式覆盖，目录即使 `-ForceCli` 也拒绝。
+- [ ] **冲突行为**：在目标 `<cli-dir>` 预置一个非本项目同名 `feedstock-connector.cmd`。非交互安装（stdin 被重定向或没有交互终端）应拒绝并提示 `-CliDir`/`-ForceCli`，不静默覆盖；交互安装应询问“清空并替换？”，默认否/取消并终止，选择否不覆盖。改用 `-ForceCli` 或 `-CliDir` 后成功；目标为符号链接/重解析点时 `-ForceCli` 只替换链接本身、不写穿。
+- [ ] 本项目 marker 文件（含 `rem feedstock-connector-managed: v1`）在升级时自动更新，无需 `-ForceCli`。
+- [ ] **当前实例指针**：`%LOCALAPPDATA%\feedstock-connector\current` 为 UTF-8 无 BOM、单行 `<规范绝对安装目录>` + 换行；写前校验 `install.env` 与 `connector.cmd` 存在；写后 `icacls` 收紧当前用户 ACL（目录 `(OI)(CI)F`、文件 `F`）。拒绝指针目录/文件重解析点、NUL/CR/LF、多行、相对路径与非规范路径。
+- [ ] `feedstock-connector use <InstallDir>` 校验后在目标为合法安装时更新指针；`use` 指向非安装目录/相对路径/符号链接时退出 2 且原指针不变；`--home <目录>` 与 `FEEDSTOCK_CONNECTOR_HOME` 只临时选择实例、不修改指针。
+- [ ] 实例选择顺序：`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前指针 > 默认目录；非法实例给出中文错误与下一步。
+- [ ] **升级**：解压新版本包，对原 `-InstallDir` 重跑安装脚本；`app\` 版本/哈希更新；`data\` 中 `connector.json`、PAT、证书、CA、项目快照与原文保留；不重新运行 `setup`；连接器 ID/凭据不变并恢复 online；升级时若存在曾随包安装的 `skills\`（`<InstallDir>\skills`、`data\skills` 或临时残留）应被清理。
+- [ ] `-Reconfigure`：停服后重新运行 `setup`（证书续期/换 CA/改配置）；`-SetupArgs` 可透传非交互参数；旧服务停止后新配置可启动。
+- [ ] 升级未传 `-CliDir` 时：若旧 `install.env` 记录的 `GLOBAL_CLI_PATH`/`CLI_DIR` 位置仍存在且为本项目 marker CLI，则沿用该位置安装/更新 CLI，不新建 `<InstallDir>\bin` 或改写 PATH 到新位置；显式传 `-CliDir` 时以新值为准。
+- [ ] 升级时若更换 `-CliDir`：新位置安装 CLI 并更新 `GLOBAL_CLI_PATH`/`CLI_DIR`/指针；原位置本项目 CLI 与 PATH 项不会自动清理（记录实际行为，供部署方决定是否手工清理）。
 
-## 6. 结果记录模板
+## 5. 启动、实例控制、托盘与接入
+
+```powershell
+feedstock-connector start                        # 启动托盘与连接器并等待就绪
+feedstock-connector status                       # 中文状态与下一步
+feedstock-connector ingest --request "C:\data\ingest-request.json"
+```
+
+- [ ] `feedstock-connector start` 启动托盘应用与连接器（不新增 Windows Service）；`status --json` 显示 `process_state=running`；中心连接器详情 `online=true`、`fetch_url` 与 `public_fetch_url` 一致。
+- [ ] `<InstallDir>\connector.cmd` 公共命令可直接调用：`status [--json]`、`info [--json]`、`start [--timeout <秒>]`、`stop`、`restart [--timeout <秒>]`、`logs [--lines N] [-f]`、`setup`、`ingest --request`、`uninstall`、`help`；帮助退 0、未知命令/参数退 2；`start`/`stop`/`restart` 不删除 `data\`。
+- [ ] `start` 复用托盘应用与 `logs\tray.pid`/`logs\connector.pid`；停止 pid 文件指向的进程前按 CIM 命令行核对归属（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配时只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；`stop` 同时停止托盘与连接器且保留 `data\`；`restart` 更换 pid 并恢复 online；手工构造陈旧/错配 pid 文件与 PID 复用场景验证不误杀。
+- [ ] `logs --lines 100` 读取 `logs\connector.out.log`/`connector.err.log`；`-f` 可持续跟随；目录不存在时给出下一步。
+- [ ] 托盘应用：开始菜单快捷方式启动后无控制台窗口、托盘图标可见；`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Exit` 行为符合预期；退出菜单停止连接器并清理 pid，任务管理器无残留 `node.exe`。
+- [ ] 安装脚本默认不启动托盘；`-Start` 安装后立即启动；`-AutoStart` 创建当前用户启动文件夹快捷方式，`-NoAutoStart` 仅移除属于本安装的启动项（核对目标/参数）；注销/重新登录后自启与托盘菜单勾选状态一致。
+- [ ] 开始菜单出现托盘快捷方式与卸载快捷方式；`UninstallString` 带 `-InstallDir "<InstallDir>"`，`QuietUninstallString` 追加 `-Yes`；`InstallLocation` 指向本安装目录；Windows“应用和功能”出现卸载项。
+- [ ] 按 [docs/connector-setup.md](connector-setup.md) 与 [docs/data-governance.md](data-governance.md) 准备一个 L1 合成夹具项目并提交：
+
+  ```powershell
+  feedstock-connector ingest --request "C:\data\ingest-request.json"
+  ```
+
+  接入返回 `created`（重试返回 `unchanged`）；中心检索（keyword 或 hybrid）命中项目；项目 owner 为数据源账户，`project_max_classification`、文件 hash、密级与访问状态正确；`local_disk_path` 使用连接器主机绝对路径（Windows 路径由连接器直接读取）。
+- [ ] 申请 ticket 并从连接器下载（Web 下载或 MCP/调用方直连），校验下载字节与 SHA-256 一致；`Content-Disposition`、CORS 头符合预期。
+- [ ] 中心/连接器日志与审计无 PAT、ticket、密码、连接器凭据或原文标记；服务日志不含本地绝对路径。
+- [ ] 托盘安装与安装脚本不创建任何 `skills\` 目录；数据治理 SKILL 作为独立包单独安装，只通过 PATH 中的全局 `feedstock-connector` 工作。
+
+## 6. 多实例与卸载
+
+- [ ] **多实例**：用不同 `-InstallDir`（如 `%LOCALAPPDATA%\feedstock connector B`）再安装一个实例；`feedstock-connector use <B>` 切换当前指针；`--home <A>` 临时操作 A 且不修改指针；两个实例的 `connector.cmd`/`install.env`/`data\` 互不影响。
+- [ ] 固定名快捷方式/卸载注册项属于最后安装的实例；卸载 A 时按归属核对快捷方式目标/参数与注册项 `InstallLocation`/`UninstallString`，不误删 B 的快捷方式/注册项；不匹配时保留并提示。
+- [ ] 当当前指针指向 B、无效或缺失时卸载 A：保留全局 CLI、配套 ps1、PATH 项与指针（提示原因与下一步），不误删其他实例的 CLI；仅当指针指向 A 时卸载 A 才删除带本项目 marker 的 `GLOBAL_CLI_PATH` 与配套 `feedstock-connector-cli.ps1`（首行 marker 且与 `GLOBAL_CLI_HELPER` 记录一致时），并仅移除 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录匹配的精确 PATH 项；其他 PATH 项、顺序、空项与值类型保持不变。
+- [ ] **卸载确认**：交互运行 `feedstock-connector uninstall`（或开始菜单/“应用和功能”卸载项）先询问确认（默认否）；答否输出“已取消，未做任何更改”退出 0。非交互（stdin 被重定向）未传 `--yes`/`-Yes` 退出 2 且不做修改；`-Yes` 跳过确认。
+- [ ] **数据保留**：默认卸载停止托盘/连接器，移除 `app\`、`logs\`、`connector.cmd`/`.ps1`、`install.env`、`install-info.txt`、卸载脚本自身、按归属的快捷方式/注册项、本项目全局 CLI/配套 ps1/本实例 PATH 项/指针；保留 `data\` 并输出下一步。
+- [ ] **`-PurgeData` / `--purge-data`**：交互模式下再次确认是否删除数据（默认否；答否改为保留数据继续卸载）；确认后删除 `data\`；非交互配合 `-Yes`/`--yes` 直接删除；数据目录不在安装目录内时拒绝删除并退出 2；`connector.cmd uninstall --purge-data --yes` 与 `feedstock-connector uninstall --purge-data --yes` 行为一致。
+- [ ] **自删除失败提示**：在运行中的终端或从安装目录内执行卸载时，若 `uninstall-connector-windows.ps1`/`.cmd` 或 `connector.cmd`/`.ps1` 因占用无法删除，脚本提示“无法移除文件（可能正在运行）；请关闭终端后手动删除”，不静默声称已完成，并输出残留检查方式。
+- [ ] 卸载后重新安装可正常完成；默认安装目录卸载保留 `data\` 时，重新安装复用数据与配置（不重新 `setup`）。
+
+## 7. 结果记录模板
 
 将以下内容写入交付记录（不含秘密）：
 
@@ -99,20 +120,25 @@ Windows 生产默认监听端口为 `9045`（Linux 容器默认 `9044`，开发/
 | 自动签发路径结果 | 通过 / 失败（失败点与复现） |
 | 已有证书/组织 CA 路径结果（如执行） | |
 | 系统信任导入结果（当前用户根 / 失败提示） | |
-| `.cmd` 入口结果（含带空格路径） | |
-| `.ps1` 入口结果 | |
-| `Ctrl+C` 停止表现与残留进程 | |
-| 托盘安装/首次 setup/菜单/退出 | |
-| 安装/更新保留 `data\`（连接器 ID/PAT/证书） | |
-| 启动方式（用户启动/`-Start`）与开机自启（`-AutoStart`/托盘菜单） | |
-| 托盘/安装脚本 ACL 与日志脱敏 | |
-| 日志/输出脱敏结论 | |
+| 包结构/编码与 BOM 中文显示（含带空格路径） | |
+| `.cmd` 应用入口与 `.ps1` 入口结果 | |
+| 安装/首次 setup/`-SetupArgs`/`-Reconfigure` | |
+| 全局 CLI 位置（WindowsApps / 回退 `<InstallDir>\bin`）、PATH 与重开终端 | |
+| `-CliDir`/`-ForceCli` 与同名冲突（交互/非交互/重解析点） | |
+| `status --json`/`info --json` 字段、`online` 三态与退出码 | |
+| 指针内容/权限/ACL、`use`、实例选择与多实例归属 | |
+| `connector.cmd` 公共命令、托盘菜单与 `-Start`/`-AutoStart`/`-NoAutoStart` | |
+| 升级保留 `data\`（连接器 ID/PAT/证书）与残留 `skills\` 清理 | |
+| 卸载确认/`-Yes`/`-PurgeData`、清理项与数据保留、自删除失败提示 | |
+| 多实例卸载不误删其他实例 CLI/PATH/指针/快捷方式/注册项 | |
+| 日志/输出脱敏结论与 ACL 检查 | |
 | 未通过项与处理 | |
 
-## 7. 已知边界
+## 8. 已知边界
 
-- 自动化在 Linux 上只验证包结构、运行时/文件哈希、入口脚本内容、PE 头与 launcher 转发，**不等同于 Windows 实机通过**。
+- 自动化在 Linux 上只验证包结构、运行时/文件哈希、脚本内容与编码（ASCII/UTF-8 BOM + CRLF）、模板/安装器/卸载器静态契约、`verify-package` 的 Windows 检查与宿主 Node launcher 转发，**不等同于 Windows 实机通过**。
 - Windows 不提供 POSIX 权限位；秘密文件保护依赖目录 ACL 与运行账户隔离；`certutil -user` 只影响当前用户根存储，管理员可用 `certutil -addstore Root` 写入本机存储。
-- 当前 Windows 交付包含自带 Node 运行时的 CLI 包、托盘后台应用与安装/更新脚本；托盘/安装脚本已在 Linux 自动化中检查结构与 CRLF，但 WinForms 托盘、PowerShell 入口、安装/更新、启动项与 ACL 必须在真实 Windows 上按本清单验收。
+- Windows 交付包含自带 Node 运行时的包、托盘后台应用、实例控制入口、全局 CLI 与安装/卸载脚本；WinForms 托盘、PowerShell 入口、全局 CLI PATH 生效、指针 `icacls`、安装/更新/卸载与自删除行为必须在真实 Windows 上按本清单验收。
 - 不提供 Windows Service 注册、自动续期、CRL/OCSP；托盘应用需要用户登录会话运行，无人登录的服务器场景的服务化仍由部署方自行托管。
+- 多个实例共享固定名快捷方式与卸载注册项：安装会覆盖为本安装，卸载按归属核对避免误删；多个实例同时存在时 Windows 设置只显示最后安装的实例。
 - Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

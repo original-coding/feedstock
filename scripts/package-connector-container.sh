@@ -5,11 +5,13 @@
 #   bash scripts/package-connector-container.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
-#   - 从已提交 git 快照取安装脚本、connector Compose 与连接器源码构建镜像；
+#   - 从已提交 git 快照取安装脚本、实例控制入口模板、全局 CLI 模板/安装辅助、connector Compose
+#     与连接器源码构建镜像；
 #   - 产出 feedstock-connector 镜像（标签 feedstock-connector:<version>），docker save 到 images/；
-#   - 最终包含安装/运行所需文件：一级目录 install-connector.sh、docker/connector-compose.yaml、
-#     安装文档、skills/（数据治理与检索 SKILL）、RELEASE-INFO、images/manifest.env 与 images/connector.tar；
-#     不含连接器源码、config.example.json、README/AGENTS 或镜像构建文件；
+#   - 最终包含安装/运行所需文件：一级目录 install-connector.sh、connector-control.sh、
+#     connector-cli.sh、connector-cli-install.sh、docker/connector-compose.yaml、安装文档、
+#     RELEASE-INFO、images/manifest.env 与 images/connector.tar；
+#     不含连接器源码、config.example.json、README/AGENTS、SKILL 或镜像构建文件；
 #   - 目标机解压后执行 install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
 # 产物：tmp/connector-container-package/feedstock-connector-<version>-<platform>.tar.gz
@@ -80,7 +82,7 @@ require_cmd docker
 WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
 BUILD_SRC="$WORK/build-src"
 PKG="$WORK/package/feedstock-connector-${VERSION}"
-mkdir -p "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$PKG/skills" "$WORK/package"
+mkdir -p "$PKG/scripts" "$PKG/docker" "$PKG/docs" "$PKG/images" "$WORK/package"
 
 need_build=1
 if [ "$REBUILD" -eq 0 ] && docker image inspect "$IMAGE_REF" >/dev/null 2>&1 \
@@ -116,30 +118,25 @@ mkdir -p "$PKG/images"
 docker save -o "$PKG/images/connector.tar" "$IMAGE_REF" || die "docker save 连接器镜像失败"
 
 # 复制运行/安装所需文件（来自同一 commit）；源码与文档示例不进入离线包。
+# 安装器、实例控制入口模板与全局 CLI 模板/安装辅助放在包顶层（与 install-connector.sh 同级）。
 git -C "$ROOT" archive --format=tar "$COMMIT" -- \
-  scripts/install-connector.sh docker/connector-compose.yaml \
+  scripts/install-connector.sh scripts/connector-control.sh \
+  scripts/connector-cli.sh scripts/connector-cli-install.sh \
+  docker/connector-compose.yaml \
   docs/connector.md docs/connector-setup.md docs/center-install.md | tar -xf - -C "$PKG" || die "复制连接器安装文件失败"
-if [ -f "$PKG/scripts/install-connector.sh" ]; then
-  mv "$PKG/scripts/install-connector.sh" "$PKG/install-connector.sh"
-fi
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+  [ -f "$PKG/scripts/$f" ] || die "提交 ${VERSION} 缺少 scripts/$f"
+  mv "$PKG/scripts/$f" "$PKG/$f"
+  chmod 0755 "$PKG/$f"
+done
 rmdir "$PKG/scripts" 2>/dev/null || true
 [ -f "$PKG/install-connector.sh" ] || die "发布包缺少 install-connector.sh"
+[ -f "$PKG/connector-control.sh" ] || die "发布包缺少 connector-control.sh"
+[ -f "$PKG/connector-cli.sh" ] || die "发布包缺少 connector-cli.sh"
+[ -f "$PKG/connector-cli-install.sh" ] || die "发布包缺少 connector-cli-install.sh"
 [ -f "$PKG/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
-chmod 0755 "$PKG/install-connector.sh"
 
-# 将两个 Agent SKILL 随连接器包分发；安装器会写入 <安装目录>/skills/ 并随包更新。
-log "生成并收集 Agent SKILL 包..."
-SKILL_OUT="$WORK/skill-packages"
-if ! bash "$ROOT/scripts/package-skills.sh" --ref "$REF" --out-dir "$SKILL_OUT" >"$WORK/skills-build.log" 2>&1; then
-  tail -n 40 "$WORK/skills-build.log" >&2 || true
-  die "SKILL 包生成失败"
-fi
-for skill in feedstock-data-governance feedstock-retrieval; do
-  [ -f "$SKILL_OUT/$skill.zip" ] || die "缺少 SKILL 包: $skill.zip"
-  python3 -m zipfile -e "$SKILL_OUT/$skill.zip" "$PKG/skills" \
-    || die "解压 SKILL 包失败: $skill.zip"
-  [ -f "$PKG/skills/$skill/SKILL.md" ] || die "SKILL 包含缺少 $skill/SKILL.md"
-done
+# Agent SKILL 独立打包交付（scripts/package-skills.sh），不再随连接器包分发或安装。
 
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$PKG/RELEASE-INFO" <<EOF
@@ -172,13 +169,15 @@ VERIFY="$WORK/verify"
 mkdir -p "$VERIFY"
 tar -xzf "$ARCHIVE" -C "$VERIFY" || die "连接器容器发布包解压失败"
 VTOP="$VERIFY/feedstock-connector-${VERSION}"
-bash -n "$VTOP/install-connector.sh" || die "发布包内安装器语法错误"
-for f in install-connector.sh docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO \
-  skills/feedstock-data-governance/SKILL.md skills/feedstock-retrieval/SKILL.md; do
+for s in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+  bash -n "$VTOP/$s" || die "发布包内 $s 语法错误"
+done
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh \
+  docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"
 done
-# 离线包只允许安装/运行所需文件，不允许混入源码、构建文件或开发文档。
-forbidden="$(tar -tzf "$ARCHIVE" | grep -E '^feedstock-connector-'"$VERSION"'/(src|web|spec|tests|tmp|\.git|\.scratch)/|^feedstock-connector-'"$VERSION"'/(README\.md|AGENTS\.md|config\.example\.json)$|^feedstock-connector-'"$VERSION"'/scripts/package-|^feedstock-connector-'"$VERSION"'/docker/.*Dockerfile$' || true)"
+# 离线包只允许安装/运行所需文件，不允许混入源码、构建文件、开发文档、脚本目录或旧 SKILL 目录。
+forbidden="$(tar -tzf "$ARCHIVE" | grep -E '^feedstock-connector-'"$VERSION"'/(src|web|spec|tests|tmp|\.git|\.scratch|skills|scripts)(/|$)|^feedstock-connector-'"$VERSION"'/(README\.md|AGENTS\.md|config\.example\.json)$|^feedstock-connector-'"$VERSION"'/scripts/package-|^feedstock-connector-'"$VERSION"'/docker/.*Dockerfile$' || true)"
 if [ -n "$forbidden" ]; then
   printf '%s\n' "$forbidden" | head -n 20 >&2
   die "连接器容器发布包包含不必要的源码/构建/开发文件"
@@ -194,7 +193,7 @@ INFO="$OUT_DIR/package-info.txt"
   printf 'commit: %s\n' "$COMMIT"
   printf 'arch: %s\n' "$PLATFORM"
   printf 'mode: container-offline-image\n'
-  printf 'contents: install-files-skills-and-image\n'
+  printf 'contents: installer-control-cli-and-image\n'
   printf 'image: %s\n' "$IMAGE_REF"
   printf 'size_bytes: %s\n' "$SIZE"
   printf 'sha256: %s\n' "$SHA"

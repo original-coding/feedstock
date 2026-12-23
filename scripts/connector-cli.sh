@@ -1,0 +1,1080 @@
+#!/usr/bin/env bash
+# feedstock-connector-managed: v1
+# feedstock 连接器全局 CLI（由连接器安装器安装/更新到 PATH 目录，如 /usr/local/bin 或 ~/.local/bin）。
+#
+# 职责：只做实例选择与命令分发——
+#   1. 解析 --home / FEEDSTOCK_CONNECTOR_HOME / 当前实例指针 / 默认安装目录；
+#   2. 校验目标为合法安装（install.env + INSTALL_FORMAT=1 + INSTALL_KIND + 实例控制入口）；
+#   3. 调用 <安装目录>/connector.sh 执行具体命令；
+#   4. 自身实现 help / --version / use（更新当前实例指针）。
+# 不读取配置、PAT 或私钥，不打印任何秘密。
+#
+# 实例选择顺序：--home > FEEDSTOCK_CONNECTOR_HOME > 当前实例指针 > 默认安装目录。
+# 当前实例指针：${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current（目录 0700、文件 0600、单行绝对路径）。
+# 默认安装目录：$HOME/.local/share/feedstock-connector。
+set -uo pipefail
+
+# 安装器把下一行的占位符替换为发布版本；未替换时 --version 回退到所选实例的 SOURCE_VERSION。
+FEEDSTOCK_CONNECTOR_VERSION='@FEEDSTOCK_CONNECTOR_VERSION@'
+# 拆开书写，避免安装器全局替换占位符时把“未替换检测”的比较值也改掉。
+VERSION_PLACEHOLDER='@FEEDSTOCK_CONNECTOR''_VERSION@'
+
+CLI_MARKER='# feedstock-connector-managed: v1'
+VALID_KINDS='container standalone windows'
+DEFAULT_SUBDIR='.local/share/feedstock-connector'
+CONFIG_SUBDIR='feedstock-connector'
+POINTER_NAME='current'
+
+OPT_HOME=''
+OPT_HOME_SET=0
+OPT_JSON=0
+INSTANCE_DIR=''
+POINTER_VALUE=''
+POINTER_PATH=''
+VALIDATED_INSTALL_DIR=''
+RESOLVE_ERROR=''
+RESOLVE_HINT=''
+CMD_ARGS=()
+
+# ---------------------------------------------------------------------------
+# 基础输出
+# ---------------------------------------------------------------------------
+usage_error() {
+  local msg="$1" hint="${2:-}"
+  printf 'feedstock-connector: %s\n' "$msg" >&2
+  if [ -n "$hint" ]; then printf '下一步: %s\n' "$hint" >&2; fi
+  exit 2
+}
+
+# ---------------------------------------------------------------------------
+# 帮助文本（中文；包含示例与 --home / --json 说明）
+# ---------------------------------------------------------------------------
+global_options_help() {
+  cat <<'EOF'
+全局参数:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针（也可用环境变量 FEEDSTOCK_CONNECTOR_HOME）
+  --json              JSON 输出（仅 status、info 支持；stdout 只输出 JSON）
+  -h, --help          显示帮助
+  --version           显示版本
+EOF
+}
+
+print_total_help() {
+  cat <<'EOF'
+feedstock-connector — feedstock 连接器全局 CLI
+
+用法:
+  feedstock-connector <命令> [参数...] [全局参数]
+  feedstock-connector <命令> --help
+  feedstock-connector help [命令]
+  feedstock-connector --version
+
+常用示例:
+  feedstock-connector status
+  feedstock-connector status --json
+  feedstock-connector start
+  feedstock-connector ingest --request ./ingest-request.json
+  feedstock-connector logs --lines 100
+  feedstock-connector use /opt/feedstock-connector
+  feedstock-connector --home /opt/feedstock-connector status --json
+  feedstock-connector uninstall
+  feedstock-connector --version
+
+命令:
+  status [--json]                     查看当前实例状态（安装信息、进程状态、中心在线状态）
+  info [--json]                       查看当前实例基本信息
+  setup [setup 参数...]               运行或重新配置当前实例（参数透传给实例控制入口）
+  start                               启动当前实例
+  stop                                停止当前实例（保留 data/）
+  restart                             重启当前实例（保留 data/）
+  ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
+  logs [--lines N] [-f]               查看当前实例日志
+  use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
+  uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data/）
+  help [命令]                         显示总帮助或指定命令帮助
+  --version                           显示版本
+
+实例选择:
+  解析顺序: --home > 环境变量 FEEDSTOCK_CONNECTOR_HOME > 当前实例指针 > 默认安装目录
+  当前实例指针: ${XDG_CONFIG_HOME:-~/.config}/feedstock-connector/current（目录 0700、文件 0600、单行绝对路径）
+  默认安装目录: ~/.local/share/feedstock-connector
+  --home 与 FEEDSTOCK_CONNECTOR_HOME 只临时选择实例，不修改当前实例指针；变更当前实例请用 use。
+
+全局参数:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+  --json              JSON 输出（仅 status、info 支持；stdout 只输出 JSON）
+  -h, --help          显示帮助
+  --version           显示版本
+
+说明:
+  - 全局 CLI 只负责选择实例并转发命令；配置、PAT 与数据由实例目录内的 connector.sh 处理，不在此读取或打印。
+  - 安装目录须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.sh 实例控制入口。
+  - 退出码: 帮助/版本为 0；未知命令、非法参数或实例校验失败为 2；命令退出码由实例控制入口透传。
+  - 示例中的路径可按实际安装位置替换；完整文档见安装目录 app/docs/connector.md。
+EOF
+}
+
+print_cmd_help() {
+  local cmd="$1"
+  case "$cmd" in
+    status)
+      cat <<'EOF'
+用法: feedstock-connector status [--json] [--home <安装目录>]
+
+查看当前实例的安装信息、本地进程状态与中心在线状态。
+
+选项:
+  --json    以 JSON 输出（stdout 只输出 JSON；字段固定且不含秘密）:
+            install_kind, install_dir, config_path, pat_file, center_url,
+            process_state, online, control_entry
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector status
+  feedstock-connector status --json
+  feedstock-connector --home /opt/feedstock-connector status --json
+
+说明:
+  - process_state 为 running|stopped|unknown；online 为 true|false|"unknown"。
+  - 输出不包含 PAT、连接器凭据、私钥或证书内容。
+EOF
+      ;;
+    info)
+      cat <<'EOF'
+用法: feedstock-connector info [--json] [--home <安装目录>]
+
+查看当前实例的基本信息（安装类型、安装目录、配置/PAT 路径、中心地址、版本等）。
+
+选项:
+  --json    以 JSON 输出（stdout 只输出 JSON；不含秘密）
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector info
+  feedstock-connector info --json
+  feedstock-connector --home /opt/feedstock-connector info --json
+EOF
+      ;;
+    setup)
+      cat <<'EOF'
+用法: feedstock-connector setup [setup 参数...] [--home <安装目录>]
+
+运行或重新配置当前实例（中心地址、PAT、CA/TLS 等）。
+setup 参数原样透传给实例控制入口（<安装目录>/connector.sh setup ...）；
+若参数需以 -- 开头并避免被全局 CLI 识别，可放在 `--` 之后（`--` 及其后的参数原样透传）。
+
+选项:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+  --                 其后参数原样透传给 setup
+
+示例:
+  feedstock-connector setup
+  feedstock-connector setup --non-interactive --center-url https://center.example:8443
+  feedstock-connector setup -- --non-interactive --center-url https://center.example:8443
+  feedstock-connector --home /opt/feedstock-connector setup
+
+说明:
+  - setup 的详细参数（如 --center-url、--pat、--non-interactive）由实例控制入口透传给连接器运行时。
+  - 全局 CLI 不读取或打印 PAT；交互式输入由 setup 自身完成。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    start)
+      cat <<'EOF'
+用法: feedstock-connector start [--home <安装目录>]
+
+启动当前实例（容器版启动 Docker Compose；Linux 独立包以后台进程启动；Windows 复用托盘进程）。
+
+选项:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector start
+  feedstock-connector --home /opt/feedstock-connector start
+  feedstock-connector status --json
+
+说明:
+  - 启动不会删除 data/；启动后可用 feedstock-connector status 查看状态。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    stop)
+      cat <<'EOF'
+用法: feedstock-connector stop [--home <安装目录>]
+
+停止当前实例。stop 只停止进程/容器，不会删除 data/。
+
+选项:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector stop
+  feedstock-connector --home /opt/feedstock-connector stop
+
+说明:
+  - 停止后数据保留；需要彻底删除数据请使用 uninstall --purge-data。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    restart)
+      cat <<'EOF'
+用法: feedstock-connector restart [--home <安装目录>]
+
+重启当前实例（先停止再启动）。restart 不会删除 data/。
+
+选项:
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector restart
+  feedstock-connector --home /opt/feedstock-connector restart
+
+说明:
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    ingest)
+      cat <<'EOF'
+用法: feedstock-connector ingest --request <文件> [ingest 参数...] [--home <安装目录>]
+
+通过当前实例提交本机接入请求（ingest）。
+ingest 参数原样透传给实例控制入口（<安装目录>/connector.sh ingest ...）；
+`--` 及其后的参数也原样透传。
+
+选项:
+  --request <文件>    接入请求 JSON 文件（必填；由实例控制入口校验）
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+  其他 ingest 参数（如 --pat-file <路径>）原样透传
+
+示例:
+  feedstock-connector ingest --request ./ingest-request.json
+  feedstock-connector ingest --request ./ingest-request.json --pat-file ./secrets/pat.txt
+  feedstock-connector --home /opt/feedstock-connector ingest --request ./ingest-request.json
+
+说明:
+  - 全局 CLI 不读取请求文件、配置或 PAT；退出码与错误信息由实例控制入口给出。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    logs)
+      cat <<'EOF'
+用法: feedstock-connector logs [--lines N] [-f] [--home <安装目录>]
+
+查看当前实例日志（容器日志或后台进程日志，由实例控制入口读取）。
+
+选项:
+  --lines N    显示最近 N 行（N 为非负整数）
+  -f, --follow 持续跟踪日志输出（Ctrl-C 退出）
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector logs
+  feedstock-connector logs --lines 100
+  feedstock-connector logs --lines 50 -f
+  feedstock-connector --home /opt/feedstock-connector logs --lines 100
+
+说明:
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    use)
+      cat <<'EOF'
+用法: feedstock-connector use <安装目录> [--home <安装目录>]
+
+校验目标为合法安装后，将其设为当前实例（原子更新当前实例指针）。
+只更新当前实例指针，不修改安装内容；后续命令未指定 --home / FEEDSTOCK_CONNECTOR_HOME 时使用该实例。
+
+选项:
+  --home <安装目录>   不参与 use 的目标选择；临时指定实例请直接在各命令使用 --home
+
+示例:
+  feedstock-connector use "$HOME/.local/share/feedstock-connector"
+  feedstock-connector use /opt/feedstock-connector
+  feedstock-connector status
+
+说明:
+  - 安装目录必须是绝对路径，且不含符号链接；须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）
+    与 connector.sh。
+  - 当前实例指针: ${XDG_CONFIG_HOME:-~/.config}/feedstock-connector/current（目录 0700、文件 0600）。
+  - 校验或写入失败时退出 2，原指针保持不变。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    uninstall)
+      cat <<'EOF'
+用法: feedstock-connector uninstall [--purge-data] [--yes] [--home <安装目录>]
+
+卸载当前实例：移除实例控制入口、app/、日志、本项目安装的全局 CLI 与当前指针（仅指向自身时）。
+默认保留 data/；仅 --purge-data 才删除数据。默认交互确认（默认否），自动化请显式加 --yes。
+
+选项:
+  --purge-data   同时删除 data/（数据不可恢复；交互模式下会再次确认）
+  --yes          跳过交互确认（自动化/脚本使用）
+  --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
+
+示例:
+  feedstock-connector uninstall
+  feedstock-connector uninstall --yes
+  feedstock-connector uninstall --purge-data --yes
+  feedstock-connector --home /opt/feedstock-connector uninstall --yes
+
+说明:
+  - 只删除带本项目 marker 的全局 CLI 文件；当前指针仅当指向本安装目录时才清除。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    help)
+      cat <<'EOF'
+用法: feedstock-connector help [命令]
+
+显示总帮助或指定命令的帮助。
+
+示例:
+  feedstock-connector help
+  feedstock-connector help status
+  feedstock-connector help ingest
+  feedstock-connector --help
+
+说明:
+  - 也可使用 `feedstock-connector <命令> --help` 或 `-h` 查看指定命令帮助。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info 支持。
+EOF
+      ;;
+    *)
+      printf 'feedstock-connector: 未知命令: %s\n' "$cmd" >&2
+      return 2
+      ;;
+  esac
+}
+
+is_known_cmd() {
+  case "${1:-}" in
+    status|info|setup|start|stop|restart|ingest|logs|use|uninstall|help) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+print_version() {
+  local v="$FEEDSTOCK_CONNECTOR_VERSION"
+  if [ -z "$v" ] || [ "$v" = "$VERSION_PLACEHOLDER" ]; then
+    v=""
+    if resolve_instance 1; then
+      v="$(env_file_get "$INSTANCE_DIR/install.env" SOURCE_VERSION || true)"
+    fi
+    [ -n "$v" ] || v='unknown'
+  fi
+  printf 'feedstock-connector %s\n' "$v"
+}
+
+# ---------------------------------------------------------------------------
+# install.env 解析（容忍引号、转义、CRLF 与首行 UTF-8 BOM；不执行文件内容）
+# ---------------------------------------------------------------------------
+env_unquote() {
+  local v="${1-}" out="" i=0 c n len
+  if [ "${#v}" -ge 2 ] && [[ "$v" == \"*\" ]]; then
+    v="${v:1:${#v}-2}"
+    len=${#v}
+    while [ "$i" -lt "$len" ]; do
+      c="${v:i:1}"
+      if [ "$c" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
+        n="${v:i+1:1}"
+        case "$n" in
+          '\') out+='\'; i=$((i + 2)); continue ;;
+          '"') out+='"'; i=$((i + 2)); continue ;;
+        esac
+      fi
+      if [ "$c" = '$' ] && [ "${v:i+1:1}" = '$' ]; then
+        out+='$'
+        i=$((i + 2))
+        continue
+      fi
+      out+="$c"
+      i=$((i + 1))
+    done
+    printf '%s' "$out"
+  elif [ "${#v}" -ge 2 ] && [[ "$v" == \'*\' ]]; then
+    printf '%s' "${v:1:${#v}-2}"
+  else
+    printf '%s' "$v"
+  fi
+}
+
+env_file_get() {
+  local file="$1" key="$2" line=""
+  [ -f "$file" ] || return 0
+  line="$(grep -m1 "^${key}=" "$file" 2>/dev/null || true)"
+  if [ -z "$line" ]; then
+    # 兼容首行 UTF-8 BOM（Windows 生成的 install.env）。
+    line="$(head -n 1 "$file" 2>/dev/null | sed $'1s/^\xEF\xBB\xBF//' | grep -m1 "^${key}=" 2>/dev/null || true)"
+  fi
+  [ -n "$line" ] || return 0
+  line="${line%$'\r'}"
+  env_unquote "${line#*=}"
+}
+
+# ---------------------------------------------------------------------------
+# 当前实例指针（读取 / 写入）
+# ---------------------------------------------------------------------------
+pointer_config_base() {
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    case "$XDG_CONFIG_HOME" in
+      /*) printf '%s' "$XDG_CONFIG_HOME" ;;
+      *) return 1 ;;
+    esac
+  else
+    [ -n "${HOME:-}" ] || return 1
+    printf '%s/.config' "$HOME"
+  fi
+}
+
+pointer_file_path() {
+  local base
+  base="$(pointer_config_base)" || return 1
+  printf '%s/%s/%s' "$base" "$CONFIG_SUBDIR" "$POINTER_NAME"
+}
+
+set_resolve_error() {
+  RESOLVE_ERROR="$1"
+  RESOLVE_HINT="${2:-}"
+  return 1
+}
+
+# 读取当前指针，成功设置 POINTER_VALUE。
+# 返回 0=存在且合法；1=指针不存在（可回退默认目录）；2=指针存在但非法（已设置 RESOLVE_ERROR/HINT）。
+read_pointer() {
+  local ptr pdir dmode fmode raw bytes stripped
+  ptr="$(pointer_file_path)" || {
+    set_resolve_error "无法确定当前实例指针位置（请检查 HOME 与 XDG_CONFIG_HOME）" \
+      "设置 HOME，或使用 --home <安装目录> 临时指定实例"
+    return 2
+  }
+  pdir="$(dirname "$ptr")"
+  if [ ! -e "$pdir" ] && [ ! -L "$pdir" ]; then
+    return 1
+  fi
+  if [ -L "$pdir" ]; then
+    set_resolve_error "当前实例指针目录是符号链接，已拒绝: $pdir" \
+      "移除该符号链接后重新运行 feedstock-connector use <安装目录>，或使用 --home <安装目录> 临时指定实例"
+    return 2
+  fi
+  if [ ! -d "$pdir" ]; then
+    set_resolve_error "当前实例指针路径不是目录: $pdir" \
+      "检查并移除该路径后重新运行 feedstock-connector use <安装目录>，或使用 --home <安装目录>"
+    return 2
+  fi
+  if [ ! -e "$ptr" ] && [ ! -L "$ptr" ]; then
+    return 1
+  fi
+  if [ -L "$ptr" ]; then
+    set_resolve_error "当前实例指针是符号链接，已拒绝: $ptr" \
+      "移除该符号链接后重新运行 feedstock-connector use <安装目录>，或使用 --home <安装目录>"
+    return 2
+  fi
+  if [ ! -f "$ptr" ]; then
+    set_resolve_error "当前实例指针不是普通文件: $ptr" \
+      "移除该路径后重新运行 feedstock-connector use <安装目录>，或使用 --home <安装目录>"
+    return 2
+  fi
+  dmode="$(stat -c '%a' "$pdir" 2>/dev/null || true)"
+  fmode="$(stat -c '%a' "$ptr" 2>/dev/null || true)"
+  if [ "$dmode" != "700" ]; then
+    set_resolve_error "当前实例指针目录权限不安全（当前 ${dmode:-未知}，应为 700）: $pdir" \
+      "运行 chmod 700 '$pdir'，或重新运行 feedstock-connector use <安装目录>"
+    return 2
+  fi
+  if [ "$fmode" != "600" ]; then
+    set_resolve_error "当前实例指针文件权限不安全（当前 ${fmode:-未知}，应为 600）: $ptr" \
+      "运行 chmod 600 '$ptr'，或重新运行 feedstock-connector use <安装目录>"
+    return 2
+  fi
+  if [ ! -O "$pdir" ] || [ ! -O "$ptr" ]; then
+    set_resolve_error "当前实例指针目录或文件的属主不是当前用户，已拒绝: $ptr" \
+      "请使用当前用户重新运行 feedstock-connector use <安装目录>，或使用 --home <安装目录> 临时指定实例"
+    return 2
+  fi
+  bytes="$(wc -c <"$ptr" 2>/dev/null | tr -d ' ')"
+  stripped="$(tr -d '\0' <"$ptr" 2>/dev/null | wc -c | tr -d ' ')"
+  if [ "${bytes:-0}" != "${stripped:-0}" ]; then
+    set_resolve_error "当前实例指针包含非法 NUL 字节: $ptr" \
+      "重新运行 feedstock-connector use <安装目录>"
+    return 2
+  fi
+  raw="$(cat "$ptr" 2>/dev/null; printf x)"
+  raw="${raw%x}"
+  raw="${raw%$'\n'}"
+  if [ -z "$raw" ]; then
+    set_resolve_error "当前实例指针内容为空: $ptr" \
+      "重新运行 feedstock-connector use <安装目录>"
+    return 2
+  fi
+  case "$raw" in
+    *$'\n'*|*$'\r'*|*[[:cntrl:]]*)
+      set_resolve_error "当前实例指针内容非法（必须是单行绝对路径）: $ptr" \
+        "重新运行 feedstock-connector use <安装目录>"
+      return 2
+      ;;
+  esac
+  case "$raw" in
+    /*) ;;
+    *)
+      set_resolve_error "当前实例指针不是绝对路径: $ptr" \
+        "重新运行 feedstock-connector use <安装目录>"
+      return 2
+      ;;
+  esac
+  POINTER_VALUE="$raw"
+  return 0
+}
+
+# 原子写入当前实例指针（目录 0700、文件 0600）。成功设置 POINTER_PATH。
+write_pointer() {
+  local target="$1" base dir ptr tmp
+  POINTER_ERROR=''
+  POINTER_PATH=''
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    case "$XDG_CONFIG_HOME" in
+      /*) base="$XDG_CONFIG_HOME" ;;
+      *) POINTER_ERROR="XDG_CONFIG_HOME 必须是绝对路径: $XDG_CONFIG_HOME"; return 1 ;;
+    esac
+  else
+    if [ -z "${HOME:-}" ]; then
+      POINTER_ERROR="HOME 未设置，无法确定当前实例指针位置"
+      return 1
+    fi
+    base="$HOME/.config"
+  fi
+  dir="$base/$CONFIG_SUBDIR"
+  ptr="$dir/$POINTER_NAME"
+  if [ -L "$dir" ]; then
+    POINTER_ERROR="当前实例指针目录是符号链接，已拒绝覆盖: $dir"
+    return 1
+  fi
+  if [ -e "$dir" ] && [ ! -d "$dir" ]; then
+    POINTER_ERROR="当前实例指针路径不是目录: $dir"
+    return 1
+  fi
+  if [ -d "$dir" ]; then
+    if [ ! -O "$dir" ]; then
+      POINTER_ERROR="当前实例指针目录的属主不是当前用户，已拒绝覆盖: $dir"
+      return 1
+    fi
+  else
+    mkdir -p "$dir" 2>/dev/null || { POINTER_ERROR="无法创建当前实例指针目录: $dir"; return 1; }
+  fi
+  chmod 700 "$dir" 2>/dev/null || { POINTER_ERROR="无法设置当前实例指针目录权限为 700: $dir"; return 1; }
+  if [ -L "$ptr" ]; then
+    POINTER_ERROR="当前实例指针文件是符号链接，已拒绝覆盖: $ptr"
+    return 1
+  fi
+  if [ -e "$ptr" ] && [ ! -f "$ptr" ]; then
+    POINTER_ERROR="当前实例指针不是普通文件: $ptr"
+    return 1
+  fi
+  if [ -e "$ptr" ] && [ ! -O "$ptr" ]; then
+    POINTER_ERROR="当前实例指针文件的属主不是当前用户，已拒绝覆盖: $ptr"
+    return 1
+  fi
+  tmp="$(umask 077; mktemp "$dir/.current.XXXXXX" 2>/dev/null)" || {
+    POINTER_ERROR="无法在指针目录创建临时文件: $dir"
+    return 1
+  }
+  if ! printf '%s\n' "$target" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    POINTER_ERROR="写入当前实例指针临时文件失败: $tmp"
+    return 1
+  fi
+  if ! chmod 600 "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    POINTER_ERROR="无法设置当前实例指针权限为 600: $tmp"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$ptr" 2>/dev/null; then
+    rm -f "$tmp"
+    POINTER_ERROR="更新当前实例指针失败: $ptr"
+    return 1
+  fi
+  POINTER_PATH="$ptr"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# 安装目录校验
+# ---------------------------------------------------------------------------
+# 规范化末尾斜杠（保留根 /）。
+strip_trailing_slashes() {
+  local p="$1"
+  while [ "${p%/}" != "$p" ] && [ "$p" != "/" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+# 校验安装目录。严格模式（strict=1，用于 use 与指针内容）：
+#   要求绝对路径、非符号链接、路径本身规范（无 symlink 父级/..）且 install.env 非符号链接。
+# 成功设置 VALIDATED_INSTALL_DIR / VALIDATED_KIND / VALIDATED_CONTROL。
+check_install_dir() {
+  local dir="$1" strict="${2:-0}" norm resolved envf fmt kind control
+  RESOLVE_ERROR=''
+  RESOLVE_HINT=''
+  VALIDATED_INSTALL_DIR=''
+  VALIDATED_KIND=''
+  VALIDATED_CONTROL=''
+  dir="$(strip_trailing_slashes "$dir")"
+  if [ -z "$dir" ] || [ "$dir" = "/" ]; then
+    set_resolve_error "安装目录非法: ${dir:-空}" "请传入连接器安装目录，例如 feedstock-connector use $HOME/.local/share/feedstock-connector"
+    return 1
+  fi
+  case "$dir" in
+    /*) ;;
+    *)
+      set_resolve_error "安装目录必须是绝对路径: $dir" "请传入绝对路径，例如 feedstock-connector use $HOME/.local/share/feedstock-connector"
+      return 1
+      ;;
+  esac
+  if [ "$strict" -eq 1 ]; then
+    if [ -L "$dir" ]; then
+      set_resolve_error "安装目录是符号链接，已拒绝: $dir" "请传入真实安装目录（不要使用符号链接）"
+      return 1
+    fi
+    if [ ! -d "$dir" ]; then
+      set_resolve_error "安装目录不存在或不是目录: $dir" "请确认安装目录，或重新安装连接器"
+      return 1
+    fi
+    resolved="$(cd "$dir" 2>/dev/null && pwd -P)" || {
+      set_resolve_error "无法访问安装目录: $dir" "请检查目录权限后重试"
+      return 1
+    }
+    if [ "$resolved" != "$dir" ]; then
+      set_resolve_error "安装目录路径包含符号链接或非规范路径，已拒绝: $dir（实际路径 $resolved）" \
+        "请传入规范的真实绝对路径"
+      return 1
+    fi
+  else
+    if [ ! -d "$dir" ]; then
+      set_resolve_error "安装目录不存在或不是目录: $dir" \
+        "请确认安装目录；尚未安装时请先安装连接器，或用 --home <安装目录> 指定已有实例"
+      return 1
+    fi
+    resolved="$(cd "$dir" 2>/dev/null && pwd -P)" || {
+      set_resolve_error "无法访问安装目录: $dir" "请检查目录权限后重试"
+      return 1
+    }
+  fi
+  envf="$resolved/install.env"
+  if [ "$strict" -eq 1 ] && [ -L "$envf" ]; then
+    set_resolve_error "install.env 是符号链接，已拒绝: $envf" "请重新安装连接器或使用真实安装目录"
+    return 1
+  fi
+  if [ ! -f "$envf" ]; then
+    set_resolve_error "不是有效的 feedstock 连接器安装目录（缺少 install.env）: $resolved" \
+      "请确认安装目录；或重新运行 feedstock-connector use <安装目录> 指定已有实例"
+    return 1
+  fi
+  fmt="$(env_file_get "$envf" INSTALL_FORMAT)"
+  if [ "$fmt" != "1" ]; then
+    set_resolve_error "安装状态格式不受支持（INSTALL_FORMAT=${fmt:-空}，需要 1）: $resolved" \
+      "请重新安装连接器，或改用其他安装目录（feedstock-connector use <安装目录>）"
+    return 1
+  fi
+  kind="$(env_file_get "$envf" INSTALL_KIND)"
+  case " $VALID_KINDS " in
+    *" $kind "*) ;;
+    *)
+      set_resolve_error "安装状态缺少有效的 INSTALL_KIND（${kind:-空}，应为 container、standalone 或 windows）: $resolved" \
+        "请重新安装连接器，或改用其他安装目录（feedstock-connector use <安装目录>）"
+      return 1
+      ;;
+  esac
+  control="$resolved/connector.sh"
+  if [ ! -f "$control" ]; then
+    set_resolve_error "缺少实例控制入口: $control" \
+      "请重新安装连接器，或改用其他安装目录（feedstock-connector use <安装目录>）"
+    return 1
+  fi
+  VALIDATED_INSTALL_DIR="$resolved"
+  VALIDATED_KIND="$kind"
+  VALIDATED_CONTROL="$control"
+  return 0
+}
+
+# 解析实例：--home > FEEDSTOCK_CONNECTOR_HOME > 当前指针 > 默认安装目录。
+# 成功设置 INSTANCE_DIR；quiet=1 时不打印错误（用于 --version 回退）。
+resolve_instance() {
+  local quiet="${1:-0}" target="" strict=0 rc=0 raw
+  RESOLVE_ERROR=''
+  RESOLVE_HINT=''
+  INSTANCE_DIR=''
+  POINTER_VALUE=''
+
+  if [ "$OPT_HOME_SET" -eq 1 ]; then
+    raw="$OPT_HOME"
+    case "$raw" in
+      /*) target="$raw" ;;
+      *)
+        if [ -d "$raw" ]; then
+          target="$(cd "$raw" 2>/dev/null && pwd -P)" || target="$raw"
+        else
+          target="$(pwd -P)/$raw"
+        fi
+        ;;
+    esac
+    strict=0
+  elif [ -n "${FEEDSTOCK_CONNECTOR_HOME:-}" ]; then
+    raw="$FEEDSTOCK_CONNECTOR_HOME"
+    case "$raw" in
+      /*) target="$raw" ;;
+      *)
+        if [ -d "$raw" ]; then
+          target="$(cd "$raw" 2>/dev/null && pwd -P)" || target="$raw"
+        else
+          target="$(pwd -P)/$raw"
+        fi
+        ;;
+    esac
+    strict=0
+  else
+    read_pointer || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      target="$POINTER_VALUE"
+      strict=1
+    elif [ "$rc" -eq 2 ]; then
+      if [ "$quiet" != "1" ]; then
+        printf 'feedstock-connector: %s\n' "$RESOLVE_ERROR" >&2
+        printf '下一步: %s\n' "${RESOLVE_HINT:-运行 feedstock-connector use <安装目录> 重新设置当前实例}" >&2
+      fi
+      return 1
+    else
+      if [ -z "${HOME:-}" ]; then
+        if [ "$quiet" != "1" ]; then
+          printf 'feedstock-connector: 无法确定默认安装目录（HOME 未设置）\n' >&2
+          printf '下一步: 使用 --home <安装目录> 临时指定实例，或设置 HOME 后重试\n' >&2
+        fi
+        return 1
+      fi
+      target="$HOME/$DEFAULT_SUBDIR"
+      strict=0
+    fi
+  fi
+
+  if ! check_install_dir "$target" "$strict"; then
+    if [ "$quiet" != "1" ]; then
+      printf 'feedstock-connector: %s\n' "$RESOLVE_ERROR" >&2
+      printf '下一步: %s\n' "${RESOLVE_HINT:-请确认安装目录}" >&2
+    fi
+    return 1
+  fi
+  INSTANCE_DIR="$VALIDATED_INSTALL_DIR"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# 命令实现
+# ---------------------------------------------------------------------------
+handle_help() {
+  if [ "$#" -eq 0 ]; then
+    print_total_help
+    return 0
+  fi
+  if [ "$#" -eq 1 ]; then
+    case "$1" in
+      --help|-h) print_cmd_help help; return 0 ;;
+    esac
+    if is_known_cmd "$1"; then
+      print_cmd_help "$1"
+      return 0
+    fi
+    printf 'feedstock-connector: 未知命令: %s\n' "$1" >&2
+    printf '下一步: 运行 feedstock-connector --help 查看可用命令\n' >&2
+    return 2
+  fi
+  printf 'feedstock-connector: help 参数过多\n' >&2
+  printf '下一步: 运行 feedstock-connector help <命令> 查看指定命令帮助\n' >&2
+  return 2
+}
+
+cmd_use() {
+  local -a positional=()
+  local raw target
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --)
+        shift
+        while [ "$#" -gt 0 ]; do positional+=("$1"); shift; done
+        ;;
+      -*) usage_error "use 未知参数: $1" "运行 feedstock-connector use --help 查看用法" ;;
+      *) positional+=("$1"); shift ;;
+    esac
+  done
+  if [ "${#positional[@]}" -ne 1 ]; then
+    usage_error "use 需要一个安装目录参数" "例如: feedstock-connector use $HOME/.local/share/feedstock-connector"
+  fi
+  raw="${positional[0]}"
+  if [ -z "$raw" ]; then
+    usage_error "use 的安装目录不能为空" "例如: feedstock-connector use $HOME/.local/share/feedstock-connector"
+  fi
+  case "$raw" in
+    /*) ;;
+    *) usage_error "use 需要绝对路径安装目录: $raw" "请传入绝对路径，例如 feedstock-connector use $HOME/.local/share/feedstock-connector" ;;
+  esac
+  if ! check_install_dir "$raw" 1; then
+    printf 'feedstock-connector: %s\n' "$RESOLVE_ERROR" >&2
+    printf '下一步: %s\n' "${RESOLVE_HINT:-请确认安装目录}" >&2
+    exit 2
+  fi
+  target="$VALIDATED_INSTALL_DIR"
+  if ! write_pointer "$target"; then
+    printf 'feedstock-connector: %s\n' "${POINTER_ERROR:-更新当前实例指针失败}" >&2
+    printf '下一步: 请检查 %s 所在目录权限后重试；原指针未修改\n' "${XDG_CONFIG_HOME:-${HOME:-}/.config}" >&2
+    exit 2
+  fi
+  printf '当前实例已设置为: %s\n' "$target"
+  printf '当前实例指针: %s\n' "$POINTER_PATH"
+  printf '下一步: feedstock-connector status\n'
+  return 0
+}
+
+# 命令参数扫描：提取 --home / --json / --help；`--` 之后原样保留（供 setup/ingest 透传）。
+scan_command_args() {
+  local cmd="$1" literal=0
+  shift
+  CMD_ARGS=()
+  while [ "$#" -gt 0 ]; do
+    if [ "$literal" -eq 1 ]; then
+      CMD_ARGS+=("$1")
+      shift
+      continue
+    fi
+    case "$1" in
+      --)
+        literal=1
+        CMD_ARGS+=("$1")
+        shift
+        ;;
+      --help|-h)
+        print_cmd_help "$cmd"
+        exit 0
+        ;;
+      --home)
+        if [ "$#" -lt 2 ]; then
+          usage_error "--home 需要安装目录参数" "例如: feedstock-connector --home /opt/feedstock-connector $cmd"
+        fi
+        if [ -z "$2" ]; then
+          usage_error "--home 不能为空" "例如: feedstock-connector --home /opt/feedstock-connector $cmd"
+        fi
+        OPT_HOME="$2"
+        OPT_HOME_SET=1
+        shift 2
+        ;;
+      --home=*)
+        OPT_HOME="${1#--home=}"
+        if [ -z "$OPT_HOME" ]; then
+          usage_error "--home 不能为空" "例如: feedstock-connector --home=/opt/feedstock-connector $cmd"
+        fi
+        OPT_HOME_SET=1
+        shift
+        ;;
+      --json)
+        OPT_JSON=1
+        shift
+        ;;
+      *)
+        CMD_ARGS+=("$1")
+        shift
+        ;;
+    esac
+  done
+}
+
+validate_no_args() {
+  local cmd="$1"
+  shift
+  if [ "$#" -gt 0 ]; then
+    usage_error "$cmd 不接受参数: $1" "运行 feedstock-connector $cmd --help 查看用法"
+  fi
+}
+
+validate_logs_args() {
+  local -a args=("$@")
+  local i=0 n=${#args[@]} v
+  while [ "$i" -lt "$n" ]; do
+    case "${args[$i]}" in
+      --lines)
+        if [ $((i + 1)) -ge "$n" ]; then
+          usage_error "logs --lines 需要一个非负整数" "例如: feedstock-connector logs --lines 100"
+        fi
+        v="${args[$((i + 1))]}"
+        case "$v" in
+          ''|*[!0-9]*) usage_error "logs --lines 需要非负整数: $v" "例如: feedstock-connector logs --lines 100" ;;
+        esac
+        i=$((i + 2))
+        ;;
+      --lines=*)
+        v="${args[$i]#--lines=}"
+        case "$v" in
+          ''|*[!0-9]*) usage_error "logs --lines 需要非负整数: $v" "例如: feedstock-connector logs --lines 100" ;;
+        esac
+        i=$((i + 1))
+        ;;
+      -f|--follow)
+        i=$((i + 1))
+        ;;
+      *)
+        usage_error "logs 未知参数: ${args[$i]}" "用法: feedstock-connector logs [--lines N] [-f]"
+        ;;
+    esac
+  done
+}
+
+validate_uninstall_args() {
+  local a
+  for a in "$@"; do
+    case "$a" in
+      --purge-data|--yes) ;;
+      *)
+        usage_error "uninstall 未知参数: $a" "用法: feedstock-connector uninstall [--purge-data] [--yes]"
+        ;;
+    esac
+  done
+}
+
+forward_to_control() {
+  local cmd="$1"
+  shift
+  local control="$INSTANCE_DIR/connector.sh"
+  local -a argv=()
+  case "$cmd" in
+    status|info)
+      argv=("$cmd")
+      if [ "$OPT_JSON" -eq 1 ]; then argv+=("--json"); fi
+      ;;
+    *)
+      argv=("$cmd" "$@")
+      ;;
+  esac
+  if [ -x "$control" ]; then
+    exec "$control" "${argv[@]}"
+  fi
+  # 控制入口存在但暂无执行位时仍可运行（校验只要求文件存在）；正常安装应为 0755。
+  exec bash "$control" "${argv[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+main() {
+  local cmd want_version=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --home)
+        if [ "$#" -lt 2 ]; then
+          usage_error "--home 需要安装目录参数" "例如: feedstock-connector --home /opt/feedstock-connector status"
+        fi
+        if [ -z "$2" ]; then
+          usage_error "--home 不能为空" "例如: feedstock-connector --home /opt/feedstock-connector status"
+        fi
+        OPT_HOME="$2"
+        OPT_HOME_SET=1
+        shift 2
+        ;;
+      --home=*)
+        OPT_HOME="${1#--home=}"
+        if [ -z "$OPT_HOME" ]; then
+          usage_error "--home 不能为空" "例如: feedstock-connector --home=/opt/feedstock-connector status"
+        fi
+        OPT_HOME_SET=1
+        shift
+        ;;
+      --json)
+        OPT_JSON=1
+        shift
+        ;;
+      --help|-h)
+        print_total_help
+        exit 0
+        ;;
+      --version)
+        # 继续向后扫描，使 --version 之后的 --home 也能生效（--home 任意位置）；其他参数一律拒绝。
+        want_version=1
+        shift
+        ;;
+      --)
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: --" "运行 feedstock-connector --help 查看用法"
+        fi
+        usage_error "未知参数: --" "运行 feedstock-connector --help 查看用法"
+        ;;
+      -*)
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: $1" "运行 feedstock-connector --help 查看用法"
+        fi
+        usage_error "未知参数: $1" "运行 feedstock-connector --help 查看用法"
+        ;;
+      *)
+        if [ "$want_version" -eq 1 ]; then
+          usage_error "--version 不接受多余参数: $1" "运行 feedstock-connector --help 查看用法"
+        fi
+        break
+        ;;
+    esac
+  done
+
+  if [ "$want_version" -eq 1 ]; then
+    print_version
+    exit 0
+  fi
+
+  if [ "$#" -eq 0 ]; then
+    print_total_help
+    exit 0
+  fi
+  cmd="$1"
+  shift
+
+  if [ "$cmd" = "help" ]; then
+    handle_help "$@"
+    exit $?
+  fi
+  if ! is_known_cmd "$cmd"; then
+    usage_error "未知命令: $cmd" "运行 feedstock-connector --help 查看可用命令"
+  fi
+
+  scan_command_args "$cmd" "$@"
+
+  if [ "$OPT_JSON" -eq 1 ]; then
+    case "$cmd" in
+      status|info) ;;
+      *) usage_error "--json 仅适用于 status 与 info 命令" "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法" ;;
+    esac
+  fi
+
+  case "$cmd" in
+    status|info|start|stop|restart)
+      validate_no_args "$cmd" "${CMD_ARGS[@]}"
+      ;;
+    logs)
+      validate_logs_args "${CMD_ARGS[@]}"
+      ;;
+    uninstall)
+      validate_uninstall_args "${CMD_ARGS[@]}"
+      ;;
+    use)
+      cmd_use "${CMD_ARGS[@]}"
+      exit $?
+      ;;
+    ingest)
+      if [ "${#CMD_ARGS[@]}" -eq 0 ]; then
+        usage_error "ingest 需要参数（--request <文件>）" "例如: feedstock-connector ingest --request ./ingest-request.json"
+      fi
+      ;;
+    setup)
+      ;;
+    *)
+      usage_error "未知命令: $cmd" "运行 feedstock-connector --help 查看可用命令"
+      ;;
+  esac
+
+  if ! resolve_instance 0; then
+    exit 2
+  fi
+  forward_to_control "$cmd" "${CMD_ARGS[@]}"
+}
+
+main "$@"

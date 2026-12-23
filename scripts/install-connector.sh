@@ -4,8 +4,14 @@
 # 行为概要：
 #   - 解压发布包后运行本脚本；首次安装创建 <安装目录>/app、data/、connector.env、install.env、
 #     connector.sh，加载包内连接器镜像，并通过一次性容器运行连接器 setup 完成配置。
+#   - 同时安装全局 CLI `feedstock-connector`（root 默认 /usr/local/bin，普通用户默认 ~/.local/bin；
+#     可用 --cli-dir 覆盖）并更新当前实例指针
+#     （${XDG_CONFIG_HOME:-~/.config}/feedstock-connector/current）。
 #   - 同目录重跑用于升级：保留 data/（connector.json、secrets、storage）与连接器身份/PAT/证书，
-#     只替换 app/ 与镜像并重启服务（复用现有配置）；--reconfigure 会在停服后重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT）。
+#     替换 app/、connector.sh、全局 CLI 与镜像并重启服务（复用现有配置）；--reconfigure 会在停服后
+#     重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT）。
+#   - 实例控制入口为 <安装目录>/connector.sh：
+#     status/info/start/stop/restart/logs/setup/ingest/uninstall/help；全局 CLI 调用该入口。
 #   - 连接器容器使用 host 网络，单端口 HTTPS 直接监听 CONNECTOR_PORT（默认 9044），
 #     数据目录 <安装目录>/data 挂载到容器 /data。
 #   - 不打印密码、PAT、连接器凭据或私钥；setup 的交互/非交互参数通过 `--` 透传。
@@ -21,13 +27,21 @@
 #   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector）
 #   --project-name <名称>   Compose 项目名（默认 feedstock-connector；禁止 feedstock/feedstock-demo）
 #   --port <端口>           连接器 HTTPS 监听端口（默认 9044；容器使用 host 网络）
+#   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin）
+#   --force-cli             目标位置存在非本项目同名文件时显式覆盖（默认拒绝/询问，不静默覆盖）
 #   --reconfigure           已有安装上停服并重新运行 setup（保留 data/，默认沿用已有配置）
-#   --non-interactive       非交互模式；setup 也以非交互运行
+#   --non-interactive       非交互模式；setup 与全局 CLI 冲突处理均以非交互运行
 #   --                      其后的参数原样传给连接器 setup
 #   -h, --help              显示本帮助
 #
 # 环境变量：CONNECTOR_INSTALL_DIR / CONNECTOR_INSTALL_PROJECT / CONNECTOR_INSTALL_PORT /
 #           CONNECTOR_INSTALL_NON_INTERACTIVE=1
+#
+# 安装后常用命令：
+#   feedstock-connector status              查看当前实例状态（--json 输出固定字段）
+#   feedstock-connector start|stop|restart  启动/停止/重启连接器（不删除 data/）
+#   feedstock-connector ingest --request <文件>  提交数据接入请求
+#   feedstock-connector uninstall [--purge-data] [--yes]  卸载（默认保留 data/）
 #
 # 完整文档见发布包内 docs/connector.md、docs/connector-setup.md 与 docs/center-install.md。
 set -euo pipefail
@@ -136,6 +150,8 @@ DEFAULT_PORT="9044"
 CLI_INSTALL_DIR=""; SET_INSTALL_DIR=0
 CLI_PROJECT=""; SET_PROJECT=0
 CLI_PORT=""; SET_PORT=0
+CLI_CLI_DIR=""; SET_CLI_DIR=0
+FORCE_CLI=0
 NON_INTERACTIVE=0
 RECONFIGURE=0
 SETUP_ARGS=()
@@ -149,6 +165,9 @@ while [ $# -gt 0 ]; do
     --project-name=*) CLI_PROJECT="${1#--project-name=}"; SET_PROJECT=1; shift ;;
     --port) CLI_PORT="${2:?--port 需要端口}"; SET_PORT=1; shift 2 ;;
     --port=*) CLI_PORT="${1#--port=}"; SET_PORT=1; shift ;;
+    --cli-dir) CLI_CLI_DIR="${2:?--cli-dir 需要目录}"; SET_CLI_DIR=1; shift 2 ;;
+    --cli-dir=*) CLI_CLI_DIR="${1#--cli-dir=}"; SET_CLI_DIR=1; shift ;;
+    --force-cli) FORCE_CLI=1; shift ;;
     --reconfigure) RECONFIGURE=1; shift ;;
     --non-interactive) NON_INTERACTIVE=1; shift ;;
     --) shift; SETUP_ARGS=("$@"); break ;;
@@ -156,6 +175,17 @@ while [ $# -gt 0 ]; do
     *) die "未知位置参数: $1（运行 --help 查看用法）" ;;
   esac
 done
+
+if [ "$SET_CLI_DIR" -eq 1 ]; then
+  [ -n "$CLI_CLI_DIR" ] || die "--cli-dir 不能为空（例如 --cli-dir \"\$HOME/.local/bin\"）"
+  case "$CLI_CLI_DIR" in
+    /*) ;;
+    *) die "--cli-dir 必须是绝对路径: $CLI_CLI_DIR（例如 --cli-dir \"\$HOME/.local/bin\"）" ;;
+  esac
+  if [ -e "$CLI_CLI_DIR" ] && [ ! -d "$CLI_CLI_DIR" ]; then
+    die "--cli-dir 不是目录: $CLI_CLI_DIR（请传入目录路径，或去掉该选项使用默认位置）"
+  fi
+fi
 
 for c in docker openssl tar sha256sum stat id awk sed grep; do
   command -v "$c" >/dev/null 2>&1 || die "缺少依赖命令: $c"
@@ -165,9 +195,9 @@ docker info >/dev/null 2>&1 || die "无法连接 Docker daemon；请确认 Docke
 [ -f "$SOURCE_ROOT/RELEASE-INFO" ] || die "不是连接器发布包（缺少 RELEASE-INFO）；请在解压后的发布包内运行"
 [ -f "$SOURCE_ROOT/images/manifest.env" ] || die "发布包缺少 images/manifest.env（需要离线镜像包）"
 [ -f "$SOURCE_ROOT/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
-for skill in feedstock-data-governance feedstock-retrieval; do
-  [ -f "$SOURCE_ROOT/skills/$skill/SKILL.md" ] || die "发布包缺少 skills/$skill/SKILL.md"
-done
+[ -f "$SCRIPT_DIR/connector-control.sh" ] || die "发布包缺少实例控制入口模板 connector-control.sh"
+[ -f "$SCRIPT_DIR/connector-cli.sh" ] || die "发布包缺少全局 CLI 模板 connector-cli.sh"
+[ -f "$SCRIPT_DIR/connector-cli-install.sh" ] || die "发布包缺少全局 CLI 安装辅助 connector-cli-install.sh"
 
 SOURCE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
 SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
@@ -224,7 +254,6 @@ resolve_install_dir() {
   [ "$TARGET" != "/" ] || die "安装目录不能是 /"
   APP_DIR="$TARGET/app"
   DATA_DIR="$TARGET/data"
-  SKILLS_DIR="$TARGET/skills"
   CONNECTOR_ENV="$TARGET/connector.env"
   STATE_FILE="$TARGET/install.env"
 }
@@ -232,6 +261,7 @@ resolve_install_dir() {
 load_existing_state() {
   HAD_EXISTING=0
   EX_PROJECT=""; EX_PORT=""; EX_DATA_DIR=""; EX_VERSION=""
+  EX_INSTALLED_AT=""; EX_INSTALL_KIND=""; EX_GLOBAL_CLI_PATH=""
   if [ -f "$STATE_FILE" ] || [ -f "$CONNECTOR_ENV" ]; then
     if [ ! -f "$STATE_FILE" ] || [ ! -f "$CONNECTOR_ENV" ]; then
       die "检测到不完整安装（缺少 install.env 或 connector.env）: $TARGET；请修复文件或改用新目录"
@@ -240,17 +270,23 @@ load_existing_state() {
     local fmt
     fmt="$(env_file_get "$STATE_FILE" INSTALL_FORMAT)"
     [ "$fmt" = "1" ] || die "安装状态格式不支持或损坏（INSTALL_FORMAT=${fmt:-空}）: $STATE_FILE"
+    EX_INSTALL_KIND="$(env_file_get "$STATE_FILE" INSTALL_KIND)"
+    if [ -n "$EX_INSTALL_KIND" ] && [ "$EX_INSTALL_KIND" != "container" ]; then
+      die "已有安装的 INSTALL_KIND=${EX_INSTALL_KIND}，不能在同一目录切换为 container 形态: $TARGET；请改用新的安装目录，或运行对应形态的安装器/卸载器"
+    fi
     EX_PROJECT="$(env_file_get "$STATE_FILE" PROJECT_NAME)"
     EX_PORT="$(env_file_get "$STATE_FILE" CONNECTOR_PORT)"
     EX_DATA_DIR="$(env_file_get "$STATE_FILE" CONNECTOR_DATA_DIR)"
     EX_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
+    EX_INSTALLED_AT="$(env_file_get "$STATE_FILE" INSTALLED_AT)"
+    EX_GLOBAL_CLI_PATH="$(env_file_get "$STATE_FILE" GLOBAL_CLI_PATH)"
   fi
   if [ -d "$TARGET" ] && [ "$HAD_EXISTING" -eq 0 ]; then
     local entry
     for entry in "$TARGET"/* "$TARGET"/.[!.]* "$TARGET"/..?*; do
       [ -e "$entry" ] || continue
       case "$(basename "$entry")" in
-        app|data|.docker-config|.tmp-install.*|.app.new.*|.app.old.*) ;;
+        app|data|.docker-config|.tmp-install.*|.app.new.*|.app.old.*|skills|.skills.new.*|.skills.old.*) ;;
         *) die "目标目录非空且不是已有安装: $TARGET（发现 $(basename "$entry")）；请改用空目录或清理现有文件" ;;
       esac
     done
@@ -384,22 +420,22 @@ if [ -d "$SOURCE_ROOT/docs" ]; then
   done
 fi
 
-# 技能目录随连接器包安装并整体替换；升级保留外部指向该目录/子目录的符号链接。
-SKILLS_NEW="$TARGET/.skills.new.$$"
-SKILLS_OLD="$TARGET/.skills.old.$$"
-rm -rf "$SKILLS_NEW" "$SKILLS_OLD"
-mkdir -p "$SKILLS_NEW" || die "无法创建技能临时目录: $SKILLS_NEW"
-cp -a "$SOURCE_ROOT/skills/." "$SKILLS_NEW/" || die "复制技能目录失败"
-if [ -e "$SKILLS_DIR" ]; then
-  mv "$SKILLS_DIR" "$SKILLS_OLD" || die "无法替换旧技能目录: $SKILLS_DIR"
+# Agent SKILL 已独立打包，不再随连接器包安装；升级时移除旧布局的 <install-dir>/skills、
+# setup 安装目录（data/）下的旧 skills 与残留临时目录。
+removed_legacy_skills=0
+for legacy in "$TARGET/skills" "$TARGET/data/skills"; do
+  if [ -e "$legacy" ] || [ -L "$legacy" ]; then
+    rm -rf -- "$legacy" || die "无法移除旧版残留目录: $legacy"
+    removed_legacy_skills=1
+  fi
+done
+for stale in "$TARGET"/.skills.new.* "$TARGET"/.skills.old.* "$TARGET"/data/.skills.new.* "$TARGET"/data/.skills.old.*; do
+  [ -e "$stale" ] || [ -L "$stale" ] || continue
+  rm -rf -- "$stale" || true
+done
+if [ "$removed_legacy_skills" -eq 1 ]; then
+  ok "已清理旧版安装残留目录"
 fi
-if ! mv "$SKILLS_NEW" "$SKILLS_DIR"; then
-  [ -d "$SKILLS_OLD" ] && mv "$SKILLS_OLD" "$SKILLS_DIR" || true
-  die "无法安装技能目录: $SKILLS_DIR"
-fi
-rm -rf "$SKILLS_OLD"
-chmod 0755 "$SKILLS_DIR" 2>/dev/null || true
-ok "技能目录已安装/更新: $SKILLS_DIR"
 
 write_connector_env() {
   {
@@ -422,6 +458,7 @@ write_install_state() {
   {
     printf '# feedstock 连接器安装状态（非秘密；由 install-connector.sh 生成/更新）。\n'
     printf 'INSTALL_FORMAT=1\n'
+    printf 'INSTALL_KIND=container\n'
     printf 'INSTALL_DIR=%s\n' "$(env_quote "$TARGET")"
     printf 'PROJECT_NAME=%s\n' "$(env_quote "$EFFECTIVE_PROJECT")"
     printf 'CONNECTOR_PORT=%s\n' "$(env_quote "$EFFECTIVE_PORT")"
@@ -434,6 +471,10 @@ write_install_state() {
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$installed_at")"
     printf 'UPDATED_AT=%s\n' "$(env_quote "$now")"
+    # 升级时先保留旧值；全局 CLI 安装辅助随后写入/更新为本次实际安装路径。
+    if [ -n "$EX_GLOBAL_CLI_PATH" ]; then
+      printf 'GLOBAL_CLI_PATH=%s\n' "$(env_quote "$EX_GLOBAL_CLI_PATH")"
+    fi
   } >"$STATE_FILE.tmp.$$"
   chmod 0644 "$STATE_FILE.tmp.$$"
   mv -f "$STATE_FILE.tmp.$$" "$STATE_FILE"
@@ -442,303 +483,14 @@ write_install_state() {
 write_connector_env
 write_install_state
 
-write_connector_script() {
-  cat >"$TARGET/connector.sh" <<'CONNECTOR_SH_EOF'
-#!/usr/bin/env bash
-# feedstock 连接器安装管理入口（由 install-connector.sh 生成）。
-# 读取本目录 install.env / connector.env；不打印 PAT/凭据/私钥。
-set -euo pipefail
-
-INSTALL_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
-APP_DIR="$INSTALL_DIR/app"
-DATA_DIR="$INSTALL_DIR/data"
-ENV_FILE="$INSTALL_DIR/connector.env"
-STATE_FILE="$INSTALL_DIR/install.env"
-COMPOSE_FILE="$APP_DIR/docker/connector-compose.yaml"
-
-log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
-ok()   { printf '  ok  %s\n' "$*" >&2; }
-warn() { printf '  WARN %s\n' "$*" >&2; }
-die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
-
-env_unquote() {
-  local v="${1-}" out="" i=0 c n len
-  if [ "${#v}" -ge 2 ] && [[ "$v" == \"*\" ]]; then
-    v="${v:1:${#v}-2}"
-    len=${#v}
-    while [ "$i" -lt "$len" ]; do
-      c="${v:i:1}"
-      if [ "$c" = '\' ] && [ $((i + 1)) -lt "$len" ]; then
-        n="${v:i+1:1}"
-        case "$n" in
-          '\') out+='\'; i=$((i + 2)); continue ;;
-          '"') out+='"'; i=$((i + 2)); continue ;;
-        esac
-      fi
-      if [ "$c" = '$' ] && [ "${v:i+1:1}" = '$' ]; then
-        out+='$'
-        i=$((i + 2))
-        continue
-      fi
-      out+="$c"
-      i=$((i + 1))
-    done
-    printf '%s' "$out"
-  elif [ "${#v}" -ge 2 ] && [[ "$v" == \'*\' ]]; then
-    printf '%s' "${v:1:${#v}-2}"
-  else
-    printf '%s' "$v"
-  fi
+install_control_entry() {
+  local src="$SCRIPT_DIR/connector-control.sh" tmp="$TARGET/.connector.sh.tmp.$$"
+  [ -f "$src" ] || die "发布包缺少实例控制入口模板: $src"
+  cp -f "$src" "$tmp" || { rm -f -- "$tmp"; die "无法复制实例控制入口模板: $src -> $TARGET/connector.sh"; }
+  chmod 0755 "$tmp" || { rm -f -- "$tmp"; die "无法设置实例控制入口权限: $TARGET/connector.sh"; }
+  mv -f "$tmp" "$TARGET/connector.sh" || { rm -f -- "$tmp"; die "无法安装实例控制入口: $TARGET/connector.sh"; }
 }
-
-env_file_get() {
-  local file="$1" key="$2" line
-  [ -f "$file" ] || return 0
-  line="$(grep -m1 "^${key}=" "$file" 2>/dev/null || true)"
-  [ -n "$line" ] || return 0
-  env_unquote "${line#*=}"
-}
-
-[ -f "$STATE_FILE" ] || die "不是有效的 feedstock 连接器安装目录（缺少 install.env）: $INSTALL_DIR"
-[ -f "$ENV_FILE" ] || die "缺少运行期 env 文件: $ENV_FILE"
-[ -f "$COMPOSE_FILE" ] || die "缺少 Compose 文件: $COMPOSE_FILE"
-
-FORMAT="$(env_file_get "$STATE_FILE" INSTALL_FORMAT)"
-[ "$FORMAT" = "1" ] || die "安装状态格式不支持: $STATE_FILE"
-PROJECT_NAME="$(env_file_get "$STATE_FILE" PROJECT_NAME)"
-CONNECTOR_PORT="$(env_file_get "$STATE_FILE" CONNECTOR_PORT)"
-CONNECTOR_DATA_DIR="$(env_file_get "$STATE_FILE" CONNECTOR_DATA_DIR)"
-CONNECTOR_UID="$(env_file_get "$STATE_FILE" CONNECTOR_UID)"
-HOST_GID="$(env_file_get "$STATE_FILE" HOST_GID)"
-CONNECTOR_IMAGE="$(env_file_get "$STATE_FILE" CONNECTOR_IMAGE)"
-SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
-[ -n "$CONNECTOR_DATA_DIR" ] || CONNECTOR_DATA_DIR="$DATA_DIR"
-COMPOSE_PROJECT_NAME="$PROJECT_NAME"
-
-ensure_docker_config() {
-  if [ -n "${DOCKER_CONFIG:-}" ]; then mkdir -p "$DOCKER_CONFIG" 2>/dev/null || true; return 0; fi
-  local def="${HOME:-/root}/.docker" need=0
-  if [ ! -d "$def" ]; then mkdir -p "$def" 2>/dev/null || need=1; fi
-  if [ -d "$def" ] && { [ ! -w "$def" ] || { [ -d "$def/buildx" ] && [ ! -w "$def/buildx" ]; }; }; then need=1; fi
-  if [ "$need" -eq 1 ]; then
-    export DOCKER_CONFIG="$INSTALL_DIR/.docker-config"
-    mkdir -p "$DOCKER_CONFIG" 2>/dev/null || die "无法创建可写的 Docker 配置目录: $DOCKER_CONFIG"
-  fi
-}
-
-compose() {
-  ensure_docker_config
-  env -u COMPOSE_PROJECT_NAME -u COMPOSE_FILE -u COMPOSE_PROFILES -u COMPOSE_ENV_FILES \
-    -u CONNECTOR_IMAGE -u CONNECTOR_PORT -u CONNECTOR_DATA_DIR -u CONNECTOR_UID -u HOST_GID \
-    docker compose -p "$PROJECT_NAME" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
-}
-
-print_info() {
-  printf 'feedstock 连接器部署\n'
-  printf '  安装目录   %s\n' "$INSTALL_DIR"
-  printf '  版本       %s\n' "$SOURCE_VERSION"
-  printf '  Compose    project=%s port=%s（host 网络）\n' "$PROJECT_NAME" "$CONNECTOR_PORT"
-  printf '  镜像       %s\n' "$CONNECTOR_IMAGE"
-  printf '  数据目录   %s（挂载到容器 /data；升级保留）\n' "$CONNECTOR_DATA_DIR"
-  printf '  配置       %s/connector.json（容器内 /data/connector.json）\n' "$CONNECTOR_DATA_DIR"
-  printf '  秘密       %s/secrets/（容器内 /data/secrets/）\n' "$CONNECTOR_DATA_DIR"
-  printf '  原文存储   %s/storage/（容器内 /data/storage/）\n' "$CONNECTOR_DATA_DIR"
-  printf '  技能目录   %s/skills（feedstock-data-governance / feedstock-retrieval）\n' "$INSTALL_DIR"
-  printf '  管理命令   %s/connector.sh status | up | down [--volumes] | logs | info | setup | ingest | help\n' "$INSTALL_DIR"
-}
-
-wait_healthy() {
-  local timeout="$1" start cid status
-  start=$SECONDS
-  while [ $((SECONDS - start)) -lt "$timeout" ]; do
-    cid="$(compose ps -q connector 2>/dev/null | head -n1 || true)"
-    if [ -n "$cid" ]; then
-      status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$cid" 2>/dev/null || true)"
-      [ "$status" = "healthy" ] && return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
-
-cmd_status() {
-  local healthy=0
-  print_info
-  printf '\n--- 容器（project=%s）---\n' "$PROJECT_NAME"
-  compose ps 2>/dev/null || true
-  if wait_healthy 1; then healthy=1; ok "连接器容器健康"; fi
-  printf '\n--- 数据目录 ---\n'
-  ls -ld "$CONNECTOR_DATA_DIR" "$CONNECTOR_DATA_DIR/secrets" "$CONNECTOR_DATA_DIR/storage" 2>/dev/null || true
-  if [ "$healthy" -ne 1 ]; then
-    printf '\n诊断：%s logs --lines 100\n' "$INSTALL_DIR/connector.sh" >&2
-    return 1
-  fi
-}
-
-cmd_up() {
-  local timeout=60
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --timeout) timeout="${2:?--timeout 需要秒数}"; shift 2 ;;
-      -h|--help) print_help; exit 0 ;;
-      *) die "up 未知参数: $1" ;;
-    esac
-  done
-  log "启动连接器（project=${PROJECT_NAME}）..."
-  compose up -d || die "连接器启动失败；请查看 $INSTALL_DIR/connector.sh logs"
-  if ! wait_healthy "$timeout"; then
-    compose logs --no-color --tail=60 connector 2>&1 | tail -n 60 >&2 || true
-    die "连接器容器未在 ${timeout}s 内健康；请检查日志与 $CONNECTOR_DATA_DIR/connector.json"
-  fi
-  ok "连接器容器健康"
-}
-
-cmd_down() {
-  local volumes=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --volumes) volumes=1; shift ;;
-      -h|--help) print_help; exit 0 ;;
-      *) die "down 未知参数: $1" ;;
-    esac
-  done
-  if [ "$volumes" -eq 1 ]; then
-    warn "将删除连接器数据目录 ${CONNECTOR_DATA_DIR}（connector.json、PAT、TLS 私钥、原文存储）：永久丢失，不可恢复"
-    compose down --remove-orphans || true
-    case "$CONNECTOR_DATA_DIR" in
-      "$INSTALL_DIR"/data/*|"$INSTALL_DIR"/data) ;;
-      *) die "拒绝删除不在安装目录 data/ 下的路径: $CONNECTOR_DATA_DIR" ;;
-    esac
-    rm -rf -- "$CONNECTOR_DATA_DIR"
-    ok "已停止；数据目录已删除"
-  else
-    compose down --remove-orphans
-    ok "已停止；数据目录保留"
-  fi
-}
-
-cmd_logs() {
-  local lines=100 follow=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --lines) lines="${2:?--lines 需要行数}"; shift 2 ;;
-      -f|--follow) follow=1; shift ;;
-      -h|--help) print_help; exit 0 ;;
-      *) die "logs 未知参数: $1" ;;
-    esac
-  done
-  local -a args=(logs --no-color --tail "$lines")
-  [ "$follow" -eq 1 ] && args+=(-f)
-  args+=(connector)
-  compose "${args[@]}"
-}
-
-run_setup_container() {
-  local -a args=(setup --install-dir /data --listen-port "$CONNECTOR_PORT")
-  local -a docker_args=(run --rm --network host --user "$CONNECTOR_UID:$HOST_GID" -v "$CONNECTOR_DATA_DIR:/data")
-  if printf '%s\n' "$@" | grep -qx -- '--non-interactive'; then :; else
-    if [ ! -t 0 ] || [ ! -t 1 ]; then
-      die "交互式 setup 需要 TTY；自动化请传入 --non-interactive 与所需参数（例如 --ca-fingerprint/--username/--password-file）"
-    fi
-    docker_args+=(-it)
-  fi
-  args+=("$@")
-  docker "${docker_args[@]}" "$CONNECTOR_IMAGE" "${args[@]}"
-}
-
-cmd_setup() {
-  log "停止连接器容器以运行 setup（保留数据目录）..."
-  compose down --remove-orphans || true
-  run_setup_container "$@"
-  log "启动连接器容器..."
-  compose up -d || die "连接器启动失败；请查看 $INSTALL_DIR/connector.sh logs"
-  if ! wait_healthy 60; then
-    compose logs --no-color --tail=60 connector 2>&1 | tail -n 60 >&2 || true
-    die "连接器容器未在 60s 内健康；请检查日志"
-  fi
-  ok "连接器已重新配置并启动"
-}
-
-cmd_ingest() {
-  local request="" pat_file="/data/secrets/pat.txt" host_pat="" config="/data/connector.json"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --request) request="${2:?--request 需要文件路径}"; shift 2 ;;
-      --request=*) request="${1#--request=}"; shift ;;
-      --pat-file) pat_file="${2:?--pat-file 需要路径}"; shift 2 ;;
-      --pat-file=*) pat_file="${1#--pat-file=}"; shift ;;
-      -h|--help) print_help; exit 0 ;;
-      *) die "ingest 未知参数: $1" ;;
-    esac
-  done
-  [ -n "$request" ] || die "ingest 需要 --request <请求 JSON 文件>"
-  local -a docker_args=(run --rm -i --network host --user "$CONNECTOR_UID:$HOST_GID" -v "$CONNECTOR_DATA_DIR:/data")
-  local -a args=(ingest --config "$config" --request -)
-  case "$pat_file" in
-    /data/*) args+=(--pat-file "$pat_file") ;;
-    *)
-      [ -f "$pat_file" ] || die "PAT 文件不存在: $pat_file（容器内路径请使用 /data/secrets/...）"
-      host_pat="$(cd "$(dirname "$pat_file")" && pwd -P)/$(basename "$pat_file")"
-      docker_args+=(-v "$host_pat:/run/feedstock-pat:ro")
-      args+=(--pat-file /run/feedstock-pat)
-      ;;
-  esac
-  if [ "$request" = "-" ]; then
-    docker "${docker_args[@]}" "$CONNECTOR_IMAGE" "${args[@]}"
-  else
-    [ -f "$request" ] || die "接入请求文件不存在: $request"
-    docker "${docker_args[@]}" "$CONNECTOR_IMAGE" "${args[@]}" <"$request"
-  fi
-}
-
-print_help() {
-  cat <<EOF
-feedstock 连接器安装管理入口（读取 $INSTALL_DIR 下的 install.env / connector.env）
-
-当前安装：
-  版本:       $SOURCE_VERSION
-  Compose:    project=$PROJECT_NAME port=$CONNECTOR_PORT（host 网络）
-  数据目录:   $CONNECTOR_DATA_DIR
-  技能目录:   $INSTALL_DIR/skills
-  镜像:       $CONNECTOR_IMAGE
-
-用法:
-  ./connector.sh <命令> [选项]
-
-命令:
-  status                         显示安装信息、容器状态与数据目录
-  info                           显示安装信息
-  up                             启动/重启连接器容器并等待健康
-  down [--volumes]               停止并移除容器；--volumes 同时删除数据目录（永久丢失）
-  logs [--lines <n>] [-f]        查看连接器日志
-  setup [setup 参数...]          停服后运行 setup（如证书续期/重新配置），完成后重启
-  ingest --request <文件> [--pat-file <路径>]   通过运行中的连接器提交本机接入
-  help, --help                   显示本帮助
-
-说明:
-  - 升级：解压新发布包，对原安装目录重跑 install-connector.sh；data/ 保留，skills/ 随包更新。
-  - 连接器容器使用 host 网络，直接监听宿主端口 $CONNECTOR_PORT。
-  - 完整文档：$APP_DIR/docs/connector-setup.md、$APP_DIR/docs/connector.md
-EOF
-}
-
-cmd="${1:-help}"
-if [ $# -gt 0 ]; then shift; fi
-case "$cmd" in
-  help|-h|--help) print_help ;;
-  info) print_info ;;
-  status) cmd_status "$@" ;;
-  up) cmd_up "$@" ;;
-  down) cmd_down "$@" ;;
-  logs) cmd_logs "$@" ;;
-  setup) cmd_setup "$@" ;;
-  ingest) cmd_ingest "$@" ;;
-  *) echo "未知命令: $cmd" >&2; print_help >&2; exit 2 ;;
-esac
-CONNECTOR_SH_EOF
-  chmod 0755 "$TARGET/connector.sh"
-}
-write_connector_script
+install_control_entry
 
 # ---------------------------------------------------------------------------
 # setup（首次/重新配置）与启动
@@ -802,12 +554,54 @@ if [ "$NEED_SETUP" -eq 1 ]; then
 fi
 
 log "启动连接器容器（project=${EFFECTIVE_PROJECT} port=${EFFECTIVE_PORT}）..."
-compose up -d || die "连接器启动失败；请查看 $TARGET/connector.sh logs"
+compose up -d || die "连接器启动失败；请查看日志：$TARGET/connector.sh logs --lines 100"
 if ! wait_healthy 60; then
   compose logs --no-color --tail=60 connector 2>&1 | tail -n 60 >&2 || true
-  die "连接器容器未在 60s 内健康；请检查日志与 $DATA_DIR/connector.json"
+  die "连接器容器未在 60s 内健康；请查看日志：$TARGET/connector.sh logs --lines 100"
 fi
 ok "连接器容器健康"
+
+# ---------------------------------------------------------------------------
+# 全局 CLI 与当前实例指针
+# ---------------------------------------------------------------------------
+current_pointer_path() {
+  local base
+  if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+    base="$XDG_CONFIG_HOME"
+  else
+    base="${HOME:-}/.config"
+  fi
+  printf '%s/feedstock-connector/current' "$base"
+}
+
+log "安装全局 CLI feedstock-connector ..."
+CLI_PATH=""
+CLI_RC=0
+CLI_ARGS=(install --template "$SCRIPT_DIR/connector-cli.sh" --install-dir "$TARGET" --version "$SOURCE_VERSION")
+if [ "$SET_CLI_DIR" -eq 1 ]; then
+  CLI_ARGS+=(--cli-dir "$CLI_CLI_DIR")
+elif [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_GLOBAL_CLI_PATH" ]; then
+  # 升级时保持既有全局 CLI 位置，避免同一实例重复安装或悄悄改变命令位置。
+  case "$EX_GLOBAL_CLI_PATH" in
+    /*/*) CLI_ARGS+=(--cli-dir "$(dirname "$EX_GLOBAL_CLI_PATH")") ;;
+  esac
+fi
+[ "$FORCE_CLI" -eq 1 ] && CLI_ARGS+=(--force-cli)
+[ "$NON_INTERACTIVE" -eq 1 ] && CLI_ARGS+=(--non-interactive)
+CLI_PATH="$(bash "$SCRIPT_DIR/connector-cli-install.sh" "${CLI_ARGS[@]}")" || CLI_RC=$?
+if [ "$CLI_RC" -ne 0 ]; then
+  printf '\nERROR: 全局 CLI 安装失败（退出码 %s）；连接器本体已安装，但全局 CLI/当前实例指针尚未完成。\n' "$CLI_RC" >&2
+  if [ "$CLI_RC" -eq 3 ]; then
+    printf '下一步: 按上面的提示改用 --cli-dir <其他目录>，或确认覆盖后加 --force-cli 重新运行安装器。\n' >&2
+  else
+    printf '下一步: 按上面的提示修正参数/权限后重新运行安装器（保留原 --install-dir 与 --project-name）。\n' >&2
+  fi
+  exit "$CLI_RC"
+fi
+[ -n "$CLI_PATH" ] || die "全局 CLI 安装辅助未返回安装路径" "请重新运行安装器：bash install-connector.sh --non-interactive --install-dir $TARGET"
+POINTER_PATH="$(current_pointer_path)"
+ok "全局 CLI: $CLI_PATH"
+ok "当前实例指针: $POINTER_PATH"
 
 # ---------------------------------------------------------------------------
 # 安装信息
@@ -816,6 +610,7 @@ cat >"$TARGET/install-info.txt" <<EOF
 feedstock 连接器部署信息（非秘密；由 install-connector.sh 生成）
 ===============================================================
 安装目录:       $TARGET
+安装类型:       container
 版本:           $SOURCE_VERSION
 Compose:        project=$EFFECTIVE_PROJECT port=$EFFECTIVE_PORT（host 网络）
 镜像:           $CONNECTOR_IMAGE
@@ -823,10 +618,14 @@ Compose:        project=$EFFECTIVE_PROJECT port=$EFFECTIVE_PORT（host 网络）
 配置:           $DATA_DIR/connector.json（容器内 /data/connector.json）
 秘密目录:       $DATA_DIR/secrets/（容器内 /data/secrets/）
 原文存储:       $DATA_DIR/storage/（容器内 /data/storage/）
-管理入口:       $TARGET/connector.sh（status|up|down|logs|info|setup|ingest|--help）
-技能目录:       $SKILLS_DIR（feedstock-data-governance、feedstock-retrieval；升级随包更新）
+实例控制入口:   $TARGET/connector.sh（status|info|start|stop|restart|logs|setup|ingest|uninstall|help）
+全局 CLI:       $CLI_PATH
+当前实例指针:   $POINTER_PATH
+常用命令:       feedstock-connector status | start | stop | restart | logs | ingest --request <文件>
 文档:           $APP_DIR/docs/connector-setup.md
-注意:           首次安装/重新配置使用 setup；升级重跑本脚本保留数据目录与连接器身份。
+升级:           解压新发布包后对原安装目录重跑 install-connector.sh；data/ 与连接器身份保留。
+卸载:           $TARGET/connector.sh uninstall [--purge-data] [--yes]（默认保留 data/）
+注意:           首次安装/重新配置使用 setup；不打印 PAT、连接器凭据或私钥。
 EOF
 chmod 0644 "$TARGET/install-info.txt"
 
@@ -836,6 +635,10 @@ printf '  数据目录   %s\n' "$DATA_DIR"
 printf '  版本       %s\n' "$SOURCE_VERSION"
 printf '  Compose    project=%s port=%s（host 网络）\n' "$EFFECTIVE_PROJECT" "$EFFECTIVE_PORT"
 printf '  镜像       %s\n' "$CONNECTOR_IMAGE"
-printf '  技能目录   %s（可把外部 agent 技能目录中的同名子目录链接到该目录）\n' "$SKILLS_DIR"
-printf '  管理命令   %s/connector.sh status | up | down [--volumes] | logs | info | setup | ingest | help\n' "$TARGET"
-printf '  下一步     校验中心连接器 online；用 connector.sh ingest 提交接入请求\n' >&2
+printf '  全局 CLI   %s\n' "$CLI_PATH"
+printf '  实例指针   %s\n' "$POINTER_PATH"
+printf '  控制入口   %s/connector.sh\n' "$TARGET"
+printf '  下一步     feedstock-connector status\n' >&2
+printf '             启动/重启：feedstock-connector start | restart（或 %s/connector.sh start）\n' "$TARGET" >&2
+printf '             提交接入：feedstock-connector ingest --request <请求 JSON>\n' >&2
+printf '             卸载：    feedstock-connector uninstall（默认保留 data/；--purge-data 同时删除数据）\n' >&2

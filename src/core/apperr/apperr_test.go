@@ -40,7 +40,7 @@ func TestHTTPStatusMapping(t *testing.T) {
 		CodeServiceUnavailable:                http.StatusServiceUnavailable,
 		CodeInternalError:                     http.StatusInternalServerError,
 	}
-	if len(want) != 28 {
+	if len(want) != 29 {
 		t.Fatalf("mapping table has %d entries; update test if spec changed", len(want))
 	}
 	for code, status := range want {

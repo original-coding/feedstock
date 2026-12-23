@@ -111,6 +111,7 @@ run_with_env() {
       FAKE_DOCKER_STATE="$DOCKER_STATE" \
       FAKE_DOCKER_STDIN="$DOCKER_STDIN" \
       FAKE_DOCKER_STUB_DIR="$STUB_BIN" \
+      FAKE_DOCKER_INGEST_EXIT="${FAKE_DOCKER_INGEST_EXIT:-0}" \
       PKG_VERSION="$PKG_VERSION" \
       "$@" ) >"$out" 2>"$err"
   RC=$?
@@ -332,12 +333,17 @@ case "$cmd" in
     esac
     ;;
   run)
-    # 容器内 node 扫描：输入请求 JSON，输出 NUL 分隔的 local_disk_path 列表。
+    # 镜像内 node helper（请求解析 / local_disk_path 改写）：脚本经 -e 传入，只走 stdin/stdout，不挂载文件。
+    helper_script=""
     for arg in "$@"; do
       case "$arg" in
-        *FEEDSTOCK_INGEST_PATH_SCAN_V1*) node "$FAKE_DOCKER_STUB_DIR/scan.js"; exit $? ;;
+        *FEEDSTOCK_INGEST_PARSE_V1*|*FEEDSTOCK_INGEST_REWRITE_V1*) helper_script="$arg" ;;
       esac
     done
+    if [ -n "$helper_script" ]; then
+      node -e "$helper_script"
+      exit $?
+    fi
     help=0; has_setup=0; has_ingest=0; has_instance=0
     for arg in "$@"; do
       case "$arg" in
@@ -420,6 +426,18 @@ JSON
     fi
     if [ "$has_ingest" -eq 1 ]; then
       if [ -n "${FAKE_DOCKER_STDIN:-}" ]; then cat >"$FAKE_DOCKER_STDIN"; fi
+      # 快照挂载到 /data 的数据目录中的 .ingest-tmp，供断言复制/改写结果（真实容器清理后会删除）。
+      data_src=""; prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "-v" ]; then case "$arg" in *:/data) data_src="${arg%:/data}" ;; esac; fi
+        prev="$arg"
+      done
+      if [ -n "$data_src" ] && [ -d "$data_src/.ingest-tmp" ]; then
+        rm -rf "$state/ingest-snapshot"
+        mkdir -p "$state/ingest-snapshot"
+        cp -a "$data_src/.ingest-tmp/." "$state/ingest-snapshot/" 2>/dev/null || true
+      fi
+      if [ "${FAKE_DOCKER_INGEST_EXIT:-0}" -ne 0 ]; then exit "$FAKE_DOCKER_INGEST_EXIT"; fi
       printf '{"status":"created"}\n'
       exit 0
     fi
@@ -431,26 +449,7 @@ FAKE_DOCKER
   chmod 0755 "$STUB_BIN/docker"
 }
 
-write_scan_js() {
-  cat >"$STUB_BIN/scan.js" <<'SCAN_JS'
-'use strict';
-const fs = require('fs');
-let raw = '';
-try { raw = fs.readFileSync(0, 'utf8'); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
-let req;
-try { req = JSON.parse(raw); } catch { process.stderr.write('invalid-json\n'); process.exit(3); }
-const out = [];
-const seen = new Set();
-const add = (p) => { if (typeof p === 'string' && p.length > 0 && !seen.has(p)) { seen.add(p); out.push(p); } };
-if (req && Array.isArray(req.files)) {
-  for (const f of req.files) { if (f && typeof f === 'object') add(f.local_disk_path); }
-}
-for (const p of out) process.stdout.write(p + '\0');
-SCAN_JS
-}
-
 write_fake_docker
-write_scan_js
 
 # 构造测试用发布包：与真实容器包一致的顶层布局（RELEASE-INFO、images、docker、安装器与公共模板）。
 make_fake_package() {
@@ -905,210 +904,427 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 5. 容器 ingest 宿主绝对路径只读挂载
+# 5. 容器 ingest 任务临时目录与路径改写
 # ---------------------------------------------------------------------------
-section "容器 ingest 宿主路径只读挂载"
+section "容器 ingest 任务临时目录与路径改写"
 
 run_with_env bash "$INSTALL_A/connector.sh" ingest --help
 assert_rc "connector.sh ingest --help 退出 0" 0
-assert_contains "ingest 帮助说明宿主路径只读挂载" "$OUT$ERR" "只读挂载"
-assert_contains "ingest 帮助提示使用绝对路径" "$OUT$ERR" "绝对路径"
-assert_contains "ingest 帮助说明 /data 下路径直接使用" "$OUT$ERR" "/data"
-assert_contains "ingest 帮助说明容器系统路径会被拒绝" "$OUT$ERR" "容器系统路径"
+assert_contains "ingest 帮助说明任务临时目录" "$OUT$ERR" ".ingest-tmp"
+assert_contains "ingest 帮助说明复制源文件" "$OUT$ERR" "复制"
+assert_contains "ingest 帮助说明改写请求" "$OUT$ERR" "改写"
+assert_contains "ingest 帮助说明相对路径按当前目录解析" "$OUT$ERR" "相对路径"
+assert_contains "ingest 帮助说明 /data 路径保持原样" "$OUT$ERR" "保持原样"
+assert_contains "ingest 帮助说明 stdin 请求" "$OUT$ERR" "stdin"
+assert_contains "ingest 帮助说明经常驻 serve 本地 API" "$OUT$ERR" "serve"
+assert_not_contains "ingest 帮助不再描述宿主只读挂载" "$OUT$ERR" "只读挂载"
+assert_not_contains "ingest 帮助不再描述 --direct" "$OUT$ERR" "--direct"
+assert_not_contains "ingest 帮助不再描述跨进程锁" "$OUT$ERR" "跨进程"
 
 # 此时当前指针指向 INSTALL_B，但直接调用 INSTALL_A/connector.sh 不依赖指针。
 HOST_SRC="$TMP/host-src"
 mkdir -p "$HOST_SRC/sub"
 FILE_A="$HOST_SRC/a.md"
+FILE_SUB="$HOST_SRC/sub/a.md"
 FILE_SPACE="$HOST_SRC/b with space.md"
 FILE_COLON="$HOST_SRC/colon:name.md"
+FILE_REL="$HOST_SRC/relative-file.md"
+FILE_BIG="$HOST_SRC/big.bin"
 FILE_MISSING="$HOST_SRC/missing.md"
 FILE_UNREADABLE="$HOST_SRC/unreadable.md"
+FILE_FIFO="$HOST_SRC/pipe.fifo"
 DATA_FILE="$INSTALL_A/data/fixture/local.md"
 mkdir -p "$(dirname "$DATA_FILE")"
 printf 'alpha\n' >"$FILE_A"
+printf 'sub-alpha\n' >"$FILE_SUB"
 printf 'beta\n' >"$FILE_SPACE"
 printf 'colon\n' >"$FILE_COLON"
+printf 'relative\n' >"$FILE_REL"
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"x" * 8192)' "$FILE_BIG"
 printf 'unreadable\n' >"$FILE_UNREADABLE"
 printf 'local data\n' >"$DATA_FILE"
-chmod 0644 "$FILE_A" "$FILE_SPACE" "$FILE_COLON" "$DATA_FILE"
+chmod 0644 "$FILE_A" "$FILE_SUB" "$FILE_SPACE" "$FILE_COLON" "$FILE_REL" "$FILE_BIG" "$DATA_FILE"
 chmod 0000 "$FILE_UNREADABLE"
-LINK_SYSTEM="$HOST_SRC/link-to-system"
 LINK_FILE="$HOST_SRC/link-to-file"
-LINK_DIR="$TMP/link-src"
-DATA_LINK="$INSTALL_A/data/fixture/link.md"
-ln -s /etc/hostname "$LINK_SYSTEM"
+LINK_DIR="$HOST_SRC/link-to-dir"
+LINK_DANGLING="$HOST_SRC/link-dangling"
 ln -s "$FILE_A" "$LINK_FILE"
-ln -s "$HOST_SRC" "$LINK_DIR"
-ln -s /etc/hostname "$DATA_LINK"
+ln -s "$HOST_SRC/sub" "$LINK_DIR"
+ln -s "$FILE_MISSING" "$LINK_DANGLING"
+if command -v mkfifo >/dev/null 2>&1; then mkfifo "$FILE_FIFO"; else FILE_FIFO=""; fi
 
-# 5.1 混合请求：重复宿主路径去重、含空格路径、data/ 下宿主路径、字面 /data 路径。
+# 在快照中校验：改写请求保留其余字段，/data 路径保持原样，宿主路径指向任务临时文件且内容与源一致。
+assert_ingest_rewrite() { # label original_request rewritten_file snapshot_dir cwd
+  local label="$1" orig="$2" rewritten="$3" snapshot="$4" cwd="$5" out=""
+  out="$(python3 - "$orig" "$rewritten" "$snapshot" "$cwd" <<'PY'
+import json, os, sys
+orig_path, rewritten_path, snapshot, cwd = sys.argv[1:5]
+with open(orig_path, encoding="utf-8") as f:
+    orig = json.load(f)
+with open(rewritten_path, encoding="utf-8") as f:
+    rew = json.load(f)
+errors = []
+if list(orig.keys()) != list(rew.keys()):
+    errors.append("top-level keys changed")
+for k in orig:
+    if k == "files":
+        continue
+    if orig[k] != rew.get(k):
+        errors.append(f"top-level field {k} changed")
+of, rf = orig.get("files", []), rew.get("files", [])
+if len(of) != len(rf):
+    errors.append("file count changed")
+for i, (a, b) in enumerate(zip(of, rf)):
+    if list(a.keys()) != list(b.keys()):
+        errors.append(f"files[{i}] keys changed")
+        continue
+    for k in a:
+        if k == "local_disk_path":
+            continue
+        if a[k] != b.get(k):
+            errors.append(f"files[{i}].{k} changed")
+    src, dst = a.get("local_disk_path"), b.get("local_disk_path")
+    if not isinstance(src, str):
+        continue
+    if src == "/data" or src.startswith("/data/"):
+        if dst != src:
+            errors.append(f"files[{i}] /data path changed: {src} -> {dst}")
+        continue
+    if not (isinstance(dst, str) and dst.startswith("/data/.ingest-tmp/")):
+        errors.append(f"files[{i}] host path not rewritten: {src} -> {dst}")
+        continue
+    rel = dst[len("/data/.ingest-tmp/"):]
+    task, _, name = rel.partition("/")
+    if not task.startswith("task.") or not name or "/" in name:
+        errors.append(f"files[{i}] unexpected temp path: {dst}")
+        continue
+    snap_file = os.path.join(snapshot, task, name)
+    if not os.path.isfile(snap_file):
+        errors.append(f"files[{i}] copied file missing: {name}")
+        continue
+    src_path = src if os.path.isabs(src) else os.path.join(cwd, src)
+    try:
+        expected = open(os.path.realpath(src_path), "rb").read()
+    except OSError as exc:
+        errors.append(f"files[{i}] cannot read source {src}: {exc}")
+        continue
+    if open(snap_file, "rb").read() != expected:
+        errors.append(f"files[{i}] copied content mismatch for {src}")
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+  )"
+  if [ $? -eq 0 ]; then pass "$label"; else fail "$label" "$out"; fi
+}
+
+# 5.1 混合请求：绝对/相对路径、重复路径、同名文件、含空格/冒号、符号链接、data 内宿主文件与字面 /data 路径。
 REQ_MIX="$TMP/req-mix.json"
-make_request "$REQ_MIX" \
-  "a.md::$FILE_A" \
-  "a-dup.md::$FILE_A" \
-  "b.md::$FILE_SPACE" \
-  "data-local.md::$DATA_FILE" \
-  "hello.txt::/data/fixture/hello.txt"
+python3 - "$REQ_MIX" "$FILE_A" "$FILE_SUB" "$FILE_SPACE" "$FILE_COLON" "$LINK_FILE" "$DATA_FILE" <<'PY'
+import json, sys
+out, file_a, file_sub, file_space, file_colon, link_file, data_file = sys.argv[1:8]
+files = [
+    ("a.md", file_a, "A", "a"),
+    ("a-dup.md", file_a, "A duplicate", "b"),
+    ("sub-a.md", file_sub, "Sub A", "c"),
+    ("b.md", file_space, "B space", "d"),
+    ("colon.md", file_colon, "Colon", "e"),
+    ("rel.md", "relative-file.md", "Relative", "f"),
+    ("symlink.md", link_file, "Symlink", "1"),
+    ("data-local.md", data_file, "Data local", "2"),
+    ("hello.txt", "/data/fixture/hello.txt", "Data view", "3"),
+]
+req = {
+    "schema_version": "1",
+    "project": {"name": "mix-ingest", "summary": "mix ingest", "tags": ["test", "mix"]},
+    "files": [
+        {"path": path, "local_disk_path": lp, "summary": summary, "content_hash": ch * 64, "classification": "L1"}
+        for path, lp, summary, ch in files
+    ],
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
+ORIG_SHA="$(sha256sum "$REQ_MIX" | awk '{print $1}')"
 : >"$DOCKER_LOG"
 rm -f "$DOCKER_STDIN"
-run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_MIX"
+rm -rf "$DOCKER_STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_MIX"
 assert_rc "混合宿主路径 ingest 退出 0" 0
 assert_contains "ingest 输出 CLI 结果 JSON" "$OUT" '"status":"created"'
+assert_eq "用户原始请求文件未被修改" "$ORIG_SHA" "$(sha256sum "$REQ_MIX" | awk '{print $1}')"
+
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_contains "ingest 使用固定 /data 配置与 stdin" "$INGEST_LINE" "ingest --config /data/connector.json --request -"
-assert_eq "ingest 请求内容原样经 stdin 传入" "$(sha256sum "$REQ_MIX" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
-assert_contains "新增宿主只读挂载时一次性容器直接执行接入管道（--direct）" "$INGEST_LINE" "--direct"
-assert_contains "ingest 把重复宿主文件只读挂载一次" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
-assert_eq "重复 local_disk_path 只构造一个挂载" "1" "$(count_occurrences "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro")"
-assert_contains "含空格宿主文件只读挂载" "$INGEST_LINE" "-v $FILE_SPACE:$FILE_SPACE:ro"
-assert_contains "data 目录内宿主文件按宿主路径只读挂载" "$INGEST_LINE" "-v $DATA_FILE:$DATA_FILE:ro"
-assert_not_contains "字面 /data 路径不重复挂载" "$INGEST_LINE" "-v /data/fixture/hello.txt:"
-assert_contains "data 目录仍以可写方式挂载到 /data" "$INGEST_LINE" "-v $INSTALL_A/data:/data"
-assert_eq "ingest 仅包含 data 挂载与 3 个宿主文件只读挂载" "4" "$(count_occurrences "$INGEST_LINE" " -v ")"
-assert_not_contains "ingest 不挂载整个宿主目录" "$INGEST_LINE" "-v $HOST_SRC:"
-assert_not_contains "ingest 不挂载 HOME" "$INGEST_LINE" "-v $TEST_HOME"
-assert_not_contains "ingest 不挂载根目录" "$INGEST_LINE" "-v /:"
+assert_contains "ingest 一次容器运行在 host 网络" "$INGEST_LINE" "--network host"
+assert_contains "ingest 可写挂载数据目录到 /data" "$INGEST_LINE" "-v $INSTALL_A/data:/data"
+assert_not_contains "ingest 不使用 --direct" "$INGEST_LINE" "--direct"
+assert_eq "ingest 仅挂载 data 目录（无宿主源文件挂载）" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
+assert_not_contains "ingest 不挂载宿主源目录" "$INGEST_LINE" "$HOST_SRC"
+assert_not_contains "ingest 不挂载 data 内宿主文件原路径" "$INGEST_LINE" "-v $DATA_FILE"
+assert_not_contains "ingest 不挂载符号链接源路径" "$INGEST_LINE" "$LINK_FILE"
+assert_not_contains "ingest 不出现只读源挂载" "$INGEST_LINE" ":ro"
 
-SCAN_LINE="$(grep -F 'FEEDSTOCK_INGEST_PATH_SCAN_V1' "$DOCKER_LOG" | tail -n1 || true)"
-assert_contains "路径扫描使用镜像内 node 与 --entrypoint node" "$SCAN_LINE" "--entrypoint node"
-assert_contains "路径扫描不拉取镜像" "$SCAN_LINE" "--pull=never"
-assert_contains "路径扫描不开放网络" "$SCAN_LINE" "--network none"
-assert_not_contains "路径扫描不挂载宿主数据" "$SCAN_LINE" " -v "
+PARSE_LINE="$(grep -F 'FEEDSTOCK_INGEST_PARSE_V1' "$DOCKER_LOG" | tail -n1 || true)"
+assert_contains "请求解析使用镜像内 node 与 --entrypoint node" "$PARSE_LINE" "--entrypoint node"
+assert_contains "请求解析不拉取镜像" "$PARSE_LINE" "--pull=never"
+assert_contains "请求解析不开放网络" "$PARSE_LINE" "--network none"
+assert_not_contains "请求解析 helper 不挂载宿主数据" "$PARSE_LINE" " -v "
+REWRITE_LINE="$(grep -F 'FEEDSTOCK_INGEST_REWRITE_V1' "$DOCKER_LOG" | tail -n1 || true)"
+assert_contains "请求改写使用镜像内 node 与 --entrypoint node" "$REWRITE_LINE" "--entrypoint node"
+assert_contains "请求改写不开放网络" "$REWRITE_LINE" "--network none"
+assert_not_contains "请求改写 helper 不挂载宿主数据" "$REWRITE_LINE" " -v "
+assert_eq "请求解析 helper 只调用一次" "1" "$(count_occurrences "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_PARSE_V1")"
+assert_eq "请求改写 helper 只调用一次" "1" "$(count_occurrences "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_REWRITE_V1")"
+assert_not_contains "传入 ingest 的请求不再包含宿主绝对路径" "$(cat "$DOCKER_STDIN")" "$HOST_SRC"
+assert_not_contains "传入 ingest 的请求不再包含宿主源文件名" "$(cat "$DOCKER_STDIN")" "b with space.md"
+
+assert_dir "ingest 运行期间存在任务临时目录快照" "$DOCKER_STATE/ingest-snapshot"
+TASK_DIR="$(find "$DOCKER_STATE/ingest-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+if [ -n "$TASK_DIR" ]; then pass "任务临时目录位于 <data>/.ingest-tmp/task.*"; else fail "任务临时目录位于 <data>/.ingest-tmp/task.*" "missing task dir in snapshot"; fi
+assert_mode "任务临时目录权限 0700" "$TASK_DIR" 700
+assert_file "任务临时目录记录持有进程 PID" "$TASK_DIR/.owner-pid"
+assert_eq "任务临时目录里 7 个唯一宿主路径各复制一份" "7" "$(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "不同目录的同名文件与解析到同名的符号链接各自独立（三个 *a.md）" "3" "$(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f -name '*-a.md' 2>/dev/null | wc -l | tr -d ' ')"
+assert_eq "复制文件名不重复" "" "$(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | sort | uniq -d)"
+while IFS= read -r copied; do
+  assert_mode "复制文件权限 0600：$(basename "$copied")" "$copied" 600
+done < <(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null)
+assert_ingest_rewrite "改写请求保留其余字段、宿主路径指向任务临时文件且复制内容一致" "$REQ_MIX" "$DOCKER_STDIN" "$DOCKER_STATE/ingest-snapshot" "$HOST_SRC"
+assert_eq "成功后任务临时目录已清理" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+assert_no_file "容器 ingest 不创建 storage/locks" "$INSTALL_A/data/storage/locks"
 assert_no_secrets "混合 ingest 输出" "$OUT$ERR"
 
-# 5.2 stdin 请求：先暂存请求，再扫描并原样传给 ingest 容器。
+# 5.2 stdin 请求：先暂存请求，解析并改写后经 stdin 传给 ingest 容器。
 REQ_STDIN="$TMP/req-stdin.json"
-make_request "$REQ_STDIN" "a.md::$FILE_A" "b.md::$FILE_SPACE"
+python3 - "$REQ_STDIN" "$FILE_A" <<'PY'
+import json, sys
+out, file_a = sys.argv[1:3]
+req = {
+    "schema_version": "1",
+    "project": {"name": "stdin-ingest", "summary": "stdin ingest", "tags": []},
+    "files": [
+        {"path": "rel.md", "local_disk_path": "relative-file.md", "summary": "rel", "content_hash": "a" * 64, "classification": "L1"},
+        {"path": "a.md", "local_disk_path": file_a, "summary": "abs", "content_hash": "b" * 64, "classification": "L2"},
+        {"path": "hello.txt", "local_disk_path": "/data/fixture/hello.txt", "summary": "data", "content_hash": "c" * 64, "classification": "L1"},
+    ],
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
 : >"$DOCKER_LOG"
 rm -f "$DOCKER_STDIN"
-run_with_env bash "$INSTALL_A/connector.sh" ingest --request - <"$REQ_STDIN"
+rm -rf "$DOCKER_STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" run_with_env bash "$INSTALL_A/connector.sh" ingest --request - <"$REQ_STDIN"
 assert_rc "stdin ingest 退出 0" 0
+assert_contains "stdin ingest 输出 CLI 结果 JSON" "$OUT" '"status":"created"'
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
-assert_contains "stdin ingest 挂载宿主文件" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
-assert_contains "stdin ingest 挂载第二个宿主文件" "$INGEST_LINE" "-v $FILE_SPACE:$FILE_SPACE:ro"
-assert_contains "stdin ingest 新增宿主挂载时使用 --direct" "$INGEST_LINE" "--direct"
-assert_eq "stdin ingest 请求内容原样传入" "$(sha256sum "$REQ_STDIN" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
+assert_eq "stdin ingest 仅挂载 data 目录" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
+assert_not_contains "stdin ingest 不使用 --direct" "$INGEST_LINE" "--direct"
+assert_ingest_rewrite "stdin 请求的相对/绝对路径被改写、/data 路径保持原样" "$REQ_STDIN" "$DOCKER_STDIN" "$DOCKER_STATE/ingest-snapshot" "$HOST_SRC"
+assert_eq "stdin ingest 成功后任务临时目录已清理" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 
-# 5.3 仅 /data 路径：扫描后不新增挂载，仍兼容旧用法。
+# 5.3 仅 /data 路径：解析校验但不复制、不改写，仍走 serve 本地 API。
 REQ_DATA="$TMP/req-data.json"
-make_request "$REQ_DATA" "hello.txt::/data/fixture/hello.txt"
+python3 - "$REQ_DATA" <<'PY'
+import json, sys
+req = {
+    "schema_version": "1",
+    "project": {"name": "data-only", "summary": "data only", "tags": []},
+    "files": [
+        {"path": "hello.txt", "local_disk_path": "/data/fixture/hello.txt", "summary": "data", "content_hash": "a" * 64, "classification": "L1"},
+        {"path": "root.txt", "local_disk_path": "/data", "summary": "root data", "content_hash": "b" * 64, "classification": "L1"},
+    ],
+}
+with open(sys.argv[1], "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
+REQ_DATA_SHA="$(sha256sum "$REQ_DATA" | awk '{print $1}')"
 : >"$DOCKER_LOG"
 rm -f "$DOCKER_STDIN"
+rm -rf "$DOCKER_STATE/ingest-snapshot"
 run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_DATA"
 assert_rc "仅 /data 路径 ingest 退出 0" 0
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
 assert_eq "仅 /data 路径只保留 data 挂载" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
-assert_not_contains "仅 /data 路径不额外只读挂载" "$INGEST_LINE" ":ro"
-assert_not_contains "仅 /data 路径不启用 --direct（走 serve 本地 API）" "$INGEST_LINE" "--direct"
+assert_not_contains "仅 /data 路径不启用 --direct" "$INGEST_LINE" "--direct"
+assert_not_contains "仅 /data 路径不调用请求改写 helper" "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_REWRITE_V1"
+assert_eq "仅 /data 路径请求原样传入" "$REQ_DATA_SHA" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
+assert_eq "仅 /data 路径不遗留任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 
-# 5.4 请求不含 local_disk_path：不启动额外扫描容器。
+# 5.4 请求不含 local_disk_path：仍解析校验 JSON，但不创建任务目录、不改写。
 REQ_PLAIN="$TMP/req-plain.json"
 printf '{"schema_version":"1","from":"container"}\n' >"$REQ_PLAIN"
 : >"$DOCKER_LOG"
 rm -f "$DOCKER_STDIN"
 run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_PLAIN"
 assert_rc "无 local_disk_path 请求 ingest 退出 0" 0
-assert_not_contains "无 local_disk_path 时不运行扫描容器" "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_PATH_SCAN_V1"
-assert_not_contains "无 local_disk_path 时不启用 --direct（走 serve 本地 API）" "$(cat "$DOCKER_LOG")" "--direct"
+assert_contains "无 local_disk_path 时仍解析校验请求" "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_PARSE_V1"
+assert_not_contains "无 local_disk_path 时不调用请求改写 helper" "$(cat "$DOCKER_LOG")" "FEEDSTOCK_INGEST_REWRITE_V1"
+assert_not_contains "无 local_disk_path 时不启用 --direct" "$(cat "$DOCKER_LOG")" "--direct"
 assert_eq "无 local_disk_path 时请求原样传入" "$(sha256sum "$REQ_PLAIN" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
+assert_eq "无 local_disk_path 时不创建任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 
-# 5.5 错误路径：相对路径、缺失、不可读、目录、容器系统路径、冒号、非法 JSON。
-expect_ingest_reject() { # label expected_rc? (empty for any non-zero) req_file expected_err needle...
-  local label="$1" req="$2" needle="$3" expected_rc="${4:-}"
+# 5.5 错误路径：缺失/不可读/目录/非普通文件/非法路径/非法 JSON；均不启动 ingest 容器、不遗留任务目录。
+expect_ingest_reject() { # label req_file expected_rc needle
+  local label="$1" req="$2" expected_rc="$3" needle="$4"
   : >"$DOCKER_LOG"
   rm -f "$DOCKER_STDIN"
+  rm -rf "$DOCKER_STATE/ingest-snapshot"
   run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$req"
-  if [ -n "$expected_rc" ]; then
-    assert_rc "$label 退出码 $expected_rc" "$expected_rc"
-  else
-    assert_nonzero_rc "$label 被拒绝"
-  fi
+  assert_rc "$label 退出码 $expected_rc" "$expected_rc"
   assert_contains "$label 中文错误" "$ERR" "$needle"
   assert_contains "$label 给出下一步" "$ERR" "下一步"
   assert_not_contains "$label 不启动 ingest 容器" "$(cat "$DOCKER_LOG")" "ingest --config /data/connector.json"
+  assert_not_contains "$label 不出现 --direct" "$(cat "$DOCKER_LOG")" "--direct"
+  assert_eq "$label 不遗留任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 }
 
-REQ_REL="$TMP/req-rel.json"
-make_request "$REQ_REL" "rel.md::relative/file.md"
-expect_ingest_reject "相对 local_disk_path" "$REQ_REL" "相对" 2
-assert_contains "相对路径提示改用绝对路径" "$ERR" "绝对路径"
+REQ_MISSING_REQ="$TMP/req-missing-request-file.json"
+expect_ingest_reject "缺失请求文件" "$REQ_MISSING_REQ" 1 "不存在"
 
 REQ_MISSING="$TMP/req-missing.json"
 make_request "$REQ_MISSING" "missing.md::$FILE_MISSING"
-expect_ingest_reject "缺失源文件" "$REQ_MISSING" "不存在" 1
+expect_ingest_reject "缺失源文件" "$REQ_MISSING" 1 "不存在"
 
-REQ_DIR="$TMP/req-dir.json"
-make_request "$REQ_DIR" "dir.md::$HOST_SRC"
-expect_ingest_reject "目录 local_disk_path" "$REQ_DIR" "目录" 2
-
-REQ_RESERVED="$TMP/req-reserved.json"
-make_request "$REQ_RESERVED" "hostname::/etc/hostname"
-expect_ingest_reject "容器系统路径" "$REQ_RESERVED" "容器系统路径" 2
-assert_not_contains "系统路径拒绝时不泄露宿主目录列表" "$ERR" "$HOST_SRC"
-
-REQ_COLON="$TMP/req-colon.json"
-make_request "$REQ_COLON" "colon.md::$FILE_COLON"
-expect_ingest_reject "含冒号路径" "$REQ_COLON" "冒号" 2
-
-# 符号链接与非规范路径：拒绝任何符号链接分量（不能借链接绕过容器系统路径黑名单）。
-REQ_SYMLINK_SYS="$TMP/req-symlink-sys.json"
-make_request "$REQ_SYMLINK_SYS" "link.md::$LINK_SYSTEM"
-expect_ingest_reject "符号链接指向系统路径" "$REQ_SYMLINK_SYS" "符号链接" 2
-assert_contains "符号链接拒绝提示规范真实路径" "$ERR" "规范真实路径"
-assert_contains "符号链接拒绝提示不要使用符号链接" "$ERR" "不要使用符号链接"
-
-REQ_SYMLINK_FILE="$TMP/req-symlink-file.json"
-make_request "$REQ_SYMLINK_FILE" "link.md::$LINK_FILE"
-expect_ingest_reject "符号链接指向普通文件" "$REQ_SYMLINK_FILE" "符号链接" 2
-
-REQ_SYMLINK_DIR="$TMP/req-symlink-dir.json"
-make_request "$REQ_SYMLINK_DIR" "link.md::$LINK_DIR/a.md"
-expect_ingest_reject "路径含符号链接目录" "$REQ_SYMLINK_DIR" "符号链接" 2
-
-REQ_DATA_SYMLINK="$TMP/req-data-symlink.json"
-make_request "$REQ_DATA_SYMLINK" "link.md::$DATA_LINK"
-expect_ingest_reject "数据目录内符号链接" "$REQ_DATA_SYMLINK" "符号链接" 2
-assert_not_contains "数据目录符号链接拒绝时不挂载宿主文件" "$(cat "$DOCKER_LOG")" "-v $DATA_LINK:$DATA_LINK:ro"
-
-# 尾随 / 属于非规范化路径（用法错误退出 2），不会提前按 /data 放行，也不会误报“不存在”。
 REQ_DATA_SLASH="$TMP/req-data-slash.json"
 make_request "$REQ_DATA_SLASH" "hello.txt::/data/"
-expect_ingest_reject "/data/ 尾随斜杠" "$REQ_DATA_SLASH" "规范化" 2
+expect_ingest_reject "/data/ 尾随斜杠" "$REQ_DATA_SLASH" 2 "规范化"
 assert_contains "/data/ 拒绝提示末尾 /" "$ERR" "末尾 /"
 
 REQ_FILE_SLASH="$TMP/req-file-slash.json"
 make_request "$REQ_FILE_SLASH" "a.md::$FILE_A/"
-expect_ingest_reject "普通文件尾随斜杠" "$REQ_FILE_SLASH" "规范化" 2
+expect_ingest_reject "普通文件尾随斜杠" "$REQ_FILE_SLASH" 2 "规范化"
 assert_not_contains "尾随斜杠拒绝时不误报不存在" "$ERR" "不存在"
 
+REQ_DOTDOT="$TMP/req-dotdot.json"
+make_request "$REQ_DOTDOT" "a.md::$HOST_SRC/../host-src/a.md"
+expect_ingest_reject "含 .. 的非规范路径" "$REQ_DOTDOT" 2 "规范化"
+
+REQ_TAB="$TMP/req-tab.json"
+python3 - "$REQ_TAB" "$HOST_SRC" <<'PY'
+import json, sys
+out, host_src = sys.argv[1:3]
+req = {
+    "schema_version": "1",
+    "project": {"name": "tab", "summary": "tab", "tags": []},
+    "files": [{"path": "a.md", "local_disk_path": host_src + "/bad\tname.md", "summary": "s", "content_hash": "a" * 64, "classification": "L1"}],
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
+expect_ingest_reject "含控制字符路径" "$REQ_TAB" 2 "控制字符"
+
+REQ_DIR="$TMP/req-dir.json"
+make_request "$REQ_DIR" "dir.md::$HOST_SRC"
+expect_ingest_reject "目录 local_disk_path" "$REQ_DIR" 2 "目录"
+
+REQ_LINK_DIR="$TMP/req-link-dir.json"
+make_request "$REQ_LINK_DIR" "dir.md::$LINK_DIR"
+expect_ingest_reject "符号链接指向目录" "$REQ_LINK_DIR" 2 "目录"
+
+REQ_LINK_DANGLING="$TMP/req-link-dangling.json"
+make_request "$REQ_LINK_DANGLING" "link.md::$LINK_DANGLING"
+expect_ingest_reject "悬空符号链接" "$REQ_LINK_DANGLING" 1 "不存在"
+
+if [ -n "$FILE_FIFO" ]; then
+  REQ_FIFO="$TMP/req-fifo.json"
+  make_request "$REQ_FIFO" "pipe::${FILE_FIFO}"
+  expect_ingest_reject "非普通文件（FIFO）" "$REQ_FIFO" 2 "普通文件"
+else
+  pass "跳过非普通文件测试（缺少 mkfifo）"
+fi
+
 REQ_BADJSON="$TMP/req-badjson.json"
-printf '{"files":[{"local_disk_path":"%s"}\n' "$FILE_A" >"$REQ_BADJSON"
-expect_ingest_reject "非法 JSON 请求" "$REQ_BADJSON" "JSON 无效" 2
+printf '{"files":[{"local_disk_path":"%s","summary":"fspat_ingest_leak_secret"}\n' "$FILE_A" >"$REQ_BADJSON"
+expect_ingest_reject "非法 JSON 请求" "$REQ_BADJSON" 2 "JSON 无效"
+assert_not_contains "非法 JSON 错误不泄漏请求内容" "$ERR" "fspat_ingest_leak_secret"
+if printf '%s' "$ERR" | grep -qF 'fspat_'; then fail "非法 JSON 错误不泄漏秘密"; else pass "非法 JSON 错误不泄漏秘密"; fi
 
 if [ "$(id -u)" -ne 0 ]; then
   REQ_UNREADABLE="$TMP/req-unreadable.json"
   make_request "$REQ_UNREADABLE" "unreadable.md::$FILE_UNREADABLE"
-  expect_ingest_reject "不可读源文件" "$REQ_UNREADABLE" "不可读" 1
+  expect_ingest_reject "不可读源文件" "$REQ_UNREADABLE" 1 "不可读"
 else
   pass "跳过不可读源文件测试（root 可读任意文件）"
 fi
 chmod 0644 "$FILE_UNREADABLE"
 
-# 5.6 非法 JSON 但含 local_disk_path 时，错误信息不包含请求内容。
-if printf '%s' "$ERR" | grep -qF 'fspat_'; then fail "非法 JSON 错误不泄漏秘密"; else pass "非法 JSON 错误不泄漏秘密"; fi
+# stdin 非法 JSON 同样在启动 ingest 容器前报错。
+: >"$DOCKER_LOG"
+rm -f "$DOCKER_STDIN"
+printf '{"files":[{"local_disk_path":"%s"}\n' "$FILE_A" >"$TMP/bad-stdin.json"
+run_with_env bash "$INSTALL_A/connector.sh" ingest --request - <"$TMP/bad-stdin.json"
+assert_rc "stdin 非法 JSON 退出 2" 2
+assert_contains "stdin 非法 JSON 中文错误" "$ERR" "JSON 无效"
+assert_contains "stdin 非法 JSON 给出下一步" "$ERR" "下一步"
+assert_not_contains "stdin 非法 JSON 不启动 ingest 容器" "$(cat "$DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_eq "stdin 非法 JSON 不遗留任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 5.6 磁盘不足 / 复制失败 / ingest 容器失败：启动 ingest 容器前报错或失败后清理任务目录。
+FAKE_DF_BIN="$TMP/fake-bin-df"
+mkdir -p "$FAKE_DF_BIN"
+cat >"$FAKE_DF_BIN/df" <<'FAKE_DF'
+#!/usr/bin/env bash
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'fake 1024 1023 1 99%% /data\n'
+FAKE_DF
+chmod 0755 "$FAKE_DF_BIN/df"
+REQ_BIG="$TMP/req-big.json"
+make_request "$REQ_BIG" "big.bin::$FILE_BIG"
+: >"$DOCKER_LOG"
+rm -f "$DOCKER_STDIN"
+RUN_PATH="$FAKE_DF_BIN:$STUB_BIN:$BASE_PATH" run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_BIG"
+assert_rc "磁盘空间不足退出 1" 1
+assert_contains "磁盘空间不足中文错误" "$ERR" "空间不足"
+assert_contains "磁盘空间不足给出下一步" "$ERR" "下一步"
+assert_not_contains "磁盘空间不足时不启动 ingest 容器" "$(cat "$DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_eq "磁盘空间不足不遗留任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+FAKE_CP_BIN="$TMP/fake-bin-cp"
+mkdir -p "$FAKE_CP_BIN"
+cat >"$FAKE_CP_BIN/cp" <<'FAKE_CP'
+#!/usr/bin/env bash
+exit 1
+FAKE_CP
+chmod 0755 "$FAKE_CP_BIN/cp"
+REQ_COPYFAIL="$TMP/req-copyfail.json"
+make_request "$REQ_COPYFAIL" "a.md::$FILE_A"
+: >"$DOCKER_LOG"
+rm -f "$DOCKER_STDIN"
+RUN_PATH="$FAKE_CP_BIN:$STUB_BIN:$BASE_PATH" run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_COPYFAIL"
+assert_rc "复制源文件失败退出 1" 1
+assert_contains "复制失败中文错误" "$ERR" "复制源文件失败"
+assert_contains "复制失败给出下一步" "$ERR" "下一步"
+assert_not_contains "复制失败时不启动 ingest 容器" "$(cat "$DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_eq "复制失败不遗留任务临时目录" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+REQ_FAIL="$TMP/req-ingest-fail.json"
+make_request "$REQ_FAIL" "a.md::$FILE_A"
+: >"$DOCKER_LOG"
+rm -f "$DOCKER_STDIN"
+rm -rf "$DOCKER_STATE/ingest-snapshot"
+FAKE_DOCKER_INGEST_EXIT=7 run_with_env bash "$INSTALL_A/connector.sh" ingest --request "$REQ_FAIL"
+assert_rc "ingest 容器失败时传播退出码" 7
+assert_dir "ingest 容器失败前任务目录已创建" "$DOCKER_STATE/ingest-snapshot"
+assert_eq "ingest 容器失败后任务临时目录已清理" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 
 # 5.7 通过全局 CLI（指定 --home）提交带宿主路径的请求，验证 SKILL/用户统一入口。
 : >"$DOCKER_LOG"
 rm -f "$DOCKER_STDIN"
-run_with_env "$CLI_B/feedstock-connector" --home "$INSTALL_A" ingest --request "$REQ_MIX"
+rm -rf "$DOCKER_STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" run_with_env "$CLI_B/feedstock-connector" --home "$INSTALL_A" ingest --request "$REQ_MIX"
 assert_rc "全局 CLI --home ingest 宿主路径请求退出 0" 0
 assert_contains "全局 CLI ingest 输出结果 JSON" "$OUT" '"status":"created"'
 INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$DOCKER_LOG" | tail -n1 || true)"
-assert_contains "全局 CLI ingest 同样挂载宿主文件" "$INGEST_LINE" "-v $FILE_A:$FILE_A:ro"
-assert_contains "全局 CLI 宿主路径 ingest 同样使用 --direct" "$INGEST_LINE" "--direct"
-assert_eq "全局 CLI ingest 请求内容原样传入" "$(sha256sum "$REQ_MIX" | awk '{print $1}')" "$(sha256sum "$DOCKER_STDIN" | awk '{print $1}')"
+assert_not_contains "全局 CLI ingest 不挂载宿主源文件" "$INGEST_LINE" "$HOST_SRC"
+assert_not_contains "全局 CLI ingest 不使用 --direct" "$INGEST_LINE" "--direct"
+assert_eq "全局 CLI ingest 仅挂载 data 目录" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
+assert_ingest_rewrite "全局 CLI ingest 同样复制并改写宿主路径" "$REQ_MIX" "$DOCKER_STDIN" "$DOCKER_STATE/ingest-snapshot" "$HOST_SRC"
+assert_eq "全局 CLI ingest 成功后任务临时目录已清理" "" "$(find "$INSTALL_A/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
 assert_no_secrets "全局 CLI ingest 输出" "$OUT$ERR"
+
+chmod 0644 "$FILE_UNREADABLE" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 6. 卸载：默认保留数据、--purge-data、其他实例 CLI/指针保护

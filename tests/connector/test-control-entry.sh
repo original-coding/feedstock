@@ -42,6 +42,28 @@ assert_not_contains() { # haystack needle label
 assert_file_exists() { if [ -e "$1" ] || [ -L "$1" ]; then pass "$2"; else fail "$2" "missing: $1"; fi; }
 assert_file_absent() { if [ -e "$1" ] || [ -L "$1" ]; then fail "$2" "unexpectedly exists: $1"; else pass "$2"; fi; }
 
+count_occurrences() { # haystack needle
+  local hay="$1" needle="$2" n=0 rest="$1"
+  while :; do
+    case "$rest" in
+      *"$needle"*) n=$((n + 1)); rest="${rest#*"$needle"}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$n"
+}
+
+assert_no_secrets() { # label text
+  local label="$1" hay="$2" pat bad=0
+  for pat in 'fspat_' 'fsc_' 'BEGIN PRIVATE KEY' 'BEGIN CERTIFICATE'; do
+    if printf '%s' "$hay" | grep -qF -- "$pat"; then
+      fail "$label: must not leak secret pattern <$pat>"
+      bad=1
+    fi
+  done
+  if [ "$bad" -eq 0 ]; then pass "$label: no secrets in output"; fi
+}
+
 if [ -z "$NODE_BIN" ]; then
   echo "node is required for tests/connector/test-control-entry.sh" >&2
   exit 1
@@ -103,7 +125,12 @@ write_fake_docker() {
   cat >"$path" <<'FAKE_DOCKER_EOF'
 #!/usr/bin/env bash
 set -u
-printf '%s\n' "$*" >> "${FAKE_DOCKER_LOG:?}"
+# 单行记录每次调用（把参数内换行转义），便于断言参数与 helper 脚本标记。
+log_line=""
+for log_arg in "$@"; do
+  log_line+="${log_arg//$'\n'/\\n} "
+done
+printf '%s\n' "$log_line" >> "${FAKE_DOCKER_LOG:?}"
 state="${FAKE_DOCKER_STATE:?}"
 cmd="${1:-}"
 shift || true
@@ -174,6 +201,17 @@ case "$cmd" in
         exit 0
       fi
     fi
+    # 镜像内 node helper（请求解析 / local_disk_path 改写）：脚本经 -e 传入，只走 stdin/stdout，不挂载文件。
+    helper_script=""
+    for arg in "$@"; do
+      case "$arg" in
+        *FEEDSTOCK_INGEST_PARSE_V1*|*FEEDSTOCK_INGEST_REWRITE_V1*) helper_script="$arg" ;;
+      esac
+    done
+    if [ -n "$helper_script" ]; then
+      node -e "$helper_script"
+      exit $?
+    fi
     if printf '%s\n' "$@" | grep -qxF '/app/dist/instance.js'; then
       sub=""
       for arg in "$@"; do
@@ -209,6 +247,19 @@ case "$cmd" in
       if [ -n "${FAKE_DOCKER_STDIN:-}" ]; then
         cat > "${FAKE_DOCKER_STDIN}"
       fi
+      # 快照挂载到 /data 的数据目录中的 .ingest-tmp，供断言复制/改写结果（真实容器清理后会删除）。
+      data_src=""; prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "-v" ]; then case "$arg" in *:/data) data_src="${arg%:/data}" ;; esac; fi
+        prev="$arg"
+      done
+      if [ -n "$data_src" ] && [ -d "$data_src/.ingest-tmp" ]; then
+        rm -rf "$state/ingest-snapshot"
+        mkdir -p "$state/ingest-snapshot"
+        cp -a "$data_src/.ingest-tmp/." "$state/ingest-snapshot/" 2>/dev/null || true
+      fi
+      if [ -n "${FAKE_DOCKER_INGEST_SLEEP:-}" ]; then sleep "$FAKE_DOCKER_INGEST_SLEEP"; fi
+      if [ -n "${FAKE_DOCKER_INGEST_EXIT:-}" ]; then exit "$FAKE_DOCKER_INGEST_EXIT"; fi
       if [ -n "${FAKE_DOCKER_RUN_EXIT:-}" ]; then exit "$FAKE_DOCKER_RUN_EXIT"; fi
       printf '{"status":"created"}\n'
       exit 0
@@ -486,13 +537,13 @@ run_entry() { # root args... [-- env...]
   err_file="$(mktemp "$TMP_ROOT/err.XXXXXX")"
   stdin_src="${RUN_STDIN:-/dev/null}"
   local -a passthrough=()
-  for var in FAKE_INSTANCE_ARGS_LOG FAKE_CLI_ARGS_LOG FAKE_CLI_STDIN FAKE_CLI_EXIT FAKE_DOCKER_LOG FAKE_DOCKER_STATE FAKE_DOCKER_STDIN FAKE_DOCKER_RUN_EXIT; do
+  for var in FAKE_INSTANCE_ARGS_LOG FAKE_CLI_ARGS_LOG FAKE_CLI_STDIN FAKE_CLI_EXIT FAKE_DOCKER_LOG FAKE_DOCKER_STATE FAKE_DOCKER_STDIN FAKE_DOCKER_RUN_EXIT FAKE_DOCKER_INGEST_EXIT; do
     if [ -n "${!var+x}" ]; then passthrough+=("$var=${!var}"); fi
   done
-  env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" \
+  ( cd "${RUN_CWD:-$PWD}" && env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" \
     ${passthrough[@]+"${passthrough[@]}"} \
     ${envs[@]+"${envs[@]}"} \
-    bash "$root/connector.sh" ${args[@]+"${args[@]}"} <"$stdin_src" >"$out_file" 2>"$err_file"
+    bash "$root/connector.sh" ${args[@]+"${args[@]}"} ) <"$stdin_src" >"$out_file" 2>"$err_file"
   RUN_RC=$?
   RUN_OUT="$(cat "$out_file")"
   RUN_ERR="$(cat "$err_file")"
@@ -637,6 +688,15 @@ run_entry "$ROOT_DIR" ingest --help
 assert_contains "$RUN_OUT" "--request" "ingest --help is Chinese and documents --request"
 assert_contains "$RUN_OUT" "--pat-file" "ingest --help documents --pat-file"
 assert_contains "$RUN_OUT" "feedstock-connector" "ingest --help mentions the global CLI"
+assert_contains "$RUN_OUT" ".ingest-tmp" "ingest --help documents the task temp directory"
+assert_contains "$RUN_OUT" "复制" "ingest --help documents copying source files"
+assert_contains "$RUN_OUT" "改写" "ingest --help documents rewriting local_disk_path"
+assert_contains "$RUN_OUT" "相对路径" "ingest --help documents relative path resolution"
+assert_contains "$RUN_OUT" "保持原样" "ingest --help documents /data paths kept as-is"
+assert_contains "$RUN_OUT" "serve" "ingest --help documents the serve local API path"
+assert_not_contains "$RUN_OUT" "只读挂载" "ingest --help no longer describes read-only host mounts"
+assert_not_contains "$RUN_OUT" "--direct" "ingest --help no longer advertises --direct"
+assert_not_contains "$RUN_OUT" "跨进程" "ingest --help no longer describes cross-process locks"
 
 run_entry "$ROOT_DIR" --version
 assert_eq "0" "$RUN_RC" "--version exits 0"
@@ -1283,6 +1343,318 @@ run_entry "$ROOT_DIR" ingest --request "$REQUEST_FILE"
 assert_eq "2" "$RUN_RC" "container ingest with a missing default PAT exits 2"
 assert_contains "$RUN_ERR" "setup" "missing default PAT points at setup"
 assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "missing PAT never launches a container"
+
+# 本节沿用 container-install 风格断言别名：assert_*2 label expected/actual。
+assert_eq2() { assert_eq "$2" "$3" "$1"; }
+assert_contains2() { assert_contains "$2" "$3" "$1"; }
+assert_not_contains2() { assert_not_contains "$2" "$3" "$1"; }
+
+# 以下用例需要默认 PAT 文件（前面的 missing PAT 用例已删除它）。
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$ROOT_DIR/data/secrets/pat.txt"
+chmod 0600 "$ROOT_DIR/data/secrets/pat.txt"
+
+make_ingest_request() { # out_file "path::local" ...
+  python3 - "$@" <<'PY'
+import json, sys
+out = sys.argv[1]
+files = []
+for i, spec in enumerate(sys.argv[2:]):
+    rel, lp = spec.split("::", 1)
+    files.append({
+        "path": rel,
+        "local_disk_path": lp,
+        "summary": f"fixture-{i}",
+        "content_hash": ("%064x" % (i + 1)),
+        "classification": "L1",
+    })
+req = {
+    "schema_version": "1",
+    "project": {"name": "control-ingest-tmp", "summary": "control ingest tmp", "tags": ["test"]},
+    "files": files,
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
+}
+
+# 校验：改写请求保留非路径字段；/data 路径保持原样；宿主路径指向任务临时文件且复制内容与源一致。
+assert_host_ingest_rewrite() { # label original_request rewritten_file snapshot_dir cwd
+  local label="$1" orig="$2" rewritten="$3" snapshot="$4" cwd="$5" out=""
+  out="$(python3 - "$orig" "$rewritten" "$snapshot" "$cwd" <<'PY'
+import json, os, sys
+orig_path, rewritten_path, snapshot, cwd = sys.argv[1:5]
+with open(orig_path, encoding="utf-8") as f:
+    orig = json.load(f)
+with open(rewritten_path, encoding="utf-8") as f:
+    rew = json.load(f)
+errors = []
+if list(orig.keys()) != list(rew.keys()):
+    errors.append("top-level keys changed")
+for k in orig:
+    if k == "files":
+        continue
+    if orig[k] != rew.get(k):
+        errors.append(f"top-level field {k} changed")
+of, rf = orig.get("files", []), rew.get("files", [])
+if len(of) != len(rf):
+    errors.append("file count changed")
+for i, (a, b) in enumerate(zip(of, rf)):
+    if list(a.keys()) != list(b.keys()):
+        errors.append(f"files[{i}] keys changed")
+        continue
+    for k in a:
+        if k == "local_disk_path":
+            continue
+        if a[k] != b.get(k):
+            errors.append(f"files[{i}].{k} changed")
+    src, dst = a.get("local_disk_path"), b.get("local_disk_path")
+    if not isinstance(src, str):
+        continue
+    if src == "/data" or src.startswith("/data/"):
+        if dst != src:
+            errors.append(f"files[{i}] /data path changed: {src} -> {dst}")
+        continue
+    if not (isinstance(dst, str) and dst.startswith("/data/.ingest-tmp/")):
+        errors.append(f"files[{i}] host path not rewritten: {src} -> {dst}")
+        continue
+    rel = dst[len("/data/.ingest-tmp/"):]
+    task, _, name = rel.partition("/")
+    if not task.startswith("task.") or not name or "/" in name:
+        errors.append(f"files[{i}] unexpected temp path: {dst}")
+        continue
+    snap_file = os.path.join(snapshot, task, name)
+    if not os.path.isfile(snap_file):
+        errors.append(f"files[{i}] copied file missing: {name}")
+        continue
+    src_path = src if os.path.isabs(src) else os.path.join(cwd, src)
+    try:
+        expected = open(os.path.realpath(src_path), "rb").read()
+    except OSError as exc:
+        errors.append(f"files[{i}] cannot read source {src}: {exc}")
+        continue
+    if open(snap_file, "rb").read() != expected:
+        errors.append(f"files[{i}] copied content mismatch for {src}")
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+  )"
+  if [ $? -eq 0 ]; then pass "$label"; else fail "$label" "$out"; fi
+}
+
+HOST_SRC="$DIR/host-src"
+mkdir -p "$HOST_SRC/sub"
+FILE_A="$HOST_SRC/a.md"
+FILE_SUB="$HOST_SRC/sub/a.md"
+FILE_SPACE="$HOST_SRC/b with space.md"
+DATA_FILE="$ROOT_DIR/data/fixture/local.md"
+mkdir -p "$(dirname "$DATA_FILE")"
+printf 'alpha\n' >"$FILE_A"
+printf 'sub-alpha\n' >"$FILE_SUB"
+printf 'beta\n' >"$FILE_SPACE"
+printf 'local data\n' >"$DATA_FILE"
+chmod 0644 "$FILE_A" "$FILE_SUB" "$FILE_SPACE" "$DATA_FILE"
+
+# 容器 ingest：宿主绝对/相对路径与重复路径复制到 .ingest-tmp 并改写请求，不挂载宿主源文件。
+REQ_HOST="$DIR/req-host.json"
+make_ingest_request "$REQ_HOST" \
+  "a.md::$FILE_A" \
+  "a-dup.md::$FILE_A" \
+  "sub/a.md::sub/a.md" \
+  "b.md::$FILE_SPACE" \
+  "data-local.md::$DATA_FILE" \
+  "hello.txt::/data/fixture/hello.txt"
+REQ_HOST_SHA="$(sha256sum "$REQ_HOST" | awk '{print $1}')"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" run_entry "$ROOT_DIR" ingest --request "$REQ_HOST"
+assert_eq2 "container host-path ingest exits 0" "0" "$RUN_RC"
+assert_contains2 "container host-path ingest prints the CLI result JSON" "$RUN_OUT" '"status":"created"'
+assert_eq2 "用户原始请求文件未被修改" "$REQ_HOST_SHA" "$(sha256sum "$REQ_HOST" | awk '{print $1}')"
+DOCKER_LOG="$(cat "$FAKE_DOCKER_LOG")"
+INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$FAKE_DOCKER_LOG" | tail -n1 || true)"
+assert_contains2 "host-path ingest uses fixed /data config and stdin" "$INGEST_LINE" "ingest --config /data/connector.json --request - --pat-file /data/secrets/pat.txt"
+assert_contains2 "host-path ingest mounts data writable" "$INGEST_LINE" "-v $ROOT_DIR/data:/data"
+assert_not_contains2 "host-path ingest never uses --direct" "$INGEST_LINE" "--direct"
+assert_not_contains2 "host-path ingest does not mount host source files" "$INGEST_LINE" "$HOST_SRC"
+assert_not_contains2 "host-path ingest does not mount data-dir host file at its host path" "$INGEST_LINE" "-v $DATA_FILE"
+assert_eq2 "host-path ingest only mounts the data directory" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
+assert_not_contains2 "host-path ingest has no read-only source mounts" "$INGEST_LINE" ":ro"
+assert_contains2 "request parse helper runs in the image with node" "$DOCKER_LOG" "FEEDSTOCK_INGEST_PARSE_V1"
+assert_contains2 "request rewrite helper runs in the image with node" "$DOCKER_LOG" "FEEDSTOCK_INGEST_REWRITE_V1"
+REWRITE_LINE="$(grep -F 'FEEDSTOCK_INGEST_REWRITE_V1' "$FAKE_DOCKER_LOG" | tail -n1 || true)"
+assert_not_contains2 "request rewrite helper mounts no host data" "$REWRITE_LINE" " -v "
+assert_not_contains2 "request rewrite helper uses no network" "$REWRITE_LINE" "--network host"
+assert_not_contains2 "rewritten request no longer contains host paths" "$(cat "$FAKE_DOCKER_STDIN")" "$HOST_SRC"
+
+SNAP="$STATE/ingest-snapshot"
+assert_file_exists "$SNAP" "task temp directory exists during ingest"
+TASK_DIR="$(find "$SNAP" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+if [ -n "$TASK_DIR" ]; then pass "task temp directory is <data>/.ingest-tmp/task.*"; else fail "task temp directory is <data>/.ingest-tmp/task.*" "missing task dir"; fi
+assert_eq2 "task temp directory mode is 0700" "700" "$(stat -c '%a' "$TASK_DIR" 2>/dev/null || true)"
+assert_file_exists "$TASK_DIR/.owner-pid" "task temp directory records its owner pid"
+assert_eq2 "duplicate host paths are copied once (4 unique host files)" "4" "$(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null | wc -l | tr -d ' ')"
+while IFS= read -r copied; do
+  assert_eq2 "copied file mode is 0600: $(basename "$copied")" "600" "$(stat -c '%a' "$copied" 2>/dev/null || true)"
+done < <(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null)
+assert_host_ingest_rewrite "rewritten request keeps fields, rewrites host paths and copies matching content" "$REQ_HOST" "$FAKE_DOCKER_STDIN" "$SNAP" "$HOST_SRC"
+assert_eq2 "task temp directory is cleaned after success" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+assert_file_absent "$ROOT_DIR/data/storage/locks" "container ingest creates no storage/locks directory"
+assert_no_secrets "container host-path ingest output" "$RUN_OUT$RUN_ERR"
+
+# 容器 ingest --request -：stdin 请求同样复制并改写相对/绝对宿主路径，/data 路径保持原样。
+REQ_STDIN_HOST="$DIR/req-stdin-host.json"
+make_ingest_request "$REQ_STDIN_HOST" \
+  "rel.md::sub/a.md" \
+  "a.md::$FILE_A" \
+  "hello.txt::/data/fixture/hello.txt"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" RUN_STDIN="$REQ_STDIN_HOST" run_entry "$ROOT_DIR" ingest --request -
+assert_eq2 "container stdin host-path ingest exits 0" "0" "$RUN_RC"
+assert_contains2 "container stdin host-path ingest prints the CLI result JSON" "$RUN_OUT" '"status":"created"'
+assert_host_ingest_rewrite "stdin request rewrites relative/absolute host paths and keeps /data" "$REQ_STDIN_HOST" "$FAKE_DOCKER_STDIN" "$STATE/ingest-snapshot" "$HOST_SRC"
+assert_eq2 "stdin host-path task temp directory is cleaned after success" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 仅 /data 路径：解析校验但不复制、不改写，请求原样经 stdin 传入。
+REQ_DATA_ONLY="$DIR/req-data-only.json"
+make_ingest_request "$REQ_DATA_ONLY" "hello.txt::/data/fixture/hello.txt"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+run_entry "$ROOT_DIR" ingest --request "$REQ_DATA_ONLY"
+assert_eq2 "container /data-only ingest exits 0" "0" "$RUN_RC"
+assert_not_contains2 "container /data-only ingest runs no rewrite helper" "$(cat "$FAKE_DOCKER_LOG")" "FEEDSTOCK_INGEST_REWRITE_V1"
+assert_eq2 "container /data-only ingest passes the request through unchanged" "$(sha256sum "$REQ_DATA_ONLY" | awk '{print $1}')" "$(sha256sum "$FAKE_DOCKER_STDIN" | awk '{print $1}')"
+assert_eq2 "container /data-only ingest leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 错误路径：缺失源文件/目录/非法 JSON 在启动 ingest 容器前报错，不遗留任务目录。
+REQ_MISSING_SRC="$DIR/req-missing-src.json"
+make_ingest_request "$REQ_MISSING_SRC" "missing.md::$HOST_SRC/missing.md"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_MISSING_SRC"
+assert_eq2 "container ingest with a missing source fails with exit 1" "1" "$RUN_RC"
+assert_contains2 "missing source error is Chinese" "$RUN_ERR" "不存在"
+assert_contains2 "missing source error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "missing source never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_eq2 "missing source leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+REQ_DIR_SRC="$DIR/req-dir-src.json"
+make_ingest_request "$REQ_DIR_SRC" "dir::$HOST_SRC"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_DIR_SRC"
+assert_eq2 "container ingest with a directory fails with exit 2" "2" "$RUN_RC"
+assert_contains2 "directory source error is Chinese" "$RUN_ERR" "目录"
+assert_contains2 "directory source error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "directory source never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+
+REQ_BAD_JSON="$DIR/req-bad-json.json"
+printf '{"files":[{"local_disk_path":"%s","summary":"fspat_control_entry_leak_secret"}\n' "$FILE_A" >"$REQ_BAD_JSON"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_BAD_JSON"
+assert_eq2 "container ingest with invalid JSON fails with exit 2" "2" "$RUN_RC"
+assert_contains2 "invalid JSON error is Chinese" "$RUN_ERR" "JSON 无效"
+assert_contains2 "invalid JSON error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "invalid JSON never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_not_contains2 "invalid JSON error does not leak request content" "$RUN_ERR" "fspat_control_entry_leak_secret"
+assert_eq2 "invalid JSON leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 陈旧 .ingest-tmp 清理：start/setup 清理老任务目录，保留存活进程持有/尚未超时的任务目录。
+INGEST_TMP_ROOT="$ROOT_DIR/data/.ingest-tmp"
+mkdir -p "$INGEST_TMP_ROOT/task.old" "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.recent" "$INGEST_TMP_ROOT/task.nopid"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.old/.owner-pid"
+printf '%s\n' "$$" >"$INGEST_TMP_ROOT/task.live/.owner-pid"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.recent/.owner-pid"
+printf 'old\n' >"$INGEST_TMP_ROOT/task.old/file.bin"
+printf 'live\n' >"$INGEST_TMP_ROOT/task.live/file.bin"
+printf 'recent\n' >"$INGEST_TMP_ROOT/task.recent/file.bin"
+printf 'nopid\n' >"$INGEST_TMP_ROOT/task.nopid/file.bin"
+touch -d '2 hours ago' "$INGEST_TMP_ROOT/task.old" "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.nopid"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" start --timeout 10
+assert_eq2 "container start with stale .ingest-tmp exits 0" "0" "$RUN_RC"
+assert_file_absent "$INGEST_TMP_ROOT/task.old" "start removes an old task directory whose owner pid is gone"
+assert_file_absent "$INGEST_TMP_ROOT/task.nopid" "start removes an old task directory without an owner pid marker"
+assert_file_exists "$INGEST_TMP_ROOT/task.live" "start keeps an old task directory whose owner pid is still alive"
+assert_file_exists "$INGEST_TMP_ROOT/task.recent" "start keeps a recent task directory even when its owner pid is gone"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "stale task cleanup preserves other data files"
+
+mkdir -p "$INGEST_TMP_ROOT/task.old2"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.old2/.owner-pid"
+printf 'old2\n' >"$INGEST_TMP_ROOT/task.old2/file.bin"
+touch -d '2 hours ago' "$INGEST_TMP_ROOT/task.old2"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" setup --non-interactive --username alice
+assert_eq2 "container setup with stale .ingest-tmp exits 0" "0" "$RUN_RC"
+assert_file_absent "$INGEST_TMP_ROOT/task.old2" "setup removes an old abandoned task directory"
+assert_file_exists "$INGEST_TMP_ROOT/task.live" "setup keeps a task directory whose owner pid is still alive"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "setup stale task cleanup preserves other data files"
+# 清掉本用例保留的目录，避免影响后续“任务目录已清理”断言（这是测试夹具清理，不是被测行为）。
+rm -rf "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.recent"
+
+# root 安装：任务目录与复制文件 chown 给容器 UID（CONNECTOR_UID），权限 0700/0600。
+CHOWN_CASE="$DIR/chown-case"
+CHOWN_ROOT="$(make_container_install "$CHOWN_CASE")"
+sed -i 's/^HOST_UID=.*/HOST_UID=0/; s/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/install.env"
+sed -i 's/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/connector.env"
+CHOWN_BIN="$CHOWN_CASE/chown-bin"
+mkdir -p "$CHOWN_BIN"
+CHOWN_LOG="$CHOWN_CASE/chown.log"
+cat >"$CHOWN_BIN/chown" <<'FAKE_CHOWN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CHOWN_LOG:?}"
+exit 0
+FAKE_CHOWN
+chmod 0755 "$CHOWN_BIN/chown"
+REQ_CHOWN="$DIR/req-chown.json"
+make_ingest_request "$REQ_CHOWN" "a.md::$FILE_A"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+PATH="$CHOWN_BIN:$PATH" RUN_CWD="$HOST_SRC" run_entry "$CHOWN_ROOT" ingest --request "$REQ_CHOWN" -- CHOWN_LOG="$CHOWN_LOG"
+assert_eq2 "root-install container ingest exits 0" "0" "$RUN_RC"
+CHOWN_TEXT="$(cat "$CHOWN_LOG" 2>/dev/null || true)"
+assert_contains2 "root install chowns the .ingest-tmp root to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp"
+assert_contains2 "root install chowns the task directory to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp/task."
+assert_contains2 "root install chowns copied files to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp/task."
+assert_contains2 "root install chowns the copied source file" "$CHOWN_TEXT" "/0001-a.md"
+assert_contains2 "root install chowns the owner pid marker" "$CHOWN_TEXT" ".owner-pid"
+assert_eq2 "root install .ingest-tmp is 0700" "700" "$(stat -c '%a' "$CHOWN_ROOT/data/.ingest-tmp" 2>/dev/null || true)"
+CHOWN_TASK="$(find "$STATE/ingest-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+assert_eq2 "root install task directory is 0700" "700" "$(stat -c '%a' "$CHOWN_TASK" 2>/dev/null || true)"
+assert_eq2 "root install copied file is 0600" "600" "$(stat -c '%a' "$CHOWN_TASK/0001-a.md" 2>/dev/null || true)"
+assert_eq2 "root-install task temp directory is cleaned after success" "" "$(find "$CHOWN_ROOT/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 中断清理：ingest 容器运行中收到 TERM，trap 清理任务临时目录。
+REQ_INTERRUPT="$DIR/req-interrupt.json"
+make_ingest_request "$REQ_INTERRUPT" "a.md::$FILE_A"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+BG_OUT="$DIR/bg-ingest.out"
+BG_ERR="$DIR/bg-ingest.err"
+( cd "$HOST_SRC" && exec env -i PATH="$PATH" HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" \
+    TMPDIR="${TMPDIR:-/tmp}" DOCKER_CONFIG="$TEST_HOME/.docker" LANG=C.utf8 \
+    FAKE_DOCKER_LOG="$FAKE_DOCKER_LOG" FAKE_DOCKER_STATE="$STATE" FAKE_DOCKER_STDIN="$FAKE_DOCKER_STDIN" \
+    FAKE_DOCKER_INGEST_SLEEP=5 \
+    bash "$ROOT_DIR/connector.sh" ingest --request "$REQ_INTERRUPT" ) >"$BG_OUT" 2>"$BG_ERR" &
+BG_PID=$!
+BG_STARTED=0
+for _ in $(seq 1 100); do
+  if find "$STATE/ingest-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | grep -q .; then
+    BG_STARTED=1
+    break
+  fi
+  sleep 0.05
+done
+assert_eq2 "interrupted ingest reaches the ingest container with a task directory" "1" "$BG_STARTED"
+kill -TERM "$BG_PID" 2>/dev/null || true
+wait "$BG_PID" 2>/dev/null
+BG_RC=$?
+if [ "$BG_RC" -ne 0 ]; then pass "interrupted ingest exits non-zero"; else fail "interrupted ingest exits non-zero" "exit 0"; fi
+assert_eq2 "interrupted ingest cleans its task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
 
 # fallback when docker or the image is unavailable
 printf '1\n' >"$STATE/daemon.ok"

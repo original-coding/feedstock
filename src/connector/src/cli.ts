@@ -3,17 +3,11 @@
 //   feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT>]
 // plus --help and --version. There are deliberately no fetch/status/remote commands.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import https from 'node:https';
 import { resolve } from 'node:path';
-import { CenterClient } from './center-client';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
-import { IngestService } from './ingest';
-import { Logger } from './logger';
-import { ProblemError, buildProblem } from './problem';
-import { generateRequestId } from './request-id';
 import { runSetup } from './setup';
-import { Storage } from './storage';
 import { PACKAGE_NAME, VERSION } from './version';
 
 export const CLI_USAGE = `${PACKAGE_NAME} ${VERSION}
@@ -35,9 +29,6 @@ Options for ingest:
   --request <path>   Ingest request JSON file, or "-" to read the request from stdin (required)
   --pat <PAT>        User personal access token; prefer the FEEDSTOCK_PAT environment variable
   --pat-file <path>  Read the user personal access token from a file (0600 recommended)
-  --direct           Run the ingest pipeline in this process instead of calling the local API.
-                     Used by the container control entry so files mounted only into the one-shot
-                     ingest container are readable; requires the shared storage and center access.
   --help, -h         Show this help
 
 Environment:
@@ -68,10 +59,6 @@ A PAT file is read as UTF-8 and trimmed; it must contain a single token without
 whitespace or control characters. Setup writes such a file (0600) at
 <secrets-dir>/pat.txt. Prefer --pat-file or an environment variable so the token
 does not appear in shell history or process arguments.
-
-Internal option: --direct runs the ingest pipeline in this process (same shared storage and
-center client as the serving connector). The container control entry uses it because host files
-are mounted only into the one-shot ingest container.
 `;
 
 export interface ParsedCliArgs {
@@ -80,8 +67,6 @@ export interface ParsedCliArgs {
   requestPath?: string;
   pat?: string;
   patFile?: string;
-  /** Run the ingest pipeline in-process instead of calling the local connector API. */
-  direct?: boolean;
   /** Raw arguments after `setup`; parsed by the setup command itself. */
   setupArgv?: string[];
   help?: boolean;
@@ -145,10 +130,6 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       if (taken.error) return { command: 'ingest', error: taken.error };
       result.patFile = taken.value;
       i = taken.next;
-      continue;
-    }
-    if (arg === '--direct') {
-      result.direct = true;
       continue;
     }
     return {
@@ -261,55 +242,6 @@ function postIngest(
   });
 }
 
-/**
- * Run the ingest pipeline in this process instead of calling the local API.
- *
- * The container control entry mounts host files only into the one-shot ingest container, while the
- * serving connector (local API) sees only `/data`. Running the pipeline here lets those mounts be
- * read directly; storage and center access are the same shared `/data` and center client the
- * serving connector uses. The server-side in-process project lock is not shared across processes,
- * so this is reserved for the control entry's one-shot container (a rare-concurrency tradeoff).
- */
-async function runDirectIngest(
-  config: ConnectorConfig,
-  pat: string,
-  body: Buffer,
-  io: CliIo,
-): Promise<number> {
-  const requestId = generateRequestId();
-  try {
-    const storage = new Storage(config.storage_dir);
-    if (
-      !existsSync(storage.blobsDir) || !existsSync(storage.manifestsDir) ||
-      !existsSync(storage.currentDir) || !existsSync(storage.pendingDir) || !existsSync(storage.tmpDir)
-    ) {
-      // Only initialize when the serving connector has not created the layout yet; calling init()
-      // against a running server's storage would sweep tmp/ and recover other projects' pending markers.
-      await storage.init();
-    }
-    const center = new CenterClient({
-      centerUrl: config.center_url,
-      caCertFile: config.ca_cert_file,
-      credential: config.credential,
-    });
-    const logger = new Logger(() => undefined);
-    const ingest = new IngestService({ storage, center, logger });
-    const result = await ingest.ingest(body.toString('utf8'), pat, requestId);
-    io.stdout(`${JSON.stringify(result)}\n`);
-    return 0;
-  } catch (err) {
-    if (err instanceof ProblemError) {
-      io.stderr(`${JSON.stringify(buildProblem(err, requestId))}\n`);
-      return 1;
-    }
-    io.stderr(`${JSON.stringify(buildProblem(
-      new ProblemError({ status: 500, code: 'internal.error', detail: 'An internal error occurred.' }),
-      requestId,
-    ))}\n`);
-    return 1;
-  }
-}
-
 function errorCodeOf(err: unknown): string | undefined {
   if (err && typeof err === 'object') {
     const code = (err as { code?: unknown }).code;
@@ -392,10 +324,6 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
   const request = readRequest(parsed.requestPath, io);
   if (request.body === undefined) {
     return fail(io, request.error ?? 'unable to read the ingest request', 1);
-  }
-
-  if (parsed.direct === true) {
-    return await runDirectIngest(config, pat, request.body, io);
   }
 
   let response: LocalApiResponse;

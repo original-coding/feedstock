@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: deployment
 Blocked by: none
@@ -46,3 +46,39 @@ Write scope: `scripts/connector-control.sh`（容器 ingest 分支/帮助/清理
 - 在 Comments 记录结果、未覆盖项（真实容器 e2e 由 T05 覆盖）与给下游要点。
 
 ## Comments
+
+### 实现记录（E02）
+
+#### 1. 容器 `ingest`（`scripts/connector-control.sh`）
+
+- **流程**：宿主机先用镜像内 node helper（`--entrypoint node --network none`，仅 stdin/stdout，无任何 `-v` 挂载）解析请求 JSON，输出去重后的 `files[].local_disk_path`；宿主机校验/规划后把需转换的宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/`，再调用第二个 node helper 生成请求临时副本（原请求字节 + NUL + 原路径/容器路径对），最后经原有一次性容器 `ingest --config /data/connector.json --request - --pat-file ...`（stdin 传入改写后请求）走常驻 serve 本地 API。不再传宿主文件只读挂载、不再传 `--direct`。
+- **任务目录/命名**：`<data>/.ingest-tmp/task.XXXXXXXX`（`mktemp -d` 随机任务 ID，`0700`），内含 `.owner-pid`（`0600`，控制入口 PID）与复制文件 `NNNN-<清洗后的源 basename>`（`0600`；序号前缀保证不同目录同名文件不冲突；源 basename 非 ASCII 字符替换为 `_`、截断 80 字符；重复 `local_disk_path` 只复制一次）。`.ingest-tmp` 根目录 `0700`；任务清理后根目录保留为空目录，避免与并发任务创建竞态。
+- **权限**：非 root 安装下任务目录/复制文件与宿主用户（=容器 UID）一致；`HOST_UID=0` 且 `CONNECTOR_UID!=0`（root 安装，容器 UID 通常 10001）时，CLI 将 `.ingest-tmp` 根、任务目录、`.owner-pid` 与每个复制文件 `chown "$CONNECTOR_UID:$HOST_GID"`，复制文件统一 `chmod 0600`，保证 serve 容器可读。
+- **路径转换**：`/data`、`/data/...` 保持原样（要求规范路径）；相对路径按控制入口当前工作目录 `readlink -m` 解析为宿主绝对路径；其余绝对宿主路径要求规范化（拒绝 `.`、`..`、`//`、末尾 `/` 与含控制字符）并解析符号链接：链接到真实普通文件则复制真实内容（临时文件名取真实 basename），悬空链接按“不存在”、链接到目录按“目录”报错；缺失/不可读/目录/非普通文件在启动 ingest 容器前给出中文错误+下一步（缺失/不可读退出 1，目录/非普通文件/非法路径/非法 JSON 退出 2）。宿主系统路径不再做挂载黑名单（不再挂载进容器，复制遵循调用用户读权限）；`/data/` 等非规范路径仍拒绝。用户原始请求文件不修改；常规请求字段/顺序保留（仅 JSON 重新序列化）。
+- **清理**：`EXIT`/`INT`/`TERM`/`HUP` trap 清理任务目录与宿主临时目录；成功、失败（复制失败/磁盘不足/容器非零退出）与中断（TERM 测试）均清理，只删除本次任务目录，不触碰 `data/` 其他内容。`start`/`setup`（容器形态）调用 `cleanup_stale_ingest_tmp`：仅遍历 `.ingest-tmp/` 一级条目，`.owner-pid` 仍存活的目录保留；无存活持有进程且 mtime 超过 1 小时（`INGEST_STALE_SECONDS=3600`）的目录/条目删除。正在运行的任务用存活 PID 保护（PID 复用会保守保留，等该 PID 退出后再按年龄清理）。
+- **前置检查**：解析 helper（非法 JSON 在启动 ingest 容器前失败）；路径校验；复制前按 `df -Pk <data>` 估算可用空间（不足时报“空间不足”，不启动 ingest 容器）；复制失败报“复制源文件失败”并清理；空间/复制错误均不含请求内容或 PAT。
+- **兼容**：请求无 `local_disk_path` 时仍解析校验 JSON，但不创建任务目录、不改写、原样经 stdin 传入；仅 `/data` 路径同理。独立包/Windows 分支未改动，仍直接读取宿主 `local_disk_path`。
+- **帮助/头部**：更新 `ingest --help` 与脚本头部，说明任务临时目录复制/改写、相对路径、`/data` 保持原样、无宿主挂载、经 serve 本地 API、清理与陈旧清理；不再出现宿主只读挂载/`--direct`/跨进程锁描述。
+
+#### 2. 移除 `--direct` 与跨进程锁
+
+- `src/connector/src/cli.ts`：删除 `--direct` 参数/解析、`runDirectIngest`、相关 imports（CenterClient/IngestService/Logger/ProblemError/generateRequestId/Storage/existsSync）与帮助文字；`ingest` 只走本机 API。`--direct` 现在按未知选项退出 2（不保留兼容别名）。
+- `src/connector/src/ingest.ts`：恢复进程内 `Set` 项目锁与 `isLocked`；同一项目并发仍 409 `connector.conflict` + `Retry-After: 1`，不同项目并行，失败/完成释放。
+- `src/connector/src/storage.ts`：删除 `locksDir`/`lockPath`/`acquireProjectLock`/租约/`utimes`/`ProjectLock*` 接口与 `locks/` 布局注释；`storage.init` 不再创建 `locks/`。
+- `src/connector/test/ingest-lock.test.ts` 删除；`storage.test.ts` 期望改成不创建 `locks/` 且无 `lockPath`；`ingest-concurrency.test.ts` 增加断言 `storage/locks` 不出现；`cli.test.ts` 删除 direct 用例并断言 `--direct` 不再出现在帮助且按未知选项拒绝。
+- 约束未变：不改业务校验/hash/manifest/恢复语义；`.ingest-tmp` 位于 `data/` 根，不进入 `storage/`、manifest 或 fetch。
+
+#### 3. 测试与结果
+
+- `cd src/connector && npm test`：194 pass / 0 fail（`ingest-concurrency.test.ts` 覆盖进程内 409、不同项目并行、失败释放；`ingest-lock.test.ts` 已删）。
+- `npm run typecheck`：通过。
+- `bash tests/connector/test-container-install.sh`：410 pass / 0 fail。覆盖：帮助；混合绝对/相对/重复/同名/含空格与冒号/符号链接/data 内宿主文件与 `/data` 路径；`.ingest-tmp` 快照内 7 个唯一宿主路径复制、文件名唯一、目录 `0700`、文件 `0600`、内容一致、其余请求字段保留；stdin 请求；仅 `/data` 与无 `local_disk_path`；缺失/目录/符号链接/尾随斜杠/`..`/控制字符/非法 JSON/不可读/FIFO；stub `df` 磁盘不足、stub `cp` 复制失败、ingest 容器失败退出码与清理；全局 CLI `--home`；stub Docker 断言无宿主源文件 `-v`、无 `--direct`、仅 data 挂载。
+- `bash tests/connector/test-control-entry.sh`：503 pass / 0 fail。覆盖：帮助文案；宿主绝对/相对/重复路径复制改写与无宿主挂载/无 `--direct`；stdin 宿主路径；`/data` only；缺失/目录/非法 JSON；`.owner-pid` 存活保护与 1h 年龄的陈旧清理（`start`/`setup`）；root 安装 fake `chown` 调用（`10001:0`）与 `0700`/`0600`；TERM 中断清理；无 `storage/locks`。
+- `bash tests/connector/test-standalone-install.sh`：271 pass / 0 fail；`test-windows-files.sh`：102 pass / 0 fail；`test-global-cli.sh`：661 pass / 0 fail；`bash -n scripts/connector-control.sh` 通过；`git diff --check` 无问题。
+
+#### 4. 给下游的要点
+
+- **T03（download/mcp config）**：`scripts/connector-control.sh` 的 ingest 工具函数位于 `cmd_ingest_standalone` 之后、`cmd_ingest_container` 前后；`download` 可复用 `docker_raw`/`ensure_docker_config` 与“任务临时目录 + 宿主原子复制”模式，但 `.download-tmp` 的清理/陈旧策略另定。`connector-cli.sh` 与 `--json` 白名单本任务未改。
+- **T04（文档）**：需删除/改写以下旧描述：`docs/connector.md`（`locks/<projectKey>/`、`--direct`、宿主只读挂载、§4.1/§152/§532 与目录布局）、`docs/connector-container.md`、`docs/connector-setup.md`、`docs/deployment.md`、`docs/data-governance.md`、`docs/acceptance-record.md`、`src/connector/README.md`、`tests/connector/README.md`；新 ADR 0013 记录容器 ingest 临时目录/移除 direct/锁。`docs/connector.md` 应描述 `<data>/.ingest-tmp/<任务ID>/`、复制/改写、相对路径、`/data` 保持原样、无宿主挂载、陈旧清理与空根目录。
+- **T05（e2e/验收）**：实栈需覆盖：真实容器下宿主绝对/相对 `local_disk_path` 接入成功；`.ingest-tmp` 任务目录在成功后清空（根目录可保留为空）；`data/storage` 无 `locks/`；无 `--direct`/无宿主源文件挂载；`/data/...` 兼容；root 安装下容器 UID 可读复制文件。旧 `--direct`/跨进程锁/宿主挂载测试与文档已删除或改写。
+- **未覆盖/说明**：真实镜像/真实容器 e2e 未在本任务运行（stub Docker 实际执行了 node helper 脚本，并按真实 `-v` 参数快照 `.ingest-tmp`）；root 安装用 fake `chown` 验证调用与权限位，未在真实 root 安装实跑；磁盘不足/复制失败用 stub `df`/`cp` 模拟；`.ingest-tmp` 空根目录保留是设计选择；stale 清理的 PID 复用保守保留策略见上。另修复 `test-control-entry.sh` 既有 `assert_no_secrets` 未定义问题（补齐后原有 fallback 特殊字符断言实际执行并通过）。

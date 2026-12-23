@@ -8,13 +8,20 @@
   4. 创建数据源用户 alice，用隔离 HOME/XDG/CLI 目录安装容器化连接器（setup 在一次性容器内执行、
      自动签发证书、host 网络），验证 install.env/全局 CLI/当前指针/容器挂载；
   5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；
-  6. 经全局 CLI ingest（含 /data 路径与宿主绝对 local_disk_path 只读挂载）→ 检索 → ticket → 直连下载；
-  7. 同目录重跑安装器升级：data/ 与 INSTALLED_AT 保留、旧 skills 目录清理、服务与检索恢复；
-  8. 卸载：非交互无 --yes 拒绝；指针指向其他实例时默认卸载保留 data/、全局 CLI 与指针；
+  6. 本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、无下载工具、
+     instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、非 loopback 403；
+     PAT 缺失 503 与轮换即时生效；`mcp config` 字段/离线（停止时）/人读敏感提示/--home/未 setup；
+  7. 经全局 CLI ingest（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/重名；宿主文件复制到
+     `.ingest-tmp` 并改写请求、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→ 检索 →
+     ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector download` 真实
+     取数（`.download-tmp` 任务目录 + 宿主校验原子复制、清理、`--force`/已存在/目录/错误文件/未运行）；
+  8. 同目录重跑安装器升级：data/ 与 INSTALLED_AT 保留、旧 skills 目录清理、服务/检索/MCP 恢复；
+  9. 卸载：非交互无 --yes 拒绝；指针指向其他实例时默认卸载保留 data/、全局 CLI 与指针；
      从保留数据重装后 `uninstall --purge-data --yes` 彻底清理数据/CLI/指针；
-  9. 敏感扫描：安装/升级/CLI/ingest/卸载输出、安装日志、install-info/install.env、connector.json
-     （允许自身连接器凭据）不含密码、PAT、连接器凭据、ticket、私钥与原文标记；
-  10. 默认清理临时容器、项目镜像、数据目录与工作目录。
+ 10. 敏感扫描：安装/升级/CLI/ingest/download/MCP/卸载输出、安装日志、install-info/install.env、
+     connector.json（允许自身连接器凭据）与容器日志不含密码、PAT、连接器凭据、ticket、私钥与原文标记；
+     `mcp config` 输出按设计含 PAT，单独判定且不写入日志文件；
+ 11. 默认清理临时容器、项目镜像、数据目录与工作目录。
 
 本脚本不触碰开发栈（feedstock）、人工验收环境（feedstock-demo）；失败/清理信息不打印密码、PAT、
 连接器凭据、ticket、私钥或原文。连接器验证使用工作目录内的隔离 HOME/XDG/CLI 目录，不写入真实
@@ -46,6 +53,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "e2e"))
 
 import deploy_helpers as H  # noqa: E402
+import mcp_checks as M  # noqa: E402
 from e2e_common import Client, FatalError, expect, expect_eq, expect_status  # noqa: E402
 
 RESERVED_PORTS = {8443, 8543, 9043, 9044, 9045, 9143, 9243, 9443, 9543, 9643, 9943}
@@ -60,6 +68,7 @@ INFO_JSON_FIELDS = [
     "install_format", "install_kind", "install_dir", "config_path",
     "pat_file", "center_url", "control_entry", "source_version",
 ]
+DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
 CONNECTOR_PACKAGE_FILES = {
     "install-connector.sh",
     "connector-control.sh",
@@ -328,6 +337,35 @@ def main() -> int:
             tail = last_lines((proc.stdout or "") + "\n" + (proc.stderr or ""), 20)
             raise AssertionError(f"{label}: 期望 rc={want}，实际 rc={proc.returncode}\n{H.redact(tail)}")
 
+    def run_mcp_config(cli_args: list[str], *, label: str, prefix: list[str] | None = None,
+                       overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        """运行 `mcp config`：输出按设计含 PAT，标记为 mcp_config（扫描时仅排除 PAT，不写入任何文件）。"""
+        proc = run_cli([*(prefix or []), *cli_args], label=label, overrides=overrides, capture_output=False)
+        capture(label, f"$ {label}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n", mode="mcp_config")
+        return proc
+
+    def parse_mcp_config(label: str, proc: subprocess.CompletedProcess) -> dict:
+        assert_rc(proc, 0, label)
+        expect((proc.stderr or "").strip() == "", f"{label} stderr 应为空（stdout 仅 JSON）")
+        try:
+            data = json.loads((proc.stdout or "").strip())
+        except Exception as exc:  # noqa: BLE001
+            raise AssertionError(f"{label} 输出不是合法 JSON（{type(exc).__name__}）")
+        expect(isinstance(data, dict), f"{label} 输出不是 JSON 对象")
+        return data
+
+    def mcp_probe(port: int, pat: str, ca, *, lan: bool = False) -> M.McpProbe:
+        if lan:
+            ip = M.lan_ipv4()
+            expect(ip is not None, "本机无可用非 loopback IPv4，无法验证非 loopback 拒绝")
+            return M.McpProbe(f"https://{ip}:{port}/mcp", pat, None, label="container-lan")
+        return M.McpProbe(f"https://127.0.0.1:{port}/mcp", pat, ca, label="container")
+
+    def capture_connector_logs(label: str, lines: int = 200) -> str:
+        proc = run_cli(["logs", "--lines", str(lines)], label=label, timeout=120)
+        assert_rc(proc, 0, label)
+        return (proc.stdout or "") + "\n" + (proc.stderr or "")
+
     def cli_json(cli_args: list[str], *, label: str, prefix: list[str] | None = None,
                  overrides: dict[str, str] | None = None, capture_output: bool = True) -> tuple[subprocess.CompletedProcess, dict]:
         proc = run_cli([*(prefix or []), *cli_args], label=label, overrides=overrides, capture_output=capture_output)
@@ -439,9 +477,20 @@ def main() -> int:
     connector_pkg: Path = work / "extract" / "connector"
     connector_id = ""
     alice_pat = ""
+    alice_user_id = ""
     project_name = ""
     fixture_hash = ""
     host_hash = ""
+    mcp_spec = M.load_mcp_spec(ROOT)
+    connector_app_version = M.connector_package_version(ROOT)
+    uniq_tag = uuid.uuid4().hex[:8]
+    mcp_q_token = f"MCPQ-{uuid.uuid4().hex[:8].upper()}"
+    mcp_tag_token = f"MCPTAG-{uuid.uuid4().hex[:8].upper()}"
+    mcp_purpose_token = f"MCPPURPOSE-{uuid.uuid4().hex[:8].upper()}"
+    mcp_report: dict = {}
+    download_report: dict = {}
+    mcp_config_report: dict = {}
+    non_loopback_verified = False
     try:
         log(f"检查离线包（HEAD {head_version}；当前版本已有包/镜像则复用）")
         build_args = ["--rebuild"] if args.rebuild else []
@@ -467,6 +516,15 @@ def main() -> int:
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
         expect(not (connector_pkg / "skills").exists(), "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
         expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
+        # 旧独立 MCP 资产已删除；容器包控制入口/文档覆盖内嵌 MCP、download 与容器 ingest 临时目录。
+        for rel in ("src/mcp", "src/cmd/feedstock-mcp", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh", "tests/mcp"):
+            expect(not (ROOT / rel).exists(), f"旧独立 MCP 资产不应存在: {rel}")
+        expect(not any("feedstock-mcp" in f or "mcp-server" in f for f in actual_files),
+               "连接器容器包不应包含旧独立 MCP 文件")
+        ctl_text = (connector_pkg / "connector-control.sh").read_text(encoding="utf-8")
+        for token in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "mcp_config_host_path",
+                      "feedstock-connector download --project-id <uuid>"):
+            expect(token in ctl_text, f"容器包 connector-control.sh 缺少当前 MCP/download/ingest 实现 {token!r}")
         pinfo = load_package_info(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
         expect_eq(pinfo.get("contents"), "installer-control-cli-and-image", "连接器容器包 package-info contents")
         expect_eq(pinfo.get("version"), head_version, "连接器容器包 package-info version")
@@ -527,6 +585,8 @@ def main() -> int:
         alice_initial_pw = (r.data or {}).get("initial_password", "")
         expect(bool(alice_initial_pw), "创建 alice 未返回初始密码")
         add_secret("passwords", alice_initial_pw)
+        alice_user_id = ((r.data or {}).get("user") or {}).get("user_id") or ""
+        expect(bool(alice_user_id), "alice user_id 为空")
         expect_status(admin.call("POST", "/auth/me"), 200, label="admin me")
         ok("中心与管理员、alice 就绪")
 
@@ -691,6 +751,14 @@ def main() -> int:
         _, stopped = cli_json(["status", "--json"], label="connector:status-stopped")
         check_status(stopped, install_dir=connector_install, process_state="stopped", online=False, center_url=center_url)
         expect_eq(data_marker(connector_install, data_rels), data_before, "stop 后 data/ 应保留")
+        # 离线：连接器停止时 mcp config 仍输出完整配置，且不启动容器。
+        stopped_cfg_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-stopped")
+        stopped_cfg = parse_mcp_config("connector:mcp-config-stopped", stopped_cfg_proc)
+        M.assert_mcp_config_data(
+            stopped_cfg, label="connector:mcp-config-stopped", port=args.connector_port, pat=alice_pat,
+            data_dir=connector_data, ca_file=connector_ca, install_kind="container",
+        )
+        expect_eq(container_id(connector_project, "connector"), "", "停止时 mcp config 不应启动连接器容器")
         # start：恢复运行
         start = run_cli(["start"], label="connector:cli-start", timeout=180)
         assert_rc(start, 0, "全局 CLI start")
@@ -713,7 +781,80 @@ def main() -> int:
         expect_eq(connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
         ok("status/info、online 三态、启停重启、logs 与挂载通过")
 
-        log("验证 ingest（/data 兼容 + 宿主绝对 local_disk_path 只读挂载）→ 检索 → ticket → 直连下载 hash")
+        log("验证本地 MCP 端点（loopback /mcp、认证/Origin/方法/媒体类型/协议版本、非 loopback 403、PAT 缺失与轮换）")
+        probe = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        mcp_summary = M.expect_mcp_endpoint_contract(
+            probe, mcp_spec, label="容器", expected_version=connector_app_version,
+            forbidden=[alice_pat, connector_credential],
+        )
+        lan_ip = M.lan_ipv4()
+        if lan_ip is not None:
+            lan_probe = mcp_probe(args.connector_port, alice_pat, None, lan=True)
+            try:
+                M.expect_mcp_non_loopback(lan_probe, mcp_spec, label="容器 LAN")
+            except AssertionError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                raise AssertionError(f"非 loopback 请求未能到达连接器（{type(exc).__name__}）")
+            non_loopback_verified = True
+            log(f"  非 loopback 拒绝通过（{lan_ip} → 403 access.denied）")
+        else:
+            log("  WARN 本机无非 loopback IPv4；跳过非 loopback 实栈拒绝（连接器单测覆盖分类）")
+        # PAT 缺失：/mcp 503、mcp config 退出 2 并提示 setup；恢复后正常。
+        pat_bytes = connector_pat.read_bytes()
+        pat_mode = H.mode_of(connector_pat)
+        hidden = connector_secrets / "pat.txt.hidden"
+        os.replace(connector_pat, hidden)
+        try:
+            M.expect_mcp_pat_not_configured(probe, mcp_spec, label="容器 PAT 缺失")
+            no_pat_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-no-pat")
+            assert_rc(no_pat_proc, 2, "PAT 缺失时 mcp config 退出码")
+            expect_eq((no_pat_proc.stdout or "").strip(), "", "PAT 缺失时 mcp config stdout 应为空")
+            no_pat_err = no_pat_proc.stderr or ""
+            expect("PAT" in no_pat_err and "setup" in no_pat_err, "PAT 缺失时 mcp config 应提示 PAT 与 setup")
+            expect("fspat_" not in no_pat_err, "PAT 缺失错误不应包含 PAT 字面量")
+        finally:
+            os.replace(hidden, connector_pat)
+            os.chmod(connector_pat, pat_mode)
+        expect_eq(connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
+        # PAT 轮换（仅本地 PAT 文件）：旧 PAT 401、新 PAT 可 initialize；恢复后旧 PAT 可用。
+        fake_pat = "fspat_" + uuid.uuid4().hex
+        add_secret("pats", fake_pat)
+        connector_pat.write_text(fake_pat + "\n", encoding="utf-8")
+        os.chmod(connector_pat, 0o600)
+        try:
+            M.expect_mcp_problem(probe.tools_list(), mcp_spec, "pat_mismatch", label="容器 PAT 轮换后旧 PAT")
+            new_res = probe.initialize(pat=fake_pat, headers={M.REQUEST_ID_HEADER: "mcp-e2e-rotated"})
+            new_doc = M.expect_mcp_jsonrpc(
+                new_res, label="容器 PAT 轮换后新 PAT", expect_id=1, request_id="mcp-e2e-rotated"
+            )
+            expect_eq(((new_doc.get("result") or {}).get("serverInfo") or {}).get("name"), "feedstock_mcp",
+                      "轮换后新 PAT 应可 initialize")
+        finally:
+            connector_pat.write_bytes(pat_bytes)
+            os.chmod(connector_pat, pat_mode)
+        expect_eq(connector_pat.read_bytes(), pat_bytes, "PAT 轮换恢复后文件内容应一致")
+        M.expect_mcp_initialize(probe, mcp_spec, label="容器 PAT 恢复后", req_id=27)
+        wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
+        mcp_report.update({
+            "endpoint": "https://127.0.0.1:%d/mcp" % args.connector_port,
+            "server": mcp_summary.get("server"),
+            "tools": mcp_summary.get("tools"),
+            "non_loopback_403": non_loopback_verified,
+            "pat_lifecycle": {"missing_503": True, "rotation_immediate": True, "config_exit_2": True},
+        })
+        ok("本地 MCP 端点（loopback/认证/Origin/方法/媒体类型/协议版本/非 loopback/PAT 生命周期）通过")
+
+        # 控制入口 ingest 帮助不再描述宿主只读挂载/--direct；说明 .ingest-tmp 复制改写与相对路径。
+        ingest_help = run(["bash", str(connector_install / "connector.sh"), "ingest", "--help"], env=conn_env(), check=False)
+        capture_proc("connector:ingest-help", ingest_help)
+        assert_rc(ingest_help, 0, "connector.sh ingest --help")
+        ihelp = (ingest_help.stdout or "") + (ingest_help.stderr or "")
+        for token in (".ingest-tmp", "/data", "相对路径"):
+            expect(token in ihelp, f"ingest --help 缺少 {token!r}")
+        expect("只读挂载" not in ihelp and "--direct" not in ihelp,
+               "ingest --help 不应描述宿主只读挂载或 --direct")
+
         fixture = connector_data / "fixture" / "hello.txt"
         fixture.parent.mkdir(parents=True, exist_ok=True)
         fixture_marker = "FEEDSTOCK-OFFLINE-RAW-" + uuid.uuid4().hex[:8].upper()
@@ -721,33 +862,74 @@ def main() -> int:
         fixture.write_text(fixture_text, encoding="utf-8")
         fixture_hash = H.sha256_file(fixture)
         add_secret("raw_markers", fixture_marker)
-        project_name = "离线安装包验证项目-" + uuid.uuid4().hex[:8]
-        # 宿主绝对路径（位于安装目录/data 之外）：由控制入口只读挂载进 ingest 容器。
+        project_name = f"离线安装包验证项目-{uniq_tag}"
+        # 宿主绝对路径（位于 data 外）：复制到 <data>/.ingest-tmp/<任务>/ 并改写 local_disk_path。
         ingest_src = work / "ingest-src"
-        ingest_src.mkdir(parents=True, exist_ok=True)
-        host_file = ingest_src / "host-note.md"
+        (ingest_src / "a").mkdir(parents=True, exist_ok=True)
+        (ingest_src / "b").mkdir(parents=True, exist_ok=True)
+        host_rel = f"host-note-{uniq_tag}.md"
+        host_file = ingest_src / host_rel
         host_marker = "FEEDSTOCK-OFFLINE-HOST-RAW-" + uuid.uuid4().hex[:8].upper()
-        host_text = f"# 宿主路径夹具\n\n唯一原文标记: {host_marker}\n"
-        host_file.write_text(host_text, encoding="utf-8")
+        host_bytes = f"# 宿主路径夹具 {uniq_tag}\n\n唯一原文标记: {host_marker}\n".encode("utf-8")
+        host_file.write_bytes(host_bytes)
         os.chmod(host_file, 0o644)
         host_file = host_file.resolve()
         host_hash = H.sha256_file(host_file)
         add_secret("raw_markers", host_marker)
+        # 相对路径：按 CLI 当前工作目录（cwd_elsewhere）解析。
+        rel_file = cwd_elsewhere / "rel-note.txt"
+        rel_marker = "FEEDSTOCK-OFFLINE-REL-RAW-" + uuid.uuid4().hex[:8].upper()
+        rel_bytes = f"# 相对路径夹具\n\n唯一原文标记: {rel_marker}\n".encode("utf-8")
+        rel_file.write_bytes(rel_bytes)
+        rel_hash = H.sha256_file(rel_file)
+        add_secret("raw_markers", rel_marker)
+        # 不同目录同名文件（dup.txt）：复制为唯一临时文件名，避免冲突。
+        dup_a = ingest_src / "a" / "dup.txt"
+        dup_b = ingest_src / "b" / "dup.txt"
+        dup_a_marker = "FEEDSTOCK-OFFLINE-DUPA-RAW-" + uuid.uuid4().hex[:8].upper()
+        dup_b_marker = "FEEDSTOCK-OFFLINE-DUPB-RAW-" + uuid.uuid4().hex[:8].upper()
+        dup_a.write_bytes(f"dup A {dup_a_marker}\n".encode("utf-8"))
+        dup_b.write_bytes(f"dup B {dup_b_marker}\n".encode("utf-8"))
+        dup_a_hash = H.sha256_file(dup_a)
+        dup_b_hash = H.sha256_file(dup_b)
+        add_secret("raw_markers", dup_a_marker)
+        add_secret("raw_markers", dup_b_marker)
+        # 项目标签含唯一探针，用于 MCP 检索 tags 过滤与日志脱敏断言。
         request_path = work / "ingest-request.json"
         request_path.write_text(json.dumps({
             "schema_version": "1",
-            "project": {"name": project_name, "summary": "离线安装/更新包端到端验证项目。", "tags": ["离线安装", "容器"]},
+            "project": {
+                "name": project_name,
+                "summary": "离线安装/更新包端到端验证项目（/data、宿主绝对/相对路径、多文件与重名）。",
+                "tags": ["离线安装", "容器", mcp_tag_token],
+            },
             "files": [
                 {
                     "path": "fixture/hello.txt", "local_disk_path": "/data/fixture/hello.txt",
                     "summary": "离线安装包验证夹具（/data 兼容路径）。", "content_hash": fixture_hash, "classification": "L1",
                 },
                 {
-                    "path": "host-note.md", "local_disk_path": str(host_file),
-                    "summary": "宿主绝对路径只读挂载夹具。", "content_hash": host_hash, "classification": "L1",
+                    "path": host_rel, "local_disk_path": str(host_file),
+                    "summary": f"宿主绝对路径夹具 {uniq_tag}（复制到 .ingest-tmp 并改写）。",
+                    "content_hash": host_hash, "classification": "L1",
+                },
+                {
+                    "path": "rel-note.txt", "local_disk_path": "rel-note.txt",
+                    "summary": "相对路径夹具（按 CLI cwd 解析）。", "content_hash": rel_hash, "classification": "L1",
+                },
+                {
+                    "path": "dup-a.txt", "local_disk_path": str(dup_a),
+                    "summary": "同名文件 A（dup.txt）。", "content_hash": dup_a_hash, "classification": "L1",
+                },
+                {
+                    "path": "dup-b.txt", "local_disk_path": str(dup_b),
+                    "summary": "同名文件 B（dup.txt）。", "content_hash": dup_b_hash, "classification": "L1",
                 },
             ],
         }, ensure_ascii=False), encoding="utf-8")
+        os.chmod(request_path, 0o600)
+        request_bytes_before = request_path.read_bytes()
+        ingest_root = connector_data / ".ingest-tmp"
         ingest = run_cli(["ingest", "--request", str(request_path)], label="connector:cli-ingest", timeout=300)
         assert_rc(ingest, 0, "全局 CLI ingest")
         ingest_out = (ingest.stdout or "") + "\n" + (ingest.stderr or "")
@@ -755,14 +937,28 @@ def main() -> int:
         expect_eq(ingest_json.get("status"), "created", "ingest status")
         project_id = ingest_json.get("project_id")
         expect(bool(project_id), "ingest 未返回 project_id")
+        # 容器 ingest 的临时目录/锁/请求不变性断言。
+        expect_eq(request_path.read_bytes(), request_bytes_before, "ingest 不应修改用户原始请求文件")
+        expect(not (connector_data / "storage" / "locks").exists(), "容器 ingest 不应创建 data/storage/locks")
+        expect(not ingest_root.exists() or not any(ingest_root.iterdir()),
+               "ingest 成功后 .ingest-tmp 任务目录应清理（根目录可保留为空）")
+        expect_eq(container_mounts(connector_project, "connector"), ["/data"], "ingest 后连接器仍只挂载 /data")
         card = search_project(alice, project_name)
         expect_eq(card.get("project_id"), project_id, "search project_id")
         detail = project_detail(alice, project_id)
         files = {f.get("path"): f for f in (detail.get("files") or [])}
-        expect("fixture/hello.txt" in files, "项目详情缺少 /data 夹具")
-        expect("host-note.md" in files, "项目详情缺少宿主路径夹具")
-        expect_eq(files["fixture/hello.txt"].get("content_hash"), fixture_hash, "fixture content_hash")
-        expect_eq(files["host-note.md"].get("content_hash"), host_hash, "host-note content_hash")
+        expected_files = {
+            "fixture/hello.txt": fixture_hash,
+            host_rel: host_hash,
+            "rel-note.txt": rel_hash,
+            "dup-a.txt": dup_a_hash,
+            "dup-b.txt": dup_b_hash,
+        }
+        for rel_path, want_hash in expected_files.items():
+            expect(rel_path in files, f"项目详情缺少 {rel_path}")
+            expect_eq(files[rel_path].get("content_hash"), want_hash, f"{rel_path} content_hash")
+        expect(not (connector_data / "storage" / "locks").exists(), "检索/详情后 data/storage/locks 仍不应存在")
+        expect(not ingest_root.exists() or not any(ingest_root.iterdir()), ".ingest-tmp 清理后仍为空")
 
         def fetch_and_download(rel_path: str, expected_bytes: bytes, expected_hash: str, label: str) -> None:
             file_id = files[rel_path]["file_id"]
@@ -784,8 +980,317 @@ def main() -> int:
                 expect_eq(content, expected_bytes, f"{label} 下载字节")
 
         fetch_and_download("fixture/hello.txt", fixture.read_bytes(), fixture_hash, "fixture")
-        fetch_and_download("host-note.md", host_file.read_bytes(), host_hash, "host-note")
-        ok("ingest、检索、ticket 与直连下载校验通过")
+        fetch_and_download(host_rel, host_file.read_bytes(), host_hash, "host")
+        fetch_and_download("dup-b.txt", dup_b.read_bytes(), dup_b_hash, "dup-b")
+        ok("容器 ingest（/data + 宿主绝对/相对 + 多文件/重名）、.ingest-tmp 清理、无 storage/locks 与直连取数通过")
+
+        log("验证 MCP 三工具（真实中心）：搜索/详情/访问申请错误映射、溯源字段、日志脱敏")
+        mcp_forbidden = [
+            alice_pat, connector_credential, fixture_marker, host_marker, rel_marker,
+            dup_a_marker, dup_b_marker, mcp_q_token, mcp_purpose_token,
+        ]
+        # q 探针：不命中数据，验证 q 不回显、不进日志；结果字段仍完整。
+        r_q = probe.call_tool(
+            "feedstock_search_projects", {"q": mcp_q_token, "search_mode": "keyword", "top_k": 5}, req_id=20
+        )
+        s_q = M.expect_tool_success(r_q, label="容器 MCP search（q 探针）", req_id=20, forbidden=mcp_forbidden)
+        capture("mcp:tool-search-q-token", r_q.text)
+        expect_eq(s_q.get("request_id"), M.transport_request_id(r_q), "MCP search request_id 与传输 ID")
+        # 真实搜索：uniq_tag 命中项目名与宿主夹具路径；tags 过滤命中项目标签；断言溯源字段。
+        r_search = probe.call_tool(
+            "feedstock_search_projects",
+            {"q": uniq_tag, "search_mode": "keyword", "tags": [mcp_tag_token], "top_k": 5},
+            req_id=21,
+        )
+        s_search = M.expect_tool_success(r_search, label="容器 MCP search", req_id=21, forbidden=mcp_forbidden)
+        capture("mcp:tool-search", r_search.text)
+        expect_eq(s_search.get("schema_version"), "1", "MCP search schema_version")
+        expect_eq(s_search.get("request_id"), M.transport_request_id(r_search), "MCP search request_id 与传输 ID")
+        items = s_search.get("items") or []
+        card_m = next((it for it in items if isinstance(it, dict) and it.get("project_id") == project_id), None)
+        expect(card_m is not None, f"MCP search 未命中已接入项目（total={s_search.get('total')}）")
+        expect_eq(card_m.get("project_name"), project_name, "MCP search 卡片 project_name")
+        expect_eq(card_m.get("connector_id"), connector_id, "MCP search 卡片 connector_id")
+        expect_eq(card_m.get("connector_online"), True, "MCP search 卡片 connector_online")
+        expect_eq(card_m.get("project_max_classification"), "L1", "MCP search 卡片 project_max_classification")
+        expect_eq((card_m.get("owner") or {}).get("user_id"), alice_user_id, "MCP search 卡片 owner")
+        expect_eq(card_m.get("access_summary"), "direct", "MCP search 卡片 access_summary")
+        expect(isinstance(card_m.get("updated_at"), str) and card_m["updated_at"] != "", "MCP search 卡片 updated_at")
+        mfiles = {f.get("path"): f for f in (card_m.get("matched_files") or []) if isinstance(f, dict)}
+        expect(host_rel in mfiles, "MCP search 命中文件缺少宿主夹具路径")
+        mf = mfiles[host_rel]
+        expect_eq(mf.get("file_id"), files[host_rel]["file_id"], "MCP search matched_files file_id")
+        expect_eq(mf.get("content_hash"), host_hash, "MCP search matched_files content_hash")
+        expect_eq(mf.get("classification"), "L1", "MCP search matched_files classification")
+        expect_eq(mf.get("access_status"), "owner", "MCP search matched_files access_status")
+
+        r_get = probe.call_tool("feedstock_get_project", {"project_id": project_id}, req_id=22)
+        s_get = M.expect_tool_success(r_get, label="容器 MCP get_project", req_id=22, forbidden=mcp_forbidden)
+        capture("mcp:tool-get-project", r_get.text)
+        expect_eq(s_get.get("project_id"), project_id, "MCP get_project project_id")
+        expect_eq(s_get.get("project_name"), project_name, "MCP get_project project_name")
+        expect_eq(s_get.get("connector_id"), connector_id, "MCP get_project connector_id")
+        expect_eq(s_get.get("connector_online"), True, "MCP get_project connector_online")
+        expect_eq(s_get.get("project_max_classification"), "L1", "MCP get_project project_max_classification")
+        expect_eq((s_get.get("owner") or {}).get("user_id"), alice_user_id, "MCP get_project owner")
+        expect_eq(s_get.get("request_id"), M.transport_request_id(r_get), "MCP get_project request_id 与传输 ID")
+        gfiles = {f.get("path"): f for f in (s_get.get("files") or []) if isinstance(f, dict)}
+        for rel_path, want_hash in expected_files.items():
+            expect(rel_path in gfiles, f"MCP get_project 缺少文件 {rel_path}")
+            expect_eq(gfiles[rel_path].get("file_id"), files[rel_path]["file_id"], f"MCP get_project {rel_path} file_id")
+            expect_eq(gfiles[rel_path].get("content_hash"), want_hash, f"MCP get_project {rel_path} content_hash")
+            expect_eq(gfiles[rel_path].get("classification"), "L1", f"MCP get_project {rel_path} classification")
+            expect_eq(gfiles[rel_path].get("access_status"), "owner", f"MCP get_project {rel_path} access_status")
+        host_file_id = gfiles[host_rel]["file_id"]
+
+        # 错误映射：不存在项目 → resource.not_found；所有者自申 → validation.failed/access.denied；
+        # manage_grants → mcp.invalid_arguments（不访问中心、不回显 purpose）。
+        missing_id = str(uuid.uuid4())
+        r_missing = probe.call_tool("feedstock_get_project", {"project_id": missing_id}, req_id=23)
+        e_missing = M.expect_tool_error(
+            r_missing, label="容器 MCP get_project 不存在", req_id=23, code="resource.not_found",
+            forbidden=[alice_pat, connector_credential, missing_id],
+        )
+        capture("mcp:tool-error-not-found", r_missing.text)
+        r_self = probe.call_tool(
+            "feedstock_request_access",
+            {"resource_type": "file", "resource_id": host_file_id, "action": "view", "purpose": "所有者自申（应拒绝）"},
+            req_id=24,
+        )
+        e_self = M.expect_tool_error(
+            r_self, label="容器 MCP request_access 所有者自申", req_id=24,
+            codes=("validation.failed", "access.denied"),
+            forbidden=[alice_pat, connector_credential, host_marker],
+        )
+        capture("mcp:tool-error-self-request", r_self.text)
+        r_bad = probe.call_tool(
+            "feedstock_request_access",
+            {"resource_type": "file", "resource_id": host_file_id, "action": "manage_grants", "purpose": mcp_purpose_token},
+            req_id=25,
+        )
+        e_bad = M.expect_tool_error(
+            r_bad, label="容器 MCP request_access manage_grants", req_id=25, code="mcp.invalid_arguments",
+            forbidden=[alice_pat, connector_credential, mcp_purpose_token],
+        )
+        capture("mcp:tool-error-invalid-args", r_bad.text)
+        for label, err in (("not_found", e_missing), ("self_request", e_self), ("invalid_args", e_bad)):
+            expect(isinstance(err.get("request_id"), str) and err["request_id"] != "", f"{label} 错误缺少 request_id")
+        # 日志：仅安全元数据；不得出现 PAT/凭据/q/tags/purpose/请求体/原文/查询词 uniq_tag。
+        mcp_logs = capture_connector_logs("connector:mcp-logs")
+        for needle in ('"/mcp"', "request completed", "mcp tool call", "feedstock_search_projects",
+                       "feedstock_get_project", "feedstock_request_access"):
+            expect(needle in mcp_logs, f"容器连接器日志缺少 MCP 安全元数据 {needle!r}")
+        for forbidden in (alice_pat, connector_credential, fixture_marker, host_marker, rel_marker,
+                          dup_a_marker, dup_b_marker, mcp_q_token, mcp_tag_token, mcp_purpose_token,
+                          uniq_tag, "Authorization", "Bearer ", "jsonrpc", "purpose"):
+            expect(forbidden not in mcp_logs, f"容器连接器日志命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
+        mcp_report.update({
+            "search_ok": True,
+            "get_project_ok": True,
+            "provenance_fields": ["connector_id", "path", "content_hash", "updated_at", "connector_online",
+                                  "classification", "access_status", "access_summary"],
+            "errors": {"not_found": "resource.not_found", "self_request": e_self.get("code"),
+                       "manage_grants": "mcp.invalid_arguments"},
+            "request_access_pending": "covered_by_e2e_installers_two_user_l2_flow",
+            "logs_no_sensitive": True,
+        })
+        ok("MCP 搜索/详情/访问申请错误映射、溯源字段与日志脱敏通过")
+
+        log("验证 mcp config（字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home、人读敏感提示、未 setup）")
+        cfg_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-json")
+        cfg_data = parse_mcp_config("connector:mcp-config-json", cfg_proc)
+        M.assert_mcp_config_data(
+            cfg_data, label="connector:mcp-config-json", port=args.connector_port, pat=alice_pat,
+            data_dir=connector_data, ca_file=connector_ca, install_kind="container",
+        )
+        home_proc = run_mcp_config(
+            ["mcp", "config", "--json"], label="connector:mcp-config-home-json",
+            prefix=["--home", str(connector_install)],
+        )
+        home_data = parse_mcp_config("connector:mcp-config-home-json", home_proc)
+        M.assert_mcp_config_data(
+            home_data, label="connector:mcp-config-home-json", port=args.connector_port, pat=alice_pat,
+            data_dir=connector_data, ca_file=connector_ca, install_kind="container",
+        )
+        human_proc = run_mcp_config(
+            ["mcp", "config"], label="connector:mcp-config-human", prefix=["--home", str(connector_install)]
+        )
+        assert_rc(human_proc, 0, "mcp config 人读退出码")
+        expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
+        htext = human_proc.stdout or ""
+        for token in (f"https://127.0.0.1:{args.connector_port}/mcp", alice_pat, "敏感", "勿写入日志",
+                      str(connector_ca), str(connector_data), "/data", M.MCP_DOWNLOAD_COMMAND,
+                      "mcpServers", "仅同主机"):
+            expect(token in htext, f"容器 mcp config 人读输出缺少 {token!r}")
+        for forbidden in (connector_credential, "PRIVATE KEY", fixture_marker, host_marker, rel_marker,
+                          dup_a_marker, dup_b_marker):
+            expect(forbidden not in htext, "容器 mcp config 人读输出不应包含连接器凭据/私钥/原文")
+        # 未安装 / 未 setup（有 install.env 与控制入口但缺 connector.json）→ 退出 2、无 JSON stdout、提示 setup。
+        empty_dir = work / "mcp-config-empty"
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        e_proc = run_mcp_config(
+            ["mcp", "config", "--json"], label="connector:mcp-config-not-installed",
+            prefix=["--home", str(empty_dir)],
+        )
+        assert_rc(e_proc, 2, "未安装目录 mcp config 退出码")
+        expect_eq((e_proc.stdout or "").strip(), "", "未安装目录 mcp config stdout 应为空")
+        e_err = e_proc.stderr or ""
+        expect("install.env" in e_err or "安装" in e_err, "未安装目录错误应说明缺少 install.env/安装")
+        unsetup_dir = work / "mcp-config-unsetup"
+        (unsetup_dir / "data").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(connector_install / "connector.sh", unsetup_dir / "connector.sh")
+        os.chmod(unsetup_dir / "connector.sh", 0o755)
+        (unsetup_dir / "install.env").write_text(
+            "INSTALL_FORMAT=1\nINSTALL_KIND=container\n"
+            f"INSTALL_DIR={unsetup_dir}\nCONNECTOR_DATA_DIR={unsetup_dir / 'data'}\nCONNECTOR_PORT=9999\n",
+            encoding="utf-8",
+        )
+        u_proc = run_mcp_config(
+            ["mcp", "config", "--json"], label="connector:mcp-config-not-setup",
+            prefix=["--home", str(unsetup_dir)],
+        )
+        assert_rc(u_proc, 2, "未 setup 目录 mcp config 退出码")
+        expect_eq((u_proc.stdout or "").strip(), "", "未 setup 目录 mcp config stdout 应为空")
+        u_err = u_proc.stderr or ""
+        expect("setup" in u_err and ("connector.json" in u_err or "尚未完成" in u_err),
+               "未 setup 错误应提示先完成 setup")
+        expect("fspat_" not in u_err, "未 setup 错误不应包含 PAT 字面量")
+        mcp_config_report.update({
+            "json_fields": list(cfg_data.keys()),
+            "url": cfg_data.get("url"),
+            "ca_fingerprint_matches": cfg_data.get("ca_fingerprint") == H.cert_fingerprint(connector_ca),
+            "download_command": cfg_data.get("download_command"),
+            "offline_when_stopped": True,
+            "home_selection": True,
+            "human_has_pat_by_design_and_warning": True,
+            "not_installed_and_not_setup_exit_2": True,
+        })
+        ok("容器 mcp config（字段/离线/--home/人读敏感提示/未 setup）通过")
+
+        log("验证容器 download（.download-tmp 任务目录 + 宿主校验原子复制/清理、六字段、覆盖/目录/错误文件/未运行）")
+        dl_dir = work / "downloads"
+        target = dl_dir / "nested" / "host-download.md"
+        expect(not target.parent.exists(), "下载前父目录不应存在（验证父目录由宿主创建）")
+        base_args = ["download", "--project-id", project_id, "--file-id", host_file_id]
+        download_root = connector_data / ".download-tmp"
+        data_before_dl = data_marker(connector_install, [
+            "data/connector.json", "data/secrets/pat.txt", f"data/storage/blobs/sha256/{host_hash}",
+        ])
+        dl = run_cli([*base_args, "--out", str(target), "--json"], label="connector:download-json", timeout=180)
+        assert_rc(dl, 0, "容器 download --json 退出码")
+        expect_eq((dl.stderr or "").strip(), "", "容器 download --json stderr 应为空")
+        ddata = json.loads((dl.stdout or "").strip())
+        expect_eq(list(ddata.keys()), DOWNLOAD_JSON_FIELDS, "容器 download --json 字段/顺序")
+        expect_eq(ddata.get("file_id"), host_file_id, "容器 download file_id")
+        expect_eq(ddata.get("project_id"), project_id, "容器 download project_id")
+        expect_eq(ddata.get("path"), str(target.resolve()), "容器 download path 为宿主绝对目标")
+        expect_eq(ddata.get("bytes"), len(host_bytes), "容器 download bytes")
+        expect_eq(ddata.get("sha256"), host_hash, "容器 download sha256")
+        expect_eq(ddata.get("content_hash"), host_hash, "容器 download content_hash")
+        expect_eq(target.read_bytes(), host_bytes, "容器 download 宿主目标内容应与源文件一致")
+        expect_eq(H.mode_of(target), 0o600, "容器 download 目标文件权限")
+        expect(not list(target.parent.glob(".feedstock-download*")), "容器 download 后不应残留临时文件")
+        expect(not download_root.exists() or not any(download_root.iterdir()),
+               "容器 download 成功后 .download-tmp 任务目录应清理（根目录可保留为空）")
+        expect(not (connector_data / "storage" / "locks").exists(), "容器 download 不应创建 storage/locks")
+        expect_eq(data_marker(connector_install, [
+            "data/connector.json", "data/secrets/pat.txt", f"data/storage/blobs/sha256/{host_hash}",
+        ]), data_before_dl, "容器 download 不应修改 data 配置/存储")
+        expect_eq(container_mounts(connector_project, "connector"), ["/data"], "download 后常驻连接器仍只挂载 /data")
+        expect(not str(target).startswith(str(connector_data) + os.sep), "download 目标应在宿主路径而非 data 内")
+        dout = (dl.stdout or "") + "\n" + (dl.stderr or "")
+        for forbidden in (alice_pat, connector_credential, "fst_", "/v1/files/content"):
+            expect(forbidden not in dout, "容器 download 输出不应包含 PAT/凭据/ticket/connector_url")
+
+        # 已存在且未 --force：失败、保留旧目标、.download-tmp 清理。
+        stale = b"stale-target-should-not-be-overwritten\n"
+        target.write_bytes(stale)
+        dl_exists = run_cli([*base_args, "--out", str(target)], label="connector:download-exists", timeout=180)
+        assert_rc(dl_exists, 1, "容器 download 目标已存在退出码")
+        expect_eq((dl_exists.stdout or "").strip(), "", "容器 download 目标已存在时 stdout 应为空")
+        ex_err = dl_exists.stderr or ""
+        expect("目标文件已存在" in ex_err and "--force" in ex_err, "已存在诊断应说明目标已存在与 --force")
+        expect_eq(target.read_bytes(), stale, "容器 download 未 --force 不应覆盖旧目标")
+        expect(not list(target.parent.glob(".feedstock-download*")), "容器 download 失败后不应残留临时文件")
+        expect(not download_root.exists() or not any(download_root.iterdir()), "失败后 .download-tmp 应清理")
+
+        # --force 覆盖并恢复正确内容。
+        dl_force = run_cli(
+            [*base_args, "--out", str(target), "--force", "--json"], label="connector:download-force", timeout=180
+        )
+        assert_rc(dl_force, 0, "容器 download --force 退出码")
+        fdata = json.loads((dl_force.stdout or "").strip())
+        expect_eq(fdata.get("sha256"), host_hash, "容器 download --force sha256")
+        expect_eq(target.read_bytes(), host_bytes, "容器 download --force 应恢复正确内容")
+        expect(not download_root.exists() or not any(download_root.iterdir()), "--force 后 .download-tmp 应清理")
+
+        # 目标为目录。
+        dtarget = dl_dir / "a-directory"
+        dtarget.mkdir(parents=True, exist_ok=True)
+        dl_dir_proc = run_cli([*base_args, "--out", str(dtarget)], label="connector:download-directory", timeout=180)
+        assert_rc(dl_dir_proc, 1, "容器 download 目标为目录退出码")
+        expect("目录" in (dl_dir_proc.stderr or ""), "容器 download 目标为目录诊断应说明目录")
+        expect(dtarget.is_dir(), "容器 download 目标为目录失败后不应删除目录")
+        expect(not download_root.exists() or not any(download_root.iterdir()), "目录失败后 .download-tmp 应清理")
+
+        # 错误文件 ID：中心错误映射、不写目标、不回显 ID、.download-tmp 清理。
+        wrong_fid = str(uuid.uuid4())
+        target_w = dl_dir / "wrong.md"
+        dl_wrong = run_cli(
+            ["download", "--project-id", project_id, "--file-id", wrong_fid, "--out", str(target_w), "--json"],
+            label="connector:download-wrong-file", timeout=180,
+        )
+        assert_rc(dl_wrong, 1, "容器 download 错误文件退出码")
+        wout = (dl_wrong.stdout or "") + (dl_wrong.stderr or "")
+        expect("resource.not_found" in wout, "容器 download 错误文件应透传 resource.not_found")
+        expect(wrong_fid not in wout, "容器 download 错误输出不应回显 file_id")
+        expect(not target_w.exists(), "容器 download 错误文件不应创建目标")
+        expect(not download_root.exists() or not any(download_root.iterdir()), "错误文件后 .download-tmp 应清理")
+
+        # 连接器未运行：退出 1 + start 提示；启动后 MCP/中心检索仍可用。
+        dl_stop = run_cli(["stop"], label="connector:download-stop", timeout=180)
+        assert_rc(dl_stop, 0, "download 前 stop 退出码")
+        wait_cli_state(install_dir=connector_install, want_state="stopped", want_online=False)
+        target_s = dl_dir / "stopped.md"
+        dl_stopped = run_cli([*base_args, "--out", str(target_s), "--json"], label="connector:download-stopped", timeout=180)
+        assert_rc(dl_stopped, 1, "连接器未运行时 download 退出码")
+        sout = (dl_stopped.stdout or "") + (dl_stopped.stderr or "")
+        expect("连接器未运行" in sout and "feedstock-connector start" in sout,
+               "连接器未运行诊断应说明原因与 start 下一步")
+        expect(not target_s.exists(), "连接器未运行时 download 不应创建目标")
+        dl_start = run_cli(["start"], label="connector:download-start", timeout=180)
+        assert_rc(dl_start, 0, "download 后 start 退出码")
+        wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
+        # 下载后 MCP 与中心检索仍可用。
+        r_after = probe.call_tool("feedstock_get_project", {"project_id": project_id}, req_id=26)
+        s_after = M.expect_tool_success(
+            r_after, label="下载后 MCP get_project", req_id=26,
+            forbidden=[alice_pat, connector_credential, host_marker, fixture_marker],
+        )
+        afiles = {f.get("path"): f for f in (s_after.get("files") or []) if isinstance(f, dict)}
+        expect(host_rel in afiles and afiles[host_rel].get("content_hash") == host_hash,
+               "下载后 MCP 仍应返回项目文件与 hash")
+        capture("mcp:tool-get-project-after-download", r_after.text)
+        sra = alice.call("POST", "/search", query={"q": uniq_tag, "search_mode": "keyword"})
+        expect_status(sra, 200, label="下载后中心检索")
+        expect(any(it.get("project_id") == project_id for it in ((sra.data or {}).get("items") or [])),
+               "下载后中心检索仍应命中项目")
+        download_report.update({
+            "method": "feedstock-connector download（容器）",
+            "json_fields": DOWNLOAD_JSON_FIELDS,
+            "path_is_host_target": True,
+            "bytes": len(host_bytes),
+            "sha256": host_hash,
+            "download_tmp_cleaned": True,
+            "only_data_mounted": True,
+            "force_overwrite": True,
+            "exists_fails_without_force": True,
+            "directory_fails": True,
+            "wrong_file_maps_not_found": True,
+            "stopped_connector_fails_with_start_hint": True,
+            "mcp_and_center_search_after_download": True,
+        })
+        ok("容器 download（.download-tmp、宿主校验/原子复制/清理、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
 
         log("升级路径：同目录重跑安装器并验证 data/ 保留与旧 skills 清理")
         for rel in ("skills/legacy", "data/skills/legacy"):
@@ -823,10 +1328,29 @@ def main() -> int:
         search_project(alice, project_name)
         detail = project_detail(alice, project_id)
         files = {f.get("path"): f for f in (detail.get("files") or [])}
-        expect_eq(files["host-note.md"].get("content_hash"), host_hash, "升级后 host-note hash 应保留")
+        expect_eq(files[host_rel].get("content_hash"), host_hash, "升级后宿主夹具 hash 应保留")
+        expect(not (connector_data / "storage" / "locks").exists(), "升级后仍不应出现 storage/locks")
+        expect(not (connector_data / ".ingest-tmp").exists() or not any((connector_data / ".ingest-tmp").iterdir()),
+               "升级后 .ingest-tmp 不应残留任务目录")
+        expect(not (connector_data / ".download-tmp").exists() or not any((connector_data / ".download-tmp").iterdir()),
+               "升级后 .download-tmp 不应残留任务目录")
+        # 升级后 MCP 随新连接器容器恢复：initialize/tools/list/search。
+        probe_up = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        M.expect_mcp_initialize(probe_up, mcp_spec, label="容器升级后", req_id=30)
+        M.expect_mcp_tools_list(probe_up, mcp_spec, label="容器升级后", req_id=31)
+        r_up = probe_up.call_tool(
+            "feedstock_search_projects", {"q": uniq_tag, "search_mode": "keyword", "top_k": 5}, req_id=32
+        )
+        s_up = M.expect_tool_success(
+            r_up, label="容器升级后 MCP search", req_id=32,
+            forbidden=[alice_pat, connector_credential, host_marker, fixture_marker],
+        )
+        expect(any(it.get("project_id") == project_id for it in (s_up.get("items") or [])),
+               "升级后 MCP 搜索应仍命中项目")
+        capture("mcp:tool-search-after-upgrade", r_up.text)
         capture("connector:install-info.txt", (connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace"))
         capture("connector:install.env", (connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
-        ok("升级后 data/、连接器身份、检索与旧 skills 清理通过")
+        ok("升级后 data/、连接器身份、检索、MCP 与旧 skills 清理通过")
 
         log("卸载：非交互拒绝、指针指向其他实例时保护 CLI/指针、--purge-data --yes 彻底清理")
         # 1) 非交互未传 --yes：拒绝且不修改任何文件/容器
@@ -886,6 +1410,18 @@ def main() -> int:
         expect_eq(cfg_after.get("connector_id"), connector_id, "重装后 connector_id 应保留")
         expect_eq(data_marker(connector_install, upgrade_rels), before, "重装后 data/ 与存储应保留")
         search_project(alice, project_name)
+        # 从保留 data/ 重装后 MCP 立即恢复（同一 PAT/连接器身份）。
+        probe_re = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        M.expect_mcp_initialize(probe_re, mcp_spec, label="重装后", req_id=33)
+        r_re = probe_re.call_tool(
+            "feedstock_search_projects", {"q": uniq_tag, "search_mode": "keyword", "top_k": 5}, req_id=34
+        )
+        s_re = M.expect_tool_success(
+            r_re, label="重装后 MCP search", req_id=34,
+            forbidden=[alice_pat, connector_credential, host_marker, fixture_marker],
+        )
+        expect(any(it.get("project_id") == project_id for it in (s_re.get("items") or [])),
+               "重装后 MCP 搜索应仍命中项目")
 
         # 4) 指针指向自身：--purge-data --yes 彻底清理 data/、安装目录、全局 CLI 与指针
         uninstall_purge = run_cli(["--home", str(connector_install), "uninstall", "--purge-data", "--yes"],
@@ -910,10 +1446,16 @@ def main() -> int:
         # 敏感扫描：所有采集输出、日志、安装信息与 connector.json（例外允许自身 fsc_ 凭据）。
         total: dict[str, int] = {}
         per_label: dict[str, dict[str, int]] = {}
+        mcp_config_targets = 0
         for label, text, mode in captures:
             if mode == "connector_json":
                 sm = {k: v for k, v in secrets.items() if k != "connector_credentials"}
                 pats = H.PATTERNS_CONNECTOR_JSON
+            elif mode == "mcp_config":
+                # `mcp config` 输出按设计含 PAT；仅排除 PAT/ fspat 模式，其余秘密仍须 0 命中。
+                mcp_config_targets += 1
+                sm = {k: v for k, v in secrets.items() if k != "pats"}
+                pats = tuple(p for p in H.PATTERNS_DEFAULT if p != "pattern:fspat")
             else:
                 sm = secrets
                 pats = H.PATTERNS_DEFAULT
@@ -926,10 +1468,20 @@ def main() -> int:
             lines = H.format_scan_counts(total)
             sample = sorted(per_label.keys())[:8]
             raise AssertionError("敏感扫描命中（仅类别/数量）：\n" + "\n".join(lines) + f"\n命中目标示例: {sample}")
-        print(f"  敏感扫描: {len(captures)} 个目标 / {sum(len(v) for v in secrets.values())} 条已知秘密 / "
+        expect(mcp_config_targets >= 5, "应至少有 mcp config JSON/人读/离线/未 setup 捕获目标")
+        print(f"  敏感扫描: {len(captures)} 个目标（其中 mcp config {mcp_config_targets} 个仅 PAT 例外）/ "
+              f"{sum(len(v) for v in secrets.values())} 条已知秘密 / "
               f"{len(H.TOKEN_PATTERNS)} 类兜底模式 → 0 命中", flush=True)
         ok("敏感扫描通过（输出/日志/安装信息无秘密）")
 
+        print(f"  MCP: endpoint={mcp_report.get('endpoint')} tools={mcp_report.get('tools')} "
+              f"non_loopback_403={mcp_report.get('non_loopback_403')} "
+              f"l2_request_access={mcp_report.get('request_access_pending')}", flush=True)
+        print(f"  mcp config: fields={len(mcp_config_report.get('json_fields') or [])} "
+              f"offline_when_stopped={mcp_config_report.get('offline_when_stopped')} "
+              f"ca_fingerprint_matches={mcp_config_report.get('ca_fingerprint_matches')}", flush=True)
+        print(f"  download: bytes={download_report.get('bytes')} sha256={download_report.get('sha256')} "
+              f"download_tmp_cleaned={download_report.get('download_tmp_cleaned')}", flush=True)
         success = True
         print("\n离线安装/更新包验证通过", flush=True)
         return 0

@@ -66,7 +66,7 @@ bash tests/connector/test-skill-package.sh
 | `test-windows-files.sh` | Windows 包模板/安装器/卸载器静态测试：`.cmd`（ASCII + CRLF）与含中文 `.ps1`（UTF-8 BOM + CRLF）编码、全局 CLI 与控制入口的 marker/占位符/命令转发；`download`/`mcp config` 的帮助、参数校验、`--json` 白名单、控制入口调用 `dist/cli.js download` 与离线 `mcp_servers` 输出；安装器 `-CliDir`/`-ForceCli`、PATH 选择与回退、HKCU `Path` 保留类型、冲突处理、指针安全/ACL、`install.env` 字段、无 SKILL、卸载注册项/快捷方式；安装器升级未传 `-CliDir` 时沿用旧 marker CLI 位置；卸载器 `-Yes`/`-PurgeData`/交互确认、默认保留数据、仅指针 `self` 时清 CLI/指针/PATH（缺失/无效/其他保留并提示）、归属核对、残留 skills 清理；三个 PowerShell 脚本停进程前按 pid 命令行核对归属（CIM 不可用保守不杀）；打包配置与无秘密 |
 | `test-skill-package.sh` | `scripts/package-skills.sh` 与 SKILL 独立包：只生成 `feedstock-data-governance.zip`（`--format tar.gz` 时对应归档）、清理残留旧产物、包内 9 文件清单、无检索技能/无连接器程序/配置/安装路径/凭据、CLI-only 内容与停止/未 setup 停止提示、三处必需词收敛校验（`package-skills.sh`/`run-tests.py`/本测试）、frontmatter/行数/schema 一致性、包内校验脚本与固定用例、`--format tar.gz` |
 
-- `scripts/e2e-installers.sh` 在启动临时中心栈前依次运行上述 6 个脚本，失败即退出 1 且不启动临时栈；真实安装/升级/卸载与全局 CLI 链路由 `e2e-installers.sh`/`e2e-offline-packages.sh` 继续验证（见 [tests/deploy/README.md](../deploy/README.md)）。
+- `scripts/e2e-installers.sh` 在启动临时中心栈前依次运行上述 6 个脚本，失败即退出 1 且不启动临时栈；真实安装/升级/卸载、全局 CLI、本地 `/mcp`、`mcp config`、`download` 与容器 `.ingest-tmp`/`.download-tmp` 链路由 `e2e-installers.sh`/`e2e-offline-packages.sh` 继续验证（见 [tests/deploy/README.md](../deploy/README.md)）。
 - 这些测试都在仓库 `tmp/` 下创建隔离的安装目录、`HOME`/`XDG_CONFIG_HOME`/`PATH` 与 stub，不触碰真实 `~/.local/bin`、`~/.config/feedstock-connector`、`/usr/local/bin`、开发栈或人工验收环境。
 - 用例数量随实现演进；以各脚本输出为准。运行单测与安装器测试时不要与 `scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 的临时栈并行占用同一端口。
 

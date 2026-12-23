@@ -8,12 +8,17 @@
 #                     独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心发布包；复用/构建连接器
 #                     Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中真实
 #                     安装中心；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录）→ 全局 CLI
-#                     驱动 status/start/stop/restart/logs/ingest → 检索/ticket/下载 → 升级与旧 skills
-#                     清理 → 第二实例/实例选择/use → 卸载（保留数据、--purge-data、其他实例保护）→
-#                     中心同目录重跑（禁用签发）→ 组织 CA 切换 → 错误路径 → 敏感扫描；结束后默认清理
-#                     全部临时资源。
+#                     驱动 status/start/stop/restart/logs/ingest → 检索/ticket/直连下载 →
+#                     本地 MCP `/mcp`（loopback/PAT/Origin/方法/媒体类型/协议版本、三工具真实中心调用、
+#                     无下载工具、instructions 指引 CLI 下载、日志无 q/purpose/tags/原文）→
+#                     `mcp config`（字段/--home/离线/PAT 缺失/未 setup）与 `download`（真实取数/六字段/
+#                     --force/已存在/目录/未运行）→ 升级与旧 skills 清理 → 第二实例（bob）与 L2 申请
+#                     （alice 经 MCP 申请 bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use →
+#                     卸载（保留数据、--purge-data、其他实例保护）→ 中心同目录重跑（禁用签发）→
+#                     组织 CA 切换 → 错误路径 → 敏感扫描（`mcp config` 仅 PAT 按设计例外、不落日志）；
+#                     结束后默认清理全部临时资源。
 #   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*；
-#                     要求连接器包与当前 HEAD 的安装相关源码一致。
+#                     要求连接器包与当前 HEAD 的安装相关源码/文档一致。
 #   --rebuild-connector  强制重新构建连接器 Linux/Windows 包（默认在包缺失或与当前 HEAD 的安装相关
 #                     源码/文档不一致时构建）。
 #   --keep-work       保留工作目录与临时中心栈（容器/卷/网络/镜像）用于排查；默认不保留。
@@ -73,6 +78,8 @@ CONNECTOR_PKG_PATHS=(
   scripts/package-connector.sh
   docs/connector.md
   docs/connector-setup.md
+  docs/connector-container.md
+  docs/mcp.md
 )
 CONNECTOR_TEST_SCRIPTS=(
   tests/connector/test-control-entry.sh

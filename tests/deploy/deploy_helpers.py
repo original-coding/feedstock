@@ -28,6 +28,8 @@ CONNECTOR_PACKAGE_INPUT_PATHS = (
     "scripts/package-connector.sh",
     "docs/connector.md",
     "docs/connector-setup.md",
+    "docs/connector-container.md",
+    "docs/mcp.md",
 )
 
 # 容器离线包由 git 已提交快照构建；这些路径决定包内容与镜像。
@@ -43,6 +45,8 @@ CONTAINER_PACKAGE_INPUT_PATHS = (
     "scripts/package-connector-container.sh",
     "docs/connector.md",
     "docs/connector-setup.md",
+    "docs/connector-container.md",
+    "docs/mcp.md",
     "docs/center-install.md",
 )
 

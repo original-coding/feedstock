@@ -2,7 +2,7 @@
 
 > 本文为 `.scratch/connector-embedded-mcp` 的实施规划，目标读者是实现该功能的 coding agent；自包含设计约束、接口、任务拆分和验收标准。
 >
-> 当前状态：设计已通过 grilling 确认，尚未实施。
+> 当前状态：已实施于集成分支 `integration/connector-embedded-mcp`。任务 01–05 按第 4 节完成；代码评审修复另拆为 06（见 `issues/`）。自动化验收结果、门禁与未完成项见 [docs/acceptance-record.md](../../docs/acceptance-record.md)。
 >
 > 前置：连接器全局 CLI、实例控制入口、Linux 容器/独立包与 Windows 安装包、SKILL 独立交付已实现于 `main@e145784`。
 

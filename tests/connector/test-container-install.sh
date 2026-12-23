@@ -112,6 +112,10 @@ run_with_env() {
       FAKE_DOCKER_STDIN="$DOCKER_STDIN" \
       FAKE_DOCKER_STUB_DIR="$STUB_BIN" \
       FAKE_DOCKER_INGEST_EXIT="${FAKE_DOCKER_INGEST_EXIT:-0}" \
+      FAKE_DOCKER_DOWNLOAD_CONTENT="${FAKE_DOCKER_DOWNLOAD_CONTENT:-}" \
+      FAKE_DOCKER_DOWNLOAD_SHA="${FAKE_DOCKER_DOWNLOAD_SHA:-}" \
+      FAKE_DOCKER_DOWNLOAD_EXIT="${FAKE_DOCKER_DOWNLOAD_EXIT:-0}" \
+      FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD="${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}" \
       PKG_VERSION="$PKG_VERSION" \
       "$@" ) >"$out" 2>"$err"
   RC=$?
@@ -422,6 +426,44 @@ JSON
         printf 'fixture-data\n' >"$data_src/storage/sentinel.txt"
       fi
       printf 'setup\n' >>"$state/setup-count"
+      exit 0
+    fi
+    has_download=0
+    for arg in "$@"; do
+      case "$arg" in download) has_download=1 ;; esac
+    done
+    if [ "$has_download" -eq 1 ]; then
+      dl_data_src=""; dl_out=""; dl_pid=""; dl_fid=""; dl_prev=""
+      for arg in "$@"; do
+        if [ "$dl_prev" = "-v" ]; then case "$arg" in *:/data) dl_data_src="${arg%:/data}" ;; esac; fi
+        if [ "$dl_prev" = "--out" ]; then dl_out="$arg"; fi
+        if [ "$dl_prev" = "--project-id" ]; then dl_pid="$arg"; fi
+        if [ "$dl_prev" = "--file-id" ]; then dl_fid="$arg"; fi
+        dl_prev="$arg"
+      done
+      dl_host_out="$dl_out"
+      case "$dl_out" in /data/*) dl_host_out="$dl_data_src/${dl_out#/data/}" ;; esac
+      dl_content="${FAKE_DOCKER_DOWNLOAD_CONTENT:-}"
+      [ -n "$dl_content" ] || dl_content="container download stub payload"
+      if [ "${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}" != "1" ] && [ -n "$dl_host_out" ]; then
+        mkdir -p -- "$(dirname -- "$dl_host_out")" 2>/dev/null || true
+        printf '%s' "$dl_content" >"$dl_host_out"
+      fi
+      if [ -n "$dl_data_src" ] && [ -d "$dl_data_src/.download-tmp" ]; then
+        rm -rf "$state/download-snapshot"
+        mkdir -p "$state/download-snapshot"
+        cp -a "$dl_data_src/.download-tmp/." "$state/download-snapshot/" 2>/dev/null || true
+      fi
+      if [ "${FAKE_DOCKER_DOWNLOAD_EXIT:-0}" -ne 0 ]; then exit "$FAKE_DOCKER_DOWNLOAD_EXIT"; fi
+      dl_bytes="0"; dl_sha=""
+      if [ "${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}" != "1" ] && [ -f "$dl_host_out" ]; then
+        dl_bytes="$(stat -c '%s' -- "$dl_host_out" 2>/dev/null || printf '0')"
+        dl_sha="$(sha256sum -- "$dl_host_out" 2>/dev/null | awk '{print $1}')"
+      fi
+      [ -n "$dl_sha" ] || dl_sha="$(printf '%s' "$dl_content" | sha256sum | awk '{print $1}')"
+      if [ -n "${FAKE_DOCKER_DOWNLOAD_SHA:-}" ]; then dl_sha="$FAKE_DOCKER_DOWNLOAD_SHA"; fi
+      printf '{"file_id":"%s","project_id":"%s","path":"%s","bytes":%s,"sha256":"%s","content_hash":"%s"}\n' \
+        "$dl_fid" "$dl_pid" "$dl_out" "$dl_bytes" "$dl_sha" "$dl_sha"
       exit 0
     fi
     if [ "$has_ingest" -eq 1 ]; then
@@ -1325,6 +1367,168 @@ assert_eq "全局 CLI ingest 成功后任务临时目录已清理" "" "$(find "$
 assert_no_secrets "全局 CLI ingest 输出" "$OUT$ERR"
 
 chmod 0644 "$FILE_UNREADABLE" 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# 5b. 容器 download 与 mcp config（离线、任务临时目录、宿主校验复制）
+# ---------------------------------------------------------------------------
+section "容器 download 与 mcp config"
+
+DL_PID="0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
+
+run_with_env bash "$INSTALL_A/connector.sh" download --help
+assert_rc "容器 download --help 退出 0" 0
+assert_contains "download 帮助说明任务临时目录" "$OUT$ERR" ".download-tmp"
+assert_contains "download 帮助说明 --force" "$OUT$ERR" "--force"
+assert_contains "download 帮助说明 --json" "$OUT$ERR" "--json"
+assert_contains "download 帮助说明不挂载目标目录" "$OUT$ERR" "不把 --out 目标目录挂载进容器"
+
+# mcp config：离线（不调用 Docker）、字段、PAT 与宿主路径。
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --json
+assert_rc "容器 mcp config --json 退出 0" 0
+assert_eq "容器 mcp config 不调用 Docker" "" "$(cat "$DOCKER_LOG")"
+printf '%s' "$OUT" >"$TMP/mcp-config-container.json"
+assert_valid_json "$TMP/mcp-config-container.json" "容器 mcp config 输出合法 JSON"
+assert_eq "mcp config 字段固定" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP/mcp-config-container.json")"
+assert_eq "mcp config URL 使用容器端口" "https://127.0.0.1:$PORT_A/mcp" "$(json_field "$TMP/mcp-config-container.json" url)"
+assert_eq "mcp config transport" "streamable-http" "$(json_field "$TMP/mcp-config-container.json" transport)"
+assert_eq "mcp config data_dir 为宿主数据目录" "$INSTALL_A/data" "$(json_field "$TMP/mcp-config-container.json" data_dir)"
+assert_eq "mcp config ca_file 为 null（系统信任）" "null" "$(json_field "$TMP/mcp-config-container.json" ca_file)"
+assert_contains "mcp config 说明容器内 /data" "$(json_field "$TMP/mcp-config-container.json" instructions)" "容器内数据目录为 /data"
+assert_contains "mcp config 含 PAT" "$OUT" "fspat_installer_stub_secret_pat_0123456789"
+assert_not_contains "mcp config 不含连接器凭据" "$OUT" "fsc_installer_stub_secret_credential_0123456789"
+assert_not_contains "mcp config 不含私钥" "$OUT" "BEGIN PRIVATE KEY"
+
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config
+assert_rc "容器 mcp config 人读输出退出 0" 0
+assert_contains "mcp config 人读提示敏感 PAT" "$OUT$ERR" "PAT（敏感）"
+assert_contains "mcp config 人读含 mcpServers 示例" "$OUT$ERR" "mcpServers 示例"
+assert_contains "mcp config 人读说明容器内 /data" "$OUT$ERR" "容器内挂载为 /data"
+
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --json
+assert_rc "全局 CLI --home mcp config --json 退出 0" 0
+printf '%s' "$OUT" >"$TMP/mcp-config-home.json"
+assert_eq "mcp config --home 选中容器实例" "$INSTALL_A/data" "$(json_field "$TMP/mcp-config-home.json" data_dir)"
+
+mv "$INSTALL_A/data/secrets/pat.txt" "$TMP/pat-container.bak"
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --json
+assert_rc "容器 mcp config 缺少 PAT 退出 2" 2
+assert_contains "容器 mcp config 缺少 PAT 提示 setup" "$ERR" "feedstock-connector setup"
+assert_eq "容器 mcp config 缺少 PAT 不调用 Docker" "" "$(cat "$DOCKER_LOG")"
+cp "$TMP/pat-container.bak" "$INSTALL_A/data/secrets/pat.txt"
+
+# download：一次性容器写入 /data/.download-tmp/<任务>/payload，宿主机校验后原子复制到宿主目标。
+DL_DIR="$TMP/dl-out"; mkdir -p "$DL_DIR"
+DL_TARGET="$DL_DIR/report.md"
+DL_CONTENT="container install download payload $(printf 'y%.0s' $(seq 1 128))"
+: >"$DOCKER_LOG"
+rm -rf "$DOCKER_STATE/download-snapshot"
+FAKE_DOCKER_DOWNLOAD_CONTENT="$DL_CONTENT" run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET" --json
+assert_rc "容器 download --json 退出 0" 0
+assert_eq "容器 download --json 无 stderr" "" "$ERR"
+printf '%s' "$OUT" >"$TMP/download-container.json"
+assert_valid_json "$TMP/download-container.json" "容器 download 输出合法 JSON"
+assert_eq "download JSON 字段固定" "bytes,content_hash,file_id,path,project_id,sha256" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).sort().join(","));' "$TMP/download-container.json")"
+DL_SHA="$(printf '%s' "$DL_CONTENT" | sha256sum | awk '{print $1}')"
+DL_BYTES="$(printf '%s' "$DL_CONTENT" | wc -c | tr -d ' ')"
+assert_eq "download path 为宿主目标" "$DL_TARGET" "$(json_field "$TMP/download-container.json" path)"
+assert_eq "download project_id" "$DL_PID" "$(json_field "$TMP/download-container.json" project_id)"
+assert_eq "download file_id" "$DL_FID" "$(json_field "$TMP/download-container.json" file_id)"
+assert_eq "download sha256" "$DL_SHA" "$(json_field "$TMP/download-container.json" sha256)"
+assert_eq "download content_hash" "$DL_SHA" "$(json_field "$TMP/download-container.json" content_hash)"
+assert_eq "download bytes" "$DL_BYTES" "$(json_field "$TMP/download-container.json" bytes)"
+assert_eq "download 写入宿主目标内容" "$DL_CONTENT" "$(cat "$DL_TARGET")"
+assert_mode "download 目标权限 0600" "$DL_TARGET" "600"
+assert_eq "download 不残留宿主临时文件" "" "$(find "$DL_DIR" -maxdepth 1 -name '.feedstock-download.*' 2>/dev/null)"
+assert_eq "download 清理任务临时目录" "" "$(find "$INSTALL_A/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)"
+assert_mode "download 任务根目录 0700" "$INSTALL_A/data/.download-tmp" "700"
+assert_not_contains "download 输出不泄漏 PAT" "$OUT$ERR" "fspat_installer_stub_secret_pat_0123456789"
+assert_not_contains "download 输出不泄漏连接器凭据" "$OUT$ERR" "fsc_installer_stub_secret_credential_0123456789"
+assert_not_contains "download 输出不含容器临时路径" "$OUT$ERR" "/data/.download-tmp"
+DL_LOG="$(cat "$DOCKER_LOG")"
+assert_contains "download 运行一次性容器" "$DL_LOG" "run --rm --pull=never --network host"
+assert_contains "download 传 --config /data/connector.json 与任务目标" "$DL_LOG" "download --config /data/connector.json --project-id $DL_PID --file-id $DL_FID --out /data/.download-tmp/"
+assert_contains "download 向运行时请求 JSON 元数据" "$DL_LOG" "/payload --json"
+assert_contains "download 仅挂载 data/ 到 /data" "$DL_LOG" "-v $INSTALL_A/data:/data"
+assert_not_contains "download 不挂载目标目录" "$DL_LOG" "$DL_DIR"
+assert_not_contains "download 不挂载目标文件" "$DL_LOG" "report.md"
+assert_not_contains "download 不使用 --direct" "$DL_LOG" "--direct"
+DL_SNAP_TASK="$(find "$DOCKER_STATE/download-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+assert_dir "download 在 .download-tmp 下创建任务目录" "$DL_SNAP_TASK"
+assert_eq "download 任务目录 0700" "700" "$(stat -c '%a' "$DL_SNAP_TASK" 2>/dev/null || true)"
+assert_file "download 任务目录包含 payload" "$DL_SNAP_TASK/payload"
+assert_file "download 任务目录包含 owner pid 标记" "$DL_SNAP_TASK/.owner-pid"
+assert_eq "download payload 内容正确" "$DL_CONTENT" "$(cat "$DL_SNAP_TASK/payload" 2>/dev/null || true)"
+
+# 人读输出：最终 path 为宿主目标，不出现容器临时路径。
+DL_HUMAN="$DL_DIR/human.md"
+: >"$DOCKER_LOG"
+FAKE_DOCKER_DOWNLOAD_CONTENT="human payload" run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_HUMAN"
+assert_rc "容器 download 人读输出退出 0" 0
+assert_contains "容器 download 人读输出中文摘要" "$OUT" "已下载"
+assert_contains "容器 download 人读输出宿主路径" "$OUT" "$DL_HUMAN"
+assert_not_contains "容器 download 人读输出不含容器临时路径" "$OUT$ERR" "/data/.download-tmp"
+assert_eq "容器 download 人读输出写入目标" "human payload" "$(cat "$DL_HUMAN")"
+assert_eq "容器 download 人读输出清理任务目录" "" "$(find "$INSTALL_A/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)"
+
+# 目标已存在：未带 --force 在启动容器前失败；--force 覆盖。
+printf 'old target\n' >"$DL_TARGET"
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET"
+assert_rc "容器 download 已存在目标未带 --force 退出 1" 1
+assert_contains "容器 download 已存在目标中文错误" "$ERR" "目标文件已存在"
+assert_eq "容器 download 已存在目标被保留" "old target" "$(cat "$DL_TARGET")"
+assert_not_contains "容器 download 已存在目标不启动下载容器" "$(cat "$DOCKER_LOG")" "download --config"
+FAKE_DOCKER_DOWNLOAD_CONTENT="forced payload" run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET" --force --json
+assert_rc "容器 download --force 退出 0" 0
+assert_eq "容器 download --force 覆盖目标" "forced payload" "$(cat "$DL_TARGET")"
+
+# 目标为目录：启动容器前失败。
+DL_DIR_TARGET="$DL_DIR/a-dir"; mkdir -p "$DL_DIR_TARGET"
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DIR_TARGET" --force
+assert_rc "容器 download 目标为目录退出 1" 1
+assert_contains "容器 download 目录目标中文错误" "$ERR" "目录"
+assert_not_contains "容器 download 目录目标不启动下载容器" "$(cat "$DOCKER_LOG")" "download --config"
+
+# 容器失败：透传退出码，清理任务目录，不写目标。
+: >"$DOCKER_LOG"
+DL_FAIL_TARGET="$DL_DIR/fail.md"
+FAKE_DOCKER_DOWNLOAD_EXIT=7 run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_FAIL_TARGET" --json
+assert_rc "容器 download 透传容器失败退出码" 7
+assert_no_file "容器 download 失败不写目标" "$DL_FAIL_TARGET"
+assert_eq "容器 download 失败清理任务目录" "" "$(find "$INSTALL_A/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)"
+
+# 结果哈希不符（宿主机校验）：失败、保留旧目标、清理临时文件与任务目录。
+printf 'keep old target\n' >"$DL_FAIL_TARGET"
+FAKE_DOCKER_DOWNLOAD_SHA=0000000000000000000000000000000000000000000000000000000000000000 run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_FAIL_TARGET" --force --json
+assert_rc "容器 download 哈希不符退出 1" 1
+assert_contains "容器 download 哈希不符中文错误" "$ERR" "校验失败"
+assert_eq "容器 download 哈希不符保留旧目标" "keep old target" "$(cat "$DL_FAIL_TARGET")"
+assert_eq "容器 download 哈希不符清理宿主临时文件" "" "$(find "$DL_DIR" -maxdepth 1 -name '.feedstock-download.*' 2>/dev/null)"
+assert_eq "容器 download 哈希不符清理任务目录" "" "$(find "$INSTALL_A/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)"
+
+# 连接器未运行：明确错误 + start 下一步，不启动下载容器。
+printf 'stopped\n' >"$DOCKER_STATE/container.state"
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DIR/stopped.md" --json
+assert_rc "容器 download 未运行退出 1" 1
+assert_contains "容器 download 未运行提示" "$ERR" "未运行"
+assert_contains "容器 download 未运行给出 start 下一步" "$ERR" "feedstock-connector start"
+assert_not_contains "容器 download 未运行不启动下载容器" "$(cat "$DOCKER_LOG")" "download --config"
+printf 'running\n' >"$DOCKER_STATE/container.state"
+
+# PAT 缺失：退出 2，提示 setup，不启动下载容器。
+mv "$INSTALL_A/data/secrets/pat.txt" "$TMP/pat-dl.bak"
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DIR/no-pat.md" --json
+assert_rc "容器 download 缺少 PAT 退出 2" 2
+assert_contains "容器 download 缺少 PAT 提示" "$ERR" "PAT"
+assert_contains "容器 download 缺少 PAT 指向 setup" "$ERR" "feedstock-connector setup"
+assert_not_contains "容器 download 缺少 PAT 不启动下载容器" "$(cat "$DOCKER_LOG")" "download --config"
+cp "$TMP/pat-dl.bak" "$INSTALL_A/data/secrets/pat.txt"
 
 # ---------------------------------------------------------------------------
 # 6. 卸载：默认保留数据、--purge-data、其他实例 CLI/指针保护

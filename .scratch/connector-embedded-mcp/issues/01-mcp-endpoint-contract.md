@@ -81,6 +81,7 @@ T01 负责 **契约先行**（`spec/mcp/**`）和连接器 TS 实现/单测；�
 - `bash scripts/check-docs.sh` → OK（80 Markdown / 797 相对链接；README 86/120、AGENTS 100/180）。
 - `git -c core.whitespace=cr-at-eol diff --check` → pass。
 - 未运行：`scripts/contract-check.sh`（其不覆盖 `spec/mcp`，且依赖 SDK/Go 环境）、`tests/connector/test-*.sh`、`e2e-installers/offline`、`e2e.sh --with-gates`（由 T05 执行）。
+- **合并后复跑**：已合并 `integration/connector-embedded-mcp`（含 E02 容器 ingest 变更 `6ed1f18`），合并无冲突（`d0cf8ba`）；`npm test` → **228 tests / 228 pass**（E02 删除了 7 个 `--direct`/跨进程锁用例，MCP 34 用例全部通过），`npm run typecheck` 通过，`check-docs.sh` OK，`git diff --check` 通过。
 
 ### 给 T03（CLI `download` / `mcp config`）
 

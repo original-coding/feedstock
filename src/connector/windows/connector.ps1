@@ -495,6 +495,269 @@ function Invoke-Ingest {
 }
 
 # ---------------------------------------------------------------------------
+# download
+# ---------------------------------------------------------------------------
+
+function Invoke-Download {
+  param([string[]]$Arguments, [bool]$Json)
+  if ($Arguments -contains '--help' -or $Arguments -contains '-h') {
+    # `download -- --help`: show download help instead of treating --help as an unknown option.
+    Show-CommandHelp -Topic 'download'
+    exit 0
+  }
+  $projectId = ''
+  $fileId = ''
+  $out = ''
+  $force = $false
+  $sawProject = $false
+  $sawFile = $false
+  $sawOut = $false
+  $index = 0
+  while ($index -lt $Arguments.Count) {
+    $arg = [string]$Arguments[$index]
+    if ($arg -eq '--project-id') {
+      if ($index + 1 -ge $Arguments.Count) { Fail-Usage '--project-id 需要一个 UUID' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $v = [string]$Arguments[$index + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage '--project-id 需要一个 UUID' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $projectId = $v; $sawProject = $true; $index += 2
+    } elseif ($arg -like '--project-id=*') {
+      $projectId = $arg.Substring('--project-id='.Length)
+      if ([string]::IsNullOrEmpty($projectId)) { Fail-Usage '--project-id 不能为空' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $sawProject = $true; $index += 1
+    } elseif ($arg -eq '--file-id') {
+      if ($index + 1 -ge $Arguments.Count) { Fail-Usage '--file-id 需要一个 UUID' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $v = [string]$Arguments[$index + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage '--file-id 需要一个 UUID' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $fileId = $v; $sawFile = $true; $index += 2
+    } elseif ($arg -like '--file-id=*') {
+      $fileId = $arg.Substring('--file-id='.Length)
+      if ([string]::IsNullOrEmpty($fileId)) { Fail-Usage '--file-id 不能为空' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>' }
+      $sawFile = $true; $index += 1
+    } elseif ($arg -eq '--out') {
+      if ($index + 1 -ge $Arguments.Count) { Fail-Usage '--out 需要一个文件路径' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $v = [string]$Arguments[$index + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage '--out 需要一个文件路径' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $out = $v; $sawOut = $true; $index += 2
+    } elseif ($arg -like '--out=*') {
+      $out = $arg.Substring('--out='.Length)
+      if ([string]::IsNullOrEmpty($out)) { Fail-Usage '--out 必须是非空文件路径' '示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md' }
+      $sawOut = $true; $index += 1
+    } elseif ($arg -eq '--force') {
+      $force = $true; $index += 1
+    } elseif ($arg.StartsWith('-')) {
+      Fail-Usage "download 未知参数：$arg" '运行 feedstock-connector download --help 查看用法。'
+    } else {
+      Fail-Usage "download 不接受位置参数：$arg" '运行 feedstock-connector download --help 查看用法。'
+    }
+  }
+  if (-not $sawProject) { Fail-Usage 'download 需要 --project-id <uuid>' '运行 feedstock-connector download --help 查看用法。' }
+  if (-not $sawFile) { Fail-Usage 'download 需要 --file-id <uuid>' '运行 feedstock-connector download --help 查看用法。' }
+  if (-not $sawOut) { Fail-Usage 'download 需要 --out <目标文件路径>' '运行 feedstock-connector download --help 查看用法。' }
+  $uuidPattern = '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  if ($projectId -notmatch $uuidPattern -or $fileId -notmatch $uuidPattern) {
+    Fail-Usage 'download 的项目/文件 ID 必须是 UUID' '请传入合法的 UUID 后重试：feedstock-connector download --help'
+  }
+  if ($out -match '[\x00-\x1f]') {
+    Fail-Usage 'download --out 包含不允许的控制字符' '请改用不含控制字符的文件路径后重试。'
+  }
+  if ($out -eq '.' -or $out -eq '..' -or $out.EndsWith('/') -or $out.EndsWith('\')) {
+    Fail-Usage "--out 必须是文件路径（不能是目录或以分隔符结尾）：$out" '请将 --out 改为具体文件路径后重试。'
+  }
+  $leaf = [System.IO.Path]::GetFileName($out)
+  if ([string]::IsNullOrEmpty($leaf) -or $leaf -eq '.' -or $leaf -eq '..') {
+    Fail-Usage "--out 必须是文件路径（不能是目录）：$out" '请将 --out 改为具体文件路径后重试。'
+  }
+  $target = $out
+  if (-not [System.IO.Path]::IsPathRooted($out)) {
+    $target = [System.IO.Path]::GetFullPath((Join-Path (Get-Location).Path $out))
+  } else {
+    $target = [System.IO.Path]::GetFullPath($out)
+  }
+
+  # Local target preconditions (same rules as the runtime download command).
+  $item = $null
+  try { $item = Get-Item -LiteralPath $target -Force -ErrorAction Stop } catch { $item = $null }
+  if ($null -ne $item) {
+    $isReparse = (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+    $isDir = [bool]$item.PSIsContainer
+    if ($isDir -and -not $isReparse) { Fail-Runtime "目标路径是目录，无法保存文件：$target" '请将 --out 改为具体文件路径后重试。' }
+    if (-not $isDir -and -not $isReparse -and -not ($item -is [System.IO.FileInfo])) { Fail-Runtime "目标路径不是普通文件：$target" '请更换目标路径后重试。' }
+    if (-not $force) { Fail-Runtime "目标文件已存在：$target" '如需覆盖请加 --force 后重试：feedstock-connector download ... --out <路径> --force' }
+  }
+
+  Require-Configured
+  if ((Get-ProcessState) -ne 'running') {
+    Fail-Runtime '连接器未运行；无法下载文件' '请先启动连接器：feedstock-connector start'
+  }
+  if (-not (Test-Path -LiteralPath $script:NodeExe)) { Fail-Runtime "缺少连接器 Node 运行时：$($script:NodeExe)" '请重新运行连接器安装器恢复安装。' }
+  if (-not (Test-Path -LiteralPath $script:CliJs)) { Fail-Runtime "缺少连接器 CLI：$($script:CliJs)" '请重新运行连接器安装器恢复安装。' }
+  $downloadArgs = @($script:CliJs, 'download', '--config', $script:ConfigPath, '--project-id', $projectId, '--file-id', $fileId, '--out', $target)
+  if ($force) { $downloadArgs += '--force' }
+  if ($Json) { $downloadArgs += '--json' }
+  & $script:NodeExe @downloadArgs
+  $code = $LASTEXITCODE
+  if ($null -eq $code) { $code = 1 }
+  exit $code
+}
+
+# ---------------------------------------------------------------------------
+# mcp config（离线；不启动托盘/连接器）
+# ---------------------------------------------------------------------------
+
+function Invoke-McpConfig {
+  param([string[]]$Arguments, [bool]$Json)
+  if ($Arguments -contains '--help' -or $Arguments -contains '-h') {
+    Show-CommandHelp -Topic 'mcp'
+    exit 0
+  }
+  if ($Arguments.Count -eq 0) { Fail-Usage 'mcp 需要子命令 config' '示例：feedstock-connector mcp config [--json]' }
+  if ([string]$Arguments[0] -ne 'config') { Fail-Usage "mcp 未知子命令：$($Arguments[0])" '示例：feedstock-connector mcp config [--json]' }
+  if ($Arguments.Count -gt 1) { Fail-Usage "mcp config 未知参数：$($Arguments[1])" '运行 feedstock-connector mcp --help 查看用法。' }
+  Require-Configured
+
+  $patNext = '请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets\pat.txt。'
+  if (-not (Test-Path -LiteralPath $script:PatFile -PathType Leaf)) {
+    Fail-Usage "未找到可用的 PAT 文件：$($script:PatFile)" $patNext
+  }
+  $patBytes = $null
+  try {
+    $patBytes = [System.IO.File]::ReadAllBytes($script:PatFile)
+  } catch {
+    Fail-Usage "未找到可用的 PAT 文件：$($script:PatFile)" $patNext
+  }
+  if ($patBytes.Length -gt 8192) {
+    Fail-Usage "PAT 文件内容无效（文件过大）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+  }
+  $patRaw = ''
+  try {
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    $patRaw = $strictUtf8.GetString($patBytes)
+  } catch {
+    Fail-Usage "PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+  }
+  $pat = $patRaw.Trim()
+  if ($pat.Length -eq 0) { Fail-Usage "PAT 文件内容为空：$($script:PatFile)" $patNext }
+  if ([System.Text.Encoding]::UTF8.GetByteCount($pat) -gt 4096) {
+    Fail-Usage "PAT 文件内容无效（令牌超过 4096 字节）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+  }
+  foreach ($ch in $pat.ToCharArray()) {
+    $codePoint = [int]$ch
+    if ([char]::IsWhiteSpace($ch) -or $codePoint -le 31 -or ($codePoint -ge 127 -and $codePoint -le 159)) {
+      Fail-Usage "PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+    }
+  }
+
+  $cfg = $null
+  try {
+    $cfg = Get-Content -LiteralPath $script:ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  } catch {
+    Fail-Usage "连接器配置无法解析：$($script:ConfigPath)" '请重新运行：feedstock-connector setup'
+  }
+  if ($null -eq $cfg) { Fail-Usage "连接器配置无法解析：$($script:ConfigPath)" '请重新运行：feedstock-connector setup' }
+
+  $port = 0
+  $candidate = 0
+  if ($null -ne $cfg.listen_port -and [int]::TryParse([string]$cfg.listen_port, [ref]$candidate) -and $candidate -ge 1 -and $candidate -le 65535) {
+    $port = $candidate
+  }
+  if ($port -eq 0) {
+    $envPort = Get-StateValue -Key 'CONNECTOR_PORT' ''
+    $candidate = 0
+    if ([int]::TryParse([string]$envPort, [ref]$candidate) -and $candidate -ge 1 -and $candidate -le 65535) { $port = $candidate }
+  }
+  if ($port -eq 0) { $port = 9044 }
+  $url = "https://127.0.0.1:$port/mcp"
+
+  $caFile = $null
+  $caFp = $null
+  $caRaw = ''
+  if ($null -ne $cfg.ca_cert_file) { $caRaw = [string]$cfg.ca_cert_file }
+  if ($caRaw.Length -gt 0) {
+    $caHost = $caRaw
+    if ($caRaw -eq '/data') { $caHost = $script:DataDir }
+    elseif ($caRaw.StartsWith('/data/')) { $caHost = Join-Path $script:DataDir ($caRaw.Substring(6)) }
+    elseif (-not [System.IO.Path]::IsPathRooted($caRaw)) { $caHost = Join-Path $script:DataDir $caRaw }
+    if (Test-Path -LiteralPath $caHost -PathType Leaf) {
+      # ca_file/ca_fingerprint 仅在 CA 文件可读时输出；读取失败按不可用处理为 null。
+      $pem = $null
+      try {
+        $pem = [System.IO.File]::ReadAllText($caHost, [System.Text.Encoding]::UTF8)
+        $caFile = $caHost
+      } catch {
+        $caFile = $null
+        $caFp = $null
+      }
+      if ($null -ne $pem) {
+        try {
+          $beginMarker = '-----BEGIN ' + 'CERTIFICATE-----'
+          $endMarker = '-----END ' + 'CERTIFICATE-----'
+          $pemPattern = [regex]::Escape($beginMarker) + '\s*([\s\S]*?)\s*' + [regex]::Escape($endMarker)
+          $m = [regex]::Match($pem, $pemPattern)
+          if ($m.Success) {
+            $b64 = ($m.Groups[1].Value -replace '\s', '')
+            $der = [Convert]::FromBase64String($b64)
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $hashBytes = $sha.ComputeHash($der)
+            $caFp = -join ($hashBytes | ForEach-Object { $_.ToString('x2') })
+          }
+        } catch {
+          $caFp = $null
+        }
+      }
+    }
+  }
+
+  $dataDir = $script:DataDir
+  $downloadCommand = 'feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
+  $instructions = '本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  $loopbackHosts = @('0.0.0.0', '::', '127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1')
+  $listenHost = ''
+  if ($null -ne $cfg.listen_host) { $listenHost = ([string]$cfg.listen_host).Trim() }
+  if ($listenHost.Length -gt 0 -and -not ($loopbackHosts -contains $listenHost)) {
+    $instructions = "$instructions；注意：listen_host=$listenHost 未覆盖 loopback，本地 MCP 不可用。"
+    [Console]::Error.WriteLine("注意：connector.json 的 listen_host=$listenHost 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。")
+  }
+  $serverEntry = [ordered]@{
+    type = 'http'
+    url = $url
+    headers = [ordered]@{ Authorization = "Bearer $pat" }
+  }
+  $serverMap = [ordered]@{ feedstock_mcp = $serverEntry }
+
+  if ($Json) {
+    $doc = [ordered]@{
+      transport = 'streamable-http'
+      url = $url
+      headers = [ordered]@{ Authorization = "Bearer $pat" }
+      ca_file = $caFile
+      ca_fingerprint = $caFp
+      data_dir = $dataDir
+      download_command = $downloadCommand
+      mcp_servers = $serverMap
+      instructions = $instructions
+    }
+    [Console]::Out.WriteLine(($doc | ConvertTo-Json -Depth 8))
+    exit 0
+  }
+
+  [Console]::Out.WriteLine('feedstock 本地 MCP 配置（仅同主机本地使用）')
+  [Console]::Out.WriteLine("  MCP 地址:      $url")
+  [Console]::Out.WriteLine('  传输方式:      streamable-http（仅 loopback 本机可访问）')
+  [Console]::Out.WriteLine("  Authorization: Bearer $pat")
+  [Console]::Out.WriteLine('  PAT（敏感）:   上述 Authorization 含数据源账户 PAT 明文；请勿写入日志或提交仓库。')
+  if ($null -ne $caFile) { [Console]::Out.WriteLine("  CA 文件:       $caFile") } else { [Console]::Out.WriteLine('  CA 文件:       系统信任（未配置文件型 CA，或 CA 文件不存在）') }
+  if ($null -ne $caFp) { [Console]::Out.WriteLine("  CA 指纹:       $caFp") } else { [Console]::Out.WriteLine('  CA 指纹:       （无法计算）') }
+  [Console]::Out.WriteLine("  数据目录:      $dataDir")
+  [Console]::Out.WriteLine("  下载命令:      $downloadCommand")
+  [Console]::Out.WriteLine('  mcpServers 示例:')
+  $example = [ordered]@{ mcpServers = $serverMap }
+  [Console]::Out.WriteLine(($example | ConvertTo-Json -Depth 8))
+  [Console]::Out.WriteLine("  说明:          $instructions")
+  [Console]::Out.WriteLine('  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。')
+  exit 0
+}
+
+# ---------------------------------------------------------------------------
 # logs
 # ---------------------------------------------------------------------------
 
@@ -584,7 +847,7 @@ function Show-Help {
 
 全局参数（由 feedstock-connector 全局 CLI 提供）:
   --home <安装目录>   临时选择其他实例（不修改当前实例指针）
-  --json              status/info 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
+  --json              status/info/download/mcp config 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
   --help, -h          显示帮助；每个子命令都支持 <命令> --help
   --version           显示当前安装版本
 
@@ -597,6 +860,9 @@ function Show-Help {
   logs [--lines <N>] [-f]           查看日志（默认 100 行；-f 持续跟随）
   setup [setup 参数...]             配置/重新配置连接器（参数透传给 setup）
   ingest --request <文件|-> [选项]  提交本机接入请求
+  download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
+                                    下载已获授权的文件到本机路径（需要连接器运行中）
+  mcp config [--json]               输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -607,12 +873,15 @@ function Show-Help {
   feedstock-connector start
   feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>
   feedstock-connector ingest --request request.json
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
+  feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
   feedstock-connector uninstall --purge-data --yes
 
 说明:
   - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
+  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
   - start 启动托盘应用（复用现有托盘/pid 进程管理，不新增 Windows Service）；stop 同时停止托盘与连接器。
   - 卸载委托 uninstall-connector-windows.ps1；移除 app\、日志、connector.cmd/connector.ps1、install.env、
     install-info.txt、旧 skills\、快捷方式、卸载注册项、全局 CLI（仅本项目生成）与当前指针（仅指向本实例）。
@@ -715,6 +984,64 @@ function Show-CommandHelp {
   查看状态：feedstock-connector status
 '@
       [Console]::Out.WriteLine($__help6)
+      return
+    }
+    'download' {
+      $__help10 = @'
+用法:
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json]
+  <InstallDir>\connector.cmd download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json]
+
+下载已获授权的文件到本机指定路径：经中心校验并申请一次性 ticket，直连连接器取数并校验 SHA-256 后原子落盘。
+需要连接器正在运行。
+
+选项:
+  --project-id <uuid>  项目 ID（必填）
+  --file-id <uuid>     文件 ID（必填；必须属于该项目且当前账户有权取数）
+  --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
+  --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
+  --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
+  --help, -h           显示本帮助
+
+说明:
+  - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
+  - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+
+示例:
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md --force --json
+'@
+      [Console]::Out.WriteLine($__help10)
+      return
+    }
+    'mcp' {
+      $__help11 = @'
+用法:
+  feedstock-connector mcp config [--json]
+  <InstallDir>\connector.cmd mcp config [--json]
+
+输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
+数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+
+选项:
+  --json            以 JSON 输出（stdout 仅 JSON）：transport、url、headers、ca_file、
+                    ca_fingerprint、data_dir、download_command、mcp_servers、instructions
+  --help, -h        显示本帮助
+
+说明:
+  - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
+  - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
+  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
+    mcp config 会在 stderr 给出提示。
+  - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+
+示例:
+  feedstock-connector mcp config
+  feedstock-connector mcp config --json
+'@
+      [Console]::Out.WriteLine($__help11)
       return
     }
     'logs' {
@@ -856,7 +1183,7 @@ try {
     if ($Rest.Count -eq 0) { Show-Help; exit 0 }
     $topic = [string]$Rest[0]
     if ($topic -eq 'help' -or $topic -eq '--help' -or $topic -eq '-h') { Show-Help; exit 0 }
-    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'logs', 'uninstall')) {
+    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall')) {
       Show-CommandHelp -Topic $topic
       exit 0
     }
@@ -872,19 +1199,19 @@ try {
   if ($cmd -eq 'help') {
     if ($CmdArgs.Count -eq 0 -or $CmdArgs[0] -eq '--help' -or $CmdArgs[0] -eq '-h') { Show-Help; exit 0 }
     $topic = [string]$CmdArgs[0]
-    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'logs', 'uninstall', 'help')) {
+    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall', 'help')) {
       Show-CommandHelp -Topic $topic
       exit 0
     }
     Fail-Usage "未知帮助主题：$topic" '运行 feedstock-connector help 查看用法。'
   }
 
-  $known = @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'logs', 'uninstall')
+  $known = @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall')
   if ($known -notcontains $cmd) {
     Fail-Usage "未知命令：$cmd" '运行 feedstock-connector help 查看用法。'
   }
-  if ($GlobalJson -and $cmd -notin @('status', 'info')) {
-    Fail-Usage '--json 仅支持 status 与 info' '请去掉 --json，或改用 feedstock-connector status --json。'
+  if ($GlobalJson -and $cmd -notin @('status', 'info', 'download', 'mcp')) {
+    Fail-Usage '--json 仅支持 status、info、download 与 mcp config' '请去掉 --json，或改用 feedstock-connector status --json。'
   }
   if (($cmd -eq 'status' -or $cmd -eq 'info') -and $CmdArgs.Count -gt 0) {
     Fail-Usage "$cmd 未知参数：$($CmdArgs[0])" "运行 feedstock-connector $cmd --help 查看用法。"
@@ -922,6 +1249,12 @@ try {
     }
     'ingest' {
       Invoke-Ingest -Arguments $CmdArgs
+    }
+    'download' {
+      Invoke-Download -Arguments $CmdArgs -Json $GlobalJson
+    }
+    'mcp' {
+      Invoke-McpConfig -Arguments $CmdArgs -Json $GlobalJson
     }
     'logs' {
       Invoke-Logs -Arguments $CmdArgs

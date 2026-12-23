@@ -1,8 +1,8 @@
 # feedstock MVP 部署与验收手册
 
 > 适用版本：当前版本 · 2026-12-22
-> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup`、Linux 容器/独立包与 Windows 安装包、连接器全局 CLI `feedstock-connector` 与实例控制入口、数据治理 SKILL 独立包、MCP 打包、TLS 证书、验收脚本与运维注意事项。
-> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)。
+> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup`、Linux 容器/独立包与 Windows 安装包、连接器全局 CLI `feedstock-connector` 与实例控制入口、连接器内嵌本地 MCP、`mcp config` 与 CLI `download`、数据治理 SKILL 独立包、TLS 证书、验收脚本与运维注意事项。
+> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[本地 MCP 使用指南](mcp.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)、[ADR-0013 连接器内嵌本地 MCP](adr/0013-connector-hosted-local-mcp.md)。
 
 本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；Windows 连接器实机验收、系统信任安装成功路径与真实多机/NAT 验收未完成（见第 13 节）。
 
@@ -146,7 +146,7 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 
 - **自签部署 CA（快速部署默认）**：安装器生成部署独占 CA（`CN=feedstock Deployment CA`），用同一 CA 签发中心 TLS 证书（SAN 含实际访问主机）与连接器短期证书；`WEB_ORIGIN` 与访问地址一致。
 - **组织 CA（生产推荐）**：使用组织 CA 签发中心证书；提供 CA 证书与私钥时中心可自动签发连接器证书，只提供 CA 证书时关闭签发（连接器使用组织预签证书或外部签发流程，`--tls-cert-file`/`--tls-key-file`）。
-- **公开 CA 下载**：`GET /api/v1/ca`（无认证、`application/pem-certificate-chain`、`Cache-Control: no-store`、响应头 `X-Feedstock-CA-SHA256`），只返回 CA 证书/信任链，不含私钥，不写审计；连接器 `setup` 与 MCP 运维必须核对指纹后再信任。
+- **公开 CA 下载**：`GET /api/v1/ca`（无认证、`application/pem-certificate-chain`、`Cache-Control: no-store`、响应头 `X-Feedstock-CA-SHA256`），只返回 CA 证书/信任链，不含私钥，不写审计；连接器 `setup`、本地 MCP 客户端与 `download` 运维必须核对指纹后再信任。
 - **签发接口**：`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`，仅连接器所有者或管理员可调用（JWT/PAT；连接器凭据不能调用）；校验请求与受限 SAN 后签发 `serverAuth` 叶子证书，写 `connector.certificate_issue` 审计，不保存证书/私钥、不提供查询/吊销。SAN 只允许 loopback、请求来源 IP、部署允许域名后缀与允许 CIDR，并排除中心自身访问身份与保留名；完整规则与错误码见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/errors.md](../spec/errors.md)。
 - **启用方式**：在安装器中使用 `--issuance auto|on|off`；手工/Compose 部署启用签发时追加 `-f docker/compose.connector-ca.yaml`（只读挂载 CA 证书/私钥并注入 `CONNECTOR_*` 变量），仅需 `/ca` 而不启用签发时使用安装器生成的 CA-only 覆盖（不挂载私钥）。
 - **限制**：不提供 CRL/OCSP、在线续期或 CA 自动轮换；连接器续期通过重新运行 `setup` 申请新叶子；部署 CA 轮换需重新分发信任并更新指纹；中心与连接器同机时默认用 loopback，跨设备需独立连接器主机名或允许 CIDR 内非中心身份 IP（见 [connector-setup.md](connector-setup.md) 第 10 节）。
@@ -303,7 +303,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 ## 7. 连接器：打包、安装、配置与运行
 
-连接器在数据源机器上运行，单端口 HTTPS（Linux 容器/独立包默认 9044，Windows 默认 9045）同时承载本机接入与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。三种安装形态（Linux 容器包、Linux 独立包、Windows 安装包）统一提供实例控制入口与全局 CLI `feedstock-connector`，安装/升级保留 `data/`，卸载默认保留数据。**Linux 自动化已覆盖构建、打包、安装/升级/卸载与运行；Windows 包已完成结构/哈希/脚本与编码检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
+连接器在数据源机器上运行，单端口 HTTPS（Linux 容器/独立包默认 9044，Windows 默认 9045）同时承载本机接入、本地 MCP（`POST /mcp`）与跨设备取数；不要求单文件可执行，包内自带官方 Node 运行时。三种安装形态（Linux 容器包、Linux 独立包、Windows 安装包）统一提供实例控制入口与全局 CLI `feedstock-connector`，安装/升级保留 `data/`，卸载默认保留数据。**Linux 自动化已覆盖构建、打包、安装/升级/卸载与运行；Windows 包已完成结构/哈希/脚本与编码检查，真实 Windows 运行由人工验收覆盖；macOS 不提供包**（见第 13 节与 [connector-setup.md](connector-setup.md)）。
 
 ### 7.1 构建与打包
 
@@ -316,7 +316,7 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 - 打包由 `src/connector` 的 `npm run package` 完成：构建 `dist/`、下载并按官方 `SHASUMS256.txt` 校验 Node LTS 运行时（默认 `v22.22.2`，缓存于 `src/connector/tmp/node-runtime-cache/`）、打包 Linux tar.gz 与 Windows zip、运行 `scripts/verify-package.ts`。网络不可用且缓存不完整时明确报错并非零退出，不会省略 Windows 包；`FEEDSTOCK_NODE_MIRROR` / `NODE_DIST_MIRROR` 可指定镜像源。
 - 产物位于 `tmp/connector-package/feedstock-connector-linux-<arch>.tar.gz` 与 `tmp/connector-package/feedstock-connector-windows-x64.zip`；解压验证摘要写入 `tmp/connector-package/package-info.txt`（包含包大小、sha256、入口路径、`help_ok`、`installer_help_ok`、`windows_structure_ok` 与可选冒烟结果；不含秘密）。
 - Linux 包内含 `runtime/bin/node`、`bin/feedstock-connector`（包内 wrapper，支持 `setup`/`serve`/`ingest`）以及顶层 4 个脚本 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`；Windows 包内含根目录 `feedstock-connector.cmd`/`.ps1`（包内应用入口）、`connector.cmd`/`.ps1`（实例控制入口）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`、`install-connector-windows.cmd`/`.ps1`、`uninstall-connector-windows.cmd`/`.ps1`、`bin/feedstock-connector.cjs` 与 `runtime/node.exe`。两包均含 `dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`；不包含 `skills/`、`node_modules`、测试、源码、秘密或构建机路径。
-- Linux 验证项：解压与包内容/哈希检查、顶层安装器/全局 CLI 模板断言与 `install-connector.sh --help` → `--help`/`--version`/`setup --help`/`serve --help`/`ingest --help` → 独立包安装器全生命周期（布局、`install.env`、全局 CLI、指针、`status`/`info`、启停、升级保留数据、卸载）→ 对 fake 中心非交互 `setup` → `serve`、心跳、`ingest`、停止与日志脱敏 → ticket 核销与取数 → 写入摘要。Windows 验证项：归档结构、运行时 PE 与哈希、官方校验和链、CLI/控制入口/全局 CLI/托盘/安装与卸载脚本内容与编码、与 Linux 包共享文件一致性、用宿主 Node 交叉验证 launcher 的参数转发/带空格路径/退出码；Windows 原生执行在 Linux 上标记跳过，不计为通过。
+- Linux 验证项：解压与包内容/哈希检查、顶层安装器/全局 CLI 模板断言与 `install-connector.sh --help` → `--help`/`--version`/`setup --help`/`serve --help`/`ingest --help` → 独立包安装器全生命周期（布局、`install.env`、全局 CLI、指针、`status`/`info`、启停、升级保留数据、卸载）→ 对 fake 中心非交互 `setup` → `serve`、心跳、`ingest`、停止与日志脱敏 → ticket 核销与取数 → 写入摘要。`download` 与 `mcp config` 由 `tests/connector/test-*.sh` 与 `src/connector/test/download.test.ts` 覆盖；本地 `/mcp` 由其连接器单测与实栈门禁覆盖。Windows 验证项：归档结构、运行时 PE 与哈希、官方校验和链、CLI/控制入口/全局 CLI/托盘/安装与卸载脚本内容与编码、与 Linux 包共享文件一致性、用宿主 Node 交叉验证 launcher 的参数转发/带空格路径/退出码；Windows 原生执行在 Linux 上标记跳过，不计为通过。
 - `--smoke` 使用的解压后入口与验证摘要以 `package-info.txt` 为准；解压校验包含启动连接器 → 中心显示 online → 包内 CLI 完成一次 `unchanged` 接入 → 停止。
 
 ### 7.2 安装、升级与卸载
@@ -347,13 +347,15 @@ feedstock-connector info --json             # 安装摘要 JSON（含 source_ver
 feedstock-connector start                   # 启动（独立包后台 serve / 容器 compose / Windows 托盘）
 feedstock-connector logs --lines 100        # 查看日志
 feedstock-connector ingest --request ./ingest-request.json   # 提交本机接入
+feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md   # 下载已获授权文件
+feedstock-connector mcp config --json       # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes         # 卸载并保留 data/
 feedstock-connector use /opt/feedstock-connector             # 切换当前实例
 feedstock-connector --home /opt/feedstock-connector status   # 临时选择实例（不改指针）
 ```
 
-- 全局 CLI 命令面：`status`、`info`、`setup`、`start`、`stop`、`restart`、`ingest --request`、`logs`、`use`、`uninstall`、`help`、`--version`；`--home`/`--json` 可写在命令前后（`--json` 仅 `status`/`info`），帮助/版本退出 0、未知命令/参数退出 2；实例控制入口直接调用支持 `start/restart --timeout <秒>`。`status` 在有效安装但进程未运行或 `online` 为 `false`/`unknown` 时仍退出 0；安装不完整或未完成 setup 退出 2 且不输出 JSON。字段、`online` 三态与退出码见 [connector.md](connector.md) 第 6.4 节。
-- 接入请求体形状见 `spec/schemas/ingest-request.json`：`schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`。`local_disk_path` 使用连接器主机绝对路径：容器形态会把请求显式引用的宿主普通文件只读挂载进容器（`/data/...` 直接使用；相对路径、系统路径、目录、含冒号等被拒绝）；独立包/Windows 直接读取宿主路径。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
+- 全局 CLI 命令面：`status`、`info`、`setup`、`start`、`stop`、`restart`、`ingest --request`、`download`、`mcp config`、`logs`、`use`、`uninstall`、`help`、`--version`；`--home`/`--json` 可写在命令前后（`--json` 仅 `status`/`info`/`download`/`mcp config`），帮助/版本退出 0、未知命令/参数退出 2；实例控制入口直接调用支持 `start/restart --timeout <秒>`。`status` 在有效安装但进程未运行或 `online` 为 `false`/`unknown` 时仍退出 0；安装不完整或未完成 setup 退出 2 且不输出 JSON。字段、`online` 三态与退出码见 [connector.md](connector.md) 第 6.4 节。
+- 接入请求体形状见 `spec/schemas/ingest-request.json`：`schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`。`local_disk_path` 位于连接器主机：容器形态由控制入口把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求后经 serve 本地 API 提交（相对路径按当前工作目录解析；`/data` 或 `/data/...` 保持原样；不挂载宿主源文件）；独立包/Windows 直接读取宿主路径。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
 - 接入接口只接受本机回环直连（`127.0.0.1`/`::1`）；不信任 `X-Forwarded-For`/`Forwarded`。连接器每 `heartbeat_interval_ms`（默认 15 秒）向中心上报；超过 1 分钟未上报中心标记离线，取数返回 `409 connector.offline`。
 - 本地存储采用 `blobs/sha256/<hash>` + 不可变 `manifests/<projectKey>/<snapshot_hash>.json` + `current/<projectKey>.json` + `pending/<projectKey>.json`；写入先 `tmp/` 校验再原子重命名；重启会按 `pending` 状态恢复或丢弃半成品，不产生额外版本。
 - 包内直接入口（手工排障/脚本）：Linux `<安装目录>/app/bin/feedstock-connector serve --config <InstallDir>/data/connector.json`，Windows `<InstallDir>\app\feedstock-connector.cmd serve --config ...`；详见 [connector.md](connector.md) 第 6.1–6.2 节。
@@ -407,8 +409,8 @@ bash install-connector.sh
 - 包顶层 4 个脚本：`install-connector.sh`（安装/升级）、`connector-control.sh`（实例控制入口模板）、`connector-cli.sh`（全局 CLI 模板）、`connector-cli-install.sh`（全局 CLI 安装辅助）；`package-info.txt` 的 `contents` 为 `installer-control-cli-and-image`；包内不含 `skills/`。
 - 安装器默认交互式（询问安装目录、Compose 项目、端口；已有安装询问升级复用现有配置/升级重新运行 setup/取消；`--non-interactive` 用于自动化），支持 `--cli-dir`/`--force-cli` 与 `--reconfigure`。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
 - 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器）；同一目录不能切换为独立包/Windows 形态。
-- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|uninstall|help`），并由全局 CLI 转发；`ingest` 会把请求引用的宿主绝对 `local_disk_path` 只读挂载进一次性容器（`/data/...` 直接使用；相对路径/容器系统路径/目录/含冒号等拒绝）。
-- 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest` 行为、实例控制命令面与全局 CLI；完整步骤、目录布局、`ingest` 挂载规则与限制见 [connector-container.md](connector-container.md)。
+- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|download|mcp config|uninstall|help`），并由全局 CLI 转发；`ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经一次性容器走 serve 本地 API（不挂载宿主源文件；`/data/...` 直接使用）；`download` 经 `.download-tmp` 任务临时目录取数后由宿主校验复制；`mcp config` 离线输出本地 MCP 配置。
+- 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP、实例控制命令面与全局 CLI；完整步骤、目录布局、`ingest`/`download` 任务临时目录规则与限制见 [connector-container.md](connector-container.md)。
 
 ---
 
@@ -437,7 +439,7 @@ bash scripts/e2e.sh
 - `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
 - 产物：`tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
-- `e2e.sh --with-gates` 不包含 MCP 黑盒/实栈、部署安装器端到端、检索冻结门禁与中心/SKILL/MCP 打包；这些使用独立项目/端口/目录，不重置开发栈或人工验收环境，命令见第 8.4 节与 [tests/mcp/README.md](../tests/mcp/README.md)、[tests/deploy/README.md](../tests/deploy/README.md)、[tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
+- `e2e.sh --with-gates` 不包含连接器本地 MCP/下载与安装器端到端、检索冻结门禁与中心/SKILL 打包；这些使用独立项目/端口/目录，不重置开发栈或人工验收环境，命令见第 8.4 节与 [tests/connector/README.md](../tests/connector/README.md)、[tests/deploy/README.md](../tests/deploy/README.md)、[tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
 
 ### 8.2 后端 E2E（覆盖 1–12 项）
 
@@ -489,7 +491,7 @@ bash scripts/check-docs.sh
 bash scripts/contract-check.sh
 
 # 连接器
-cd src/connector && npm test               # 构建 + 全部连接器测试（含 status/info、安装器生命周期与包内容检查）
+cd src/connector && npm test               # 构建 + 全部连接器测试（含本地 MCP/下载、status/info、安装器生命周期与包内容检查）
 cd src/connector && npm run typecheck
 cd src/connector && npm run verify-package # 校验最近构建的 Linux/Windows 包（含安装器全生命周期）
 
@@ -507,14 +509,11 @@ cd src/embedding && uv run pytest
 # Web
 cd web && npm run check                 # typecheck + 单测 + build
 
-# MCP：离线黑盒、实栈 E2E 与二进制打包
-bash tests/mcp/run.sh                   # 构建 tmp/feedstock-mcp → 黑盒测试（约 35s）
-bash scripts/e2e-mcp.sh                 # 独立临时栈 9243/9343,9344；默认自清理
-bash scripts/package-mcp.sh             # Linux/Windows 包 + 契约/冒烟 → tmp/mcp-package/
+# 本地 MCP/下载：由连接器单测（src/connector/test/mcp*.test.ts、download.test.ts）与下方连接器测试/部署实栈门禁覆盖
 
 # 部署与安装：中心 Linux 安装器/发布包 + 连接器独立包/容器包端到端
-bash scripts/e2e-installers.sh          # 先跑仓库根 6 个连接器测试；再用独立项目 feedstock-eval-17、端口 9143/9644 验证中心安装器 + 连接器独立包安装/升级/卸载与全局 CLI
-bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载与 ingest 宿主路径
+bash scripts/e2e-installers.sh          # 先跑仓库根 6 个连接器测试（含 download/mcp config）；再用独立项目 feedstock-eval-17、端口 9143/9644 验证中心安装器 + 连接器独立包安装/升级/卸载与全局 CLI
+bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载、ingest/download 任务临时目录与本地 MCP
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
 bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/
@@ -573,7 +572,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
   1. 连接器 `public_fetch_url` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443/v1/files/content`）；
   2. 连接器证书 SAN 包含该 IP/DNS：优先在 `setup` 中使用独立连接器主机名（部署域名子域）或允许 CIDR 内的主机 IP 由中心自动签发（`CONNECTOR_CERT_ALLOWED_DOMAINS`/`CONNECTOR_CERT_ALLOWED_CIDRS`），或使用组织 CA 预签证书；开发/验收证书用 `EXTRA_SAN_IPS` 或重签证书；调用方信任部署 CA/组织 CA；
   3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
-  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；MCP 同样直连连接器并校验 SHA-256。
+  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；宿主机 CLI `feedstock-connector download` 同样直连连接器并校验 SHA-256 后写入宿主目标。
 - 反向代理/TLS 终止：当前不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
 - 连接器 IP 白名单不在当前范围；互联网暴露时请自行加网络层访问控制。
 
@@ -604,7 +603,13 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | `feedstock-connector: command not found` | 全局 CLI 目录不在 PATH | 按安装输出配置 PATH（`export PATH=...` 或写入 `~/.bashrc`/`~/.profile`）；Windows 重新打开终端或检查 HKCU `Path` |
 | 安装/升级报全局 CLI 同名文件冲突 | 目标位置已有非本项目同名文件 | 交互确认替换；非交互改用 `--cli-dir`/`-CliDir` 或确认后加 `--force-cli`/`-ForceCli` |
 | `feedstock-connector status` 报实例非法/指针无效 | 安装目录缺少/损坏 `install.env`、`INSTALL_DIR` 不一致，或指针指向非安装目录/符号链接 | 用 `feedstock-connector --home <安装目录> status` 定位；必要时重装，或 `feedstock-connector use <安装目录>` 重新写入指针 |
-| 容器 `ingest` 报 `local_disk_path` 被拒绝 | 相对路径、容器系统路径、目录、含冒号或源文件不可读 | 改用连接器主机上的绝对普通文件路径（如 `/home/<用户>/...`、`/srv/...`），确认当前用户可读并重试 |
+| 容器 `ingest` 报 `local_disk_path` 错误 | 源文件缺失/不可读、目录/非普通文件、非规范路径（`.`/`..`/`//`/尾部 `/`）、控制字符、非法 JSON，或磁盘空间不足/复制失败 | 改用连接器主机上的普通可读文件路径（相对路径按当前工作目录解析，`/data`/`/data/...` 保持原样），确认 `data/` 所在磁盘空间与读权限后重试；失败不会启动 ingest 容器 |
+| 本地 MCP 返回 `403 access.denied` | 请求不是直接 loopback 对端，或带 `Origin` 头 | 使用 `https://127.0.0.1:<CONNECTOR_PORT>/mcp` 直连；不要经反向代理或浏览器调用 |
+| 本地 MCP 返回 `401`/`503` | PAT 缺失/不匹配，或 `data/secrets/pat.txt` 缺失/为空/不可读 | 重新运行 `feedstock-connector mcp config` 核对 PAT；完成 `feedstock-connector setup` 并确认 PAT 文件可读；检查 `WWW-Authenticate` 与错误码 |
+| 本地 MCP 返回 `400` + `-32602` | 非 `initialize` 请求缺少或使用了不支持的 `MCP-Protocol-Version` | 发送 `MCP-Protocol-Version: 2025-11-25`（或 `2025-06-18`） |
+| `feedstock-connector mcp config` 退出 2 | 未完成 setup、配置缺失、PAT 缺失/为空或含非法字符 | 先完成 `feedstock-connector setup` 并写入 `data/secrets/pat.txt`；注意输出含敏感 PAT，勿写入日志/仓库 |
+| `feedstock-connector download` 退出 1 且提示 start | 连接器未运行（下载需要本机连接器核销 ticket 并取数） | 运行 `feedstock-connector start` 后重试；若提示 `connector.offline` 检查中心在线状态 |
+| `feedstock-connector download` 报目标已存在/目录/符号链接 | `--out` 已存在且未传 `--force`、指向目录或非普通文件；`--force` 只替换目标本身不写穿符号链接 | 确认目标路径并加 `--force`，或换用新的 `--out` 文件名 |
 | 卸载提示保留全局 CLI/指针 | 当前指针缺失、指向其他安装或指针无效 | 先用 `feedstock-connector use <安装目录>` 指向要卸载的实例，或核对归属后手动清理 |
 | Windows 终端中 `feedstock-connector` 不可用 | HKCU `Path` 已追加但当前终端未刷新 | 重新打开终端；仍不可用时检查 `%LOCALAPPDATA%\Microsoft\WindowsApps` 或 `<InstallDir>\bin` 是否在用户 PATH |
 
@@ -614,13 +619,13 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 
 - **平台/环境**：Linux（含 WSL2）为自动化验证平台；Windows 连接器包已完成结构/哈希/入口脚本检查，真实 Windows 安装、`setup`、证书信任与运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，**未完成前不得宣称 Windows 通过**；macOS 不提供包。未接入 CI；验收由本地脚本驱动。
 - **部署形态**：仅 Docker Compose；无 Kubernetes、高可用、多副本、滚动升级、备份/恢复、监控告警、自动日志轮转（可自行配置 Docker log driver）；systemd/Windows Service 未实现。
-- **证书**：开发/自动化验收使用仓库固定测试 CA（`docker/certs/test-ca.crt`）；独立部署使用自签部署 CA 或组织 CA，启用签发时中心自动签发连接器短期证书，`GET /api/v1/ca` 提供公开 CA 证书。无 CRL/OCSP、在线吊销/查询、自动续期或 CA 自动轮换；系统信任安装成功路径需 root/免密 sudo 环境补测（失败/无权限提示已验证）；反向代理/TLS 终止未内置验证；连接器/MCP 包签名与发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，当前版本不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
-- **连接器**：Linux 容器离线包、Linux 独立包与 Windows 安装包三种形态已交付，统一提供实例控制入口与全局 CLI `feedstock-connector`，支持安装/升级/`--reconfigure`/卸载与全局 CLI 冲突处理（`--cli-dir`/`--force-cli`、Windows `-CliDir`/`-ForceCli`）；连接器包不含 `skills/`。Windows 原生入口（`.cmd`/`.ps1`/`node.exe`）、WinForms 托盘、全局 CLI PATH 生效、指针 ACL、安装/更新/卸载（确认/`-Yes`/`-PurgeData`/自删除失败提示）、启动项、证书存储与交互式 `setup` 需在真实 Windows 人工验收；系统服务化（systemd/Windows Service）未实现，仅给出 Linux 手工示例。跨设备取数需证书 SAN + 网络可达，自动化以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
+- **证书**：开发/自动化验收使用仓库固定测试 CA（`docker/certs/test-ca.crt`）；独立部署使用自签部署 CA 或组织 CA，启用签发时中心自动签发连接器短期证书，`GET /api/v1/ca` 提供公开 CA 证书。无 CRL/OCSP、在线吊销/查询、自动续期或 CA 自动轮换；系统信任安装成功路径需 root/免密 sudo 环境补测（失败/无权限提示已验证）；反向代理/TLS 终止未内置验证；连接器包签名与发布流程未实现。长期演示部署（隔离目录/端口/项目）见 [demo-deploy.md](demo-deploy.md)。**NAT/内外网访问、SAN 规划（内外 IP/统一域名）、多 fetch 地址等生产部署事项已记录在 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」，当前版本不实现；生产部署已确认连接器与中心使用同一组织 CA 签发。**
+- **连接器**：Linux 容器离线包、Linux 独立包与 Windows 安装包三种形态已交付，统一提供实例控制入口与全局 CLI `feedstock-connector`，支持安装/升级/`--reconfigure`/卸载与全局 CLI 冲突处理（`--cli-dir`/`--force-cli`、Windows `-CliDir`/`-ForceCli`），并提供内嵌本地 MCP、`mcp config` 与 CLI `download`；连接器包不含 `skills/`。Windows 原生入口（`.cmd`/`.ps1`/`node.exe`）、WinForms 托盘、全局 CLI PATH 生效、指针 ACL、安装/更新/卸载（确认/`-Yes`/`-PurgeData`/自删除失败提示）、启动项、证书存储、交互式 `setup` 与本地 `/mcp`/`mcp config`/`download` 需在真实 Windows 人工验收；系统服务化（systemd/Windows Service）未实现，仅给出 Linux 手工示例。跨设备取数需证书 SAN + 网络可达，自动化以本机回环 + 主机 IP 负向验证为主，未做真实多机验收。NAT/生产网络部署事项见 [docs/backlog.md](backlog.md)「生产部署与网络（MVP 后）」。
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
 - **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料检索验收（L5）未完成，`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示/挑战/留出集评测见 [design/semantic-recall.md](design/semantic-recall.md)、[semantic-recall.md](semantic-recall.md) 与 [tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
 - **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；采用确定性词法归一化、多 token 覆盖与摘要关键词 CJK 二元 n-gram + BM25，不做词典/统计中文分词；不默认引入 rerank/LLM 重排、查询改写或新 embedding 模型；不做正文 chunk；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
-- **Agent 接入**：MCP 仅提供检索、项目详情、访问申请与直连下载，不提供数据治理 MCP、检索 CLI、审批/拒绝/撤销/管理权操作或代他人申请；共享 HTTP 模式下载目录不做多租户隔离；不支持 `2026-07-28` 无握手协议修订。数据治理 SKILL 独立打包为 `feedstock-data-governance.zip`，只调用 PATH 中的全局 CLI `feedstock-connector`（`status`/`start`/`ingest`）；CLI 缺失或实例未完成 `setup` 时停止并提示先安装连接器、完成 `setup`，不读取或索要配置/PAT；SKILL 不改变权限或审批规则。检索通过 MCP 或中心 Web 完成，不提供检索 SKILL。
-- **范围外**：数据检索 CLI、数据治理 MCP、systemd/Windows Service、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、CRL/OCSP、备份恢复、登录失败锁定、SSO/MFA、系统配置管理 API/界面。
+- **Agent 接入**：连接器内嵌本地 MCP 仅提供检索、项目详情、访问申请三个工具；仅接受同主机 loopback、使用连接器 PAT、单用户使用，不提供 stdio、远端 MCP/远端文件系统/远端下载交付或共享 HTTP 多用户部署；不支持 `2026-07-28` 无握手协议修订。下载统一由宿主机 CLI `feedstock-connector download` 完成；`mcp config` 离线输出配置（含敏感 PAT）。不提供数据治理 MCP、检索 CLI、检索 SKILL、审批/拒绝/撤销/管理权操作或代他人申请。数据治理 SKILL 独立打包为 `feedstock-data-governance.zip`，只调用 PATH 中的全局 CLI `feedstock-connector`（`status`/`start`/`ingest`）；CLI 缺失或实例未完成 `setup` 时停止并提示先安装连接器、完成 `setup`，不读取或索要配置/PAT；SKILL 不改变权限或审批规则。检索与访问申请通过本地 MCP 或中心 Web 完成；Windows 下本地 MCP/`mcp config`/`download` 未实机验证。
+- **范围外**：数据检索 CLI、数据治理 MCP、独立 MCP 进程/stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付、systemd/Windows Service、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、CRL/OCSP、备份恢复、登录失败锁定、SSO/MFA、系统配置管理 API/界面。
 - **验收记录**：构建/运行耗时、用例统计与日志扫描结果见 [acceptance-record.md](acceptance-record.md)。
 
 ---
@@ -642,18 +647,15 @@ bash scripts/package-center.sh             # 中心源码发布包 → tmp/cente
 bash scripts/package-center-offline.sh     # 中心离线镜像安装/更新包 → tmp/center-package-offline/
 bash scripts/package-connector.sh          # 连接器 Linux/Windows 独立包 → tmp/connector-package/
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
-bash scripts/package-mcp.sh                # MCP 二进制包 → tmp/mcp-package/
 bash scripts/package-skills.sh             # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance.zip
 bash scripts/e2e-installers.sh             # 中心安装器 + 连接器独立包端到端验证（独立栈，自清理）
 bash scripts/e2e-offline-packages.sh       # 连接器容器离线包端到端验证（独立栈，自清理）
 bash tests/connector/test-global-cli.sh    # 全局 CLI：帮助/版本/实例选择/指针/冲突/转发
 bash tests/connector/test-control-entry.sh # 实例控制入口：status/info JSON、启停、卸载、Windows 模板静态
-bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest 宿主路径
-bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载
-bash tests/connector/test-windows-files.sh # Windows 模板/安装器/卸载器静态检查
+bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest/download 任务临时目录与 mcp config
+bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载 + download/mcp config
+bash tests/connector/test-windows-files.sh # Windows 模板/安装器/卸载器静态检查（含 download/mcp config）
 bash tests/connector/test-skill-package.sh # SKILL 独立包内容与校验
-bash tests/mcp/run.sh                      # MCP 离线黑盒测试
-bash scripts/e2e-mcp.sh                    # MCP 实栈 E2E（独立栈，自清理）
 bash scripts/gen-certs.sh                  # 开发/验收证书：同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）
 bash scripts/test-db.sh                    # 临时 pgvector + go test
 
@@ -661,6 +663,8 @@ bash scripts/test-db.sh                    # 临时 pgvector + go test
 feedstock-connector status --json
 feedstock-connector start
 feedstock-connector ingest --request ./ingest-request.json
+feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+feedstock-connector mcp config --json      # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes        # 默认保留 data/；--purge-data --yes 同时删除数据
 
 $DC ps

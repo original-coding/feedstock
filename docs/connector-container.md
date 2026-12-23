@@ -88,6 +88,8 @@ bash install-connector.sh --non-interactive \
     secrets/tls.crt
     secrets/tls.key
     storage/                      # 内容寻址原文、快照清单与当前指针
+    .ingest-tmp/                  # 容器 ingest 任务临时目录（按需创建，任务结束清理）
+    .download-tmp/                # 容器 download 任务临时目录（按需创建，任务结束清理）
   connector.sh                    # 实例控制入口（0755，来自 connector-control.sh）
   connector.env                   # Compose 运行期变量（0600）
   install.env                     # 安装状态（0644；INSTALL_FORMAT=1、INSTALL_KIND=container、项目/端口/镜像/数据目录/GLOBAL_CLI_PATH 等）
@@ -98,8 +100,8 @@ bash install-connector.sh --non-interactive \
 - `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container`、`INSTALL_DIR`、`PROJECT_NAME`、`CONNECTOR_PORT`、`CONNECTOR_DATA_DIR`、`HOST_UID`、`HOST_GID`、`CONNECTOR_UID`、`CONNECTOR_IMAGE`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`INSTALLED_AT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`（升级时保留首次 `INSTALLED_AT`）；不含 PAT、连接器凭据或私钥。`connector.env` 承载 `COMPOSE_PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_PORT`、`CONNECTOR_DATA_DIR`、`CONNECTOR_UID`、`HOST_GID`。
 - 运行时容器只把 `<安装目录>/data` 挂载到 `/data`；Node 运行时与 `dist/` 在镜像内，`app/` 不挂载进容器。数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时以镜像内非 root 用户（`CONNECTOR_UID=10001`）运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
 - 连接器不自动清理历史原文 blob/清单；磁盘容量由部署方规划。
-- 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9044），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心和本机 API。该端口需在宿主防火墙放行。
-- 容器只运行服务；`setup`/`ingest` 由安装器或实例控制入口启动一次性容器执行，共用同一数据目录。
+- 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9044），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心、本机 API 与本地 MCP（`https://127.0.0.1:<CONNECTOR_PORT>/mcp`，仅 loopback、连接器 PAT）。该端口需在宿主防火墙放行；容器形态的本地 MCP 依赖 host 网络，其他网络命名空间/其他主机/其他容器不支持。
+- 容器只运行服务；`setup`/`ingest`/`download` 由安装器或实例控制入口启动一次性容器执行，共用同一数据目录；`mcp config` 离线读取安装目录与 `data/`，不调用 Docker。
 - 连接器包不包含 `skills/`，安装器也不创建或更新技能目录；数据治理 SKILL 以独立包 `tmp/skill-packages/feedstock-data-governance.zip` 交付（见 [data-governance.md](data-governance.md) 与 `scripts/package-skills.sh`）。
 
 ## 4. 管理入口 `connector.sh`
@@ -115,20 +117,24 @@ bash install-connector.sh --non-interactive \
 | `restart [--timeout <秒>]` | 停止后重新启动并等待健康；不删除数据 |
 | `logs [--lines <n>] [-f]` | 查看连接器日志（Compose 日志；默认 100 行） |
 | `setup [setup 参数...]` | 停服后运行一次性容器 `setup --install-dir /data --listen-port <端口>`，成功后重启 |
-| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 通过一次性容器提交本机接入；默认使用 `/data/secrets/pat.txt` |
+| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 复制/改写任务临时目录后经一次性容器提交本机接入；默认使用 `/data/secrets/pat.txt` |
+| `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 经 `.download-tmp` 任务临时目录 + 一次性容器取数，宿主校验后原子复制到目标路径 |
+| `mcp config [--json]` | 离线输出本地 MCP 配置（不调用 Docker；含敏感 PAT） |
 | `uninstall [--purge-data] [--yes]` | 停止并移除容器，移除安装文件；仅当前指针指向自身时移除本项目全局 CLI 与指针；默认保留 `data/` |
 | `help [命令]` | 显示帮助 |
 
 - 全局 CLI 的 `start`/`stop`/`restart` 不接受参数；直接调用 `connector.sh` 时 `start`/`restart` 支持 `--timeout`。`setup`/`ingest` 的参数校验和退出码与其它形态一致。
 - **`status --json` / `info --json`**：固定字段与 `online` 三态语义见 [connector.md](connector.md) 第 6.4 节。容器形态下控制入口通过一次性容器运行 `dist/instance.js` 读取 `/data` 并在输出中显示宿主 `config_path`/`pat_file`；Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。安装不完整或尚未完成 setup 时退出 2 且不输出 JSON。
-- **容器 `ingest` 与 `local_disk_path`**：请求文件是宿主文件，经 stdin 送入一次性容器。请求包含 `local_disk_path` 时，先用连接器镜像做一次只读扫描（无网络、无挂载），再把请求显式引用且校验通过的普通文件逐个以 `-v "<宿主路径>:<同路径>:ro"` 只读挂载到容器内同一绝对路径；不挂载父目录或整个宿主、不修改请求内容、重复路径只挂载一次。存在需额外挂载的宿主文件时，一次性容器以 `ingest --direct` 直接执行接入管道（共享 `data/` 存储与中心客户端，受跨进程项目锁保护）；请求不含需额外挂载的宿主文件（无 `local_disk_path` 或全部位于 `/data` 下）时，仍经常驻连接器的本地 API 处理。`/data` 或 `/data/...` 直接使用（`data/` 已挂载到 `/data`），不额外挂载。相对路径、非规范化路径（`.`/`..`/`//`/尾部 `/`）、符号链接（含路径中任一符号链接分量，必须与真实路径一致）、控制字符、含冒号、目录/非普通文件，以及容器系统路径（`/app`、`/bin`、`/sbin`、`/lib`、`/lib32`、`/lib64`、`/libx32`、`/usr`、`/etc`、`/proc`、`/sys`、`/dev`、`/run`、`/boot`、`/root`、`/var/run`、`/var/lib/docker`、`/var/lib/containerd`）一律拒绝；源文件不存在或当前用户不可读时在启动 ingest 容器前报错（退出 1），相对/规范化/目录/冒号/系统路径/非法 JSON 退出 2。错误均为中文并含下一步。root 安装时容器以非 root 用户运行，宿主源文件需对该 UID 可读（如 `0644`）；root 用户的数据应放在 `/srv`、`/opt`、`/mnt` 等普通路径，不要使用 `/root`。
+- **容器 `ingest` 与 `local_disk_path`**：宿主机解析请求中 `files[].local_disk_path` 与校验请求；`/data` 或 `/data/...` 保持原样（`data/` 已挂载到 `/data`），相对路径按控制入口当前工作目录解析，其余宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 下的唯一临时文件（序号前缀避免重名；符号链接解析为真实普通文件内容，悬空链接按缺失、指向目录按目录报错），并生成请求临时副本把对应路径改写为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`；随后经一次性容器 `ingest --config /data/connector.json --request -`（stdin 传入改写后请求）走常驻 serve 本地 API。不挂载任何宿主源文件，不使用 `--direct`，项目并发由 serve 进程内锁保证（409 `connector.conflict`）；复制只要求当前用户可读，不依赖宿主挂载权限。缺失/不可读退出 1；目录/非普通文件/非规范路径（`.`/`..`/`//`/尾部 `/`）/控制字符/非法 JSON 退出 2；磁盘空间不足或复制失败在启动 ingest 容器前报错并清理，不启动容器。任务目录 `0700`、复制文件 `0600`；root 安装时复制文件 `chown` 为容器运行 UID（默认 10001）保证可读。成功/失败/中断清理任务目录；`start`/`setup` 清理超过 1 小时且无存活持有进程的陈旧 `.ingest-tmp` 残留（空根目录保留）。错误均为中文并含下一步。
+- **容器 `download` 与任务临时目录**：控制入口创建 `<data>/.download-tmp/<任务ID>/`，一次性容器运行 `download --config /data/connector.json ... --out /data/.download-tmp/<任务ID>/payload --json`（仅挂载 `data:/data`，不挂载 `--out` 目标目录/文件）；宿主机校验 `payload` 为普通文件且 SHA-256/大小与运行时结果一致，再在宿主目标目录用临时文件 + `cp` + `chmod 0600` + `sync` + SHA-256 复核 + 原子重命名写入 `--out`（`--force` 只替换目标本身，不写穿符号链接；目标已存在/目录/非普通文件按规则失败并保留旧目标），成功/失败/中断清理任务目录与宿主临时文件；`start`/`setup` 按与 `.ingest-tmp` 相同策略清理陈旧 `.download-tmp` 残留。下载需要连接器运行中；未运行退出 1 并提示 `start`。`--json` 输出宿主目标 `path` 与 `file_id`、`project_id`、`bytes`、`sha256`、`content_hash`，不含容器临时路径。
+- **`mcp config`**：离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA，不调用 Docker、不启动容器、不访问中心；输出 `transport`、`url`（`https://127.0.0.1:<CONNECTOR_PORT>/mcp`）、`headers`、`ca_file`（容器 `/data` 映射为宿主路径）、`ca_fingerprint`、`data_dir`（宿主路径，`instructions` 注明容器内 `/data`）、`download_command`、`mcp_servers` 与 `instructions`；PAT 缺失/为空/未 setup 退出 2 并提示先完成 setup；`listen_host` 仅绑定非 loopback 地址时 stderr 给出中文提示且 `instructions` 标明本地 MCP 不可用（JSON 字段不变）；输出含敏感 PAT，勿写入日志或仓库。
 - **卸载**：默认保留 `data/`；`--purge-data` 才删除数据（交互模式二次确认，默认否）；`--yes` 跳过确认，非交互未传 `--yes` 退出 2 且不做修改。停止并移除容器（不删卷）后移除 `app/`、日志、`.docker-config`、`connector.sh`、`connector.env`、`install.env`、`install-info.txt` 与残留目录；当前指针缺失、指向其他安装或无效时保留全局 CLI 与指针并提示；仅当指针指向自身时删除全局 CLI 与指针；递归删除前校验目标位于安装目录内，`--purge-data` 拒绝安装目录外的数据目录。卸载不移除已加载到本机 Docker 的镜像。
 - 也可以用原始 `docker compose -p <project> --env-file <安装目录>/connector.env -f <安装目录>/app/docker/connector-compose.yaml ...` 管理，但推荐通过 `connector.sh` 或全局 CLI。
 
 ## 5. 与独立连接器包的关系
 
 - 本文的容器包用于 Linux 运维安装/升级；`scripts/package-connector.sh` 产出的自带 Node 运行时独立包用于不走容器的 Linux/Windows 场景，同样提供顶层 `install-connector.sh`、`connector.sh`、全局 CLI 与卸载。
-- 两个包共用同一套连接器 `setup`/`serve`/`ingest` 行为、实例控制命令面、全局 CLI 与配置格式；差别只在运行载体、安装布局、持久化目录与网络方式。
+- 两个包共用同一套连接器 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP（`/mcp`）、实例控制命令面、全局 CLI 与配置格式；差别只在运行载体、安装布局、持久化目录与网络方式。
 - 连接器实现、权限与取数规则不变；见 [connector.md](connector.md) 与 [current.md](current.md)。
 
 ## 6. 已知限制
@@ -136,5 +142,7 @@ bash install-connector.sh --non-interactive \
 - 仅 Linux + Docker Compose 单机；无 systemd 托管、自动续期、CRL/OCSP、在线证书吊销、备份恢复、回滚或镜像签名。
 - 使用 host 网络，一个宿主端口同时只能运行一个连接器；多实例需分配不同 `--port` 或使用独立宿主。
 - 安装包按主机架构构建；跨架构需在目标架构上重新打包。
-- 容器内不安装系统信任；调用方信任由部署方/浏览器单独处理。
+- 容器内不安装系统信任；调用方信任由部署方/浏览器/本地 agent 单独处理（`mcp config` 输出 `ca_file`/`ca_fingerprint` 供客户端核对）。
+- 本地 MCP 仅接受同主机 loopback 且使用连接器 PAT，依赖 host 网络；不提供远端 MCP/远端文件系统/远端下载交付，也不支持多用户共享连接器。
+- 容器 `ingest`/`download` 的任务临时目录复制受 `data/` 磁盘空间与宿主文件读取权限影响；文件不会进入 `storage/` 布局；`start`/`setup` 清理陈旧残留。
 - Windows 连接器不通过本流程安装；其托盘后台形态为独立交付项。

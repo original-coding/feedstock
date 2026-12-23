@@ -17,6 +17,11 @@ export interface StartConnectorOptions {
   logSink?: LogSink;
   /** Test-only fault injection hooks. */
   hooks?: IngestHooks;
+  /**
+   * Path of the loaded connector.json. Its directory is the data directory used to locate
+   * `secrets/pat.txt`; when omitted, the parent of `storage_dir` is used as a fallback.
+   */
+  configPath?: string;
 }
 
 export interface ConnectorHandle {
@@ -90,7 +95,13 @@ export async function startConnector(
 
   const ingest = new IngestService({ storage, center, logger, hooks: options.hooks });
   const fetchService = new FetchService({ storage, center, logger });
-  const handler = createRequestHandler({ config, ingest, fetch: fetchService, logger });
+  const handler = createRequestHandler({
+    config,
+    configPath: options.configPath,
+    ingest,
+    fetch: fetchService,
+    logger,
+  });
   const server = https.createServer({ cert: tlsCert, key: tlsKey, minVersion: 'TLSv1.2' }, handler);
 
   try {

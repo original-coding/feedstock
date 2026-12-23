@@ -267,6 +267,28 @@ if (cmd === 'setup') {
   console.log('Setup 完成（stub）');
   process.exit(0);
 }
+if (cmd === 'download') {
+  record('download');
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log('stub download help: --project-id --file-id --out --force --json');
+    process.exit(0);
+  }
+  if (process.env.STUB_DOWNLOAD_EXIT) process.exit(Number(process.env.STUB_DOWNLOAD_EXIT));
+  const out = argValue('--out') || '';
+  const content = process.env.STUB_DOWNLOAD_CONTENT || 'stub standalone payload';
+  const buf = Buffer.from(content, 'utf8');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, buf, { mode: 0o600 });
+  const sha = require('node:crypto').createHash('sha256').update(buf).digest('hex');
+  const projectId = argValue('--project-id') || '';
+  const fileId = argValue('--file-id') || '';
+  if (argv.includes('--json')) {
+    console.log(JSON.stringify({ file_id: fileId, project_id: projectId, path: out, bytes: buf.length, sha256: sha, content_hash: sha }));
+  } else {
+    console.log('已下载文件到：' + out);
+  }
+  process.exit(0);
+}
 if (cmd === 'ingest') {
   record('ingest');
   console.log(JSON.stringify({ status: 'created' }));
@@ -662,6 +684,66 @@ run_case - feedstock-connector logs --lines 5
 assert_rc "全局 CLI logs 退出 0" 0
 assert_contains "logs 输出包含运行日志" "$OUT" "connector listening"
 
+# --- mcp config：安装后的独立包（离线可用，输出 PAT 按设计）---
+DL_PID="0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
+run_case - feedstock-connector mcp config --json
+assert_rc "独立包 mcp config --json 退出 0" 0
+printf '%s\n' "$OUT" >"$TMP/mcp-config.json"
+assert_eq "mcp config URL 使用实例端口" "https://127.0.0.1:$PORT/mcp" "$(json_get "$TMP/mcp-config.json" 'data.url')"
+assert_eq "mcp config transport" "streamable-http" "$(json_get "$TMP/mcp-config.json" 'data.transport')"
+assert_eq "mcp config data_dir" "$C_INSTALL/data" "$(json_get "$TMP/mcp-config.json" 'data.data_dir')"
+assert_eq "mcp config ca_file 为宿主 CA 路径" "$C_INSTALL/data/secrets/ca.crt" "$(json_get "$TMP/mcp-config.json" 'data.ca_file')"
+assert_eq "mcp config ca_fingerprint 对非 PEM CA 为 null" "null" "$(json_get "$TMP/mcp-config.json" 'data.ca_fingerprint')"
+assert_eq "mcp config download_command" "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_get "$TMP/mcp-config.json" 'data.download_command')"
+assert_eq "mcp config Authorization 使用数据源 PAT" "Bearer fspat_stub_pat_do_not_leak" "$(json_get "$TMP/mcp-config.json" 'data.headers.Authorization')"
+assert_eq "mcp config mcp_servers 含 feedstock_mcp http" "http|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcp_servers.feedstock_mcp;process.stdout.write([s.type,s.url,s.headers.Authorization].join("|"));' "$TMP/mcp-config.json")"
+assert_not_contains "mcp config 不含连接器凭据" "$OUT$ERR" "fsc_stub_credential_do_not_leak"
+assert_contains "mcp config 按设计输出 PAT" "$OUT" "fspat_stub_pat_do_not_leak"
+run_case - feedstock-connector mcp config
+assert_rc "独立包 mcp config 人读输出退出 0" 0
+assert_contains "mcp config 人读提示敏感 PAT" "$OUT" "PAT（敏感）"
+assert_contains "mcp config 人读含 mcpServers 示例" "$OUT" "mcpServers 示例"
+
+# --- download：独立包经运行时直接写入宿主目标 ---
+DL_OUT="$C_WORK/dl/report.md"
+DL_PAYLOAD="standalone payload $RANDOM"
+STUB_DOWNLOAD_CONTENT="$DL_PAYLOAD" run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_OUT" --json
+assert_rc "独立包 download --json 退出 0" 0
+printf '%s\n' "$OUT" >"$TMP/download.json"
+assert_eq "download path 为宿主目标" "$DL_OUT" "$(json_get "$TMP/download.json" 'data.path')"
+assert_eq "download project_id" "$DL_PID" "$(json_get "$TMP/download.json" 'data.project_id')"
+assert_eq "download file_id" "$DL_FID" "$(json_get "$TMP/download.json" 'data.file_id')"
+assert_eq "download 写入目标内容" "$DL_PAYLOAD" "$(cat "$DL_OUT")"
+assert_eq "download 目标权限 0600" "600" "$(stat -c '%a' "$DL_OUT")"
+DL_LOG_TEXT="$(grep '"cmd":"download"' "$C_STUB_LOG" || true)"
+assert_contains "download 由运行时处理（--config 指向实例）" "$DL_LOG_TEXT" "\"--config\",\"$C_INSTALL/data/connector.json\""
+assert_contains "download 转发 --out 为宿主绝对路径" "$DL_LOG_TEXT" "\"--out\",\"$DL_OUT\""
+assert_contains "download 转发 --json" "$DL_LOG_TEXT" "\"--json\""
+assert_not_contains "download 输出不泄漏 PAT" "$OUT$ERR" "fspat_stub_pat_do_not_leak"
+assert_not_contains "download 输出不泄漏连接器凭据" "$OUT$ERR" "fsc_stub_credential_do_not_leak"
+
+DL_HUMAN="$C_WORK/dl/human.md"
+run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_HUMAN"
+assert_rc "独立包 download 人读输出退出 0" 0
+assert_contains "download 人读输出中文摘要" "$OUT" "已下载"
+assert_contains "download 人读输出宿主路径" "$OUT" "$DL_HUMAN"
+
+printf 'old\n' >"$DL_OUT"
+BEFORE_DL="$(grep -c '"cmd":"download"' "$C_STUB_LOG" || true)"
+run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_OUT"
+assert_rc "独立包 download 已存在目标未带 --force 退出 1" 1
+assert_contains "download 已存在目标提示 --force" "$ERR" "--force"
+assert_eq "download 已存在目标被保留" "old" "$(cat "$DL_OUT")"
+assert_eq "download 已存在目标不调用运行时" "$BEFORE_DL" "$(grep -c '"cmd":"download"' "$C_STUB_LOG" || true)"
+STUB_DOWNLOAD_CONTENT="forced" run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_OUT" --force --json
+assert_rc "独立包 download --force 退出 0" 0
+assert_eq "download --force 覆盖目标" "forced" "$(cat "$DL_OUT")"
+DL_DIR_TARGET="$C_WORK/dl/dir"; mkdir -p "$DL_DIR_TARGET"
+run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DIR_TARGET" --force
+assert_rc "独立包 download 目标为目录退出 1" 1
+assert_contains "download 目录目标中文错误" "$ERR" "目录"
+
 # stop：停止进程、保留 data/。
 run_case - feedstock-connector stop
 assert_rc "stop 退出 0" 0
@@ -673,6 +755,30 @@ run_case - feedstock-connector status --json
 assert_rc "停止后 status --json 仍退出 0" 0
 printf '%s\n' "$OUT" >"$TMP/status-stopped.json"
 assert_eq "停止后 process_state stopped" "stopped" "$(json_get "$TMP/status-stopped.json" 'data.process_state')"
+
+# mcp config 离线可用（连接器停止），download 需要运行中的连接器。
+run_case - feedstock-connector mcp config --json
+assert_rc "停止时 mcp config --json 仍退出 0" 0
+printf '%s\n' "$OUT" >"$TMP/mcp-config-stopped.json"
+assert_eq "停止时 mcp config 仍输出配置" "$C_INSTALL/data" "$(json_get "$TMP/mcp-config-stopped.json" 'data.data_dir')"
+
+DL_STOPPED="$C_WORK/dl/stopped.md"
+run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_STOPPED" --json
+assert_rc "停止时 download 退出 1" 1
+assert_contains "停止时 download 提示未运行" "$ERR" "未运行"
+assert_contains "停止时 download 给出 start 下一步" "$ERR" "feedstock-connector start"
+assert_no_file "停止时 download 不写目标" "$DL_STOPPED"
+
+# PAT 缺失：mcp config/download 退出 2 并提示 setup。
+mv "$C_INSTALL/data/secrets/pat.txt" "$C_CASE/pat.bak"
+run_case - feedstock-connector mcp config --json
+assert_rc "缺少 PAT 时 mcp config 退出 2" 2
+assert_eq "缺少 PAT 时 mcp config 不输出 JSON" "" "$OUT"
+assert_contains "缺少 PAT 时 mcp config 提示 setup" "$ERR" "feedstock-connector setup"
+run_case - feedstock-connector download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_STOPPED" --json
+assert_rc "缺少 PAT 时 download 退出 2" 2
+assert_contains "缺少 PAT 时 download 提示 setup" "$ERR" "feedstock-connector setup"
+cp "$C_CASE/pat.bak" "$C_INSTALL/data/secrets/pat.txt"
 
 # start / restart：不删除 data/。
 run_case - feedstock-connector start

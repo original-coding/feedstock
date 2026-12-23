@@ -42,6 +42,28 @@ assert_not_contains() { # haystack needle label
 assert_file_exists() { if [ -e "$1" ] || [ -L "$1" ]; then pass "$2"; else fail "$2" "missing: $1"; fi; }
 assert_file_absent() { if [ -e "$1" ] || [ -L "$1" ]; then fail "$2" "unexpectedly exists: $1"; else pass "$2"; fi; }
 
+count_occurrences() { # haystack needle
+  local hay="$1" needle="$2" n=0 rest="$1"
+  while :; do
+    case "$rest" in
+      *"$needle"*) n=$((n + 1)); rest="${rest#*"$needle"}" ;;
+      *) break ;;
+    esac
+  done
+  printf '%s' "$n"
+}
+
+assert_no_secrets() { # label text
+  local label="$1" hay="$2" pat bad=0
+  for pat in 'fspat_' 'fsc_' 'BEGIN PRIVATE KEY' 'BEGIN CERTIFICATE'; do
+    if printf '%s' "$hay" | grep -qF -- "$pat"; then
+      fail "$label: must not leak secret pattern <$pat>"
+      bad=1
+    fi
+  done
+  if [ "$bad" -eq 0 ]; then pass "$label: no secrets in output"; fi
+}
+
 if [ -z "$NODE_BIN" ]; then
   echo "node is required for tests/connector/test-control-entry.sh" >&2
   exit 1
@@ -90,6 +112,13 @@ free_port() {
   '
 }
 
+env_file_get_port() { # install.env -> CONNECTOR_PORT value
+  local v
+  v="$(grep -m1 '^CONNECTOR_PORT=' "$1" 2>/dev/null | cut -d= -f2- | tr -d '\r"')"
+  [ -n "$v" ] || v=9044
+  printf '%s' "$v"
+}
+
 # ---------------------------------------------------------------------------
 # Stub helpers
 # ---------------------------------------------------------------------------
@@ -103,7 +132,12 @@ write_fake_docker() {
   cat >"$path" <<'FAKE_DOCKER_EOF'
 #!/usr/bin/env bash
 set -u
-printf '%s\n' "$*" >> "${FAKE_DOCKER_LOG:?}"
+# 单行记录每次调用（把参数内换行转义），便于断言参数与 helper 脚本标记。
+log_line=""
+for log_arg in "$@"; do
+  log_line+="${log_arg//$'\n'/\\n} "
+done
+printf '%s\n' "$log_line" >> "${FAKE_DOCKER_LOG:?}"
 state="${FAKE_DOCKER_STATE:?}"
 cmd="${1:-}"
 shift || true
@@ -174,6 +208,17 @@ case "$cmd" in
         exit 0
       fi
     fi
+    # 镜像内 node helper（请求解析 / local_disk_path 改写）：脚本经 -e 传入，只走 stdin/stdout，不挂载文件。
+    helper_script=""
+    for arg in "$@"; do
+      case "$arg" in
+        *FEEDSTOCK_INGEST_PARSE_V1*|*FEEDSTOCK_INGEST_REWRITE_V1*) helper_script="$arg" ;;
+      esac
+    done
+    if [ -n "$helper_script" ]; then
+      node -e "$helper_script"
+      exit $?
+    fi
     if printf '%s\n' "$@" | grep -qxF '/app/dist/instance.js'; then
       sub=""
       for arg in "$@"; do
@@ -204,11 +249,63 @@ case "$cmd" in
       fi
       exit 0
     fi
+    # One-shot download: write the payload into the task temp dir under /data, print result JSON,
+    # and snapshot .download-tmp so assertions can inspect mount args / task perms / content.
+    if printf '%s\n' "$@" | grep -qxF 'download'; then
+      dl_data_src=""; dl_out=""; dl_pid=""; dl_fid=""; dl_prev=""
+      for arg in "$@"; do
+        if [ "$dl_prev" = "-v" ]; then case "$arg" in *:/data) dl_data_src="${arg%:/data}" ;; esac; fi
+        if [ "$dl_prev" = "--out" ]; then dl_out="$arg"; fi
+        if [ "$dl_prev" = "--project-id" ]; then dl_pid="$arg"; fi
+        if [ "$dl_prev" = "--file-id" ]; then dl_fid="$arg"; fi
+        dl_prev="$arg"
+      done
+      dl_host_out="$dl_out"
+      case "$dl_out" in
+        /data/*) dl_host_out="$dl_data_src/${dl_out#/data/}" ;;
+      esac
+      dl_no_payload="${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}"
+      dl_content="${FAKE_DOCKER_DOWNLOAD_CONTENT:-fake downloaded payload}"
+      if [ "$dl_no_payload" != "1" ] && [ -n "$dl_host_out" ]; then
+        mkdir -p -- "$(dirname -- "$dl_host_out")" 2>/dev/null || true
+        printf '%s' "$dl_content" >"$dl_host_out"
+      fi
+      if [ -n "$dl_data_src" ] && [ -d "$dl_data_src/.download-tmp" ]; then
+        rm -rf "$state/download-snapshot"
+        mkdir -p "$state/download-snapshot"
+        cp -a "$dl_data_src/.download-tmp/." "$state/download-snapshot/" 2>/dev/null || true
+      fi
+      if [ -n "${FAKE_DOCKER_DOWNLOAD_SLEEP:-}" ]; then sleep "$FAKE_DOCKER_DOWNLOAD_SLEEP"; fi
+      if [ -n "${FAKE_DOCKER_DOWNLOAD_EXIT:-}" ]; then exit "$FAKE_DOCKER_DOWNLOAD_EXIT"; fi
+      dl_bytes="0"; dl_sha=""
+      if [ "$dl_no_payload" != "1" ] && [ -f "$(dirname -- "$dl_host_out")/$(basename -- "$dl_host_out")" ]; then
+        dl_bytes="$(stat -c '%s' -- "$dl_host_out" 2>/dev/null || printf '0')"
+        dl_sha="$(sha256sum -- "$dl_host_out" 2>/dev/null | awk '{print $1}')"
+      fi
+      [ -n "$dl_sha" ] || dl_sha="$(printf '%s' "$dl_content" | sha256sum | awk '{print $1}')"
+      if [ -n "${FAKE_DOCKER_DOWNLOAD_SHA:-}" ]; then dl_sha="$FAKE_DOCKER_DOWNLOAD_SHA"; fi
+      printf '{"file_id":"%s","project_id":"%s","path":"%s","bytes":%s,"sha256":"%s","content_hash":"%s"}\n' \
+        "$dl_fid" "$dl_pid" "$dl_out" "$dl_bytes" "$dl_sha" "$dl_sha"
+      exit 0
+    fi
     # Non-help setup/ingest one-shot runs: capture stdin for ingest and exit with configured code.
     if printf '%s\n' "$@" | grep -qxF 'ingest'; then
       if [ -n "${FAKE_DOCKER_STDIN:-}" ]; then
         cat > "${FAKE_DOCKER_STDIN}"
       fi
+      # 快照挂载到 /data 的数据目录中的 .ingest-tmp，供断言复制/改写结果（真实容器清理后会删除）。
+      data_src=""; prev=""
+      for arg in "$@"; do
+        if [ "$prev" = "-v" ]; then case "$arg" in *:/data) data_src="${arg%:/data}" ;; esac; fi
+        prev="$arg"
+      done
+      if [ -n "$data_src" ] && [ -d "$data_src/.ingest-tmp" ]; then
+        rm -rf "$state/ingest-snapshot"
+        mkdir -p "$state/ingest-snapshot"
+        cp -a "$data_src/.ingest-tmp/." "$state/ingest-snapshot/" 2>/dev/null || true
+      fi
+      if [ -n "${FAKE_DOCKER_INGEST_SLEEP:-}" ]; then sleep "$FAKE_DOCKER_INGEST_SLEEP"; fi
+      if [ -n "${FAKE_DOCKER_INGEST_EXIT:-}" ]; then exit "$FAKE_DOCKER_INGEST_EXIT"; fi
       if [ -n "${FAKE_DOCKER_RUN_EXIT:-}" ]; then exit "$FAKE_DOCKER_RUN_EXIT"; fi
       printf '{"status":"created"}\n'
       exit 0
@@ -301,6 +398,7 @@ FAKE_INSTANCE_EOF
   cat >"$root/app/dist/cli.js" <<'FAKE_CLI_EOF'
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const args = process.argv.slice(2);
 if (process.env.FAKE_CLI_ARGS_LOG) fs.appendFileSync(process.env.FAKE_CLI_ARGS_LOG, JSON.stringify(args) + '\n');
 if (args[0] === 'setup' && (args.includes('--help') || args.includes('-h'))) {
@@ -320,6 +418,31 @@ if (args[0] === 'ingest') {
   }
   if (process.env.FAKE_CLI_EXIT) process.exit(Number(process.env.FAKE_CLI_EXIT));
   process.stdout.write('{"status":"created","project_id":"stub-project"}\n');
+  process.exit(0);
+}
+if (args[0] === 'download') {
+  const getArg = (flag) => {
+    const i = args.indexOf(flag);
+    return i >= 0 && i + 1 < args.length ? args[i + 1] : '';
+  };
+  if (args.includes('--help') || args.includes('-h')) {
+    process.stdout.write('STUB_DOWNLOAD_HELP --project-id --file-id --out --force --json\n');
+    process.exit(0);
+  }
+  if (process.env.FAKE_CLI_EXIT) process.exit(Number(process.env.FAKE_CLI_EXIT));
+  const out = getArg('--out');
+  const projectId = getArg('--project-id');
+  const fileId = getArg('--file-id');
+  const content = process.env.FAKE_CLI_DOWNLOAD_CONTENT || 'fake standalone payload';
+  const buf = Buffer.from(content, 'utf8');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, buf, { mode: 0o600 });
+  const sha = require('crypto').createHash('sha256').update(buf).digest('hex');
+  if (args.includes('--json')) {
+    process.stdout.write(JSON.stringify({ file_id: fileId, project_id: projectId, path: out, bytes: buf.length, sha256: sha, content_hash: sha }) + '\n');
+  } else {
+    process.stdout.write('已下载文件到：' + out + '\n');
+  }
   process.exit(0);
 }
 if (process.env.FAKE_CLI_EXIT) process.exit(Number(process.env.FAKE_CLI_EXIT));
@@ -486,13 +609,13 @@ run_entry() { # root args... [-- env...]
   err_file="$(mktemp "$TMP_ROOT/err.XXXXXX")"
   stdin_src="${RUN_STDIN:-/dev/null}"
   local -a passthrough=()
-  for var in FAKE_INSTANCE_ARGS_LOG FAKE_CLI_ARGS_LOG FAKE_CLI_STDIN FAKE_CLI_EXIT FAKE_DOCKER_LOG FAKE_DOCKER_STATE FAKE_DOCKER_STDIN FAKE_DOCKER_RUN_EXIT; do
+  for var in FAKE_INSTANCE_ARGS_LOG FAKE_CLI_ARGS_LOG FAKE_CLI_STDIN FAKE_CLI_EXIT FAKE_DOCKER_LOG FAKE_DOCKER_STATE FAKE_DOCKER_STDIN FAKE_DOCKER_RUN_EXIT FAKE_DOCKER_INGEST_EXIT; do
     if [ -n "${!var+x}" ]; then passthrough+=("$var=${!var}"); fi
   done
-  env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" \
+  ( cd "${RUN_CWD:-$PWD}" && env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" \
     ${passthrough[@]+"${passthrough[@]}"} \
     ${envs[@]+"${envs[@]}"} \
-    bash "$root/connector.sh" ${args[@]+"${args[@]}"} <"$stdin_src" >"$out_file" 2>"$err_file"
+    bash "$root/connector.sh" ${args[@]+"${args[@]}"} ) <"$stdin_src" >"$out_file" 2>"$err_file"
   RUN_RC=$?
   RUN_OUT="$(cat "$out_file")"
   RUN_ERR="$(cat "$err_file")"
@@ -637,6 +760,15 @@ run_entry "$ROOT_DIR" ingest --help
 assert_contains "$RUN_OUT" "--request" "ingest --help is Chinese and documents --request"
 assert_contains "$RUN_OUT" "--pat-file" "ingest --help documents --pat-file"
 assert_contains "$RUN_OUT" "feedstock-connector" "ingest --help mentions the global CLI"
+assert_contains "$RUN_OUT" ".ingest-tmp" "ingest --help documents the task temp directory"
+assert_contains "$RUN_OUT" "复制" "ingest --help documents copying source files"
+assert_contains "$RUN_OUT" "改写" "ingest --help documents rewriting local_disk_path"
+assert_contains "$RUN_OUT" "相对路径" "ingest --help documents relative path resolution"
+assert_contains "$RUN_OUT" "保持原样" "ingest --help documents /data paths kept as-is"
+assert_contains "$RUN_OUT" "serve" "ingest --help documents the serve local API path"
+assert_not_contains "$RUN_OUT" "只读挂载" "ingest --help no longer describes read-only host mounts"
+assert_not_contains "$RUN_OUT" "--direct" "ingest --help no longer advertises --direct"
+assert_not_contains "$RUN_OUT" "跨进程" "ingest --help no longer describes cross-process locks"
 
 run_entry "$ROOT_DIR" --version
 assert_eq "0" "$RUN_RC" "--version exits 0"
@@ -1284,6 +1416,318 @@ assert_eq "2" "$RUN_RC" "container ingest with a missing default PAT exits 2"
 assert_contains "$RUN_ERR" "setup" "missing default PAT points at setup"
 assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "missing PAT never launches a container"
 
+# 本节沿用 container-install 风格断言别名：assert_*2 label expected/actual。
+assert_eq2() { assert_eq "$2" "$3" "$1"; }
+assert_contains2() { assert_contains "$2" "$3" "$1"; }
+assert_not_contains2() { assert_not_contains "$2" "$3" "$1"; }
+
+# 以下用例需要默认 PAT 文件（前面的 missing PAT 用例已删除它）。
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$ROOT_DIR/data/secrets/pat.txt"
+chmod 0600 "$ROOT_DIR/data/secrets/pat.txt"
+
+make_ingest_request() { # out_file "path::local" ...
+  python3 - "$@" <<'PY'
+import json, sys
+out = sys.argv[1]
+files = []
+for i, spec in enumerate(sys.argv[2:]):
+    rel, lp = spec.split("::", 1)
+    files.append({
+        "path": rel,
+        "local_disk_path": lp,
+        "summary": f"fixture-{i}",
+        "content_hash": ("%064x" % (i + 1)),
+        "classification": "L1",
+    })
+req = {
+    "schema_version": "1",
+    "project": {"name": "control-ingest-tmp", "summary": "control ingest tmp", "tags": ["test"]},
+    "files": files,
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(req, f, ensure_ascii=False)
+PY
+}
+
+# 校验：改写请求保留非路径字段；/data 路径保持原样；宿主路径指向任务临时文件且复制内容与源一致。
+assert_host_ingest_rewrite() { # label original_request rewritten_file snapshot_dir cwd
+  local label="$1" orig="$2" rewritten="$3" snapshot="$4" cwd="$5" out=""
+  out="$(python3 - "$orig" "$rewritten" "$snapshot" "$cwd" <<'PY'
+import json, os, sys
+orig_path, rewritten_path, snapshot, cwd = sys.argv[1:5]
+with open(orig_path, encoding="utf-8") as f:
+    orig = json.load(f)
+with open(rewritten_path, encoding="utf-8") as f:
+    rew = json.load(f)
+errors = []
+if list(orig.keys()) != list(rew.keys()):
+    errors.append("top-level keys changed")
+for k in orig:
+    if k == "files":
+        continue
+    if orig[k] != rew.get(k):
+        errors.append(f"top-level field {k} changed")
+of, rf = orig.get("files", []), rew.get("files", [])
+if len(of) != len(rf):
+    errors.append("file count changed")
+for i, (a, b) in enumerate(zip(of, rf)):
+    if list(a.keys()) != list(b.keys()):
+        errors.append(f"files[{i}] keys changed")
+        continue
+    for k in a:
+        if k == "local_disk_path":
+            continue
+        if a[k] != b.get(k):
+            errors.append(f"files[{i}].{k} changed")
+    src, dst = a.get("local_disk_path"), b.get("local_disk_path")
+    if not isinstance(src, str):
+        continue
+    if src == "/data" or src.startswith("/data/"):
+        if dst != src:
+            errors.append(f"files[{i}] /data path changed: {src} -> {dst}")
+        continue
+    if not (isinstance(dst, str) and dst.startswith("/data/.ingest-tmp/")):
+        errors.append(f"files[{i}] host path not rewritten: {src} -> {dst}")
+        continue
+    rel = dst[len("/data/.ingest-tmp/"):]
+    task, _, name = rel.partition("/")
+    if not task.startswith("task.") or not name or "/" in name:
+        errors.append(f"files[{i}] unexpected temp path: {dst}")
+        continue
+    snap_file = os.path.join(snapshot, task, name)
+    if not os.path.isfile(snap_file):
+        errors.append(f"files[{i}] copied file missing: {name}")
+        continue
+    src_path = src if os.path.isabs(src) else os.path.join(cwd, src)
+    try:
+        expected = open(os.path.realpath(src_path), "rb").read()
+    except OSError as exc:
+        errors.append(f"files[{i}] cannot read source {src}: {exc}")
+        continue
+    if open(snap_file, "rb").read() != expected:
+        errors.append(f"files[{i}] copied content mismatch for {src}")
+if errors:
+    print("\n".join(errors))
+    sys.exit(1)
+PY
+  )"
+  if [ $? -eq 0 ]; then pass "$label"; else fail "$label" "$out"; fi
+}
+
+HOST_SRC="$DIR/host-src"
+mkdir -p "$HOST_SRC/sub"
+FILE_A="$HOST_SRC/a.md"
+FILE_SUB="$HOST_SRC/sub/a.md"
+FILE_SPACE="$HOST_SRC/b with space.md"
+DATA_FILE="$ROOT_DIR/data/fixture/local.md"
+mkdir -p "$(dirname "$DATA_FILE")"
+printf 'alpha\n' >"$FILE_A"
+printf 'sub-alpha\n' >"$FILE_SUB"
+printf 'beta\n' >"$FILE_SPACE"
+printf 'local data\n' >"$DATA_FILE"
+chmod 0644 "$FILE_A" "$FILE_SUB" "$FILE_SPACE" "$DATA_FILE"
+
+# 容器 ingest：宿主绝对/相对路径与重复路径复制到 .ingest-tmp 并改写请求，不挂载宿主源文件。
+REQ_HOST="$DIR/req-host.json"
+make_ingest_request "$REQ_HOST" \
+  "a.md::$FILE_A" \
+  "a-dup.md::$FILE_A" \
+  "sub/a.md::sub/a.md" \
+  "b.md::$FILE_SPACE" \
+  "data-local.md::$DATA_FILE" \
+  "hello.txt::/data/fixture/hello.txt"
+REQ_HOST_SHA="$(sha256sum "$REQ_HOST" | awk '{print $1}')"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" run_entry "$ROOT_DIR" ingest --request "$REQ_HOST"
+assert_eq2 "container host-path ingest exits 0" "0" "$RUN_RC"
+assert_contains2 "container host-path ingest prints the CLI result JSON" "$RUN_OUT" '"status":"created"'
+assert_eq2 "用户原始请求文件未被修改" "$REQ_HOST_SHA" "$(sha256sum "$REQ_HOST" | awk '{print $1}')"
+DOCKER_LOG="$(cat "$FAKE_DOCKER_LOG")"
+INGEST_LINE="$(grep -F 'ingest --config /data/connector.json' "$FAKE_DOCKER_LOG" | tail -n1 || true)"
+assert_contains2 "host-path ingest uses fixed /data config and stdin" "$INGEST_LINE" "ingest --config /data/connector.json --request - --pat-file /data/secrets/pat.txt"
+assert_contains2 "host-path ingest mounts data writable" "$INGEST_LINE" "-v $ROOT_DIR/data:/data"
+assert_not_contains2 "host-path ingest never uses --direct" "$INGEST_LINE" "--direct"
+assert_not_contains2 "host-path ingest does not mount host source files" "$INGEST_LINE" "$HOST_SRC"
+assert_not_contains2 "host-path ingest does not mount data-dir host file at its host path" "$INGEST_LINE" "-v $DATA_FILE"
+assert_eq2 "host-path ingest only mounts the data directory" "1" "$(count_occurrences "$INGEST_LINE" " -v ")"
+assert_not_contains2 "host-path ingest has no read-only source mounts" "$INGEST_LINE" ":ro"
+assert_contains2 "request parse helper runs in the image with node" "$DOCKER_LOG" "FEEDSTOCK_INGEST_PARSE_V1"
+assert_contains2 "request rewrite helper runs in the image with node" "$DOCKER_LOG" "FEEDSTOCK_INGEST_REWRITE_V1"
+REWRITE_LINE="$(grep -F 'FEEDSTOCK_INGEST_REWRITE_V1' "$FAKE_DOCKER_LOG" | tail -n1 || true)"
+assert_not_contains2 "request rewrite helper mounts no host data" "$REWRITE_LINE" " -v "
+assert_not_contains2 "request rewrite helper uses no network" "$REWRITE_LINE" "--network host"
+assert_not_contains2 "rewritten request no longer contains host paths" "$(cat "$FAKE_DOCKER_STDIN")" "$HOST_SRC"
+
+SNAP="$STATE/ingest-snapshot"
+assert_file_exists "$SNAP" "task temp directory exists during ingest"
+TASK_DIR="$(find "$SNAP" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+if [ -n "$TASK_DIR" ]; then pass "task temp directory is <data>/.ingest-tmp/task.*"; else fail "task temp directory is <data>/.ingest-tmp/task.*" "missing task dir"; fi
+assert_eq2 "task temp directory mode is 0700" "700" "$(stat -c '%a' "$TASK_DIR" 2>/dev/null || true)"
+assert_file_exists "$TASK_DIR/.owner-pid" "task temp directory records its owner pid"
+assert_eq2 "duplicate host paths are copied once (4 unique host files)" "4" "$(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null | wc -l | tr -d ' ')"
+while IFS= read -r copied; do
+  assert_eq2 "copied file mode is 0600: $(basename "$copied")" "600" "$(stat -c '%a' "$copied" 2>/dev/null || true)"
+done < <(find "$TASK_DIR" -mindepth 1 -maxdepth 1 -type f ! -name '.owner-pid' 2>/dev/null)
+assert_host_ingest_rewrite "rewritten request keeps fields, rewrites host paths and copies matching content" "$REQ_HOST" "$FAKE_DOCKER_STDIN" "$SNAP" "$HOST_SRC"
+assert_eq2 "task temp directory is cleaned after success" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+assert_file_absent "$ROOT_DIR/data/storage/locks" "container ingest creates no storage/locks directory"
+assert_no_secrets "container host-path ingest output" "$RUN_OUT$RUN_ERR"
+
+# 容器 ingest --request -：stdin 请求同样复制并改写相对/绝对宿主路径，/data 路径保持原样。
+REQ_STDIN_HOST="$DIR/req-stdin-host.json"
+make_ingest_request "$REQ_STDIN_HOST" \
+  "rel.md::sub/a.md" \
+  "a.md::$FILE_A" \
+  "hello.txt::/data/fixture/hello.txt"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+RUN_CWD="$HOST_SRC" RUN_STDIN="$REQ_STDIN_HOST" run_entry "$ROOT_DIR" ingest --request -
+assert_eq2 "container stdin host-path ingest exits 0" "0" "$RUN_RC"
+assert_contains2 "container stdin host-path ingest prints the CLI result JSON" "$RUN_OUT" '"status":"created"'
+assert_host_ingest_rewrite "stdin request rewrites relative/absolute host paths and keeps /data" "$REQ_STDIN_HOST" "$FAKE_DOCKER_STDIN" "$STATE/ingest-snapshot" "$HOST_SRC"
+assert_eq2 "stdin host-path task temp directory is cleaned after success" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 仅 /data 路径：解析校验但不复制、不改写，请求原样经 stdin 传入。
+REQ_DATA_ONLY="$DIR/req-data-only.json"
+make_ingest_request "$REQ_DATA_ONLY" "hello.txt::/data/fixture/hello.txt"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+run_entry "$ROOT_DIR" ingest --request "$REQ_DATA_ONLY"
+assert_eq2 "container /data-only ingest exits 0" "0" "$RUN_RC"
+assert_not_contains2 "container /data-only ingest runs no rewrite helper" "$(cat "$FAKE_DOCKER_LOG")" "FEEDSTOCK_INGEST_REWRITE_V1"
+assert_eq2 "container /data-only ingest passes the request through unchanged" "$(sha256sum "$REQ_DATA_ONLY" | awk '{print $1}')" "$(sha256sum "$FAKE_DOCKER_STDIN" | awk '{print $1}')"
+assert_eq2 "container /data-only ingest leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 错误路径：缺失源文件/目录/非法 JSON 在启动 ingest 容器前报错，不遗留任务目录。
+REQ_MISSING_SRC="$DIR/req-missing-src.json"
+make_ingest_request "$REQ_MISSING_SRC" "missing.md::$HOST_SRC/missing.md"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_MISSING_SRC"
+assert_eq2 "container ingest with a missing source fails with exit 1" "1" "$RUN_RC"
+assert_contains2 "missing source error is Chinese" "$RUN_ERR" "不存在"
+assert_contains2 "missing source error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "missing source never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_eq2 "missing source leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+REQ_DIR_SRC="$DIR/req-dir-src.json"
+make_ingest_request "$REQ_DIR_SRC" "dir::$HOST_SRC"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_DIR_SRC"
+assert_eq2 "container ingest with a directory fails with exit 2" "2" "$RUN_RC"
+assert_contains2 "directory source error is Chinese" "$RUN_ERR" "目录"
+assert_contains2 "directory source error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "directory source never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+
+REQ_BAD_JSON="$DIR/req-bad-json.json"
+printf '{"files":[{"local_disk_path":"%s","summary":"fspat_control_entry_leak_secret"}\n' "$FILE_A" >"$REQ_BAD_JSON"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" ingest --request "$REQ_BAD_JSON"
+assert_eq2 "container ingest with invalid JSON fails with exit 2" "2" "$RUN_RC"
+assert_contains2 "invalid JSON error is Chinese" "$RUN_ERR" "JSON 无效"
+assert_contains2 "invalid JSON error gives next step" "$RUN_ERR" "下一步"
+assert_not_contains2 "invalid JSON never starts the ingest container" "$(cat "$FAKE_DOCKER_LOG")" "ingest --config /data/connector.json"
+assert_not_contains2 "invalid JSON error does not leak request content" "$RUN_ERR" "fspat_control_entry_leak_secret"
+assert_eq2 "invalid JSON leaves no task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 陈旧 .ingest-tmp 清理：start/setup 清理老任务目录，保留存活进程持有/尚未超时的任务目录。
+INGEST_TMP_ROOT="$ROOT_DIR/data/.ingest-tmp"
+mkdir -p "$INGEST_TMP_ROOT/task.old" "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.recent" "$INGEST_TMP_ROOT/task.nopid"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.old/.owner-pid"
+printf '%s\n' "$$" >"$INGEST_TMP_ROOT/task.live/.owner-pid"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.recent/.owner-pid"
+printf 'old\n' >"$INGEST_TMP_ROOT/task.old/file.bin"
+printf 'live\n' >"$INGEST_TMP_ROOT/task.live/file.bin"
+printf 'recent\n' >"$INGEST_TMP_ROOT/task.recent/file.bin"
+printf 'nopid\n' >"$INGEST_TMP_ROOT/task.nopid/file.bin"
+touch -d '2 hours ago' "$INGEST_TMP_ROOT/task.old" "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.nopid"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" start --timeout 10
+assert_eq2 "container start with stale .ingest-tmp exits 0" "0" "$RUN_RC"
+assert_file_absent "$INGEST_TMP_ROOT/task.old" "start removes an old task directory whose owner pid is gone"
+assert_file_absent "$INGEST_TMP_ROOT/task.nopid" "start removes an old task directory without an owner pid marker"
+assert_file_exists "$INGEST_TMP_ROOT/task.live" "start keeps an old task directory whose owner pid is still alive"
+assert_file_exists "$INGEST_TMP_ROOT/task.recent" "start keeps a recent task directory even when its owner pid is gone"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "stale task cleanup preserves other data files"
+
+mkdir -p "$INGEST_TMP_ROOT/task.old2"
+printf '999999\n' >"$INGEST_TMP_ROOT/task.old2/.owner-pid"
+printf 'old2\n' >"$INGEST_TMP_ROOT/task.old2/file.bin"
+touch -d '2 hours ago' "$INGEST_TMP_ROOT/task.old2"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" setup --non-interactive --username alice
+assert_eq2 "container setup with stale .ingest-tmp exits 0" "0" "$RUN_RC"
+assert_file_absent "$INGEST_TMP_ROOT/task.old2" "setup removes an old abandoned task directory"
+assert_file_exists "$INGEST_TMP_ROOT/task.live" "setup keeps a task directory whose owner pid is still alive"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "setup stale task cleanup preserves other data files"
+# 清掉本用例保留的目录，避免影响后续“任务目录已清理”断言（这是测试夹具清理，不是被测行为）。
+rm -rf "$INGEST_TMP_ROOT/task.live" "$INGEST_TMP_ROOT/task.recent"
+
+# root 安装：任务目录与复制文件 chown 给容器 UID（CONNECTOR_UID），权限 0700/0600。
+CHOWN_CASE="$DIR/chown-case"
+CHOWN_ROOT="$(make_container_install "$CHOWN_CASE")"
+sed -i 's/^HOST_UID=.*/HOST_UID=0/; s/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/install.env"
+sed -i 's/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/connector.env"
+CHOWN_BIN="$CHOWN_CASE/chown-bin"
+mkdir -p "$CHOWN_BIN"
+CHOWN_LOG="$CHOWN_CASE/chown.log"
+cat >"$CHOWN_BIN/chown" <<'FAKE_CHOWN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CHOWN_LOG:?}"
+exit 0
+FAKE_CHOWN
+chmod 0755 "$CHOWN_BIN/chown"
+REQ_CHOWN="$DIR/req-chown.json"
+make_ingest_request "$REQ_CHOWN" "a.md::$FILE_A"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+PATH="$CHOWN_BIN:$PATH" RUN_CWD="$HOST_SRC" run_entry "$CHOWN_ROOT" ingest --request "$REQ_CHOWN" -- CHOWN_LOG="$CHOWN_LOG"
+assert_eq2 "root-install container ingest exits 0" "0" "$RUN_RC"
+CHOWN_TEXT="$(cat "$CHOWN_LOG" 2>/dev/null || true)"
+assert_contains2 "root install chowns the .ingest-tmp root to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp"
+assert_contains2 "root install chowns the task directory to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp/task."
+assert_contains2 "root install chowns copied files to the container uid" "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.ingest-tmp/task."
+assert_contains2 "root install chowns the copied source file" "$CHOWN_TEXT" "/0001-a.md"
+assert_contains2 "root install chowns the owner pid marker" "$CHOWN_TEXT" ".owner-pid"
+assert_eq2 "root install .ingest-tmp is 0700" "700" "$(stat -c '%a' "$CHOWN_ROOT/data/.ingest-tmp" 2>/dev/null || true)"
+CHOWN_TASK="$(find "$STATE/ingest-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+assert_eq2 "root install task directory is 0700" "700" "$(stat -c '%a' "$CHOWN_TASK" 2>/dev/null || true)"
+assert_eq2 "root install copied file is 0600" "600" "$(stat -c '%a' "$CHOWN_TASK/0001-a.md" 2>/dev/null || true)"
+assert_eq2 "root-install task temp directory is cleaned after success" "" "$(find "$CHOWN_ROOT/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+# 中断清理：ingest 容器运行中收到 TERM，trap 清理任务临时目录。
+REQ_INTERRUPT="$DIR/req-interrupt.json"
+make_ingest_request "$REQ_INTERRUPT" "a.md::$FILE_A"
+: >"$FAKE_DOCKER_LOG"
+rm -f "$FAKE_DOCKER_STDIN"
+rm -rf "$STATE/ingest-snapshot"
+BG_OUT="$DIR/bg-ingest.out"
+BG_ERR="$DIR/bg-ingest.err"
+( cd "$HOST_SRC" && exec env -i PATH="$PATH" HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" \
+    TMPDIR="${TMPDIR:-/tmp}" DOCKER_CONFIG="$TEST_HOME/.docker" LANG=C.utf8 \
+    FAKE_DOCKER_LOG="$FAKE_DOCKER_LOG" FAKE_DOCKER_STATE="$STATE" FAKE_DOCKER_STDIN="$FAKE_DOCKER_STDIN" \
+    FAKE_DOCKER_INGEST_SLEEP=5 \
+    bash "$ROOT_DIR/connector.sh" ingest --request "$REQ_INTERRUPT" ) >"$BG_OUT" 2>"$BG_ERR" &
+BG_PID=$!
+BG_STARTED=0
+for _ in $(seq 1 100); do
+  if find "$STATE/ingest-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | grep -q .; then
+    BG_STARTED=1
+    break
+  fi
+  sleep 0.05
+done
+assert_eq2 "interrupted ingest reaches the ingest container with a task directory" "1" "$BG_STARTED"
+kill -TERM "$BG_PID" 2>/dev/null || true
+wait "$BG_PID" 2>/dev/null
+BG_RC=$?
+if [ "$BG_RC" -ne 0 ]; then pass "interrupted ingest exits non-zero"; else fail "interrupted ingest exits non-zero" "exit 0"; fi
+assert_eq2 "interrupted ingest cleans its task temp directory" "" "$(find "$ROOT_DIR/data/.ingest-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)"
+
+
 # fallback when docker or the image is unavailable
 printf '1\n' >"$STATE/daemon.ok"
 printf 'stopped\n' >"$STATE/container.state"
@@ -1410,6 +1854,594 @@ PATH="$ORIG_PATH"
 export PATH
 
 # ===========================================================================
+# 7b. mcp config 与 download（standalone / container）
+# ===========================================================================
+GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
+DL_PID="0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
+DL_OTHER="11111111-1111-4111-8111-111111111111"
+if command -v openssl >/dev/null 2>&1; then HAVE_OPENSSL=1; else HAVE_OPENSSL=0; fi
+
+# --- 帮助 ---
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
+run_entry "$ROOT_DIR" help mcp
+assert_eq "0" "$RUN_RC" "help mcp exits 0"
+assert_contains "$RUN_OUT" "feedstock-connector mcp config" "help mcp documents mcp config"
+assert_contains "$RUN_OUT" "PAT" "help mcp mentions PAT"
+assert_contains "$RUN_OUT" "勿写入日志" "help mcp warns about sensitive PAT"
+assert_contains "$RUN_OUT" "listen_host 必须覆盖 loopback" "help mcp documents the listen_host loopback requirement"
+run_entry "$ROOT_DIR" mcp --help
+assert_eq "0" "$RUN_RC" "mcp --help exits 0"
+assert_contains "$RUN_OUT" "用法: feedstock-connector mcp config" "mcp --help shows mcp usage"
+run_entry "$ROOT_DIR" mcp config --help
+assert_eq "0" "$RUN_RC" "mcp config --help exits 0"
+assert_contains "$RUN_OUT" "--json" "mcp config --help lists --json"
+run_entry "$ROOT_DIR" mcp
+assert_eq "2" "$RUN_RC" "mcp without subcommand exits 2"
+assert_contains "$RUN_ERR" "config" "mcp without subcommand points at config"
+run_entry "$ROOT_DIR" mcp bogus
+assert_eq "2" "$RUN_RC" "mcp unknown subcommand exits 2"
+assert_contains "$RUN_ERR" "未知子命令" "mcp unknown subcommand is Chinese"
+run_entry "$ROOT_DIR" mcp config extra
+assert_eq "2" "$RUN_RC" "mcp config extra argument exits 2"
+assert_contains "$RUN_ERR" "未知参数" "mcp config extra argument is rejected"
+
+run_entry "$ROOT_DIR" download --help
+assert_eq "0" "$RUN_RC" "download --help exits 0"
+assert_contains "$RUN_OUT" "用法: feedstock-connector download --project-id" "download help shows usage"
+assert_contains "$RUN_OUT" ".download-tmp" "download help documents the container task temp directory"
+assert_contains "$RUN_OUT" "相对路径" "download help documents relative --out resolution"
+assert_contains "$RUN_OUT" "--force" "download help documents --force"
+assert_contains "$RUN_OUT" "不写穿符号链接" "download help documents symlink behaviour"
+run_entry "$ROOT_DIR" help download
+assert_eq "0" "$RUN_RC" "help download exits 0"
+assert_contains "$RUN_OUT" "用法: feedstock-connector download" "help download shows usage"
+
+# --- mcp config：standalone（离线、未运行、无 Docker）---
+# write_config_json 未配置 ca_cert_file（系统信任），且单元测试环境无中心/无 Docker。
+: >"$DIR/docker-unused.log"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "mcp config --json exits 0 offline without a running connector"
+assert_eq "" "$RUN_ERR" "mcp config --json writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config.json"
+assert_valid_json "$TMP_ROOT/mcp-config.json" "mcp config --json produces valid JSON"
+assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP_ROOT/mcp-config.json")" "mcp config exposes the documented fields"
+MCP_PORT="$(env_file_get_port "$ROOT_DIR/install.env")"
+assert_eq "streamable-http" "$(json_field "$TMP_ROOT/mcp-config.json" transport)" "mcp config transport is streamable-http"
+assert_eq "https://127.0.0.1:$MCP_PORT/mcp" "$(json_field "$TMP_ROOT/mcp-config.json" url)" "mcp config URL uses the configured connector port"
+assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config.json" ca_file)" "mcp config ca_file is null without a CA file"
+assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config.json" ca_fingerprint)" "mcp config ca_fingerprint is null without a CA file"
+assert_eq "$ROOT_DIR/data" "$(json_field "$TMP_ROOT/mcp-config.json" data_dir)" "mcp config data_dir is the host data directory"
+assert_eq "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_field "$TMP_ROOT/mcp-config.json" download_command)" "mcp config download_command points at the CLI"
+assert_contains "$(json_field "$TMP_ROOT/mcp-config.json" instructions)" "下载" "mcp config instructions mention CLI download"
+assert_contains "$(json_field "$TMP_ROOT/mcp-config.json" instructions)" "同主机" "mcp config instructions restrict to the local host"
+MCP_JSON_CHECK="$("$NODE_BIN" - "$TMP_ROOT/mcp-config.json" "fspat_control_entry_secret_pat_0123456789" <<'NODE_EOF'
+const fs = require('fs');
+const j = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const pat = process.argv[3];
+const auth = 'Bearer ' + pat;
+const ok =
+  j.headers && j.headers.Authorization === auth &&
+  j.mcp_servers && j.mcp_servers.feedstock_mcp &&
+  j.mcp_servers.feedstock_mcp.type === 'http' &&
+  j.mcp_servers.feedstock_mcp.url === j.url &&
+  j.mcp_servers.feedstock_mcp.headers && j.mcp_servers.feedstock_mcp.headers.Authorization === auth;
+process.stdout.write(ok ? 'ok' : 'bad');
+NODE_EOF
+)"
+assert_eq "ok" "$MCP_JSON_CHECK" "mcp config headers/mcp_servers carry the data-source PAT and endpoint"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config --json includes the PAT by design"
+assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "mcp config does not leak the connector credential"
+assert_not_contains "$RUN_OUT" "BEGIN PRIVATE KEY" "mcp config does not leak a private key"
+assert_not_contains "$RUN_OUT" "BEGIN CERTIFICATE" "mcp config does not leak certificate material"
+
+# 全局 CLI --home + mcp config --json；--json 也可前置。
+MCP_HOME="$DIR/mcp-home"; mkdir -p "$MCP_HOME"
+MCP_GLOBAL_OUT="$(env -i PATH="$PATH" HOME="$MCP_HOME" bash "$GLOBAL_CLI" --home "$ROOT_DIR" mcp config --json 2>"$DIR/mcp-global.err")"
+MCP_GLOBAL_RC=$?
+assert_eq "0" "$MCP_GLOBAL_RC" "global CLI --home mcp config --json exits 0"
+assert_eq "" "$(cat "$DIR/mcp-global.err")" "global CLI mcp config writes nothing to stderr"
+printf '%s' "$MCP_GLOBAL_OUT" >"$TMP_ROOT/mcp-config-global.json"
+assert_valid_json "$TMP_ROOT/mcp-config-global.json" "global CLI mcp config output is JSON"
+assert_eq "$ROOT_DIR/data" "$(json_field "$TMP_ROOT/mcp-config-global.json" data_dir)" "global CLI --home selects the right instance for mcp config"
+
+run_entry "$ROOT_DIR" --json mcp config
+assert_eq "0" "$RUN_RC" "--json before mcp config exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-pre.json"
+assert_valid_json "$TMP_ROOT/mcp-config-pre.json" "--json before mcp config still outputs JSON"
+
+# 人读输出：含 URL、敏感 PAT 标注、CA、数据目录、下载命令与 mcpServers 示例。
+run_entry "$ROOT_DIR" mcp config
+assert_eq "0" "$RUN_RC" "mcp config human output exits 0"
+assert_contains "$RUN_OUT" "https://127.0.0.1:$MCP_PORT/mcp" "human mcp config shows URL"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "human mcp config shows the PAT"
+assert_contains "$RUN_OUT" "PAT（敏感）" "human mcp config marks the PAT as sensitive"
+assert_contains "$RUN_OUT" "勿写入日志" "human mcp config warns not to log the PAT"
+assert_contains "$RUN_OUT" "mcpServers 示例" "human mcp config shows the mcpServers snippet"
+assert_contains "$RUN_OUT" "feedstock_mcp" "human mcp config snippet uses the feedstock_mcp key"
+assert_contains "$RUN_OUT" "feedstock-connector download" "human mcp config shows the download command"
+assert_contains "$RUN_OUT" "$ROOT_DIR/data" "human mcp config shows data_dir"
+assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "human mcp config does not leak connector credential"
+
+# 端口优先级：config listen_port 覆盖 install.env CONNECTOR_PORT；缺失时回退 install.env，再回退 9044。
+cp "$ROOT_DIR/data/connector.json" "$DIR/config.port.bak"
+sed -i 's/"listen_port": [0-9]*,/"listen_port": 19999,/' "$ROOT_DIR/data/connector.json"
+run_entry "$ROOT_DIR" mcp config --json
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-port.json"
+assert_eq "https://127.0.0.1:19999/mcp" "$(json_field "$TMP_ROOT/mcp-config-port.json" url)" "mcp config prefers listen_port from connector.json"
+sed -i '/"listen_port"/d' "$ROOT_DIR/data/connector.json"
+# 前一行可能留下尾随逗号，重新生成一个无 listen_port 的合法 JSON。
+"$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(process.argv[2],"utf8"));delete j.listen_port;fs.writeFileSync(p,JSON.stringify(j,null,2));' "$ROOT_DIR/data/connector.json" "$DIR/config.port.bak"
+run_entry "$ROOT_DIR" mcp config --json
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-port-env.json"
+assert_eq "https://127.0.0.1:$MCP_PORT/mcp" "$(json_field "$TMP_ROOT/mcp-config-port-env.json" url)" "mcp config falls back to install.env CONNECTOR_PORT"
+# install.env 无端口时默认 9044。
+cp "$ROOT_DIR/install.env" "$DIR/install.env.bak"
+sed -i '/^CONNECTOR_PORT=/d' "$ROOT_DIR/install.env"
+run_entry "$ROOT_DIR" mcp config --json
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-port-default.json"
+assert_eq "https://127.0.0.1:9044/mcp" "$(json_field "$TMP_ROOT/mcp-config-port-default.json" url)" "mcp config defaults to port 9044"
+cp "$DIR/install.env.bak" "$ROOT_DIR/install.env"
+cp "$DIR/config.port.bak" "$ROOT_DIR/data/connector.json"
+
+# listen_host 不覆盖 loopback：JSON/人读仍输出配置，但 stderr 给出中文提示且 instructions 标明本地 MCP 不可用。
+cp "$ROOT_DIR/data/connector.json" "$DIR/config.listen.bak"
+"$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.listen_host="192.168.1.10";fs.writeFileSync(p,JSON.stringify(j,null,2));' "$ROOT_DIR/data/connector.json"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "mcp config with non-loopback listen_host still exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-nonloopback.json"
+assert_valid_json "$TMP_ROOT/mcp-config-nonloopback.json" "non-loopback listen_host still outputs JSON"
+assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP_ROOT/mcp-config-nonloopback.json")" "non-loopback listen_host keeps the documented JSON fields"
+assert_contains "$RUN_ERR" "listen_host=192.168.1.10" "non-loopback listen_host warning names the configured host"
+assert_contains "$RUN_ERR" "未覆盖 loopback" "non-loopback listen_host warning explains the loopback requirement"
+assert_contains "$RUN_ERR" "本地 MCP 不可用" "non-loopback listen_host warning says local MCP is unavailable"
+assert_contains "$(json_field "$TMP_ROOT/mcp-config-nonloopback.json" instructions)" "未覆盖 loopback" "non-loopback listen_host instructions carry the warning"
+assert_contains "$RUN_OUT" "listen_host=192.168.1.10" "non-loopback JSON instructions name the configured host"
+run_entry "$ROOT_DIR" mcp config
+assert_eq "0" "$RUN_RC" "human mcp config with non-loopback listen_host exits 0"
+assert_contains "$RUN_ERR" "未覆盖 loopback" "human mcp config prints the non-loopback warning to stderr"
+assert_contains "$RUN_OUT" "未覆盖 loopback" "human mcp config instructions carry the warning"
+cp "$DIR/config.listen.bak" "$ROOT_DIR/data/connector.json"
+
+# CA 文件存在时输出宿主路径与指纹；文件不存在时回退 null。
+if [ "$HAVE_OPENSSL" -eq 1 ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/ca.key" -out "$ROOT_DIR/data/secrets/ca.crt" -days 1 -sha256 -subj '/CN=control-entry-test-ca' >/dev/null 2>&1
+  "$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.ca_cert_file=process.argv[2];fs.writeFileSync(p,JSON.stringify(j,null,2));' "$ROOT_DIR/data/connector.json" "$ROOT_DIR/data/secrets/ca.crt"
+  CA_EXPECT="$(openssl x509 -in "$ROOT_DIR/data/secrets/ca.crt" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+  run_entry "$ROOT_DIR" mcp config --json
+  assert_eq "0" "$RUN_RC" "mcp config with a CA file exits 0"
+  printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-ca.json"
+  assert_eq "$ROOT_DIR/data/secrets/ca.crt" "$(json_field "$TMP_ROOT/mcp-config-ca.json" ca_file)" "mcp config ca_file is the host CA path"
+  assert_eq "$CA_EXPECT" "$(json_field "$TMP_ROOT/mcp-config-ca.json" ca_fingerprint)" "mcp config ca_fingerprint is the SHA-256 of the first CA certificate"
+  assert_not_contains "$RUN_OUT" "BEGIN CERTIFICATE" "mcp config never prints the CA PEM"
+  rm -f "$ROOT_DIR/data/secrets/ca.crt"
+  run_entry "$ROOT_DIR" mcp config --json
+  printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-noca.json"
+  assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config-noca.json" ca_file)" "mcp config ca_file is null when the configured CA file is missing"
+  assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config-noca.json" ca_fingerprint)" "mcp config ca_fingerprint is null when the configured CA file is missing"
+fi
+
+# PAT / 配置错误：退出 2，中文错误 + setup 下一步，stdout 为空。
+cp "$ROOT_DIR/data/secrets/pat.txt" "$DIR/pat.bak"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config without PAT exits 2"
+assert_eq "" "$RUN_OUT" "mcp config without PAT writes no stdout"
+assert_contains "$RUN_ERR" "PAT" "mcp config without PAT explains the missing PAT"
+assert_contains "$RUN_ERR" "feedstock-connector setup" "mcp config without PAT points at setup"
+: >"$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config with empty PAT exits 2"
+assert_contains "$RUN_ERR" "空" "mcp config with empty PAT says it is empty"
+printf 'fspat_has internal space\n' >"$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config with invalid PAT exits 2"
+assert_contains "$RUN_ERR" "无效" "mcp config with invalid PAT says it is invalid"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_has internal space" "mcp config invalid PAT error does not leak the PAT content"
+
+# PAT 符号链接：跟随到可读普通文件时接受；悬空链接与指向目录拒绝（与运行时/下载一致）。
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$DIR/pat.real"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+ln -s "$DIR/pat.real" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "mcp config accepts a PAT symlink to a readable regular file"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config reads the PAT through a symlink"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+ln -s "$DIR/missing-pat.txt" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config rejects a dangling PAT symlink"
+assert_contains "$RUN_ERR" "PAT" "dangling PAT symlink error mentions PAT"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+mkdir -p "$ROOT_DIR/data/secrets/pat-dir"
+ln -s "$ROOT_DIR/data/secrets/pat-dir" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config rejects a PAT symlink to a directory"
+assert_contains "$RUN_ERR" "PAT" "directory PAT symlink error mentions PAT"
+rm -rf "$ROOT_DIR/data/secrets/pat.txt" "$ROOT_DIR/data/secrets/pat-dir"
+cp "$DIR/pat.bak" "$ROOT_DIR/data/secrets/pat.txt"
+mv "$ROOT_DIR/data/connector.json" "$DIR/config.mcp.bak"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config without config exits 2"
+assert_contains "$RUN_ERR" "setup" "mcp config without config points at setup"
+mv "$DIR/config.mcp.bak" "$ROOT_DIR/data/connector.json"
+
+# --- mcp config：container 形态离线、不启动 Docker/容器；/data CA 映射到宿主路径 ---
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_container_install "$DIR")"; STATE="$DIR/docker-state"
+export FAKE_DOCKER_STATE="$STATE"; export FAKE_DOCKER_LOG="$DIR/docker.log"; export PATH="$DIR/bin:$PATH"
+: >"$FAKE_DOCKER_LOG"
+CA_HOST="$ROOT_DIR/data/secrets/ca.crt"
+if [ "$HAVE_OPENSSL" -eq 1 ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/ca.key" -out "$CA_HOST" -days 1 -sha256 -subj '/CN=container-mcp-ca' >/dev/null 2>&1
+  "$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.ca_cert_file="/data/secrets/ca.crt";fs.writeFileSync(p,JSON.stringify(j,null,2));' "$ROOT_DIR/data/connector.json"
+  CA_EXPECT="$(openssl x509 -in "$CA_HOST" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+fi
+# 让 Docker 不可用，证明 mcp config 完全离线。
+rm -f "$STATE/daemon.ok" "$STATE/image.present"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "container mcp config works offline without Docker"
+assert_eq "" "$RUN_ERR" "container mcp config writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-container.json"
+assert_valid_json "$TMP_ROOT/mcp-config-container.json" "container mcp config JSON is valid"
+assert_eq "https://127.0.0.1:19443/mcp" "$(json_field "$TMP_ROOT/mcp-config-container.json" url)" "container mcp config URL uses CONNECTOR_PORT/config"
+assert_eq "$ROOT_DIR/data" "$(json_field "$TMP_ROOT/mcp-config-container.json" data_dir)" "container mcp config data_dir is the host view"
+assert_contains "$(json_field "$TMP_ROOT/mcp-config-container.json" instructions)" "容器内数据目录为 /data" "container mcp config explains the /data view"
+if [ "$HAVE_OPENSSL" -eq 1 ]; then
+  assert_eq "$CA_HOST" "$(json_field "$TMP_ROOT/mcp-config-container.json" ca_file)" "container mcp config maps /data CA path to the host path"
+  assert_eq "$CA_EXPECT" "$(json_field "$TMP_ROOT/mcp-config-container.json" ca_fingerprint)" "container mcp config computes the CA fingerprint"
+fi
+assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "container mcp config never invokes Docker"
+run_entry "$ROOT_DIR" mcp config
+assert_eq "0" "$RUN_RC" "container human mcp config exits 0"
+assert_contains "$RUN_OUT" "容器内挂载为 /data" "human container mcp config explains the /data view"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "human container mcp config includes the PAT"
+
+# --- download：standalone（直接由运行时写入宿主目标；stub CLI 验证转发与前置检查）---
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
+WORK_DIR="$DIR/work"; mkdir -p "$WORK_DIR"
+export FAKE_CLI_ARGS_LOG="$DIR/cli-args.log"; : >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" start --timeout 10
+assert_eq "0" "$RUN_RC" "standalone start for download tests exits 0"
+
+DL_TARGET="$WORK_DIR/report.md"
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET" --json
+assert_eq "0" "$RUN_RC" "standalone download --json exits 0"
+assert_eq "" "$RUN_ERR" "standalone download --json writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/download-standalone.json"
+assert_valid_json "$TMP_ROOT/download-standalone.json" "standalone download output is valid JSON"
+assert_eq "bytes,content_hash,file_id,path,project_id,sha256" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).sort().join(","));' "$TMP_ROOT/download-standalone.json")" "standalone download JSON exposes the documented fields"
+assert_eq "$DL_TARGET" "$(json_field "$TMP_ROOT/download-standalone.json" path)" "standalone download path is the host target"
+assert_eq "$DL_PID" "$(json_field "$TMP_ROOT/download-standalone.json" project_id)" "standalone download project_id"
+assert_eq "$DL_FID" "$(json_field "$TMP_ROOT/download-standalone.json" file_id)" "standalone download file_id"
+assert_eq "fake standalone payload" "$(cat "$DL_TARGET")" "standalone download writes the target via the runtime"
+assert_eq "600" "$(stat -c '%a' "$DL_TARGET")" "standalone download target mode is 0600"
+CLI_ARGS_TEXT="$(cat "$FAKE_CLI_ARGS_LOG")"
+assert_contains "$CLI_ARGS_TEXT" '["download","--config","'"$ROOT_DIR/data/connector.json"'","--project-id","'"$DL_PID"'","--file-id","'"$DL_FID"'","--out","'"$DL_TARGET"'","--json"]' "standalone download forwards the runtime command"
+assert_no_secrets "standalone download output" "$RUN_OUT$RUN_ERR"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_control_entry_secret_pat_0123456789" "standalone download does not print the PAT"
+
+# 人读输出：中文摘要与目标路径。
+DL_HUMAN="$WORK_DIR/human.md"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_HUMAN"
+assert_eq "0" "$RUN_RC" "standalone human download exits 0"
+assert_contains "$RUN_OUT" "已下载" "standalone human download prints a Chinese summary"
+assert_contains "$RUN_OUT" "$DL_HUMAN" "standalone human download prints the host target path"
+
+# 相对 --out：按控制入口当前工作目录解析并传给运行时绝对路径。
+: >"$FAKE_CLI_ARGS_LOG"
+RUN_CWD="$WORK_DIR" run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "rel/sub/out.bin" --json
+assert_eq "0" "$RUN_RC" "standalone relative --out exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/download-rel.json"
+assert_eq "$WORK_DIR/rel/sub/out.bin" "$(json_field "$TMP_ROOT/download-rel.json" path)" "standalone relative --out resolves against the cwd"
+assert_file_exists "$WORK_DIR/rel/sub/out.bin" "standalone relative --out writes the nested target"
+assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" "rel/sub/out.bin" "relative download passes the absolute target to the runtime"
+
+# 目标已存在：未带 --force 在调用运行时前失败；--force 覆盖。
+printf 'old content\n' >"$DL_TARGET"
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET"
+assert_eq "1" "$RUN_RC" "standalone existing target without --force exits 1"
+assert_contains "$RUN_ERR" "目标文件已存在" "existing target error is Chinese"
+assert_contains "$RUN_ERR" "下一步" "existing target error gives a next step"
+assert_contains "$RUN_ERR" "--force" "existing target error suggests --force"
+assert_eq "old content" "$(cat "$DL_TARGET")" "existing target is preserved without --force"
+assert_not_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"download"' "existing target rejection does not invoke the runtime"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_TARGET" --force --json
+assert_eq "0" "$RUN_RC" "standalone download --force exits 0"
+assert_eq "fake standalone payload" "$(cat "$DL_TARGET")" "standalone download --force replaces the target"
+assert_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"--force"' "download --force forwards --force"
+
+# 目标是目录：始终失败，不调用运行时。
+DL_DIR_TARGET="$WORK_DIR/a-dir"; mkdir -p "$DL_DIR_TARGET"
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DIR_TARGET" --force
+assert_eq "1" "$RUN_RC" "standalone download to a directory exits 1"
+assert_contains "$RUN_ERR" "目录" "directory target error is Chinese"
+assert_not_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"download"' "directory target rejection does not invoke the runtime"
+
+# 参数错误：退出 2，不调用运行时。
+for spec in "download --bogus x" "download --project-id $DL_PID --file-id $DL_FID" "download --project-id not-a-uuid --file-id $DL_FID --out $WORK_DIR/x" "download --project-id $DL_PID --file-id $DL_FID --out $WORK_DIR/dir/"; do
+  # shellcheck disable=SC2086
+  run_entry "$ROOT_DIR" $spec
+  assert_eq "2" "$RUN_RC" "invalid download args exit 2 ($spec)"
+  assert_eq "" "$RUN_OUT" "invalid download args write no stdout ($spec)"
+done
+
+# 未运行：明确错误 + start 下一步；目标不被写入。
+run_entry "$ROOT_DIR" stop
+assert_eq "0" "$RUN_RC" "standalone stop for download tests exits 0"
+DL_DOWN="$WORK_DIR/down.md"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DOWN" --json
+assert_eq "1" "$RUN_RC" "standalone download while stopped exits 1"
+assert_contains "$RUN_ERR" "未运行" "standalone download while stopped says the connector is not running"
+assert_contains "$RUN_ERR" "feedstock-connector start" "standalone download while stopped points at start"
+assert_file_absent "$DL_DOWN" "standalone download while stopped writes no target"
+
+# 未 setup / PAT 缺失：退出 2，提示 setup；不调用运行时。
+run_entry "$ROOT_DIR" start --timeout 10
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+: >"$FAKE_CLI_ARGS_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DOWN" --json
+assert_eq "2" "$RUN_RC" "standalone download without PAT exits 2"
+assert_contains "$RUN_ERR" "PAT" "standalone download without PAT explains the missing PAT"
+assert_contains "$RUN_ERR" "feedstock-connector setup" "standalone download without PAT points at setup"
+assert_not_contains "$(cat "$FAKE_CLI_ARGS_LOG")" '"download"' "standalone download without PAT does not invoke the runtime"
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$ROOT_DIR/data/secrets/pat.txt"
+mv "$ROOT_DIR/data/connector.json" "$DIR/config.dl.bak"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_DOWN" --json
+assert_eq "2" "$RUN_RC" "standalone download without config exits 2"
+assert_contains "$RUN_ERR" "setup" "standalone download without config points at setup"
+mv "$DIR/config.dl.bak" "$ROOT_DIR/data/connector.json"
+
+# 全局 CLI --home download 转发（含 --json）。
+DL_GLOBAL="$WORK_DIR/global.md"
+: >"$FAKE_CLI_ARGS_LOG"
+DL_GLOBAL_HOME="$DIR/dl-home"; mkdir -p "$DL_GLOBAL_HOME"
+env -i PATH="$PATH" HOME="$DL_GLOBAL_HOME" FAKE_CLI_ARGS_LOG="$FAKE_CLI_ARGS_LOG" bash "$GLOBAL_CLI" --home "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_GLOBAL" --json >"$DIR/dl-global.out" 2>"$DIR/dl-global.err"
+DL_GLOBAL_RC=$?
+assert_eq "0" "$DL_GLOBAL_RC" "global CLI --home download --json exits 0"
+assert_eq "" "$(cat "$DIR/dl-global.err")" "global CLI download writes nothing to stderr"
+printf '%s' "$(cat "$DIR/dl-global.out")" >"$TMP_ROOT/download-global.json"
+assert_valid_json "$TMP_ROOT/download-global.json" "global CLI download stdout is JSON only"
+assert_eq "$DL_GLOBAL" "$(json_field "$TMP_ROOT/download-global.json" path)" "global CLI download reports the host target path"
+assert_eq "fake standalone payload" "$(cat "$DL_GLOBAL")" "global CLI download writes the target"
+run_entry "$ROOT_DIR" stop >/dev/null 2>&1 || true
+
+# --- download：container（任务临时目录 + 容器取数 + 宿主校验/原子复制/清理）---
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_container_install "$DIR")"; STATE="$DIR/docker-state"
+export FAKE_DOCKER_STATE="$STATE"; export FAKE_DOCKER_LOG="$DIR/docker.log"; export PATH="$DIR/bin:$PATH"
+WORK_DIR="$DIR/work"; mkdir -p "$WORK_DIR"
+: >"$FAKE_DOCKER_LOG"
+DL_C_TARGET="$WORK_DIR/container-report.md"
+DL_CONTENT="container downloaded payload $(printf 'x%.0s' $(seq 1 200))"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_C_TARGET" --json -- FAKE_DOCKER_DOWNLOAD_CONTENT="$DL_CONTENT"
+assert_eq "0" "$RUN_RC" "container download --json exits 0"
+assert_eq "" "$RUN_ERR" "container download --json writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/download-container.json"
+assert_valid_json "$TMP_ROOT/download-container.json" "container download output is valid JSON"
+assert_eq "bytes,content_hash,file_id,path,project_id,sha256" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).sort().join(","));' "$TMP_ROOT/download-container.json")" "container download JSON exposes the documented fields"
+DL_C_SHA="$(printf '%s' "$DL_CONTENT" | sha256sum | awk '{print $1}')"
+DL_C_BYTES="$(printf '%s' "$DL_CONTENT" | wc -c | tr -d ' ')"
+assert_eq "$DL_C_TARGET" "$(json_field "$TMP_ROOT/download-container.json" path)" "container download JSON path is the host target"
+assert_eq "$DL_PID" "$(json_field "$TMP_ROOT/download-container.json" project_id)" "container download project_id"
+assert_eq "$DL_FID" "$(json_field "$TMP_ROOT/download-container.json" file_id)" "container download file_id"
+assert_eq "$DL_C_SHA" "$(json_field "$TMP_ROOT/download-container.json" sha256)" "container download sha256 matches the payload"
+assert_eq "$DL_C_SHA" "$(json_field "$TMP_ROOT/download-container.json" content_hash)" "container download content_hash matches the payload"
+assert_eq "$DL_C_BYTES" "$(json_field "$TMP_ROOT/download-container.json" bytes)" "container download bytes matches the payload"
+assert_eq "$DL_CONTENT" "$(cat "$DL_C_TARGET")" "container download copies the payload to the host target"
+assert_eq "600" "$(stat -c '%a' "$DL_C_TARGET")" "container download target mode is 0600"
+assert_eq "" "$(find "$WORK_DIR" -maxdepth 1 -name '.feedstock-download.*' 2>/dev/null)" "container download leaves no host temp file"
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)" "container download cleans its task temp directory"
+assert_eq "700" "$(stat -c '%a' "$ROOT_DIR/data/.download-tmp")" "container download task root is 0700"
+
+DL_DOCKER_LOG="$(cat "$FAKE_DOCKER_LOG")"
+DL_TASK_ID="$(printf '%s\n' "$DL_DOCKER_LOG" | sed -n 's#.*--out /data/\.download-tmp/\(task\.[^/]*\)/payload.*#\1#p' | head -n1)"
+assert_contains "$DL_DOCKER_LOG" "run --rm --pull=never --network host" "container download runs a one-shot container"
+assert_contains "$DL_DOCKER_LOG" "download --config /data/connector.json --project-id $DL_PID --file-id $DL_FID --out /data/.download-tmp/" "container download passes --config /data/connector.json"
+assert_contains "$DL_DOCKER_LOG" "/payload --json" "container download asks the runtime for JSON metadata"
+assert_contains "$DL_DOCKER_LOG" "-v $ROOT_DIR/data:/data" "container download mounts data/ at /data"
+assert_not_contains "$DL_DOCKER_LOG" "$WORK_DIR" "container download does not mount the target directory"
+assert_not_contains "$DL_DOCKER_LOG" "container-report.md" "container download does not mount the target file"
+assert_not_contains "$DL_DOCKER_LOG" "--direct" "container download does not use --direct"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_control_entry_secret_pat_0123456789" "container download output does not leak the PAT"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fsc_control_entry_secret_credential_0123456789" "container download output does not leak the credential"
+assert_not_contains "$RUN_OUT$RUN_ERR" "/data/.download-tmp" "container download output does not print the container temp path"
+if [ -n "$DL_TASK_ID" ]; then
+  DL_SNAP_TASK="$(find "$STATE/download-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | head -n1)"
+  assert_file_exists "$DL_SNAP_TASK" "container download creates a task directory under .download-tmp"
+  assert_eq "700" "$(stat -c '%a' "$DL_SNAP_TASK" 2>/dev/null || true)" "container download task directory is 0700"
+  assert_file_exists "$DL_SNAP_TASK/payload" "container download task directory holds the payload"
+  assert_file_exists "$DL_SNAP_TASK/.owner-pid" "container download task directory holds the owner pid marker"
+  assert_eq "$DL_CONTENT" "$(cat "$DL_SNAP_TASK/payload" 2>/dev/null || true)" "container download payload content is correct"
+else
+  fail "container download task id is discoverable from docker args" "docker log: $DL_DOCKER_LOG"
+fi
+
+# 人读输出：最终 path 为宿主目标路径，不出现容器临时路径。
+DL_C_HUMAN="$WORK_DIR/container-human.md"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_C_HUMAN" -- FAKE_DOCKER_DOWNLOAD_CONTENT="human payload"
+assert_eq "0" "$RUN_RC" "container human download exits 0"
+assert_contains "$RUN_OUT" "已下载" "container human download prints a Chinese summary"
+assert_contains "$RUN_OUT" "$DL_C_HUMAN" "container human download reports the host path"
+assert_not_contains "$RUN_OUT" "/data/.download-tmp" "container human download does not report the container path"
+assert_eq "human payload" "$(cat "$DL_C_HUMAN")" "container human download writes the host target"
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)" "container human download cleans its task temp directory"
+
+# 目标已存在：未带 --force 在启动容器前失败；--force 覆盖。
+printf 'old target\n' >"$DL_C_TARGET"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_C_TARGET"
+assert_eq "1" "$RUN_RC" "container existing target without --force exits 1"
+assert_contains "$RUN_ERR" "目标文件已存在" "container existing target error is Chinese"
+assert_eq "old target" "$(cat "$DL_C_TARGET")" "container existing target is preserved"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "download --config" "container existing target rejection starts no download container"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_C_TARGET" --force --json -- FAKE_DOCKER_DOWNLOAD_CONTENT="forced payload"
+assert_eq "0" "$RUN_RC" "container download --force exits 0"
+assert_eq "forced payload" "$(cat "$DL_C_TARGET")" "container download --force replaces the target"
+
+# 符号链接目标：未带 --force 失败；--force 只替换链接本身，不写穿到真实文件。
+DL_REAL="$WORK_DIR/real.txt"; printf 'real content\n' >"$DL_REAL"
+DL_LINK="$WORK_DIR/link.txt"; ln -s "$DL_REAL" "$DL_LINK"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_LINK"
+assert_eq "1" "$RUN_RC" "container symlink target without --force exits 1"
+assert_contains "$RUN_ERR" "目标文件已存在" "container symlink target error says it exists"
+assert_eq "symlink" "$(if [ -L "$DL_LINK" ]; then printf symlink; else printf file; fi)" "container symlink target stays a symlink without --force"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_LINK" --force --json -- FAKE_DOCKER_DOWNLOAD_CONTENT="link payload"
+assert_eq "0" "$RUN_RC" "container symlink target with --force exits 0"
+assert_eq "file" "$(if [ -L "$DL_LINK" ]; then printf symlink; else printf file; fi)" "container --force replaces the symlink itself"
+assert_eq "link payload" "$(cat "$DL_LINK")" "container --force writes the new content to the target path"
+assert_eq "real content" "$(cat "$DL_REAL")" "container --force never writes through the symlink to the real file"
+
+# 目标为目录：启动容器前失败。
+DL_C_DIR="$WORK_DIR/dir-target"; mkdir -p "$DL_C_DIR"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_C_DIR" --force
+assert_eq "1" "$RUN_RC" "container download to a directory exits 1"
+assert_contains "$RUN_ERR" "目录" "container directory target error is Chinese"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "download --config" "container directory target starts no download container"
+
+# 容器失败：透传退出码，清理任务目录，不写目标。
+: >"$FAKE_DOCKER_LOG"
+DL_FAIL_TARGET="$WORK_DIR/fail.md"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_FAIL_TARGET" --json -- FAKE_DOCKER_DOWNLOAD_EXIT=7
+assert_eq "7" "$RUN_RC" "container download propagates the container exit code"
+assert_file_absent "$DL_FAIL_TARGET" "failed container download leaves no target"
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)" "failed container download cleans its task temp directory"
+
+# 结果哈希不符（宿主机校验）：失败、保留旧目标、清理临时文件与任务目录。
+printf 'keep old target\n' >"$DL_FAIL_TARGET"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_FAIL_TARGET" --force --json -- FAKE_DOCKER_DOWNLOAD_SHA=0000000000000000000000000000000000000000000000000000000000000000
+assert_eq "1" "$RUN_RC" "container download with mismatched payload hash exits 1"
+assert_contains "$RUN_ERR" "校验失败" "container hash mismatch error is Chinese"
+assert_eq "keep old target" "$(cat "$DL_FAIL_TARGET")" "container hash mismatch preserves the old target"
+assert_eq "" "$(find "$WORK_DIR" -maxdepth 1 -name '.feedstock-download.*' 2>/dev/null)" "container hash mismatch cleans the host temp file"
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)" "container hash mismatch cleans the task temp directory"
+
+# 容器未生成 payload：失败并清理。
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$WORK_DIR/no-payload.md" --json -- FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD=1
+assert_eq "1" "$RUN_RC" "container download without a payload exits 1"
+assert_contains "$RUN_ERR" "未生成" "missing payload error is Chinese"
+assert_file_absent "$WORK_DIR/no-payload.md" "missing payload leaves no target"
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null)" "missing payload cleans the task temp directory"
+
+# 连接器未运行：明确错误 + start 下一步，不启动下载容器。
+printf 'stopped\n' >"$STATE/container.state"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$WORK_DIR/stopped.md" --json
+assert_eq "1" "$RUN_RC" "container download while stopped exits 1"
+assert_contains "$RUN_ERR" "未运行" "container download while stopped says the connector is not running"
+assert_contains "$RUN_ERR" "feedstock-connector start" "container download while stopped points at start"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "download --config" "stopped container download starts no download container"
+printf 'running\n' >"$STATE/container.state"
+
+# 未 setup / PAT 缺失：退出 2，提示 setup，不启动下载容器。
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$WORK_DIR/no-pat.md" --json
+assert_eq "2" "$RUN_RC" "container download without PAT exits 2"
+assert_contains "$RUN_ERR" "PAT" "container download without PAT explains the missing PAT"
+assert_contains "$RUN_ERR" "feedstock-connector setup" "container download without PAT points at setup"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "download --config" "container download without PAT starts no download container"
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$ROOT_DIR/data/secrets/pat.txt"
+mv "$ROOT_DIR/data/connector.json" "$DIR/config.dl.bak"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$WORK_DIR/no-config.md" --json
+assert_eq "2" "$RUN_RC" "container download without config exits 2"
+assert_contains "$RUN_ERR" "setup" "container download without config points at setup"
+mv "$DIR/config.dl.bak" "$ROOT_DIR/data/connector.json"
+
+# 参数错误：退出 2，不启动容器。
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$WORK_DIR/dir/" --json
+assert_eq "2" "$RUN_RC" "container download with a directory-like --out exits 2"
+assert_contains "$RUN_ERR" "文件路径" "container invalid --out is rejected"
+assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "download --config" "invalid container --out starts no download container"
+
+# 中断清理：容器运行中收到 TERM，trap 清理任务临时目录、不写目标。
+DL_BG_OUT="$DIR/bg-download.out"; DL_BG_ERR="$DIR/bg-download.err"
+DL_BG_TARGET="$WORK_DIR/interrupted.md"
+rm -rf "$STATE/download-snapshot"
+( cd "$DIR" && exec env -i PATH="$PATH" HOME="$TEST_HOME" XDG_CONFIG_HOME="$TEST_HOME/.config" \
+    TMPDIR="${TMPDIR:-/tmp}" DOCKER_CONFIG="$TEST_HOME/.docker" LANG=C.utf8 \
+    FAKE_DOCKER_LOG="$FAKE_DOCKER_LOG" FAKE_DOCKER_STATE="$STATE" \
+    FAKE_DOCKER_DOWNLOAD_SLEEP=3 \
+    bash "$ROOT_DIR/connector.sh" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$DL_BG_TARGET" --json ) >"$DL_BG_OUT" 2>"$DL_BG_ERR" &
+DL_BG_PID=$!
+DL_BG_STARTED=0
+for _ in $(seq 1 100); do
+  if find "$STATE/download-snapshot" -mindepth 1 -maxdepth 1 -type d -name 'task.*' 2>/dev/null | grep -q .; then
+    DL_BG_STARTED=1
+    break
+  fi
+  sleep 0.05
+done
+assert_eq "1" "$DL_BG_STARTED" "interrupted container download reaches the download container with a task directory"
+kill -TERM "$DL_BG_PID" 2>/dev/null || true
+wait "$DL_BG_PID" 2>/dev/null
+DL_BG_RC=$?
+if [ "$DL_BG_RC" -ne 0 ]; then pass "interrupted container download exits non-zero"; else fail "interrupted container download exits non-zero" "exit 0"; fi
+assert_eq "" "$(find "$ROOT_DIR/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)" "interrupted container download cleans its task temp directory"
+assert_file_absent "$DL_BG_TARGET" "interrupted container download writes no target"
+
+# 陈旧 .download-tmp 清理：与 .ingest-tmp 同策略（存活持有进程/未超时保留；1 小时以上删除）。
+DL_TMP_ROOT="$ROOT_DIR/data/.download-tmp"
+mkdir -p "$DL_TMP_ROOT/task.old" "$DL_TMP_ROOT/task.live" "$DL_TMP_ROOT/task.recent" "$DL_TMP_ROOT/task.nopid"
+printf '999999\n' >"$DL_TMP_ROOT/task.old/.owner-pid"
+printf '%s\n' "$$" >"$DL_TMP_ROOT/task.live/.owner-pid"
+printf '999999\n' >"$DL_TMP_ROOT/task.recent/.owner-pid"
+printf 'old\n' >"$DL_TMP_ROOT/task.old/payload"
+printf 'live\n' >"$DL_TMP_ROOT/task.live/payload"
+printf 'recent\n' >"$DL_TMP_ROOT/task.recent/payload"
+printf 'nopid\n' >"$DL_TMP_ROOT/task.nopid/payload"
+touch -d '2 hours ago' "$DL_TMP_ROOT/task.old" "$DL_TMP_ROOT/task.live" "$DL_TMP_ROOT/task.nopid"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" start --timeout 10
+assert_eq "0" "$RUN_RC" "container start with stale .download-tmp exits 0"
+assert_file_absent "$DL_TMP_ROOT/task.old" "start removes an old download task directory whose owner pid is gone"
+assert_file_absent "$DL_TMP_ROOT/task.nopid" "start removes an old download task directory without an owner pid marker"
+assert_file_exists "$DL_TMP_ROOT/task.live" "start keeps an old download task directory whose owner pid is still alive"
+assert_file_exists "$DL_TMP_ROOT/task.recent" "start keeps a recent download task directory even when its owner pid is gone"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "stale download cleanup preserves other data files"
+mkdir -p "$DL_TMP_ROOT/task.old2"
+printf '999999\n' >"$DL_TMP_ROOT/task.old2/.owner-pid"
+printf 'old2\n' >"$DL_TMP_ROOT/task.old2/payload"
+touch -d '2 hours ago' "$DL_TMP_ROOT/task.old2"
+: >"$FAKE_DOCKER_LOG"
+run_entry "$ROOT_DIR" setup --non-interactive --username alice
+assert_eq "0" "$RUN_RC" "container setup with stale .download-tmp exits 0"
+assert_file_absent "$DL_TMP_ROOT/task.old2" "setup removes an old abandoned download task directory"
+assert_file_exists "$DL_TMP_ROOT/task.live" "setup keeps a download task directory whose owner pid is still alive"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "setup stale download cleanup preserves other data files"
+rm -rf "$DL_TMP_ROOT/task.live" "$DL_TMP_ROOT/task.recent"
+
+# root 安装：任务目录与标记 chown 给容器 UID（CONNECTOR_UID），任务目录 0700。
+CHOWN_CASE="$DIR/chown-dl"; CHOWN_ROOT="$(make_container_install "$CHOWN_CASE")"
+CHOWN_STATE="$CHOWN_CASE/docker-state"
+sed -i 's/^HOST_UID=.*/HOST_UID=0/; s/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/install.env"
+sed -i 's/^HOST_GID=.*/HOST_GID=0/; s/^CONNECTOR_UID=.*/CONNECTOR_UID=10001/' "$CHOWN_ROOT/connector.env"
+CHOWN_BIN="$CHOWN_CASE/chown-bin"; mkdir -p "$CHOWN_BIN"; CHOWN_LOG="$CHOWN_CASE/chown.log"
+cat >"$CHOWN_BIN/chown" <<'FAKE_CHOWN'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CHOWN_LOG:?}"
+exit 0
+FAKE_CHOWN
+chmod 0755 "$CHOWN_BIN/chown"
+CHOWN_WORK="$CHOWN_CASE/work"; mkdir -p "$CHOWN_WORK"
+PATH="$CHOWN_BIN:$PATH" run_entry "$CHOWN_ROOT" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$CHOWN_WORK/chown.md" --json -- \
+  CHOWN_LOG="$CHOWN_LOG" FAKE_DOCKER_LOG="$CHOWN_CASE/docker.log" FAKE_DOCKER_STATE="$CHOWN_STATE" FAKE_DOCKER_DOWNLOAD_CONTENT="chown payload"
+assert_eq "0" "$RUN_RC" "root-install container download exits 0"
+assert_eq "chown payload" "$(cat "$CHOWN_WORK/chown.md")" "root-install container download writes the target"
+CHOWN_TEXT="$(cat "$CHOWN_LOG" 2>/dev/null || true)"
+assert_contains "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.download-tmp" "root install chowns the .download-tmp root to the container uid"
+assert_contains "$CHOWN_TEXT" "10001:0 -- $CHOWN_ROOT/data/.download-tmp/task." "root install chowns the download task directory to the container uid"
+assert_contains "$CHOWN_TEXT" ".owner-pid" "root install chowns the owner pid marker"
+assert_eq "700" "$(stat -c '%a' "$CHOWN_ROOT/data/.download-tmp" 2>/dev/null || true)" "root install .download-tmp is 0700"
+assert_eq "" "$(find "$CHOWN_ROOT/data/.download-tmp" -mindepth 1 -maxdepth 1 2>/dev/null | head -n1)" "root-install download task temp directory is cleaned after success"
+assert_no_secrets "root-install container download output" "$RUN_OUT$RUN_ERR"
+PATH="$ORIG_PATH"; export PATH
+unset FAKE_DOCKER_STATE FAKE_DOCKER_LOG FAKE_CLI_ARGS_LOG 2>/dev/null || true
+
+# ===========================================================================
 # 8. Global CLI dispatcher + instance control entry integration smoke
 # ===========================================================================
 GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
@@ -1509,8 +2541,20 @@ for (const needle of [
   'feedstock-connector start', 'feedstock-connector logs --lines 100', 'feedstock-connector setup',
   'Stop-ProcessFromPidFile', '-ProcessName', 'CommandPatterns', '保守不杀', 'if ($owned) { Stop-Process',
   'literalSeen', "'--'", 'Show-CommandHelp -Topic',
+  'download', 'mcp', 'Invoke-Download', 'Invoke-McpConfig', '--force',
+  'function Invoke-Download', 'function Invoke-McpConfig',
+  "Show-CommandHelp -Topic 'download'", "Show-CommandHelp -Topic 'mcp'",
+  'feedstock-connector mcp config', '--json 仅支持 status、info、download 与 mcp config',
+  'streamable-http', 'mcp_servers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
+  'PAT（敏感）', '勿写入日志',
+  'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
+  'ReadAllBytes', 'UTF8Encoding($false, $true)', '令牌超过 4096 字节', 'IsWhiteSpace',
 ]) {
   if (!text.includes(needle)) problems.push(`missing ${needle}`);
+}
+// CA 可读性：ca_file 只在 ReadAllText 成功后设置；读取失败时 ca_file/ca_fingerprint 为 null。
+if (!/try \{\s*\$pem = \[System\.IO\.File\]::ReadAllText\(\$caHost[\s\S]{0,160}?\$caFile = \$caHost[\s\S]{0,160}?\} catch \{[\s\S]{0,120}?\$caFile = \$null/.test(text)) {
+  problems.push('CA readability: ca_file must only be set after a successful read and reset to null on read failure');
 }
 const pidHelperMatch = text.match(/function Stop-ProcessFromPidFile[\s\S]*?\r?\n\}/);
 if (!pidHelperMatch) {

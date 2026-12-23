@@ -17,7 +17,7 @@
 | --- | --- |
 | 业务规则、权限、审批、审计、当前范围 | [docs/current.md](docs/current.md)（唯一业务规则来源） |
 | 接口、字段、错误码、审计动作、版本边界 | [spec/README.md](spec/README.md)；改契约先改 `spec/`，再改 core/表面/SDK |
-| MCP 工具契约、协议与安全边界 | [spec/mcp/README.md](spec/mcp/README.md) · [docs/mcp.md](docs/mcp.md) · [src/mcp/README.md](src/mcp/README.md) · [tests/mcp/README.md](tests/mcp/README.md) |
+| 本地 MCP 契约、配置、三工具与安全边界 | [spec/mcp/README.md](spec/mcp/README.md) · [docs/mcp.md](docs/mcp.md) · [docs/connector.md](docs/connector.md) · [tests/connector/README.md](tests/connector/README.md) |
 | 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI） |
 | 系统划分、技术基线、ADR、已确认取舍 | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | 语义召回行为、权重、查询参数、数据生命周期 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/catalog-search.md](docs/catalog-search.md) |
@@ -33,11 +33,11 @@
 ## 改动流程
 
 1. 判断改动落在哪层：契约、核心、表面（HTTP/MCP）、SDK、Web、连接器、文档或平台。
-2. 契约变更先改 `spec/`（OpenAPI / JSON Schema / 错误码 / 审计动作；MCP 改 `spec/mcp/` 并同步 `src/mcp/assets/`），再改 core，最后改表面与 SDK 生成物。
-3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。MCP 只调用中心 API 与连接器取数接口，不直连数据库。
+2. 契约变更先改 `spec/`（OpenAPI / JSON Schema / 错误码 / 审计动作；本地 MCP 改 `spec/mcp/` 并同步连接器内嵌契约镜像/测试与 `docs/mcp.md`），再改 core，最后改表面与 SDK 生成物。
+3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。本地 MCP 内嵌于连接器，只调用中心 API，不直连数据库；下载由宿主机 CLI 按 ticket 直连连接器完成。
 4. 与改动相关的测试和文档同批完成；全量门禁、异常边界和完整 HTTP 检索在集成节点或全量验收时执行，不随每次常规迭代全量运行。
 
-完成标准：相关测试通过，且新增或变更行为在 `docs/`（及必要的 `spec/`）有对应说明；全量验收时 `bash scripts/e2e.sh --with-gates` 全绿，MCP/安装器分项门禁按下方命令执行。
+完成标准：相关测试通过，且新增或变更行为在 `docs/`（及必要的 `spec/`）有对应说明；全量验收时 `bash scripts/e2e.sh --with-gates` 全绿，连接器本地 MCP/下载与安装器分项门禁按下方命令执行。
 
 ## 命令与验证
 
@@ -48,15 +48,13 @@ bash scripts/e2e.sh --with-gates  # 全量验收：重置数据卷 → 后端/�
 bash scripts/check-docs.sh        # 文档相对链接与 README/AGENTS 入口预算检查
 bash scripts/contract-check.sh    # 契约测试、生成物无漂移与跨语言向量
 PG_PORT=55439 bash tests/center/run.sh -count=1 ./...   # Go 中心/集成测试（自管临时库）
-cd src/connector && bash ../../scripts/run.sh npm test  # 连接器单测（含 status/info、setup、安装器生命周期、打包校验）
+cd src/connector && bash ../../scripts/run.sh npm test  # 连接器单测（含本地 MCP/下载、status/info、setup、安装器生命周期、打包校验）
 bash tests/connector/test-global-cli.sh         # 全局 CLI：帮助/版本/实例选择/指针/冲突/转发
 bash tests/connector/test-control-entry.sh      # 实例控制入口：status/info JSON、启停、卸载、Windows 模板静态
-bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest 宿主路径
+bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest/download 任务临时目录
 bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载
 bash tests/connector/test-windows-files.sh      # Windows 模板/安装器/卸载器静态检查
 bash tests/connector/test-skill-package.sh      # SKILL 独立包内容与校验
-bash tests/mcp/run.sh             # MCP 离线黑盒测试（构建 tmp/feedstock-mcp）
-bash scripts/e2e-mcp.sh           # MCP 实栈 E2E（独立临时栈 9243/9343,9344，自清理）
 bash scripts/e2e-installers.sh    # 中心安装器 + 连接器独立包端到端验证（9143/9644，自清理）
 bash scripts/e2e-offline-packages.sh  # 连接器容器离线包端到端验证（自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建）
 bash scripts/package-center-offline.sh          # 中心离线镜像安装/更新包 → tmp/center-package-offline/
@@ -65,10 +63,10 @@ bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 �
 ```
 
 - **`scripts/e2e.sh` 默认重置 `feedstock` Compose 项目的数据卷与 `tmp/e2e`**，不要在有价值数据上运行；端口 8443/9443 需空闲，不要与其他栈并行。
-- 各分项命令（Go/契约/连接器/embedding/Web 测试、MCP/安装器/SKILL/中心/连接器打包、检索评测、演示脚本）见 [docs/deployment.md](docs/deployment.md) 第 8.4 节与各专项 README；演示部署与 `./demo.sh eval` 见 [docs/demo-deploy.md](docs/demo-deploy.md) 与 [docs/semantic-recall.md](docs/semantic-recall.md)。
+- 各分项命令（Go/契约/连接器/embedding/Web 测试、本地 MCP/下载、安装器/SKILL/中心/连接器打包、检索评测、演示脚本）见 [docs/deployment.md](docs/deployment.md) 第 8.4 节与各专项 README；演示部署与 `./demo.sh eval` 见 [docs/demo-deploy.md](docs/demo-deploy.md) 与 [docs/semantic-recall.md](docs/semantic-recall.md)。
 - 并行跑测试库时用 `PG_PORT` 指定不同端口，避免与默认 55432/55439 冲突。
 - Web E2E 需要 `tmp/e2e/e2e-state.json`（由 `e2e-backend.sh` 产生）；Web 检查为 `cd web && npm run check`。
-- MCP、部署安装器与连接器端到端验证使用独立项目/端口/目录，不重置开发栈或人工验收环境；细节见 [tests/mcp/README.md](tests/mcp/README.md) 与 [tests/deploy/README.md](tests/deploy/README.md)。
+- 部署安装器与连接器端到端验证（含本地 MCP/下载）使用独立项目/端口/目录，不重置开发栈或人工验收环境；细节见 [tests/deploy/README.md](tests/deploy/README.md) 与 [tests/connector/README.md](tests/connector/README.md)。
 
 ## 约定
 
@@ -83,9 +81,11 @@ bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 �
 
 ## 范围边界（不承诺）
 
-当前版本包含：MCP 表面（检索、项目详情、访问申请、直连下载，服务端裁决、不代理原文、不做治理 MCP）、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 CLI 下载 `feedstock-connector download`、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
 
-当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载等）待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`/`mcp config`/`download` 等）待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+
+设计不包含（不承诺）：独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付；连接器按单用户/专用主机使用。
 
 ## Issue tracker
 

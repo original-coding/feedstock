@@ -191,6 +191,44 @@ function main() {
   ], 'connector.ps1: 全局扫描遇字面 -- 停止；setup/ingest 消费首个 -- 并处理 --help');
   checkNoSecrets(connectorPs1.text, 'connector.ps1: 无秘密');
 
+  // download / mcp config：Windows 控制入口与全局 CLI 模板静态契约。
+  checkContains(connectorPs1.text, [
+    'function Invoke-Download',
+    'function Invoke-McpConfig',
+    "Show-CommandHelp -Topic 'download'",
+    "Show-CommandHelp -Topic 'mcp'",
+    "'download'", "'mcp'",
+    'feedstock-connector download --project-id <uuid> --file-id <uuid> --out',
+    'feedstock-connector mcp config',
+    '--force', '--json',
+    "Invoke-Download -Arguments $CmdArgs -Json $GlobalJson",
+    "Invoke-McpConfig -Arguments $CmdArgs -Json $GlobalJson",
+    '--json 仅支持 status、info、download 与 mcp config',
+    'streamable-http', 'mcp_servers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
+    'PAT（敏感）', '勿写入日志',
+    'feedstock-connector start',
+    'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
+    'ReadAllBytes', 'UTF8Encoding($false, $true)', '令牌超过 4096 字节', 'IsWhiteSpace',
+  ], 'connector.ps1: download 与 mcp config 命令映射/帮助/敏感提示/--json 白名单');
+  checkRegex(connectorPs1.text, /try \{\s*\$pem = \[System\.IO\.File\]::ReadAllText\(\$caHost[\s\S]{0,160}?\$caFile = \$caHost[\s\S]{0,160}?\} catch \{[\s\S]{0,120}?\$caFile = \$null/, 'connector.ps1: mcp config 仅在 CA 文件可读时输出 ca_file，读取失败回落 null');
+  checkRegex(connectorPs1.text, /\$loopbackHosts = @\('0\.0\.0\.0', '::', '127\.0\.0\.1', '::1', 'localhost', '::ffff:127\.0\.0\.1'\)[\s\S]{0,600}?\[Console\]::Error\.WriteLine\("注意：connector\.json 的 listen_host=/, 'connector.ps1: mcp config 对非 loopback listen_host 在 stderr 提示');
+  checkRegex(connectorPs1.text, /function Invoke-Download[\s\S]{0,7000}?\$downloadArgs = @\(\$script:CliJs, 'download', '--config', \$script:ConfigPath, '--project-id', \$projectId, '--file-id', \$fileId, '--out', \$target\)/, 'connector.ps1: Invoke-Download 调用 app dist/cli.js download 到宿主目标');
+  checkRegex(connectorPs1.text, /function Invoke-McpConfig[\s\S]{0,9000}?ConvertTo-Json -Depth 8/, 'connector.ps1: Invoke-McpConfig 离线输出 JSON（含敏感 PAT 按设计）');
+  checkAbsent(connectorPs1.text, ['fspat_', 'fsc_', 'BEGIN PRIVATE KEY', 'BEGIN CERTIFICATE', '.download-tmp'], 'connector.ps1: download/mcp config 模板不含秘密/不写下载临时目录字样');
+
+  checkContains(cliPs1.text, [
+    "'download', 'mcp'",
+    'function Test-DownloadArgs',
+    'function Test-McpArgs',
+    '用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out',
+    '用法: feedstock-connector mcp config',
+    '--json 仅适用于 status、info、download 与 mcp config 命令',
+    "($cmd -eq 'download' -or $cmd -eq 'mcp')",
+    'download 需要 --project-id <uuid>',
+    'mcp 需要子命令 config',
+    'listen_host 必须覆盖 loopback',
+  ], 'feedstock-connector-cli.ps1: download/mcp config 帮助、参数校验、--json 白名单与转发');
+
   const cliCmdLines = cliCmd.text.split('\r\n');
   check(cliCmdLines[1] === 'rem feedstock-connector-managed: v1', 'feedstock-connector-cli.cmd: 第 2 行含项目 marker');
   checkContains(cliCmd.text, ['%~dp0feedstock-connector-cli.ps1', '%*', 'exit /b', 'powershell.exe'], 'feedstock-connector-cli.cmd: 定位同目录辅助脚本并转发参数');

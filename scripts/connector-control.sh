@@ -5,10 +5,17 @@
 # install.env、connector.env 与 data/，不依赖仓库路径；全局 CLI `feedstock-connector` 选择实例后
 # 调用本入口。Windows 对应入口为 <InstallDir>\connector.cmd（connector.ps1）。
 #
-# 公共命令：status / info / start / stop / restart / logs / setup / ingest / uninstall / help。
-# 容器 ingest：请求中 files[].local_disk_path 为宿主绝对路径时，把对应普通文件逐个只读挂载到容器内
-# 同一绝对路径（不挂载整个宿主、不改写请求、去重）；已在 /data 下的路径直接使用；相对路径、容器
-# 系统路径、缺失或不可读的源文件会被拒绝并给出下一步。
+# 公共命令：status / info / start / stop / restart / logs / setup / ingest / download / mcp / uninstall / help。
+# 容器 ingest：宿主机解析请求中 files[].local_disk_path，把需转换的宿主普通可读文件复制到
+# <data>/.ingest-tmp/<任务ID>/，生成请求临时副本把对应路径改写为 /data/.ingest-tmp/<任务ID>/...；
+# 相对路径按当前工作目录解析，/data 或 /data/... 保持原样；不挂载宿主源文件。随后经一次性容器
+# `ingest --config /data/connector.json --request -` 走常驻 serve 本地 API；成功/失败/中断清理任务
+# 临时目录，start/setup 清理陈旧 .ingest-tmp 残留。用户原始请求文件不被修改。
+# 容器 download：宿主机创建 <data>/.download-tmp/<任务ID>/，一次性容器运行 `download` 到容器内
+# /data/.download-tmp/<任务ID>/payload，宿主机校验 SHA-256/大小后原子复制到 --out 宿主目标；不挂载
+# 目标目录；成功/失败/中断清理任务临时目录，start/setup 清理陈旧 .download-tmp 残留。
+# mcp config：离线读取 install.env、connector.json、PAT 与 CA（容器形态不启动 Docker/容器），输出本地
+# MCP 通用配置；输出含敏感 PAT（按设计），其他命令不打印 PAT、连接器凭据、私钥或证书内容。
 # 本脚本不打印 PAT、连接器凭据、私钥或证书内容；--json 模式下 stdout 只有 JSON。
 
 set -uo pipefail
@@ -56,15 +63,48 @@ INGEST_PAT=""
 INGEST_PAT_SET=0
 INGEST_PAT_FILE=""
 INGEST_PAT_FILE_SET=0
-INGEST_TMP_DIR=""
+INGEST_HOST_TMP=""
+INGEST_TASK_DIR=""
+# 主目录内超过该秒数且无存活持有进程的 .ingest-tmp 任务目录会在 start/setup 时清理。
+INGEST_STALE_SECONDS=3600
+DOWNLOAD_PROJECT_ID=""
+DOWNLOAD_FILE_ID=""
+DOWNLOAD_TARGET=""
+DOWNLOAD_FORCE=0
+DOWNLOAD_TASK_DIR=""
+DOWNLOAD_HOST_TMP=""
+# .download-tmp 任务目录的陈旧清理策略与 .ingest-tmp 一致（1 小时、存活持有进程保护）。
+DOWNLOAD_STALE_SECONDS=3600
 
 cleanup_ingest_tmp() {
-  if [ -n "${INGEST_TMP_DIR:-}" ] && [ -d "$INGEST_TMP_DIR" ]; then
-    rm -rf -- "$INGEST_TMP_DIR" 2>/dev/null || true
+  if [ -n "${INGEST_TASK_DIR:-}" ] && [ -d "$INGEST_TASK_DIR" ]; then
+    rm -rf -- "$INGEST_TASK_DIR" 2>/dev/null || true
+  fi
+  if [ -n "${INGEST_HOST_TMP:-}" ] && [ -d "$INGEST_HOST_TMP" ]; then
+    rm -rf -- "$INGEST_HOST_TMP" 2>/dev/null || true
   fi
   return 0
 }
-trap cleanup_ingest_tmp EXIT
+
+cleanup_download_tmp() {
+  if [ -n "${DOWNLOAD_TASK_DIR:-}" ] && [ -d "$DOWNLOAD_TASK_DIR" ]; then
+    rm -rf -- "$DOWNLOAD_TASK_DIR" 2>/dev/null || true
+  fi
+  if [ -n "${DOWNLOAD_HOST_TMP:-}" ]; then
+    rm -f -- "$DOWNLOAD_HOST_TMP" 2>/dev/null || true
+  fi
+  return 0
+}
+
+cleanup_task_temps() {
+  cleanup_ingest_tmp
+  cleanup_download_tmp
+  return 0
+}
+trap cleanup_task_temps EXIT
+trap 'cleanup_task_temps; exit 130' INT
+trap 'cleanup_task_temps; exit 143' TERM
+trap 'cleanup_task_temps; exit 129' HUP
 
 # ---------------------------------------------------------------------------
 # Output / error helpers
@@ -781,6 +821,9 @@ cmd_restart() {
 
 cmd_start_container() {
   local timeout="${1:-$DEFAULT_CONTAINER_TIMEOUT}"
+  # 启动前清理陈旧任务临时目录；正在运行的任务按 .owner-pid 保护，不影响 data/ 其他内容。
+  cleanup_stale_ingest_tmp
+  cleanup_stale_download_tmp
   require_container_runtime
   compose up -d || die "连接器启动失败；请查看日志：feedstock-connector logs --lines 100" \
     "请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector start"
@@ -948,6 +991,9 @@ cmd_setup_standalone() {
 }
 
 cmd_setup_container() {
+  # 重新配置/重启前先清理陈旧任务临时目录（正在运行的任务按 .owner-pid 保护）。
+  cleanup_stale_ingest_tmp
+  cleanup_stale_download_tmp
   require_container_runtime
   local non_interactive=0 arg
   for arg in "$@"; do
@@ -1077,13 +1123,14 @@ cmd_ingest_standalone() {
   "$NODE" "$CLI_JS" "${cargs[@]}"
 }
 
-# 在容器内用 node 解析接入请求 JSON，输出 NUL 分隔的 local_disk_path 列表；不修改请求内容。
-container_ingest_scan_script() {
+# 解析/改写 helper 运行在连接器镜像内（镜像自带 node），只经 stdin/stdout 工作，不挂载宿主源目录。
+container_ingest_parse_script() {
   cat <<'NODE_EOF'
 'use strict';
-// FEEDSTOCK_INGEST_PATH_SCAN_V1: 扫描请求中引用的 local_disk_path，供宿主侧构造只读挂载。
+// FEEDSTOCK_INGEST_PARSE_V1: 解析接入请求 JSON，输出去重后的 files[].local_disk_path（NUL 分隔）；不修改请求。
+const fs = require('fs');
 let raw = '';
-try { raw = require('fs').readFileSync(0, 'utf8'); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
+try { raw = fs.readFileSync(0, 'utf8'); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
 let req;
 try { req = JSON.parse(raw); } catch { process.stderr.write('invalid-json\n'); process.exit(3); }
 const paths = [];
@@ -1103,13 +1150,48 @@ for (const p of paths) process.stdout.write(p + '\0');
 NODE_EOF
 }
 
-container_ingest_scan_local_paths() { # request_file paths_out
-  local request_file="$1" paths_out="$2" scan_err="$INGEST_TMP_DIR/scan.err" rc=0 script
-  script="$(container_ingest_scan_script)"
+container_ingest_rewrite_script() {
+  cat <<'NODE_EOF'
+'use strict';
+// FEEDSTOCK_INGEST_REWRITE_V1: 按宿主映射改写 local_disk_path，输出临时请求 JSON；不修改原始请求或宿主源文件。
+const fs = require('fs');
+let buf;
+try { buf = fs.readFileSync(0); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
+const sep = buf.indexOf(0);
+if (sep < 0) { process.stderr.write('protocol-error\n'); process.exit(5); }
+let req;
+try { req = JSON.parse(buf.subarray(0, sep).toString('utf8')); } catch { process.stderr.write('invalid-json\n'); process.exit(3); }
+const map = new Map();
+const rest = buf.subarray(sep + 1);
+let i = 0;
+while (i < rest.length) {
+  const a = rest.indexOf(0, i);
+  if (a < 0) break;
+  const b = rest.indexOf(0, a + 1);
+  if (b < 0) break;
+  const from = rest.subarray(i, a).toString('utf8');
+  const to = rest.subarray(a + 1, b).toString('utf8');
+  if (from.length > 0) map.set(from, to);
+  i = b + 1;
+}
+if (req && Array.isArray(req.files)) {
+  for (const f of req.files) {
+    if (f && typeof f === 'object' && typeof f.local_disk_path === 'string' && map.has(f.local_disk_path)) {
+      f.local_disk_path = map.get(f.local_disk_path);
+    }
+  }
+}
+process.stdout.write(JSON.stringify(req) + '\n');
+NODE_EOF
+}
+
+container_ingest_parse_local_paths() { # request_file paths_out
+  local request_file="$1" paths_out="$2" err="$INGEST_HOST_TMP/parse.err" rc=0 script
+  script="$(container_ingest_parse_script)"
   ensure_docker_config
   docker_raw run --rm -i --pull=never --entrypoint node --network none \
     --user "$CONNECTOR_UID:$HOST_GID" "$CONNECTOR_IMAGE" -e "$script" \
-    <"$request_file" >"$paths_out" 2>"$scan_err" || rc=$?
+    <"$request_file" >"$paths_out" 2>"$err" || rc=$?
   if [ "$rc" -eq 0 ]; then
     return 0
   fi
@@ -1117,73 +1199,116 @@ container_ingest_scan_local_paths() { # request_file paths_out
     usage_error "接入请求 JSON 无效，无法解析 local_disk_path" \
       "请检查请求文件是否为合法 JSON 后重试：feedstock-connector ingest --request <文件>"
   fi
-  printf '错误：无法解析接入请求中的 local_disk_path（容器内扫描失败，退出码 %s）。\n' "$rc" >&2
-  if [ -s "$scan_err" ]; then
-    tail -n 5 -- "$scan_err" >&2 || true
+  printf '错误：无法解析接入请求中的 local_disk_path（容器内解析失败，退出码 %s）。\n' "$rc" >&2
+  if [ -s "$err" ]; then
+    tail -n 5 -- "$err" >&2 || true
   fi
   printf '下一步：请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector ingest --request <文件>\n' >&2
   exit 1
 }
 
-container_ingest_validate_local_path() { # path
-  local p="$1" first="" canon=""
-  # 规范性与可安全挂载性：拒绝控制字符、冒号（Docker -v 参数分隔符）与非规范路径。
+container_ingest_rewrite_request() { # input_file output_file
+  local in="$1" out="$2" err="$INGEST_HOST_TMP/rewrite.err" rc=0 script
+  script="$(container_ingest_rewrite_script)"
+  ensure_docker_config
+  docker_raw run --rm -i --pull=never --entrypoint node --network none \
+    --user "$CONNECTOR_UID:$HOST_GID" "$CONNECTOR_IMAGE" -e "$script" \
+    <"$in" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+    return 0
+  fi
+  if [ "$rc" -eq 3 ]; then
+    usage_error "接入请求 JSON 无效，无法改写 local_disk_path" \
+      "请检查请求文件是否为合法 JSON 后重试：feedstock-connector ingest --request <文件>"
+  fi
+  printf '错误：无法改写接入请求中的 local_disk_path（容器内改写失败，退出码 %s）。\n' "$rc" >&2
+  if [ -s "$err" ]; then
+    tail -n 5 -- "$err" >&2 || true
+  fi
+  printf '下一步：请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector ingest --request <文件>\n' >&2
+  exit 1
+}
+
+# 规范化要求：/data、/data/... 与绝对宿主路径不得包含 .、..、// 或末尾 /。
+container_ingest_require_canonical_path() { # path
+  local p="$1"
   case "$p" in
-    *$'\n'*|*$'\r'*|*$'\t'*)
-      usage_error "local_disk_path 包含不允许的控制字符：$p" "请改用普通绝对路径后重试：feedstock-connector ingest --request <文件>"
-      ;;
-    *:*)
-      usage_error "local_disk_path 包含冒号（:），无法构造容器只读挂载：$p" "请把源文件放到不含冒号的路径后重试：feedstock-connector ingest --request <文件>"
-      ;;
     /|*/..|*/../*|*/./*|*/.|*//*|*/)
-      usage_error "local_disk_path 必须是规范化的绝对文件路径（不能包含 .、..、//、末尾 / 或指向目录）：$p" "请改为具体普通文件的绝对路径后重试：feedstock-connector ingest --request <文件>"
+      usage_error "local_disk_path 必须是规范化路径（不能包含 .、..、// 或末尾 /）：$p" \
+        "请改为不含 .、..、// 且不以 / 结尾的路径后重试：feedstock-connector ingest --request <文件>"
       ;;
-    /*) ;;
+  esac
+}
+
+# 校验一个 local_disk_path，并设置：
+#   INGEST_PATH_KIND=data|host  INGEST_PATH_REAL=真实宿主路径  INGEST_PATH_DISPLAY=错误展示路径
+container_ingest_classify_path() { # path
+  local p="$1" resolved="" real=""
+  INGEST_PATH_KIND=""
+  INGEST_PATH_REAL=""
+  INGEST_PATH_DISPLAY="$p"
+  case "$p" in
+    *[[:cntrl:]]*)
+      usage_error "local_disk_path 包含不允许的控制字符：$p" \
+        "请改用不含控制字符的普通文件路径后重试：feedstock-connector ingest --request <文件>"
+      ;;
+  esac
+  case "$p" in
+    /data)
+      INGEST_PATH_KIND="data"
+      INGEST_PATH_REAL="$p"
+      return 0
+      ;;
+    /data/*)
+      container_ingest_require_canonical_path "$p"
+      INGEST_PATH_KIND="data"
+      INGEST_PATH_REAL="$p"
+      return 0
+      ;;
+    /*)
+      container_ingest_require_canonical_path "$p"
+      INGEST_PATH_REAL="$p"
+      ;;
     *)
-      usage_error "接入请求包含相对 local_disk_path：$p" "请改用连接器主机上的绝对路径（例如 /home/<用户>/...）；请求文件不会被修改。"
+      # 相对路径按 CLI 当前工作目录解析为宿主绝对路径。
+      resolved="$(readlink -m -- "$p" 2>/dev/null || true)"
+      if [ -z "$resolved" ] || [ "${resolved#/}" = "$resolved" ]; then
+        usage_error "无法解析相对 local_disk_path：$p" \
+          "请检查路径后重试：feedstock-connector ingest --request <文件>"
+      fi
+      INGEST_PATH_DISPLAY="$resolved"
+      INGEST_PATH_REAL="$resolved"
       ;;
   esac
-  # 容器内 /data 已由数据目录挂载提供（含其下真实普通文件），规范路径直接使用，不再单独挂载。
-  # 注意：必须先完成上面的规范化检查，避免 /data/ 之类的路径提前放行。
-  case "$p" in
-    /data|/data/*) return 0 ;;
-  esac
-  # 拒绝覆盖容器系统目录，避免请求借挂载替换容器运行时代码或读取受限路径。
-  first="${p#/}"
-  first="${first%%/*}"
-  case "/$first" in
-    /app|/bin|/sbin|/lib|/lib32|/lib64|/libx32|/usr|/etc|/proc|/sys|/dev|/run|/boot|/root)
-      usage_error "local_disk_path 指向容器系统路径，拒绝挂载：$p" \
-        "请将要接入的源文件放到数据目录或普通数据路径（例如 /home/<用户>/...、/srv/...），不要指向容器系统目录。"
-      ;;
-  esac
-  case "$p" in
-    /var/run|/var/run/*|/var/lib/docker|/var/lib/docker/*|/var/lib/containerd|/var/lib/containerd/*)
-      usage_error "local_disk_path 指向容器系统路径，拒绝挂载：$p" \
-        "请将要接入的源文件放到数据目录或普通数据路径（例如 /home/<用户>/...、/srv/...），不要指向容器系统目录。"
-      ;;
-  esac
-  # 挂载路径必须与真实路径一致：拒绝符号链接（含父目录中的符号链接分量），避免借链接绕过黑名单。
-  canon="$(readlink -f -- "$p" 2>/dev/null || true)"
-  if [ -n "$canon" ] && [ "$canon" != "$p" ]; then
-    usage_error "local_disk_path 必须是规范真实路径（不能是符号链接或包含符号链接分量）：$p" \
-      "请把源文件放到普通数据目录并使用真实绝对路径后重试（不要使用符号链接）：feedstock-connector ingest --request <文件>"
+  # 符号链接解析为真实普通文件；悬空链接按缺失处理，链接到目录按目录处理。
+  real="$(readlink -f -- "$INGEST_PATH_REAL" 2>/dev/null || true)"
+  if [ -n "$real" ]; then
+    INGEST_PATH_REAL="$real"
   fi
-  if [ ! -e "$p" ]; then
-    die "接入请求引用的源文件不存在：$p" \
-      "请确认 local_disk_path 是连接器主机上的绝对路径且文件存在，然后重试：feedstock-connector ingest --request <文件>"
+  if [ ! -e "$INGEST_PATH_REAL" ]; then
+    die "接入请求引用的源文件不存在：$INGEST_PATH_DISPLAY" \
+      "请确认 local_disk_path 是连接器主机上可读的普通文件（相对路径按当前工作目录解析）后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ -d "$p" ]; then
-    usage_error "local_disk_path 指向目录，仅支持普通文件：$p" "请把 local_disk_path 改为具体文件路径后重试：feedstock-connector ingest --request <文件>"
+  if [ -d "$INGEST_PATH_REAL" ]; then
+    usage_error "local_disk_path 指向目录，仅支持普通文件：$INGEST_PATH_DISPLAY" \
+      "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ ! -f "$p" ]; then
-    usage_error "local_disk_path 不是普通文件：$p" "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
+  if [ ! -f "$INGEST_PATH_REAL" ]; then
+    usage_error "local_disk_path 不是普通文件（仅支持普通文件）：$INGEST_PATH_DISPLAY" \
+      "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ ! -r "$p" ]; then
-    die "接入请求引用的源文件不可读：$p" \
+  if [ ! -r "$INGEST_PATH_REAL" ]; then
+    die "接入请求引用的源文件不可读：$INGEST_PATH_DISPLAY" \
       "请检查文件权限（当前用户需可读）后重试：feedstock-connector ingest --request <文件>"
   fi
+  INGEST_PATH_KIND="host"
   return 0
+}
+
+# root 安装时宿主 data/ 归 root，容器以 CONNECTOR_UID 运行，需要把任务目录与复制文件 chown 给容器 UID。
+container_task_needs_chown() {
+  local host_uid="${HOST_UID:-$(id -u 2>/dev/null || printf '0')}"
+  [ "$host_uid" = "0" ] && [ -n "${CONNECTOR_UID:-}" ] && [ "$CONNECTOR_UID" != "0" ]
 }
 
 cmd_ingest_container() {
@@ -1243,45 +1368,653 @@ cmd_ingest_container() {
   require_container_runtime
   dargs+=(-v "$CONNECTOR_DATA_DIR:/data")
 
-  # 请求从 stdin 传入容器；含宿主绝对 local_disk_path 时先扫描请求，再逐个只读挂载源文件。
+  INGEST_HOST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-ingest.XXXXXX")" || \
+    die "无法创建临时目录以解析接入请求" "请检查 TMPDIR 或系统临时目录权限后重试：feedstock-connector ingest --request <文件>"
+  chmod 0700 "$INGEST_HOST_TMP" 2>/dev/null || true
+
   local request_file="$request"
-  if [ "$request" = "-" ] || grep -qF 'local_disk_path' "$request" 2>/dev/null; then
-    INGEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-ingest.XXXXXX")" || \
-      die "无法创建临时目录以解析接入请求" "请检查 TMPDIR 或系统临时目录权限后重试：feedstock-connector ingest --request <文件>"
-    chmod 0700 "$INGEST_TMP_DIR" 2>/dev/null || true
-  fi
   if [ "$request" = "-" ]; then
-    request_file="$INGEST_TMP_DIR/request.json"
+    request_file="$INGEST_HOST_TMP/request.json"
     ( umask 077; cat >"$request_file" ) || \
       die "无法读取标准输入中的接入请求" "请检查输入后重试：feedstock-connector ingest --request - < request.json"
     chmod 0600 "$request_file" 2>/dev/null || true
   fi
 
-  if grep -qF 'local_disk_path' "$request_file" 2>/dev/null; then
-    local paths_file="$INGEST_TMP_DIR/paths.bin" p extra_mounts=0
-    local -A mount_seen=()
-    : >"$paths_file"
-    container_ingest_scan_local_paths "$request_file" "$paths_file"
-    while IFS= read -r -d '' p; do
-      [ -n "$p" ] || continue
-      container_ingest_validate_local_path "$p"
-      case "$p" in
-        /data|/data/*) continue ;;
-      esac
-      if [ -n "${mount_seen[$p]:-}" ]; then continue; fi
-      mount_seen["$p"]=1
-      extra_mounts=$((extra_mounts + 1))
-      dargs+=(-v "$p:$p:ro")
-    done <"$paths_file"
-    # 只有确实新增了宿主文件只读挂载时才由一次性容器直接执行 ingest 管道（--direct）：常驻 serve
-    # 容器只挂载 /data，读不到这些宿主文件。无额外挂载（无 local_disk_path 或全部 /data/...）时
-    # 保持原有“一次性容器 → serve 本地 API”路径，沿用 serve 进程内行为与并发路径。
-    if [ "$extra_mounts" -gt 0 ]; then
-      cargs+=(--direct)
+  # 先用镜像内 node 解析 JSON 并取出 local_disk_path；非法 JSON 在启动 ingest 容器前报错。
+  local paths_file="$INGEST_HOST_TMP/paths.bin"
+  : >"$paths_file"
+  container_ingest_parse_local_paths "$request_file" "$paths_file"
+
+  # 校验所有路径：/data/... 保持原样；宿主路径解析符号链接、校验普通可读文件并规划任务临时文件名。
+  local -a map_orig=() map_real=() map_name=()
+  local p total_bytes=0 seq=0 size base name i dup j
+  while IFS= read -r -d '' p; do
+    [ -n "$p" ] || continue
+    dup=0
+    for j in ${map_orig[@]+"${!map_orig[@]}"}; do
+      if [ "${map_orig[$j]}" = "$p" ]; then
+        dup=1
+        break
+      fi
+    done
+    [ "$dup" -eq 1 ] && continue
+    container_ingest_classify_path "$p"
+    if [ "$INGEST_PATH_KIND" = "data" ]; then
+      continue
     fi
+    size="$(stat -c '%s' -- "$INGEST_PATH_REAL" 2>/dev/null || true)"
+    case "$size" in
+      ''|*[!0-9]*) die "无法读取源文件大小：$INGEST_PATH_DISPLAY" "请检查文件权限后重试：feedstock-connector ingest --request <文件>" ;;
+    esac
+    total_bytes=$((total_bytes + size))
+    seq=$((seq + 1))
+    base="$(basename -- "$INGEST_PATH_REAL" 2>/dev/null || printf 'file')"
+    base="$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | cut -c1-80)"
+    [ -n "$base" ] || base="file"
+    printf -v name '%04d-%s' "$seq" "$base"
+    map_orig+=("$p")
+    map_real+=("$INGEST_PATH_REAL")
+    map_name+=("$name")
+  done <"$paths_file"
+
+  local request_to_send="$request_file"
+  if [ "${#map_orig[@]}" -gt 0 ]; then
+    # 复制前检查数据目录所在磁盘可用空间；空间不足时在启动 ingest 容器前报错并清理。
+    local avail_kb="" avail_bytes=""
+    avail_kb="$(df -Pk "$CONNECTOR_DATA_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+    case "$avail_kb" in
+      ''|*[!0-9]*) ;;
+      *)
+        avail_bytes=$((avail_kb * 1024))
+        if [ "$total_bytes" -gt "$avail_bytes" ]; then
+          die "数据目录可用空间不足：本次需复制约 $total_bytes 字节，可用约 $avail_bytes 字节" \
+            "请清理数据目录所在磁盘空间或减少本次接入文件后重试：feedstock-connector ingest --request <文件>"
+        fi
+        ;;
+    esac
+
+    local ingest_root="$CONNECTOR_DATA_DIR/.ingest-tmp"
+    mkdir -p -- "$ingest_root" || die "无法创建任务临时目录根：$ingest_root" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0700 -- "$ingest_root" 2>/dev/null || die "无法设置任务临时目录根权限：$ingest_root" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    local owner="${CONNECTOR_UID:-0}:${HOST_GID:-${CONNECTOR_UID:-0}}"
+    local need_chown=0
+    if container_task_needs_chown; then
+      need_chown=1
+      chown "$owner" -- "$ingest_root" || die "无法设置任务临时目录归属（$owner）：$ingest_root" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+    fi
+    INGEST_TASK_DIR="$(mktemp -d "$ingest_root/task.XXXXXXXX")" || \
+      die "无法创建任务临时目录" "请检查数据目录权限与磁盘空间后重试：feedstock-connector ingest --request <文件>"
+    chmod 0700 -- "$INGEST_TASK_DIR" || die "无法设置任务临时目录权限：$INGEST_TASK_DIR" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    printf '%s\n' "$$" >"$INGEST_TASK_DIR/.owner-pid" || die "无法写入任务临时目录持有进程标记" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0600 -- "$INGEST_TASK_DIR/.owner-pid" 2>/dev/null || true
+    if [ "$need_chown" -eq 1 ]; then
+      chown "$owner" -- "$INGEST_TASK_DIR" "$INGEST_TASK_DIR/.owner-pid" || die "无法设置任务临时目录归属（$owner）：$INGEST_TASK_DIR" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+    fi
+
+    local task_id dst
+    task_id="$(basename -- "$INGEST_TASK_DIR")"
+    local -a map_container=()
+    for i in "${!map_orig[@]}"; do
+      dst="$INGEST_TASK_DIR/${map_name[$i]}"
+      cp -- "${map_real[$i]}" "$dst" || die "复制源文件失败：${map_orig[$i]}" "请检查源文件权限、数据目录磁盘空间后重试：feedstock-connector ingest --request <文件>"
+      chmod 0600 -- "$dst" 2>/dev/null || die "无法设置复制文件权限：${map_name[$i]}" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+      if [ "$need_chown" -eq 1 ]; then
+        chown "$owner" -- "$dst" || die "无法设置复制文件归属（$owner）：${map_name[$i]}" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+      fi
+      map_container+=("/data/.ingest-tmp/$task_id/${map_name[$i]}")
+    done
+
+    # 生成请求临时副本：原请求字节 + NUL + (原路径 NUL 容器路径 NUL)*；用户原文件不变。
+    local rewrite_in="$INGEST_HOST_TMP/rewrite.in"
+    {
+      cat -- "$request_file"
+      printf '\0'
+      for i in "${!map_orig[@]}"; do
+        printf '%s\0%s\0' "${map_orig[$i]}" "${map_container[$i]}"
+      done
+    } >"$rewrite_in" || die "无法准备请求改写输入" "请检查临时目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0600 "$rewrite_in" 2>/dev/null || true
+    local rewritten="$INGEST_HOST_TMP/request.rewritten.json"
+    container_ingest_rewrite_request "$rewrite_in" "$rewritten"
+    rm -f -- "$rewrite_in" 2>/dev/null || true
+    request_to_send="$rewritten"
   fi
 
-  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request_file"
+  local rc=0
+  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request_to_send" || rc=$?
+  return "$rc"
+}
+
+# 清理陈旧 .ingest-tmp 残留：正在运行的任务（.owner-pid 仍存活）保留；其余超过
+# INGEST_STALE_SECONDS 的目录/文件删除。由 start/setup 在容器启动前调用，只触碰 .ingest-tmp。
+cleanup_stale_ingest_tmp() {
+  local root="$CONNECTOR_DATA_DIR/.ingest-tmp" entry pid mtime now age
+  [ -n "${CONNECTOR_DATA_DIR:-}" ] || return 0
+  [ -d "$root" ] || return 0
+  [ -L "$root" ] && return 0
+  now="$(date +%s 2>/dev/null || true)"
+  case "$now" in ''|*[!0-9]*) return 0 ;; esac
+  for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ -d "$entry" ] && [ ! -L "$entry" ] && [ -f "$entry/.owner-pid" ]; then
+      pid="$(tr -dc '0-9' <"$entry/.owner-pid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
+    fi
+    mtime="$(stat -c %Y -- "$entry" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*) continue ;; esac
+    age=$((now - mtime))
+    if [ "$age" -ge "$INGEST_STALE_SECONDS" ]; then
+      rm -rf -- "$entry" 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+
+# 清理陈旧 .download-tmp 残留：策略与 .ingest-tmp 一致（.owner-pid 存活的保留；超过
+# DOWNLOAD_STALE_SECONDS 的目录/文件删除）。由 start/setup 调用，只触碰 .download-tmp。
+cleanup_stale_download_tmp() {
+  local root="$CONNECTOR_DATA_DIR/.download-tmp" entry pid mtime now age
+  [ -n "${CONNECTOR_DATA_DIR:-}" ] || return 0
+  [ -d "$root" ] || return 0
+  [ -L "$root" ] && return 0
+  now="$(date +%s 2>/dev/null || true)"
+  case "$now" in ''|*[!0-9]*) return 0 ;; esac
+  for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ -d "$entry" ] && [ ! -L "$entry" ] && [ -f "$entry/.owner-pid" ]; then
+      pid="$(tr -dc '0-9' <"$entry/.owner-pid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
+    fi
+    mtime="$(stat -c %Y -- "$entry" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*) continue ;; esac
+    age=$((now - mtime))
+    if [ "$age" -ge "$DOWNLOAD_STALE_SECONDS" ]; then
+      rm -rf -- "$entry" 2>/dev/null || true
+    fi
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# mcp config（离线；容器形态不启动 Docker/容器）
+# ---------------------------------------------------------------------------
+
+# 读取并校验 PAT 文件，成功设置 PAT_TOKEN；失败直接 usage_error（退出 2，不输出 PAT 内容）。
+# 与运行时/下载规则一致：跟随符号链接，最终目标必须是可读普通文件；令牌去首尾空白后为
+# 单个不含空白/控制字符的令牌，最多 4096 字节。
+read_pat_token() { # pat_file
+  local pat_file="$1" text pat size bytes
+  if [ ! -f "$pat_file" ] || [ ! -r "$pat_file" ]; then
+    usage_error "未找到可用的 PAT 文件：$pat_file" \
+      "请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets/pat.txt。"
+  fi
+  size="$(stat -Lc '%s' -- "$pat_file" 2>/dev/null || true)"
+  case "$size" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$size" -gt 8192 ]; then
+        usage_error "PAT 文件内容无效（文件过大）：$pat_file" \
+          "请重新完成配置：feedstock-connector setup"
+      fi
+      ;;
+  esac
+  text="$(cat -- "$pat_file" 2>/dev/null || true)"
+  pat="$(printf '%s' "$text" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "$pat" ]; then
+    usage_error "PAT 文件内容为空：$pat_file" \
+      "请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets/pat.txt。"
+  fi
+  case "$pat" in
+    *[[:space:]]*|*[[:cntrl:]]*)
+      usage_error "PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：$pat_file" \
+        "请重新完成配置：feedstock-connector setup"
+      ;;
+  esac
+  bytes="$(printf '%s' "$pat" | wc -c | tr -d ' ')"
+  if [ "${bytes:-0}" -gt 4096 ]; then
+    usage_error "PAT 文件内容无效（令牌超过 4096 字节）：$pat_file" \
+      "请重新完成配置：feedstock-connector setup"
+  fi
+  PAT_TOKEN="$pat"
+}
+
+mcp_config_json_string() { # config key
+  local cfg="$1" key="$2"
+  sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' "$cfg" 2>/dev/null | head -n1
+}
+
+mcp_config_port() { # config
+  local cfg="$1" port=""
+  port="$(sed -n 's/.*"listen_port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$cfg" 2>/dev/null | head -n1)"
+  case "$port" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then printf '%s' "$port"; return 0; fi
+      ;;
+  esac
+  port="${CONNECTOR_PORT:-}"
+  case "$port" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$port" -ge 1 ] && [ "$port" -le 65535 ]; then printf '%s' "$port"; return 0; fi
+      ;;
+  esac
+  printf '9044'
+}
+
+mcp_config_host_path() { # raw path -> host path (maps container /data to the host data directory)
+  local raw="$1"
+  case "$raw" in
+    /data) printf '%s' "$CONNECTOR_DATA_DIR" ;;
+    /data/*) printf '%s/%s' "$CONNECTOR_DATA_DIR" "${raw#/data/}" ;;
+    /*) printf '%s' "$raw" ;;
+    *) printf '%s/%s' "$CONNECTOR_DATA_DIR" "$raw" ;;
+  esac
+}
+
+# /mcp 只接受 loopback 对端；listen_host 必须覆盖 loopback，否则本地 MCP 不可用。
+mcp_listen_host_covers_loopback() { # listen_host（空值按配置校验默认视为覆盖）
+  case "$1" in
+    ''|0.0.0.0|::|127.0.0.1|::1|localhost|::ffff:127.0.0.1) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# 计算部署 CA 首张证书的 SHA-256 指纹（与 setup 的指纹语义一致：DER 字节的 SHA-256，小写 hex）。
+mcp_config_ca_fingerprint() { # ca_file
+  local ca="$1" pem b64 fp der_len
+  pem="$(awk '/-----BEGIN CERTIFICATE-----/ { f = 1; next } /-----END CERTIFICATE-----/ { if (f) exit } f' "$ca" 2>/dev/null || true)"
+  [ -n "$pem" ] || return 1
+  b64="$(printf '%s' "$pem" | tr -d ' \t\r\n')"
+  case "$b64" in
+    ''|*[!A-Za-z0-9+/=]*) return 1 ;;
+  esac
+  der_len="$(printf '%s' "$b64" | base64 -d 2>/dev/null | wc -c | tr -d ' ')"
+  [ "${der_len:-0}" -ge 64 ] || return 1
+  fp="$(printf '%s' "$b64" | base64 -d 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}')"
+  case "$fp" in
+    ''|*[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#fp}" -eq 64 ] || return 1
+  printf '%s' "$fp"
+}
+
+cmd_mcp() { # json_flag args...
+  local json_flag="${1:-0}"
+  shift || true
+  if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    print_help_mcp
+    return 0
+  fi
+  if [ -z "${1:-}" ]; then
+    usage_error "mcp 需要子命令 config" "运行 feedstock-connector mcp --help 查看用法。"
+  fi
+  if [ "$1" != "config" ]; then
+    usage_error "mcp 未知子命令：$1" "运行 feedstock-connector mcp --help 查看用法。"
+  fi
+  shift
+  if [ "$#" -gt 0 ]; then
+    usage_error "mcp config 未知参数：$1" "运行 feedstock-connector mcp --help 查看用法。"
+  fi
+
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  PAT_TOKEN=""
+  read_pat_token "$CONNECTOR_DATA_DIR/secrets/pat.txt"
+  local pat="$PAT_TOKEN"
+
+  local port url ca_raw ca_host ca_file="" ca_fp="" data_dir="$CONNECTOR_DATA_DIR"
+  port="$(mcp_config_port "$cfg")"
+  url="https://127.0.0.1:$port/mcp"
+  ca_raw="$(mcp_config_json_string "$cfg" ca_cert_file)"
+  if [ -n "$ca_raw" ]; then
+    ca_host="$(mcp_config_host_path "$ca_raw")"
+    if [ -f "$ca_host" ] && [ -r "$ca_host" ]; then
+      ca_file="$ca_host"
+      ca_fp="$(mcp_config_ca_fingerprint "$ca_host" 2>/dev/null || true)"
+    fi
+  fi
+  local download_cmd='feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
+  local instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  if [ "$INSTALL_KIND" = "container" ]; then
+    instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用；容器内数据目录为 /data。'
+  fi
+  local listen_host
+  listen_host="$(mcp_config_json_string "$cfg" listen_host)"
+  if ! mcp_listen_host_covers_loopback "$listen_host"; then
+    instructions="$instructions；注意：listen_host=$listen_host 未覆盖 loopback，本地 MCP 不可用。"
+    printf '注意：connector.json 的 listen_host=%s 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。\n' "$listen_host" >&2
+  fi
+
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{\n'
+    printf '  "transport": "streamable-http",\n'
+    printf '  "url": "%s",\n' "$(json_escape "$url")"
+    printf '  "headers": {\n'
+    printf '    "Authorization": "Bearer %s"\n' "$(json_escape "$pat")"
+    printf '  },\n'
+    if [ -n "$ca_file" ]; then
+      printf '  "ca_file": "%s",\n' "$(json_escape "$ca_file")"
+    else
+      printf '  "ca_file": null,\n'
+    fi
+    if [ -n "$ca_fp" ]; then
+      printf '  "ca_fingerprint": "%s",\n' "$(json_escape "$ca_fp")"
+    else
+      printf '  "ca_fingerprint": null,\n'
+    fi
+    printf '  "data_dir": "%s",\n' "$(json_escape "$data_dir")"
+    printf '  "download_command": "%s",\n' "$(json_escape "$download_cmd")"
+    printf '  "mcp_servers": {\n'
+    printf '    "feedstock_mcp": {\n'
+    printf '      "type": "http",\n'
+    printf '      "url": "%s",\n' "$(json_escape "$url")"
+    printf '      "headers": {\n'
+    printf '        "Authorization": "Bearer %s"\n' "$(json_escape "$pat")"
+    printf '      }\n'
+    printf '    }\n'
+    printf '  },\n'
+    printf '  "instructions": "%s"\n' "$(json_escape "$instructions")"
+    printf '}\n'
+    return 0
+  fi
+
+  printf 'feedstock 本地 MCP 配置（仅同主机本地使用）\n'
+  printf '  MCP 地址:      %s\n' "$url"
+  printf '  传输方式:      streamable-http（仅 loopback 本机可访问）\n'
+  printf '  Authorization: Bearer %s\n' "$pat"
+  printf '  PAT（敏感）:   上述 Authorization 含数据源账户 PAT 明文；请勿写入日志或提交仓库。\n'
+  if [ -n "$ca_file" ]; then
+    printf '  CA 文件:       %s\n' "$ca_file"
+  else
+    printf '  CA 文件:       系统信任（未配置文件型 CA，或 CA 文件不存在）\n'
+  fi
+  if [ -n "$ca_fp" ]; then
+    printf '  CA 指纹:       %s\n' "$ca_fp"
+  else
+    printf '  CA 指纹:       （无法计算）\n'
+  fi
+  printf '  数据目录:      %s\n' "$data_dir"
+  if [ "$INSTALL_KIND" = "container" ]; then
+    printf '                 （容器内挂载为 /data）\n'
+  fi
+  printf '  下载命令:      %s\n' "$download_cmd"
+  printf '  mcpServers 示例:\n'
+  printf '    {\n'
+  printf '      "mcpServers": {\n'
+  printf '        "feedstock_mcp": {\n'
+  printf '          "type": "http",\n'
+  printf '          "url": "%s",\n' "$url"
+  printf '          "headers": { "Authorization": "Bearer %s" }\n' "$pat"
+  printf '        }\n'
+  printf '      }\n'
+  printf '    }\n'
+  printf '  说明:          %s\n' "$instructions"
+  printf '  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。\n'
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# download
+# ---------------------------------------------------------------------------
+
+download_validate_uuid() { # label value -> sets UUID_NORM, or usage_error
+  local label="$1" v="$2"
+  if ! [[ "$v" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+    usage_error "--$label 必须是 UUID：$v" "请传入合法的 UUID 后重试：feedstock-connector download --help"
+  fi
+  UUID_NORM="$(printf '%s' "$v" | tr 'A-F' 'a-f')"
+}
+
+# 解析宿主 --out：相对路径按当前工作目录解析；父目录解析符号链接，但保留最终目标组件（不写穿符号链接）。
+download_resolve_target() { # raw out
+  local raw="$1" dir base parent target
+  case "$raw" in
+    */*) dir="${raw%/*}"; base="${raw##*/}" ;;
+    *) dir="."; base="$raw" ;;
+  esac
+  [ -n "$dir" ] || dir="/"
+  parent="$(readlink -m -- "$dir" 2>/dev/null || true)"
+  if [ -z "$parent" ]; then
+    parent="$(cd "$dir" 2>/dev/null && pwd -P || true)"
+  fi
+  [ -n "$parent" ] || return 1
+  if [ "$parent" = "/" ]; then target="/$base"; else target="$parent/$base"; fi
+  printf '%s' "$target"
+}
+
+parse_download_args() {
+  DOWNLOAD_PROJECT_ID=""
+  DOWNLOAD_FILE_ID=""
+  DOWNLOAD_TARGET=""
+  DOWNLOAD_FORCE=0
+  local pid="" fid="" out="" force=0 saw_pid=0 saw_fid=0 saw_out=0 raw
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --project-id|--project-id=*)
+        if [ "$1" = "--project-id" ]; then
+          if [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+            usage_error "--project-id 需要一个 UUID" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>"
+          fi
+          pid="$2"; shift 2
+        else
+          pid="${1#--project-id=}"
+          [ -n "$pid" ] || usage_error "--project-id 不能为空" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>"
+          shift
+        fi
+        saw_pid=1
+        ;;
+      --file-id|--file-id=*)
+        if [ "$1" = "--file-id" ]; then
+          if [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+            usage_error "--file-id 需要一个 UUID" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>"
+          fi
+          fid="$2"; shift 2
+        else
+          fid="${1#--file-id=}"
+          [ -n "$fid" ] || usage_error "--file-id 不能为空" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>"
+          shift
+        fi
+        saw_fid=1
+        ;;
+      --out|--out=*)
+        if [ "$1" = "--out" ]; then
+          if [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+            usage_error "--out 需要一个文件路径" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+          fi
+          out="$2"; shift 2
+        else
+          out="${1#--out=}"
+          [ -n "$out" ] || usage_error "--out 必须是非空文件路径" "示例：feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md"
+          shift
+        fi
+        saw_out=1
+        ;;
+      --force) force=1; shift ;;
+      --help|-h) print_help_download; exit 0 ;;
+      --) usage_error "download 未知参数：--" "运行 feedstock-connector download --help 查看用法。" ;;
+      -*) usage_error "download 未知参数：$1" "运行 feedstock-connector download --help 查看用法。" ;;
+      *) usage_error "download 不接受位置参数：$1" "运行 feedstock-connector download --help 查看用法。" ;;
+    esac
+  done
+  [ "$saw_pid" -eq 1 ] || usage_error "download 需要 --project-id <uuid>" "运行 feedstock-connector download --help 查看用法。"
+  [ "$saw_fid" -eq 1 ] || usage_error "download 需要 --file-id <uuid>" "运行 feedstock-connector download --help 查看用法。"
+  [ "$saw_out" -eq 1 ] || usage_error "download 需要 --out <目标文件路径>" "运行 feedstock-connector download --help 查看用法。"
+  case "$out" in
+    *[[:cntrl:]]*) usage_error "--out 包含不允许的控制字符" "请改用不含控制字符的文件路径后重试。" ;;
+    */|*'\\') usage_error "--out 必须是文件路径（不能是目录或以分隔符结尾）：$out" "请将 --out 改为具体文件路径后重试。" ;;
+  esac
+  raw="${out##*/}"
+  case "$raw" in
+    ''|.|..) usage_error "--out 必须是文件路径（不能是目录）：$out" "请将 --out 改为具体文件路径后重试。" ;;
+  esac
+  download_validate_uuid "project-id" "$pid"
+  DOWNLOAD_PROJECT_ID="$UUID_NORM"
+  download_validate_uuid "file-id" "$fid"
+  DOWNLOAD_FILE_ID="$UUID_NORM"
+  DOWNLOAD_FORCE="$force"
+  if ! DOWNLOAD_TARGET="$(download_resolve_target "$out")" || [ -z "$DOWNLOAD_TARGET" ]; then
+    usage_error "无法解析 --out 路径：$out" "请检查目标路径后重试。"
+  fi
+}
+
+# 目标路径前置条件（与运行时 download 规则一致）。失败退出 1，不破坏既有目标。
+download_check_target() { # target force
+  local target="$1" force="$2"
+  if [ -d "$target" ] && [ ! -L "$target" ]; then
+    die "目标路径是目录，无法保存文件：$target" "请将 --out 改为具体文件路径后重试。"
+  fi
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ ! -f "$target" ] && [ ! -L "$target" ]; then
+      die "目标路径不是普通文件：$target" "请更换目标路径后重试（仅支持普通文件或符号链接目标）。"
+    fi
+    if [ "$force" -ne 1 ]; then
+      die "目标文件已存在：$target" "如需覆盖请加 --force 后重试：feedstock-connector download ... --out <路径> --force"
+    fi
+  fi
+}
+
+require_download_prereqs() {
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+  PAT_TOKEN=""
+  read_pat_token "$CONNECTOR_DATA_DIR/secrets/pat.txt"
+}
+
+download_json_sha() {
+  printf '%s' "$1" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)".*/\1/p' | head -n1
+}
+
+download_json_bytes() {
+  printf '%s' "$1" | sed -n 's/.*"bytes"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n1
+}
+
+# 把已校验的下载结果复制到宿主目标目录的临时文件，复核 SHA-256/大小后以 mv -T 原子替换目标。
+# mv -T 确保目标为符号链接时替换链接本身（不写入链接指向的文件）。
+download_copy_to_target() { # src want_sha want_bytes
+  local src="$1" want_sha="$2" want_bytes="$3"
+  local target="$DOWNLOAD_TARGET" dir tmp actual_sha actual_bytes
+  dir="$(dirname -- "$target")"
+  mkdir -p -- "$dir" || die "无法创建目标目录：$dir" "请检查目标路径与权限后重试。"
+  # 下载可能耗时；重命名前重新校验目标前置条件。
+  download_check_target "$target" "$DOWNLOAD_FORCE"
+  tmp="$(mktemp "$dir/.feedstock-download.XXXXXX")" || \
+    die "无法在目标目录创建临时文件：$dir" "请检查目标目录权限与磁盘空间后重试。"
+  DOWNLOAD_HOST_TMP="$tmp"
+  cp -- "$src" "$tmp" || die "复制下载结果到目标目录失败" "请检查目标目录权限与磁盘空间后重试。"
+  chmod 0600 -- "$tmp" 2>/dev/null || die "无法设置目标文件权限" "请检查目标目录权限后重试。"
+  sync -f -- "$tmp" 2>/dev/null || true
+  actual_sha="$(sha256sum -- "$tmp" 2>/dev/null | awk '{print $1}')"
+  actual_bytes="$(stat -c '%s' -- "$tmp" 2>/dev/null || true)"
+  if [ -z "$actual_sha" ] || [ "$actual_sha" != "$want_sha" ] || [ "$actual_bytes" != "$want_bytes" ]; then
+    die "复制后的目标文件校验失败（SHA-256 或大小不一致），未覆盖目标" "请重试；若持续失败，请检查磁盘与权限。"
+  fi
+  download_check_target "$target" "$DOWNLOAD_FORCE"
+  mv -fT -- "$tmp" "$target" || die "无法替换目标文件：$target" "请检查目标目录权限与磁盘空间后重试。"
+  DOWNLOAD_HOST_TMP=""
+  chmod 0600 -- "$target" 2>/dev/null || true
+}
+
+cmd_download() { # json_flag args...
+  local json_flag="${1:-0}"
+  shift || true
+  parse_download_args "$@"
+  case "$INSTALL_KIND" in
+    standalone) cmd_download_standalone "$json_flag" ;;
+    container) cmd_download_container "$json_flag" ;;
+  esac
+}
+
+cmd_download_standalone() { # json_flag
+  local json_flag="$1"
+  require_standalone_cli
+  require_download_prereqs
+  download_check_target "$DOWNLOAD_TARGET" "$DOWNLOAD_FORCE"
+  if [ "$(standalone_process_state)" != "running" ]; then
+    die "连接器未运行；无法下载文件" "请先启动连接器：feedstock-connector start"
+  fi
+  local -a cargs=(download --config "$CONNECTOR_DATA_DIR/connector.json" --project-id "$DOWNLOAD_PROJECT_ID" --file-id "$DOWNLOAD_FILE_ID" --out "$DOWNLOAD_TARGET")
+  [ "$DOWNLOAD_FORCE" -eq 1 ] && cargs+=(--force)
+  [ "$json_flag" -eq 1 ] && cargs+=(--json)
+  "$NODE" "$CLI_JS" "${cargs[@]}"
+}
+
+cmd_download_container() { # json_flag
+  local json_flag="$1"
+  require_download_prereqs
+  download_check_target "$DOWNLOAD_TARGET" "$DOWNLOAD_FORCE"
+  require_container_runtime
+  if [ "$(container_state)" != "running" ]; then
+    die "连接器未运行；无法下载文件" "请先启动连接器：feedstock-connector start"
+  fi
+  ensure_docker_config
+
+  local root="$CONNECTOR_DATA_DIR/.download-tmp"
+  mkdir -p -- "$root" || die "无法创建下载任务临时目录根：$root" "请检查数据目录权限后重试：feedstock-connector download ..."
+  chmod 0700 -- "$root" 2>/dev/null || die "无法设置下载任务临时目录根权限：$root" "请检查数据目录权限后重试：feedstock-connector download ..."
+  local owner="${CONNECTOR_UID:-0}:${HOST_GID:-${CONNECTOR_UID:-0}}"
+  local need_chown=0
+  if container_task_needs_chown; then
+    need_chown=1
+    chown "$owner" -- "$root" || die "无法设置下载任务临时目录归属（$owner）：$root" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector download ..."
+  fi
+  DOWNLOAD_TASK_DIR="$(mktemp -d "$root/task.XXXXXXXX")" || \
+    die "无法创建下载任务临时目录" "请检查数据目录权限与磁盘空间后重试：feedstock-connector download ..."
+  chmod 0700 -- "$DOWNLOAD_TASK_DIR" || die "无法设置下载任务临时目录权限：$DOWNLOAD_TASK_DIR" "请检查数据目录权限后重试：feedstock-connector download ..."
+  printf '%s\n' "$$" >"$DOWNLOAD_TASK_DIR/.owner-pid" || die "无法写入下载任务临时目录持有进程标记" "请检查数据目录权限后重试：feedstock-connector download ..."
+  chmod 0600 -- "$DOWNLOAD_TASK_DIR/.owner-pid" 2>/dev/null || true
+  if [ "$need_chown" -eq 1 ]; then
+    chown "$owner" -- "$DOWNLOAD_TASK_DIR" "$DOWNLOAD_TASK_DIR/.owner-pid" || die "无法设置下载任务临时目录归属（$owner）：$DOWNLOAD_TASK_DIR" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector download ..."
+  fi
+
+  local task_id payload container_out out_json rc=0
+  task_id="$(basename -- "$DOWNLOAD_TASK_DIR")"
+  payload="$DOWNLOAD_TASK_DIR/payload"
+  container_out="/data/.download-tmp/$task_id/payload"
+  # 不挂载 agent/用户的 --out 目标目录；容器只看到 data/ 挂载与任务临时目录。
+  local -a dargs=(run --rm --pull=never --network host --user "$CONNECTOR_UID:$HOST_GID" -v "$CONNECTOR_DATA_DIR:/data")
+  local -a cargs=(download --config /data/connector.json --project-id "$DOWNLOAD_PROJECT_ID" --file-id "$DOWNLOAD_FILE_ID" --out "$container_out" --json)
+  out_json="$(docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}")" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
+  if [ ! -f "$payload" ] || [ -L "$payload" ]; then
+    die "容器下载未生成有效的结果文件" "请重试；若持续失败，请查看连接器日志：feedstock-connector logs --lines 100"
+  fi
+  local want_sha want_bytes actual_sha actual_bytes
+  want_sha="$(download_json_sha "$out_json")"
+  want_bytes="$(download_json_bytes "$out_json")"
+  case "$want_sha" in *[!0-9a-f]*|'') want_sha="" ;; esac
+  case "$want_bytes" in ''|*[!0-9]*) want_bytes="" ;; esac
+  if [ "${#want_sha}" -ne 64 ] || [ -z "$want_bytes" ]; then
+    die "容器下载输出缺少有效的校验信息" "请重试；若持续失败，请查看连接器日志：feedstock-connector logs --lines 100"
+  fi
+  actual_sha="$(sha256sum -- "$payload" 2>/dev/null | awk '{print $1}')"
+  actual_bytes="$(stat -c '%s' -- "$payload" 2>/dev/null || true)"
+  if [ -z "$actual_sha" ] || [ "$actual_sha" != "$want_sha" ] || [ "$actual_bytes" != "$want_bytes" ]; then
+    die "容器下载结果校验失败（SHA-256 或大小不一致），未写入目标" "请重试；若持续失败，请查看连接器日志：feedstock-connector logs --lines 100"
+  fi
+  download_copy_to_target "$payload" "$want_sha" "$want_bytes"
+
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{"file_id":"%s","project_id":"%s","path":"%s","bytes":%s,"sha256":"%s","content_hash":"%s"}\n' \
+      "$DOWNLOAD_FILE_ID" "$DOWNLOAD_PROJECT_ID" "$(json_escape "$DOWNLOAD_TARGET")" "$want_bytes" "$want_sha" "$want_sha"
+  else
+    printf '已下载文件到：%s\n' "$DOWNLOAD_TARGET"
+    printf '  项目 ID: %s\n' "$DOWNLOAD_PROJECT_ID"
+    printf '  文件 ID: %s\n' "$DOWNLOAD_FILE_ID"
+    printf '  大小:    %s 字节\n' "$want_bytes"
+    printf '  SHA-256: %s\n' "$want_sha"
+  fi
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1578,7 +2311,7 @@ print_help() {
 
 全局参数（由 feedstock-connector 全局 CLI 提供）:
   --home <安装目录>   临时选择其他实例（不修改当前实例指针）
-  --json              status/info 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
+  --json              status/info/download/mcp config 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
   --help, -h          显示帮助；每个子命令都支持 <命令> --help
   --version           显示当前安装版本
 
@@ -1591,6 +2324,9 @@ print_help() {
   logs [--lines <N>] [-f]           查看日志（默认 100 行；-f 持续跟随）
   setup [setup 参数...]             配置/重新配置连接器（参数透传给 setup）
   ingest --request <文件|-> [选项]  提交本机接入请求
+  download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
+                                    下载已获授权的文件到本机路径（需要连接器运行中）
+  mcp config [--json]               输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -1601,12 +2337,16 @@ print_help() {
   feedstock-connector start
   feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>
   feedstock-connector ingest --request request.json
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
   feedstock-connector uninstall --purge-data --yes
 
 说明:
   - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
+  - 下载需要连接器运行中；容器形态使用 <data>/.download-tmp/<任务ID>/ 由容器取数后再校验/原子复制到宿主目标。
+  - mcp config 离线读取安装目录并输出本地 MCP 配置；输出含敏感 PAT（按设计），请勿写入日志或提交仓库。
   - 实例选择（--home / FEEDSTOCK_CONNECTOR_HOME / 当前指针 / 默认目录）由全局 CLI 处理；
     --home 只对本次调用生效，不修改当前实例指针。
   - 卸载只删除本项目生成的全局 CLI（带 feedstock-connector-managed: v1 标记）与指向本实例的指针；
@@ -1771,16 +2511,21 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
 说明:
   - 使用本实例的 data/connector.json 与 data/secrets/pat.txt；无需也不能覆盖 --config。
   - --request - 从 stdin 读取请求 JSON。
-  - 容器形态把请求通过 stdin 传入一次性容器，并挂载 data/ 与 PAT 文件。
-    - 请求中 files[].local_disk_path 为连接器主机绝对路径时，会把对应普通文件逐个只读挂载到容器内
-      同一绝对路径（不挂载整个宿主、不改写请求内容、重复路径只挂载一次）；这些宿主文件由一次性
-      容器直接执行接入管道读取（同一共享 data/ 存储与中心客户端），并受跨进程项目锁保护。
-    - 请求不含需额外挂载的宿主文件（无 local_disk_path 或全部在 /data 下）时，仍经常驻连接器的
-      本地 API 处理，行为不变。
-    - local_disk_path 已在 /data 下时直接使用（对应 data/ 已挂载到 /data），不额外挂载。
-    - 相对路径、容器系统路径（如 /etc、/app、/usr、/var/run）、目录、含冒号的路径会被拒绝；
-      源文件不存在或当前用户不可读时也会在启动容器前报错并给出下一步。
-    - 请使用连接器主机上的绝对路径，例如 /home/<用户>/文档/说明.md。
+  - 容器形态：宿主机解析请求中 files[].local_disk_path：
+    - /data 或 /data/... 保持原样（容器内已有 data 视图，data/ 挂载到 /data）。
+    - 相对路径按当前工作目录解析；其余宿主普通可读文件复制到 <data>/.ingest-tmp/<任务ID>/ 下的
+      唯一临时文件，并生成请求临时副本把对应 local_disk_path 改写为
+      /data/.ingest-tmp/<任务ID>/<临时文件名>；原始请求文件不会被修改，其余字段保持不变。
+    - 复制文件权限由 CLI 调整以确保容器运行 UID 可读（root 安装时归属 CONNECTOR_UID）；不挂载
+      任何宿主源文件路径；符号链接会解析为真实普通文件（悬空链接或指向目录按缺失/目录报错）。
+    - 随后经一次性容器执行 ingest --config /data/connector.json --request -，请求经 stdin 传入，
+      由常驻 serve 的本地 API 完成接入（进程内项目锁与 409 并发语义不变）。
+    - 成功、失败或中断都会清理任务临时目录；start/setup 会清理超过 1 小时的陈旧 .ingest-tmp 残留
+      （正在运行的任务按持有进程 PID 保护）。
+    - 缺失、不可读、目录、非普通文件、非规范路径（含 .、..、//、末尾 /）、含控制字符的
+      local_disk_path 或非法 JSON 会在启动 ingest 容器前报错；磁盘空间不足或复制失败同样不会
+      启动 ingest 容器。
+  - 独立包/Windows 形态直接读取宿主 local_disk_path，不复制、不改写。
 
 参数:
   --request <文件|->   接入请求 JSON（必填）
@@ -1790,8 +2535,8 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
 
 退出码:
   0 成功（stdout 输出接入结果 JSON）
-  1 请求/网络/中心错误
-  2 用法、PAT 或配置错误
+  1 请求/网络/中心错误，或源文件缺失/不可读、复制/磁盘/容器失败
+  2 用法、PAT、配置或路径/JSON 错误
 
 示例:
   feedstock-connector ingest --request request.json
@@ -1800,6 +2545,77 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
 下一步:
   未完成配置：feedstock-connector setup
   查看日志：  feedstock-connector logs --lines 100
+EOF
+}
+
+print_help_download() {
+  cat <<'EOF'
+用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json]
+
+下载已获授权的文件到本机指定路径：先经中心校验文件属于项目并申请一次性 ticket，再直连连接器取数，
+校验 SHA-256/响应头/大小后原子写入目标。需要连接器正在运行；未 setup/未运行会给出下一步提示。
+
+参数:
+  --project-id <uuid>  项目 ID（必填）
+  --file-id <uuid>     文件 ID（必填；必须属于该项目且当前账户有权取数）
+  --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
+  --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
+  --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
+  --home <安装目录>    仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h           显示本帮助
+
+说明:
+  - 目标已存在且未加 --force、目标是目录或目标不是普通文件时失败；失败不会破坏旧目标。
+  - 容器形态：宿主机在 <data>/.download-tmp/<任务ID>/ 创建任务临时目录，一次性容器取数到该目录，
+    宿主机校验 SHA-256/大小后原子复制到 --out 目标并清理任务临时目录；不把 --out 目标目录挂载进容器。
+  - 独立包/Windows 形态直接由运行时写入 --out 目标（同目录临时文件 + fsync + 原子重命名）。
+  - 输出不包含 PAT、连接器凭据或 ticket；诊断信息写 stderr。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+
+示例:
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md --force --json
+  feedstock-connector --home /opt/feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+
+下一步:
+  未完成配置：feedstock-connector setup
+  未运行：    feedstock-connector start
+  查看日志：  feedstock-connector logs --lines 100
+EOF
+}
+
+print_help_mcp() {
+  cat <<'EOF'
+用法: feedstock-connector mcp config [--json]
+
+输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
+数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+
+说明:
+  - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、
+    data/secrets/pat.txt 与 CA 文件（容器形态也不启动容器）。
+  - PAT 缺失、不可读或为空时退出 2 并提示先完成 setup；PAT 过期/撤销无法离线判断，工具调用时由中心校验。
+  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
+    mcp config 会在 stderr 给出提示。
+  - 输出（--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - --json 输出字段：transport、url、headers、ca_file、ca_fingerprint、data_dir、download_command、
+    mcp_servers、instructions（stdout 仅 JSON）。
+  - 下载不在 MCP 中提供；请在本机运行 feedstock-connector download（见 download_command）。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+
+选项:
+  --json            以 JSON 输出（stdout 仅 JSON）
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h        显示本帮助
+
+示例:
+  feedstock-connector mcp config
+  feedstock-connector mcp config --json
+  feedstock-connector --home /opt/feedstock-connector mcp config --json
+
+下一步:
+  客户端配置：将 mcpServers 片段写入本机 MCP 客户端（仅同主机使用）
+  未完成配置：feedstock-connector setup
 EOF
 }
 
@@ -1842,6 +2658,8 @@ print_command_help() {
     logs) print_help_logs ;;
     setup) setup_help ;;
     ingest) print_help_ingest ;;
+    download) print_help_download ;;
+    mcp) print_help_mcp ;;
     uninstall) print_help_uninstall ;;
     help) print_help ;;
     *) print_help ;;
@@ -1890,7 +2708,7 @@ main() {
     fi
     case "${args[0]}" in
       help|--help|-h) print_help; return 0 ;;
-      status|info|start|stop|restart|setup|ingest|logs|uninstall)
+      status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall)
         print_command_help "${args[0]}"
         return 0
         ;;
@@ -1917,7 +2735,7 @@ main() {
     fi
     case "${args[0]}" in
       --help|-h) print_help; return 0 ;;
-      status|info|start|stop|restart|setup|ingest|logs|uninstall|help)
+      status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall|help)
         print_command_help "${args[0]}"
         return 0
         ;;
@@ -1928,14 +2746,19 @@ main() {
   fi
 
   case "$cmd" in
-    status|info|start|stop|restart|setup|ingest|logs|uninstall) ;;
+    status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall) ;;
     *)
       usage_error "未知命令：$cmd" "运行 feedstock-connector help 查看用法。"
       ;;
   esac
 
-  if [ "$global_json" -eq 1 ] && [ "$cmd" != "status" ] && [ "$cmd" != "info" ]; then
-    usage_error "--json 仅支持 status 与 info" "请去掉 --json，或改用 feedstock-connector status --json。"
+  if [ "$global_json" -eq 1 ]; then
+    case "$cmd" in
+      status|info|download|mcp) ;;
+      *)
+        usage_error "--json 仅支持 status、info、download 与 mcp config" "请去掉 --json，或改用 feedstock-connector status --json。"
+        ;;
+    esac
   fi
 
   if [ "$cmd" = "status" ] || [ "$cmd" = "info" ]; then
@@ -1975,6 +2798,8 @@ main() {
     restart) cmd_restart ${args[@]+"${args[@]}"} ;;
     setup) cmd_setup ${args[@]+"${args[@]}"} ;;
     ingest) cmd_ingest ${args[@]+"${args[@]}"} ;;
+    download) cmd_download "$global_json" ${args[@]+"${args[@]}"} ;;
+    mcp) cmd_mcp "$global_json" ${args[@]+"${args[@]}"} ;;
     logs) cmd_logs ${args[@]+"${args[@]}"} ;;
     uninstall) cmd_uninstall ${args[@]+"${args[@]}"} ;;
   esac

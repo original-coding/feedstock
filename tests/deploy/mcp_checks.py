@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""连接器内嵌本地 MCP 实栈校验辅助。
+
+供 `run_deploy_verification.py`（独立包）与 `run_offline_package_verification.py`（容器离线包）复用：
+通过真实 TLS/HTTP 访问已安装连接器的 `POST https://127.0.0.1:<CONNECTOR_PORT>/mcp`，按
+`spec/mcp/` 机器可读契约断言 initialize / tools/list / 三工具 / loopback / PAT / Origin / 方法 /
+媒体类型 / 协议版本 / 下载工具不存在等行为。
+
+只做断言与响应解析；不打印请求体、PAT 或 secret，不写日志文件。非 loopback 用例的证书 SAN
+不含 LAN IP，因此显式使用 `ca=None`（仅用于观察服务端 403 拒绝，不用于任何成功路径）。
+"""
+from __future__ import annotations
+
+import json
+import re
+import socket
+import uuid
+from pathlib import Path
+
+from e2e_common import Res, http_request, expect, expect_eq
+
+PROTOCOL_DEFAULT = "2025-11-25"
+PROTOCOL_OTHER = "2025-06-18"
+PROTOCOL_UNSUPPORTED = "2026-07-28"
+TOOL_ORDER = ["feedstock_search_projects", "feedstock_get_project", "feedstock_request_access"]
+TRANSPORT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+DOWNLOAD_TOOL_NAME = "feedstock_download_file"
+REQUEST_ID_HEADER = "X-Request-Id"
+
+
+# ---------------------------------------------------------------------------
+# 规范与通用工具
+# ---------------------------------------------------------------------------
+def load_mcp_spec(root: Path) -> dict:
+    """读取 `spec/mcp/{server,tools,errors}.json` 作为断言唯一事实源。"""
+    base = Path(root) / "spec" / "mcp"
+    return {
+        "server": json.loads((base / "server.json").read_text(encoding="utf-8")),
+        "tools": json.loads((base / "tools.json").read_text(encoding="utf-8")),
+        "errors": json.loads((base / "errors.json").read_text(encoding="utf-8")),
+    }
+
+
+def connector_package_version(root: Path) -> str:
+    """连接器版本（`serverInfo.version` 跟随 `src/connector/package.json`）。"""
+    return json.loads((Path(root) / "src" / "connector" / "package.json").read_text(encoding="utf-8"))["version"]
+
+
+def lan_ipv4() -> str | None:
+    """返回本机非 loopback IPv4（无则 None）；不发送任何网络包。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("192.0.2.1", 9))
+        ip = s.getsockname()[0]
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        s.close()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return None
+
+
+def _header(res: Res, name: str) -> str:
+    if not res.headers:
+        return ""
+    return str(res.headers.get(name) or "").strip()
+
+
+def transport_request_id(res: Res) -> str:
+    """响应头 `X-Request-Id`（传输 request_id）。"""
+    return _header(res, REQUEST_ID_HEADER)
+
+
+def _no_cors_headers(res: Res, label: str) -> None:
+    for name in (res.headers.keys() if res.headers else ()):
+        expect(not name.lower().startswith("access-control-"), f"{label} 不应返回 CORS 响应头 {name}")
+
+
+def expect_json_equal(actual, expected, label: str) -> None:
+    """JSON 值深度相等；失败时只输出差异位置（不回显长内容）。"""
+    if actual == expected:
+        return
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        missing = [k for k in expected if k not in actual]
+        extra = [k for k in actual if k not in expected]
+        differing = [k for k in expected if k in actual and actual[k] != expected[k]]
+        raise AssertionError(
+            f"{label}: JSON 不一致（缺失={missing[:8]} 多余={extra[:8]} 不同={differing[:8]}）"
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        raise AssertionError(f"{label}: 数组不一致（实际长度={len(actual)} 期望长度={len(expected)}）")
+    raise AssertionError(
+        f"{label}: 值不一致（实际类型={type(actual).__name__} 期望类型={type(expected).__name__}）"
+    )
+
+
+def assert_no_forbidden(res: Res, forbidden: list[str] | tuple[str, ...], label: str) -> None:
+    """响应体/响应头不得包含指定敏感字面量（PAT、凭据、查询词、用途等）。"""
+    text = (res.text or "") + "\n" + "\n".join(f"{k}: {v}" for k, v in (res.headers.items() if res.headers else ()))
+    for value in forbidden:
+        if isinstance(value, str) and len(value) >= 6:
+            expect(value not in text, f"{label} 响应命中敏感/禁止回显内容（长度 {len(value)} 的字面量）")
+
+
+# ---------------------------------------------------------------------------
+# 请求客户端
+# ---------------------------------------------------------------------------
+class McpProbe:
+    """针对单个连接器 `/mcp` 端点的真实 TLS/HTTP 客户端。"""
+
+    def __init__(self, url: str, pat: str, ca: Path | str | None, *, label: str = "mcp"):
+        self.url = url
+        self.pat = pat
+        self.ca = str(ca) if ca is not None else None
+        self.label = label
+
+    def request(
+        self,
+        *,
+        method: str = "POST",
+        payload: dict | None = None,
+        body: bytes | str | None = None,
+        pat: str | None = "__default__",
+        authorization: str | None = "__default__",
+        headers: dict[str, str] | None = None,
+        protocol_version: str | None = PROTOCOL_DEFAULT,
+        origin: str | None = None,
+        accept: str | None = "application/json, text/event-stream",
+        content_type: str | None = "application/json",
+        ca: str | None | object = "__default__",
+        timeout: float = 30,
+    ) -> Res:
+        h: dict[str, str] = {}
+        if content_type is not None:
+            h["Content-Type"] = content_type
+        if accept is not None:
+            h["Accept"] = accept
+        if authorization != "__default__":
+            if authorization is not None:
+                h["Authorization"] = authorization
+        elif pat is not None:
+            token = self.pat if pat == "__default__" else pat
+            h["Authorization"] = f"Bearer {token}"
+        if protocol_version is not None:
+            h["MCP-Protocol-Version"] = protocol_version
+        if origin is not None:
+            h["Origin"] = origin
+        if headers:
+            h.update(headers)
+        raw: bytes | None = None
+        if body is not None:
+            raw = body.encode("utf-8") if isinstance(body, str) else body
+        elif payload is not None:
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        use_ca = self.ca if ca == "__default__" else ca
+        return http_request(self.url, method, headers=h, body=raw, timeout=timeout, ca=use_ca)
+
+    # -- 高层 JSON-RPC 请求 ------------------------------------------------
+    def initialize(
+        self,
+        *,
+        protocol_version: str = PROTOCOL_DEFAULT,
+        req_id=1,
+        pat: str | None = "__default__",
+        protocol_header: str | None = None,
+        headers: dict[str, str] | None = None,
+        ca: str | None | object = "__default__",
+    ) -> Res:
+        payload = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": "feedstock-e2e", "version": "1.0.0"},
+            },
+        }
+        return self.request(
+            payload=payload, pat=pat, protocol_version=protocol_header, headers=headers, ca=ca
+        )
+
+    def tools_list(
+        self,
+        *,
+        req_id=2,
+        pat: str | None = "__default__",
+        protocol_version: str | None = PROTOCOL_DEFAULT,
+        headers: dict[str, str] | None = None,
+    ) -> Res:
+        return self.request(
+            payload={"jsonrpc": "2.0", "id": req_id, "method": "tools/list"},
+            pat=pat,
+            protocol_version=protocol_version,
+            headers=headers,
+        )
+
+    def call_tool(
+        self,
+        name: str,
+        arguments: dict | None = None,
+        *,
+        req_id=3,
+        pat: str | None = "__default__",
+        protocol_version: str | None = PROTOCOL_DEFAULT,
+        headers: dict[str, str] | None = None,
+        origin: str | None = None,
+        ca: str | None | object = "__default__",
+    ) -> Res:
+        params: dict = {"name": name}
+        if arguments is not None:
+            params["arguments"] = arguments
+        return self.request(
+            payload={"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": params},
+            pat=pat,
+            protocol_version=protocol_version,
+            headers=headers,
+            origin=origin,
+            ca=ca,
+        )
+
+    def ping(self, *, req_id=6, protocol_version: str | None = PROTOCOL_DEFAULT) -> Res:
+        return self.request(
+            payload={"jsonrpc": "2.0", "id": req_id, "method": "ping"},
+            protocol_version=protocol_version,
+        )
+
+    def notify(self, method: str = "notifications/initialized", *, protocol_version: str | None = PROTOCOL_DEFAULT) -> Res:
+        return self.request(payload={"jsonrpc": "2.0", "method": method}, protocol_version=protocol_version)
+
+
+# ---------------------------------------------------------------------------
+# 断言
+# ---------------------------------------------------------------------------
+def expect_mcp_jsonrpc(
+    res: Res,
+    *,
+    label: str,
+    status: int = 200,
+    expect_id="__default__",
+    request_id: str | None = None,
+) -> dict:
+    expect_eq(res.status, status, f"{label} HTTP 状态")
+    ct = _header(res, "Content-Type").split(";")[0].strip().lower()
+    expect_eq(ct, "application/json", f"{label} Content-Type")
+    rid = _header(res, REQUEST_ID_HEADER)
+    expect(bool(TRANSPORT_ID_RE.fullmatch(rid)), f"{label} 缺少合法 {REQUEST_ID_HEADER}: {rid!r}")
+    if request_id is not None:
+        expect_eq(rid, request_id, f"{label} {REQUEST_ID_HEADER} 回显")
+    expect_eq(_header(res, "Cache-Control"), "no-store", f"{label} Cache-Control")
+    expect_eq(_header(res, "Mcp-Session-Id"), "", f"{label} 不应签发 Mcp-Session-Id")
+    _no_cors_headers(res, label)
+    doc = res.data
+    expect(isinstance(doc, dict), f"{label} 响应体应为 JSON 对象")
+    expect_eq(doc.get("jsonrpc"), "2.0", f"{label} jsonrpc")
+    if expect_id != "__default__":
+        expect_eq(doc.get("id"), expect_id, f"{label} JSON-RPC id")
+    return doc
+
+
+def expect_mcp_rpc_error(
+    res: Res,
+    *,
+    label: str,
+    code: int,
+    expect_id="__default__",
+    data: dict | None = None,
+    status: int = 200,
+) -> dict:
+    doc = expect_mcp_jsonrpc(res, label=label, status=status, expect_id=expect_id)
+    err = doc.get("error")
+    expect(isinstance(err, dict), f"{label} 应返回 JSON-RPC error")
+    expect_eq(err.get("code"), code, f"{label} JSON-RPC 错误码")
+    expect(isinstance(err.get("message"), str) and len(err["message"]) > 0, f"{label} error.message 为空")
+    if data is not None:
+        expect_json_equal(err.get("data"), data, f"{label} error.data")
+    return err
+
+
+def expect_mcp_problem(res: Res, spec: dict, key: str, *, label: str) -> dict:
+    """断言传输层 problem 响应与 `spec/mcp/errors.json` 的 endpoint_errors 条目一致。"""
+    e = spec["errors"]["endpoint_errors"][key]
+    expect_eq(res.status, e["status"], f"{label} HTTP 状态")
+    ct = _header(res, "Content-Type").split(";")[0].strip().lower()
+    expect_eq(ct, "application/problem+json", f"{label} Content-Type")
+    expect_eq(_header(res, "Cache-Control"), "no-store", f"{label} Cache-Control")
+    rid = _header(res, REQUEST_ID_HEADER)
+    expect(bool(TRANSPORT_ID_RE.fullmatch(rid)), f"{label} 缺少合法 {REQUEST_ID_HEADER}: {rid!r}")
+    _no_cors_headers(res, label)
+    doc = res.data
+    expect(isinstance(doc, dict), f"{label} problem 响应应为 JSON 对象")
+    expect_eq(doc.get("status"), e["status"], f"{label} problem.status")
+    expect_eq(doc.get("code"), e["code"], f"{label} problem.code")
+    expect_eq(doc.get("type"), f"urn:feedstock:error:{e['code']}", f"{label} problem.type")
+    expect_eq(doc.get("request_id"), rid, f"{label} problem.request_id")
+    expect_eq(doc.get("instance"), rid, f"{label} problem.instance")
+    expect(isinstance(doc.get("title"), str) and len(doc["title"]) > 0, f"{label} problem.title 为空")
+    if "detail" in e:
+        expect_eq(doc.get("detail"), e["detail"], f"{label} problem.detail")
+    if e.get("www_authenticate"):
+        expect_eq(_header(res, "WWW-Authenticate"), e["www_authenticate"], f"{label} WWW-Authenticate")
+    else:
+        expect_eq(_header(res, "WWW-Authenticate"), "", f"{label} 不应带 WWW-Authenticate")
+    if e.get("allow"):
+        expect_eq(_header(res, "Allow"), e["allow"], f"{label} Allow 头")
+    return doc
+
+
+def _expected_initialize(spec: dict, protocol_version: str) -> dict:
+    """按协商规则构造期望 result：受支持请求版本原样回显，不支持版本回退默认版本。"""
+    server = spec["server"]
+    effective = protocol_version if protocol_version in server["protocol_versions"] else server["default_protocol_version"]
+    expected = json.loads(json.dumps(server["initialize_result"]))
+    expected["protocolVersion"] = effective
+    return expected
+
+
+def expect_mcp_initialize(
+    probe: McpProbe,
+    spec: dict,
+    *,
+    label: str,
+    protocol_version: str = PROTOCOL_DEFAULT,
+    req_id=1,
+    protocol_header: str | None = None,
+    headers: dict[str, str] | None = None,
+    request_id: str | None = None,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """`initialize` 结果应与 `spec/mcp/server.json` 的 initialize_result 完全一致。"""
+    res = probe.initialize(
+        protocol_version=protocol_version, req_id=req_id, protocol_header=protocol_header, headers=headers
+    )
+    doc = expect_mcp_jsonrpc(
+        res,
+        label=f"{label} initialize({protocol_version})",
+        expect_id=req_id,
+        request_id=request_id,
+    )
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} initialize 缺少 result")
+    expect_json_equal(
+        result, _expected_initialize(spec, protocol_version), f"{label} initialize 结果应与 spec/mcp/server.json 一致"
+    )
+    assert_no_forbidden(res, forbidden, f"{label} initialize")
+    return result
+
+
+def expect_mcp_tools_list(probe: McpProbe, spec: dict, *, label: str, req_id=5, forbidden=()) -> dict:
+    """`tools/list` 结果应与 `spec/mcp/tools.json` 完全一致（三工具、固定顺序、无下载工具）。"""
+    res = probe.tools_list(req_id=req_id)
+    doc = expect_mcp_jsonrpc(res, label=f"{label} tools/list", expect_id=req_id)
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} tools/list 缺少 result")
+    expect_json_equal(result, spec["tools"], f"{label} tools/list 应与 spec/mcp/tools.json 一致")
+    names = [t.get("name") for t in (result.get("tools") or []) if isinstance(t, dict)]
+    expect_eq(names, TOOL_ORDER, f"{label} 工具名/顺序")
+    expect(DOWNLOAD_TOOL_NAME not in names, f"{label} tools/list 不应包含 {DOWNLOAD_TOOL_NAME}")
+    expect("nextCursor" not in result, f"{label} tools/list 不应分页")
+    assert_no_forbidden(res, forbidden, f"{label} tools/list")
+    return result
+
+
+def expect_mcp_endpoint_contract(
+    probe: McpProbe,
+    spec: dict,
+    *,
+    label: str,
+    expected_version: str | None = None,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """协议/认证/本地限制/错误映射的完整端点契约（不依赖中心在线或数据）。"""
+    errors = spec["errors"]
+    supported = list(spec["server"]["protocol_versions"])
+    assert supported == [PROTOCOL_DEFAULT, PROTOCOL_OTHER]
+    expected_ver = expected_version or spec["server"]["initialize_result"]["serverInfo"]["version"]
+
+    # 1) initialize：默认版本与客户端提供的传输请求 ID 回显。
+    init = expect_mcp_initialize(
+        probe, spec, label=label, req_id=1, headers={REQUEST_ID_HEADER: "mcp-e2e-init-01"},
+        request_id="mcp-e2e-init-01", forbidden=forbidden,
+    )
+    expect_eq((init.get("serverInfo") or {}).get("name"), "feedstock_mcp", f"{label} serverInfo.name")
+    expect_eq((init.get("serverInfo") or {}).get("version"), expected_ver, f"{label} serverInfo.version 应跟随连接器版本")
+    instructions = init.get("instructions") or ""
+    for token in ("feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
+                  "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP"):
+        expect(token in instructions, f"{label} initialize.instructions 缺少 {token!r}")
+    expect("feedstock_download_file" not in instructions, f"{label} instructions 不应提及下载工具")
+
+    # 2) 协议版本协商：受支持版本原样回显；不支持版本回退到默认版本；不支持的头部 400 -32602。
+    other = expect_mcp_initialize(probe, spec, label=label, protocol_version=PROTOCOL_OTHER, req_id=2)
+    expect_eq(other.get("protocolVersion"), PROTOCOL_OTHER, f"{label} 2025-06-18 协商回显")
+    fallback = expect_mcp_initialize(probe, spec, label=label, protocol_version=PROTOCOL_UNSUPPORTED, req_id=3)
+    expect_eq(fallback.get("protocolVersion"), PROTOCOL_DEFAULT, f"{label} 不支持版本应回退默认版本")
+    bad_header = probe.initialize(protocol_version=PROTOCOL_OTHER, req_id=4, protocol_header=PROTOCOL_UNSUPPORTED)
+    expect_mcp_rpc_error(
+        bad_header, label=f"{label} initialize 不支持协议头", code=-32602, expect_id=4,
+        data={"supported": supported, "requested": PROTOCOL_UNSUPPORTED}, status=400,
+    )
+
+    # 3) tools/list：精确三工具且无下载工具。
+    expect_mcp_tools_list(probe, spec, label=label, req_id=5, forbidden=forbidden)
+
+    # 4) ping / 通知（无会话、202 空体）。
+    ping = probe.ping(req_id=6)
+    ping_doc = expect_mcp_jsonrpc(ping, label=f"{label} ping", expect_id=6)
+    expect_eq(ping_doc.get("result"), {}, f"{label} ping result")
+    note = probe.notify("notifications/initialized")
+    expect_eq(note.status, 202, f"{label} notifications/initialized 状态")
+    expect_eq((note.raw or b"").strip(), b"", f"{label} notifications/initialized 应为空响应体")
+    expect(bool(TRANSPORT_ID_RE.fullmatch(_header(note, REQUEST_ID_HEADER))), f"{label} 通知缺少 X-Request-Id")
+    expect_eq(_header(note, "Cache-Control"), "no-store", f"{label} 通知 Cache-Control")
+    expect_eq(_header(note, "Mcp-Session-Id"), "", f"{label} 通知不应签发 Mcp-Session-Id")
+
+    # 5) 认证：缺失/非法/错误 PAT（含 initialize 与 tools/list），401 + WWW-Authenticate。
+    expect_mcp_problem(probe.initialize(pat=None), spec, "authorization_missing", label=f"{label} initialize 无 PAT")
+    expect_mcp_problem(
+        probe.tools_list(pat=None), spec, "authorization_missing", label=f"{label} tools/list 无 PAT"
+    )
+    expect_mcp_problem(
+        probe.request(
+            payload={"jsonrpc": "2.0", "id": 17, "method": "tools/list"},
+            authorization="Basic abcdef",
+        ),
+        spec, "pat_mismatch", label=f"{label} 非 Bearer 认证",
+    )
+    wrong = "fspat_wrong_" + uuid.uuid4().hex
+    expect_mcp_problem(
+        probe.initialize(pat=wrong), spec, "pat_mismatch", label=f"{label} initialize 错误 PAT"
+    )
+
+    # 6) Origin 拒绝（任意 Origin；在鉴权与读体前）。
+    expect_mcp_problem(
+        probe.request(payload={"jsonrpc": "2.0", "id": 7, "method": "ping"}, origin="https://evil.example"),
+        spec, "origin_present", label=f"{label} Origin 拒绝",
+    )
+    expect_mcp_problem(
+        probe.request(
+            payload={"jsonrpc": "2.0", "id": 8, "method": "initialize"},
+            origin="null", pat=None, protocol_version=None,
+        ),
+        spec, "origin_present", label=f"{label} Origin 优先于鉴权",
+    )
+
+    # 7) 方法限制：GET/DELETE/OPTIONS → 405 + Allow: POST。
+    for method in ("GET", "DELETE", "OPTIONS"):
+        res = probe.request(method=method, payload=None, body=b"", content_type=None, protocol_version=None)
+        expect_mcp_problem(res, spec, "method_not_post", label=f"{label} {method} 方法")
+
+    # 8) 路径必须精确 /mcp（/mcp/ → 404）。
+    slash_probe = McpProbe(probe.url.rstrip("/") + "/", probe.pat, probe.ca, label=label)
+    expect_mcp_problem(
+        slash_probe.request(payload={"jsonrpc": "2.0", "id": 9, "method": "ping"}),
+        spec, "path_not_mcp", label=f"{label} /mcp/ 路径",
+    )
+
+    # 9) 媒体类型与 Accept（errors.json 的 mcp_codes 仅列码/状态，此处按契约直接断言）。
+    bad_accept = probe.request(payload={"jsonrpc": "2.0", "id": 10, "method": "ping"}, accept="text/plain")
+    expect_eq(bad_accept.status, 406, f"{label} 不可接受 Accept 状态")
+    expect_eq((bad_accept.data or {}).get("code"), "mcp.not_acceptable", f"{label} 不可接受 Accept 错误码")
+    expect_eq(_header(bad_accept, "Content-Type").split(";")[0].strip().lower(), "application/problem+json",
+              f"{label} 不可接受 Accept Content-Type")
+    bad_ct = probe.request(payload={"jsonrpc": "2.0", "id": 11, "method": "ping"}, content_type="text/plain")
+    expect_eq(bad_ct.status, 415, f"{label} 不支持 Content-Type 状态")
+    expect_eq((bad_ct.data or {}).get("code"), "mcp.unsupported_media_type", f"{label} 不支持 Content-Type 错误码")
+    bad_ce = probe.request(
+        payload={"jsonrpc": "2.0", "id": 12, "method": "ping"}, headers={"Content-Encoding": "gzip"}
+    )
+    expect_eq(bad_ce.status, 415, f"{label} 不支持 Content-Encoding 状态")
+    expect_eq((bad_ce.data or {}).get("code"), "mcp.unsupported_media_type", f"{label} 不支持 Content-Encoding 错误码")
+
+    # 10) MCP-Protocol-Version：非 initialize 缺失/不支持 → 400 -32602。
+    missing_ver = probe.request(
+        payload={"jsonrpc": "2.0", "id": 13, "method": "tools/list"}, protocol_version=None
+    )
+    expect_mcp_rpc_error(
+        missing_ver, label=f"{label} 缺协议版本头", code=-32602, expect_id=13,
+        data={"supported": supported, "requested": None}, status=400,
+    )
+    bad_ver = probe.request(
+        payload={"jsonrpc": "2.0", "id": 14, "method": "ping"}, protocol_version=PROTOCOL_UNSUPPORTED
+    )
+    expect_mcp_rpc_error(
+        bad_ver, label=f"{label} 不支持协议版本头", code=-32602, expect_id=14,
+        data={"supported": supported, "requested": PROTOCOL_UNSUPPORTED}, status=400,
+    )
+
+    # 11) 非法 JSON → 400 -32700（先于版本校验）。
+    malformed = probe.request(body=b"{oops", protocol_version=None)
+    expect_mcp_rpc_error(malformed, label=f"{label} 非法 JSON", code=-32700, expect_id=None, status=400)
+
+    # 12) 无下载工具：未知工具（含 feedstock_download_file）→ 200 + -32602。
+    unknown = probe.call_tool(
+        DOWNLOAD_TOOL_NAME,
+        {"project_id": str(uuid.uuid4()), "file_id": str(uuid.uuid4()), "out": "/tmp/x"},
+        req_id=15,
+    )
+    err = expect_mcp_rpc_error(unknown, label=f"{label} 下载工具不存在", code=-32602, expect_id=15)
+    expect("Unknown tool" in (err.get("message") or ""), f"{label} 未知工具错误信息异常")
+
+    # 13) 参数校验在访问中心前完成：未知字段 → 200 + isError mcp.invalid_arguments。
+    invalid = probe.call_tool(
+        "feedstock_search_projects", {"candidate_k": 3, "q": "should-not-be-sent"}, req_id=16
+    )
+    expect_tool_error(
+        invalid, label=f"{label} 未知参数", req_id=16, code="mcp.invalid_arguments",
+        forbidden=list(forbidden) + ["should-not-be-sent"],
+    )
+
+    return {"server": init.get("serverInfo"), "tools": list(TOOL_ORDER), "instructions_has_download": True}
+
+
+def expect_mcp_non_loopback(probe_lan: McpProbe, spec: dict, *, label: str) -> dict:
+    """非 loopback 对端 → 403 access.denied（在鉴权/读体前，不调用中心）。"""
+    return expect_mcp_problem(probe_lan.initialize(pat=None), spec, "non_loopback", label=f"{label} 非 loopback")
+
+
+def expect_mcp_pat_not_configured(probe: McpProbe, spec: dict, *, label: str) -> dict:
+    """PAT 文件缺失/不可读/为空 → 503 service.unavailable。"""
+    return expect_mcp_problem(probe.initialize(), spec, "pat_not_configured", label=f"{label} PAT 未配置")
+
+
+def expect_tool_success(
+    res: Res,
+    *,
+    label: str,
+    req_id: int,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """断言 MCP 工具成功结果（HTTP 200、isError=false、schema_version/request_id、text==structuredContent）。"""
+    doc = expect_mcp_jsonrpc(res, label=label, expect_id=req_id)
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} 缺少 result")
+    expect_eq(result.get("isError"), False, f"{label} isError")
+    content = result.get("content")
+    expect(isinstance(content, list) and len(content) == 1, f"{label} content 应恰有 1 项")
+    expect_eq(content[0].get("type"), "text", f"{label} content[0].type")
+    structured = result.get("structuredContent")
+    expect(isinstance(structured, dict), f"{label} 缺少 structuredContent 对象")
+    try:
+        parsed = json.loads(content[0].get("text") or "")
+    except Exception:  # noqa: BLE001
+        raise AssertionError(f"{label} content[0].text 不是合法 JSON")
+    expect_json_equal(parsed, structured, f"{label} content[0].text 应等于 structuredContent")
+    expect_eq(structured.get("schema_version"), "1", f"{label} schema_version")
+    rid = structured.get("request_id")
+    expect(isinstance(rid, str) and bool(TRANSPORT_ID_RE.fullmatch(rid)), f"{label} structuredContent.request_id 非法")
+    assert_no_forbidden(res, forbidden, label)
+    return structured
+
+
+def expect_tool_error(
+    res: Res,
+    *,
+    label: str,
+    req_id: int,
+    code: str | None = None,
+    codes: tuple[str, ...] | None = None,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """断言 MCP 工具错误结果（HTTP 200、isError=true、无 structuredContent、text 仅 code/message/request_id）。"""
+    doc = expect_mcp_jsonrpc(res, label=label, expect_id=req_id)
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} 缺少 result")
+    expect_eq(result.get("isError"), True, f"{label} isError")
+    expect("structuredContent" not in result, f"{label} 工具错误不应带 structuredContent")
+    content = result.get("content")
+    expect(isinstance(content, list) and len(content) == 1, f"{label} content 应恰有 1 项")
+    expect_eq(content[0].get("type"), "text", f"{label} content[0].type")
+    try:
+        err = json.loads(content[0].get("text") or "")
+    except Exception:  # noqa: BLE001
+        raise AssertionError(f"{label} 工具错误 text 不是合法 JSON")
+    expect(isinstance(err, dict), f"{label} 工具错误应为 JSON 对象")
+    expect_eq(sorted(err.keys()), ["code", "message", "request_id"], f"{label} 工具错误字段")
+    expect(isinstance(err.get("message"), str) and 0 < len(err["message"]) <= 512, f"{label} 工具错误 message 长度")
+    expect(
+        isinstance(err.get("request_id"), str) and bool(TRANSPORT_ID_RE.fullmatch(err["request_id"])),
+        f"{label} 工具错误 request_id 非法",
+    )
+    if code is not None:
+        expect_eq(err.get("code"), code, f"{label} 工具错误 code")
+    if codes is not None:
+        expect(err.get("code") in codes, f"{label} 工具错误 code 应为 {codes} 之一，实际 {err.get('code')}")
+    assert_no_forbidden(res, forbidden, label)
+    return err
+
+
+
+# ---------------------------------------------------------------------------
+# `feedstock-connector mcp config --json` 契约
+# ---------------------------------------------------------------------------
+MCP_CONFIG_JSON_FIELDS = [
+    "transport", "url", "headers", "ca_file", "ca_fingerprint", "data_dir",
+    "download_command", "mcp_servers", "instructions",
+]
+MCP_DOWNLOAD_COMMAND = "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"
+
+
+def assert_mcp_config_data(
+    data: dict,
+    *,
+    label: str,
+    port: int,
+    pat: str,
+    data_dir: Path | str,
+    ca_file: Path | str,
+    install_kind: str,
+) -> None:
+    """断言 `mcp config --json` 的字段/值（字段顺序、URL、PAT、CA/指纹、data_dir、下载命令、片段、说明）。"""
+    import deploy_helpers as H  # 延迟导入：mcp_checks 也可独立用于轻量脚本
+
+    expect_eq(list(data.keys()), MCP_CONFIG_JSON_FIELDS, f"{label} 字段/顺序")
+    expect_eq(data.get("transport"), "streamable-http", f"{label} transport")
+    url = f"https://127.0.0.1:{port}/mcp"
+    expect_eq(data.get("url"), url, f"{label} url")
+    headers = {"Authorization": f"Bearer {pat}"}
+    expect_json_equal(data.get("headers"), headers, f"{label} headers")
+    expect_json_equal(
+        data.get("mcp_servers"), {"feedstock_mcp": {"type": "http", "url": url, "headers": headers}},
+        f"{label} mcp_servers",
+    )
+    expect_eq(data.get("ca_file"), str(ca_file), f"{label} ca_file")
+    expect_eq(
+        data.get("ca_fingerprint"), H.cert_fingerprint(ca_file), f"{label} ca_fingerprint 应与 CA 独立重算一致"
+    )
+    expect_eq(data.get("data_dir"), str(data_dir), f"{label} data_dir")
+    expect_eq(data.get("download_command"), MCP_DOWNLOAD_COMMAND, f"{label} download_command")
+    instr = data.get("instructions") or ""
+    for token in ("feedstock-connector download", "仅同主机", "检索", "详情", "申请"):
+        expect(token in instr, f"{label} instructions 缺少 {token!r}")
+    if install_kind == "container":
+        expect("/data" in instr, f"{label} 容器 instructions 应说明容器内数据目录 /data")
+    else:
+        expect("/data" not in instr, f"{label} 独立包 instructions 不应提及容器 /data")

@@ -9,16 +9,22 @@
      调用全局 CLI 验证帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）。
   3. 经全局 CLI ingest L1 夹具（含宿主绝对 local_disk_path）→ 中心检索/详情 → fetch-ticket →
      直连连接器下载并校验 SHA-256。
-  4. 同目录重跑独立安装器升级：验证 data/ 与连接器身份保留、旧 skills 目录清理、服务恢复；再安装
-     第二个实例验证实例选择顺序（--home > 环境变量 > 当前指针）、use、卸载默认保留 data/、
-     --purge-data --yes 与“不误删其他实例 CLI/指针”。
-  5. 同目录重跑中心安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
+  4. 连接器内嵌本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、
+     无下载工具、instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、
+     三工具真实中心调用（搜索/详情/访问申请与溯源、错误映射、日志无 q/purpose/tags/原文）。
+  5. 全局 CLI `mcp config`（字段/URL/PAT/CA/指纹/data_dir/download_command/mcp_servers/instructions、
+     --home 多实例、离线、PAT 缺失/未 setup）与 `download`（真实取数、六字段、字节/SHA-256、
+     --force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）；PAT 缺失/轮换对 `/mcp` 即时生效。
+  6. 第二实例（bob 所有）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请 L2 原文，申请 pending
+     与审计/待办可见；同目录重跑独立安装器升级保留 data/ 与连接器身份、清理旧 skills、服务与 MCP 恢复。
+  7. 卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理。
+  8. 同目录重跑中心安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
-  6. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
-  7. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
-  8. 敏感扫描：安装器/setup/CLI/ingest/卸载输出与日志、连接器 install.env 与日志、中心
+  9. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
+ 10. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
+ 11. 敏感扫描：安装器/setup/CLI/ingest/download/MCP/卸载输出与日志、连接器 install.env 与日志、中心
      install-info/install.env、center.sh 输出、容器日志、connector.json（允许自身连接器凭据）
-     不含密码/PAT/凭据/ticket/私钥/原文标记。
+     不含密码/PAT/凭据/ticket/私钥/原文标记；`mcp config` 输出按设计含 PAT，不写入日志文件且单独判定。
 
 本脚本不修改产品实现、不触碰开发栈（feedstock）与人工验收栈（feedstock-demo）；
 清理与残留校验由 scripts/e2e-installers.sh 负责。连接器验证使用工作目录内的隔离 HOME/XDG/CLI
@@ -27,6 +33,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import re
@@ -37,6 +45,7 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import uuid
 import zipfile
 from pathlib import Path
@@ -47,6 +56,7 @@ sys.path.insert(0, str(HERE.parent / "e2e"))
 
 import deploy_helpers as H  # noqa: E402
 import e2e_common  # noqa: E402
+import mcp_checks as M  # noqa: E402
 from e2e_common import (  # noqa: E402
     Client,
     FatalError,
@@ -57,6 +67,7 @@ from e2e_common import (  # noqa: E402
     expect_problem,
     expect_status,
     http_request,
+    pkce_pair,
     register_secret,
 )
 
@@ -71,6 +82,8 @@ INFO_JSON_FIELDS = [
     "install_format", "install_kind", "install_dir", "config_path",
     "pat_file", "center_url", "control_entry", "source_version",
 ]
+# `feedstock-connector download --json` 固定字段（按序）。
+DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
 # 验收栈将中心离线阈值缩短为 8s（连接器心跳 2s），以便在合理时间内验证 online=false；
 # 默认值 60s 仍由产品配置决定，测试只覆盖该配置项生效后的状态转换。
 CONNECTOR_OFFLINE_AFTER = "8s"
@@ -180,8 +193,14 @@ class DeployCtx:
         self.add_secret("raw_markers", self.raw_marker)
         self.admin_new_pw = f"DeployE2e-Admin-{secrets.token_hex(6)}"
         self.alice_new_pw = f"DeployE2e-Alice-{secrets.token_hex(6)}"
+        self.bob_new_pw = f"DeployE2e-Bob-{secrets.token_hex(6)}"
         self.add_secret("passwords", self.admin_new_pw)
         self.add_secret("passwords", self.alice_new_pw)
+        self.add_secret("passwords", self.bob_new_pw)
+        # MCP 日志脱敏探针：查询词/标签/用途只允许出现在请求体与对应工具结果，不得进入连接器日志。
+        self.mcp_q_token = f"MCPQ-{self.run_id.upper()}"
+        self.mcp_tag_token = f"MCPTAG-{self.run_id.upper()}"
+        self.mcp_purpose_token = f"MCPPURPOSE-{self.run_id.upper()}"
 
         # 运行期填充
         self.center_pkg_dir: Path | None = None
@@ -204,6 +223,10 @@ class DeployCtx:
         self.connector_pat = self.connector_secrets / "pat.txt"
         self.connector_logs = self.connector_install / "logs"
         self.connector_pid_path = self.connector_install / ".run" / "connector.pid"
+        self.connector_data_b = self.connector_install_b / "data"
+        self.connector_ca_b = self.connector_data_b / "secrets" / "ca.crt"
+        self.connector_pat_b = self.connector_data_b / "secrets" / "pat.txt"
+        self.bob_pat_file = self.secrets_dir / "bob-pat"
         self.connector_pointer = self.connector_xdg_config / "feedstock-connector" / "current"
         self.cli_path = self.connector_cli_dir / "feedstock-connector"
         self.connector_id = ""
@@ -212,6 +235,14 @@ class DeployCtx:
         self.alice_user_id = ""
         self.alice_initial_pw = ""
         self.admin_initial_pw = ""
+        self.bob_user_id = ""
+        self.bob_pat = ""
+        self.b_port = 0
+        self.bob_project_id = ""
+        self.bob_project_name = ""
+        self.bob_file_id = ""
+        self.bob_file_hash = ""
+        self.bob_fixture_bytes = b""
         self.initial_pw = ""
         self.initial_pw_hash = ""
         self.admin_client: Client | None = None
@@ -219,7 +250,8 @@ class DeployCtx:
         self.project_id = ""
         self.project_name = "部署验证夹具"
         self.file_id = ""
-        self.file_path = "规范/部署验证说明.md"
+        # 文件名携带 run_id：MCP 检索以 run_id 为 q 时项目名与文件路径同时命中，matched_files 可断言。
+        self.file_path = f"规范/部署验证说明-{self.run_id}.md"
         self.file_hash = ""
         self.fixture_bytes = b""
         self.ticket = ""
@@ -231,6 +263,11 @@ class DeployCtx:
         self.scan_targets_count = 0
         self.stages: list[str] = []
         self.issues: list[str] = []
+        # 实栈证据（写入 report.json；仅非秘密摘要）。
+        self.mcp_spec = M.load_mcp_spec(ROOT)
+        self.mcp_report: dict = {}
+        self.download_report: dict = {}
+        self.mcp_config_report: dict = {}
 
     # -- 秘密与脱敏 ---------------------------------------------------------
     def add_secret(self, cat: str, value: str | None) -> None:
@@ -256,7 +293,9 @@ class DeployCtx:
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:80]
         p = self.captures_dir / f"{len(self.captures):03d}-{safe}.log"
         try:
-            p.write_text(text, encoding="utf-8")
+            # `mcp config` 输出按设计含 PAT 明文：内存中保留用于契约断言，落盘副本必须脱敏，
+            # 确保 PAT 不写入任何日志/捕获文件。
+            p.write_text(self.redact(text) if mode == "mcp_config" else text, encoding="utf-8")
             os.chmod(p, 0o600)
         except OSError:
             pass
@@ -937,7 +976,7 @@ def phase_install(ctx: DeployCtx) -> None:
                   "验收栈中心 CONNECTOR_OFFLINE_AFTER 应生效（用于验证 online=false）")
 
     # 管理员登录/改密、创建数据源账户 alice
-    with ctx.suite.case("1.8", "管理员初始密码登录→强制改密→重新登录；创建普通数据源账户 alice"):
+    with ctx.suite.case("1.8", "管理员初始密码登录→强制改密→重新登录；创建普通数据源账户 alice 与 bob（bob PAT 用于 L2 申请实栈）"):
         admin_init = Client(ctx.web_origin, ctx.web_origin, ca=str(ca_path), name="admin-init")
         r = admin_init.call("POST", "/auth/login", json_body={"username": "admin", "password": ctx.initial_pw}, origin=True)
         expect_status(r, 200, label="admin 初始登录")
@@ -977,10 +1016,35 @@ def phase_install(ctx: DeployCtx) -> None:
         ctx.add_secret("passwords", alice_initial)
         ctx.write_secret("alice-initial-password", alice_initial)
         ctx.write_secret("alice-new-password", ctx.alice_new_pw)
+        # 创建普通用户 bob：第二实例的连接器所有者，用于实栈验证 alice 经 MCP 申请 bob 的 L2 原文。
+        rb = admin.call("POST", "/users/create", json_body={"username": "bob", "display_name": "部署验证第二数据账户"})
+        expect_status(rb, 201, label="创建 bob")
+        bd = rb.data or {}
+        bu = bd.get("user") or {}
+        expect_eq(bu.get("username"), "bob", "bob username")
+        expect_eq(bu.get("is_admin"), False, "bob is_admin")
+        bob_initial = bd.get("initial_password") or ""
+        expect(len(bob_initial) >= 8, "bob 初始密码为空或过短")
+        ctx.bob_user_id = bu.get("user_id") or ""
+        expect(bool(ctx.bob_user_id), "bob user_id 为空")
+        ctx.add_secret("passwords", bob_initial)
+        bob_client = Client(ctx.web_origin, ctx.web_origin, ca=str(ca_path), name="bob-init")
+        rbl = bob_client.call("POST", "/auth/login", json_body={"username": "bob", "password": bob_initial}, origin=True)
+        expect_status(rbl, 200, label="bob 初始登录")
+        expect_eq((rbl.data or {}).get("password_change_required"), True, "bob 初始登录 password_change_required")
+        rbc = bob_client.call(
+            "POST", "/auth/password",
+            json_body={"current_password": bob_initial, "new_password": ctx.bob_new_pw}, origin=True,
+        )
+        expect_status(rbc, 204, label="bob 改密")
+        bob_pat = mint_pat_via_oauth(ctx, username="bob", password=ctx.bob_new_pw, name="deploy-e2e-bob")
+        ctx.bob_pat = bob_pat
+        ctx.add_secret("pats", bob_pat)
+        ctx.bob_pat_file = ctx.write_secret("bob-pat", bob_pat)
 
 
 # ---------------------------------------------------------------------------
-# 阶段 2：独立包安装 / 全局 CLI / 启停 / ingest / 检索 / 下载 / 升级 / 实例选择 / 卸载
+# 阶段 2：独立包安装 / 全局 CLI / 启停 / ingest / 检索 / MCP / 下载 / 升级 / 实例选择 / 卸载
 # ---------------------------------------------------------------------------
 def run_wrapper(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180) -> subprocess.CompletedProcess:
     """直接运行解压包内的包级 wrapper（用于包入口检查与 setup 错误路径）。"""
@@ -1056,6 +1120,107 @@ def connector_cli(ctx: DeployCtx, label: str, args: list[str], *, timeout: float
         cwd=ctx.connector_cwd if cwd is None else cwd,
         timeout=timeout, scan=scan, overrides=overrides,
     )
+
+
+def mint_pat_via_oauth(ctx: DeployCtx, *, username: str, password: str, name: str) -> str:
+    """登录 → PKCE OAuth → /pats/create 签发临时 PAT（仅返回明文给调用方登记为 secret）。"""
+    c = Client(ctx.web_origin, ctx.web_origin, ca=str(ctx.ca_path), name=f"mint-{username}")
+    r = c.call("POST", "/auth/login", json_body={"username": username, "password": password}, origin=True)
+    expect_status(r, 200, label=f"{username} 登录（签发 PAT）")
+    expect_eq((r.data or {}).get("password_change_required"), False, f"{username} 改密后签发 PAT")
+    verifier, challenge = pkce_pair()
+    redirect = ctx.web_origin + "/oauth/callback"
+    ra = c.call(
+        "GET", "/oauth/authorize",
+        query={
+            "response_type": "code", "client_id": "feedstock-web", "redirect_uri": redirect,
+            "code_challenge": challenge, "code_challenge_method": "S256", "state": "st-deploy-e2e",
+        },
+        follow=False,
+    )
+    expect_eq(ra.status, 302, f"{username} OAuth authorize 状态")
+    loc = ra.headers.get("Location") or ""
+    code = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query).get("code", [""])[0]
+    expect(bool(code), f"{username} OAuth authorize 未返回 code")
+    rt = c.call(
+        "POST", "/oauth/token",
+        form={
+            "grant_type": "authorization_code", "code": code, "client_id": "feedstock-web",
+            "redirect_uri": redirect, "code_verifier": verifier,
+        },
+        origin=True,
+    )
+    expect_status(rt, 200, label=f"{username} OAuth token")
+    access_token = (rt.data or {}).get("access_token") or ""
+    expect(bool(access_token), f"{username} OAuth token 为空")
+    rp = c.call("POST", "/pats/create", json_body={"name": name, "expires_in_days": 1}, bearer=access_token)
+    expect_status(rp, 201, label=f"{username} 创建 PAT")
+    pat = (rp.data or {}).get("token") or ""
+    expect(pat.startswith("fspat_") and len(pat) >= 20, f"{username} PAT 格式异常")
+    return pat
+
+
+def connector_mcp_probe(ctx: DeployCtx, *, which: str = "a", lan_url: bool = False) -> M.McpProbe:
+    """构造已安装连接器的 `/mcp` 客户端（A：alice 实例；B：bob 实例）。"""
+    if which == "b":
+        port, pat, ca = ctx.b_port, ctx.bob_pat, ctx.connector_ca_b
+    else:
+        port, pat, ca = ctx.connector_port, ctx.alice_pat, ctx.connector_ca
+    if lan_url:
+        ip = M.lan_ipv4()
+        must(ip is not None, "本机无可用非 loopback IPv4，无法验证非 loopback 拒绝")
+        return M.McpProbe(f"https://{ip}:{port}/mcp", pat, None, label=f"{which}-lan")
+    return M.McpProbe(f"https://127.0.0.1:{port}/mcp", pat, ca, label=which)
+
+
+def captured_text(ctx: DeployCtx, label: str) -> str:
+    for lbl, text, _mode in reversed(ctx.captures):
+        if lbl == label:
+            return text
+    raise AssertionError(f"未找到捕获目标: {label}")
+
+
+def connector_logs_text(ctx: DeployCtx, labels: list[str]) -> str:
+    return "\n".join(captured_text(ctx, lbl) for lbl in labels)
+
+
+def connector_logs_for_tag(ctx: DeployCtx, tag: str) -> str:
+    prefix = f"connector:{tag}:"
+    return "\n".join(text for lbl, text, _mode in ctx.captures if lbl.startswith(prefix))
+
+
+def capture_mcp_config(ctx: DeployCtx, label: str, proc: subprocess.CompletedProcess) -> None:
+    """登记 `mcp config` 输出：按设计含 PAT，仅内存保留供断言/扫描，落盘副本由 ctx.capture 脱敏。"""
+    ctx.captures.append((label, (proc.stdout or "") + "\n--- stderr ---\n" + (proc.stderr or ""), "mcp_config"))
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label)[:80]
+    p = ctx.captures_dir / f"{len(ctx.captures):03d}-{safe}.log"
+    try:
+        p.write_text(ctx.redact((proc.stdout or "") + "\n--- stderr ---\n" + (proc.stderr or "")), encoding="utf-8")
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+
+
+def mcp_config_proc(ctx: DeployCtx, label: str, extra_args: list[str] | None = None,
+                    overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """调用全局 CLI `mcp config`（输出含 PAT：不进入普通捕获，统一用 capture_mcp_config 登记）。"""
+    args = [*(extra_args or []), "mcp", "config"]
+    proc = connector_cli(ctx, label, args, overrides=overrides, scan=False)
+    capture_mcp_config(ctx, label, proc)
+    return proc
+
+
+def mcp_config_json(ctx: DeployCtx, label: str, *, extra_args: list[str] | None = None,
+                    overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return mcp_config_proc(ctx, label, [*(extra_args or []), "--json"], overrides=overrides)
+
+
+def parse_mcp_config_output(ctx: DeployCtx, label: str, proc: subprocess.CompletedProcess) -> dict:
+    expect_eq(proc.returncode, 0, f"{label} 退出码")
+    expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
+    data = parse_json_stdout(proc, label)
+    expect_eq(list(data.keys()), M.MCP_CONFIG_JSON_FIELDS, f"{label} 字段/顺序")
+    return data
 
 
 def assert_status_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str = "standalone",
@@ -1166,7 +1331,30 @@ def phase_connector(ctx: DeployCtx) -> None:
     pkg = ctx.connector_pkg_dir
     must(pkg is not None, "连接器包未解压")
 
-    with ctx.suite.case("2.1", "连接器包入口/模板与 Windows 产物结构检查（不把 Windows 包当 Linux 包运行）"):
+    with ctx.suite.case("2.1", "连接器包入口/模板与 Windows 产物结构检查（不把 Windows 包当 Linux 包运行；旧独立 MCP 资产已删除）"):
+        # 旧独立 MCP 资产/命令/测试必须已删除（仅历史 .scratch / 旧 ADR 可保留）。
+        for rel in ("src/mcp", "src/cmd/feedstock-mcp", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh", "tests/mcp"):
+            expect(not (ROOT / rel).exists(), f"旧独立 MCP 资产不应存在: {rel}")
+        rel_paths = [str(p.relative_to(pkg)) for p in pkg.rglob("*") if p.is_file()]
+        for old in ("feedstock-mcp", "mcp-server.js", "mcp/", "src/mcp/", "tests/mcp/", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh"):
+            expect(not any(old in f for f in rel_paths), f"连接器 Linux 包不应包含旧独立 MCP 资产 {old}")
+        for embedded in ("dist/mcp.js", "dist/mcp-tools.js", "dist/download.js", "dist/server.js", "dist/cli.js"):
+            expect(embedded in rel_paths, f"连接器 Linux 包应包含内嵌 MCP/下载运行时 {embedded}")
+        win_names = ctx.windows_info["names"]
+        expect(not any("feedstock-mcp" in n.lower() for n in win_names), "Windows 包不应包含旧独立 MCP 文件")
+        wroot = ctx.windows_info["root"]
+        for embedded in ("dist/mcp.js", "dist/mcp-tools.js", "dist/download.js"):
+            expect(f"{wroot}/{embedded}" in win_names, f"Windows 包应包含内嵌 MCP/下载运行时 {embedded}")
+        with zipfile.ZipFile(ctx.connector_windows) as zf:
+            win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
+            win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
+        for token in ("Invoke-Download", "Invoke-McpConfig", "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"):
+            expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")
+        expect("feedstock_download_file" not in win_connector_ps1, "Windows connector.ps1 不应包含旧下载工具")
+        expect("feedstock-mcp" not in win_connector_ps1 and "feedstock-mcp" not in win_cli_ps1,
+               "Windows 模板不应引用旧独立 MCP")
+        for token in ("'download'", "'mcp'"):
+            expect(token in win_cli_ps1, f"Windows 全局 CLI 模板缺少 {token} 命令映射")
         ih = ctx.run_connector("connector:installer-help", ["bash", str(pkg / "install-connector.sh"), "--help"], cwd=pkg)
         expect_eq(ih.returncode, 0, "install-connector.sh --help 退出码")
         ihelp = (ih.stdout or "") + (ih.stderr or "")
@@ -1480,7 +1668,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             "project": {
                 "name": ctx.project_name,
                 "summary": "部署验证 L1 夹具项目：用于验证中心安装器、连接器安装、接入、检索与取数闭环。",
-                "tags": ["部署验证", "夹具"],
+                "tags": ["部署验证", "夹具", ctx.mcp_tag_token],
             },
             "files": [
                 {
@@ -1569,7 +1757,346 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("filename*" in (hdr.get("content-disposition") or "").lower(), "下载 Content-Disposition 应含 filename*")
         expect_eq(hdr.get("access-control-allow-origin"), ctx.web_origin, "下载 CORS ACAO")
 
-    with ctx.suite.case("2.7", "同目录升级：data/ 与连接器身份保留、旧 skills 目录清理、服务与检索仍可用"):
+    with ctx.suite.case("2.7", "本地 MCP 端点：loopback /mcp 的 initialize/tools/list 与 spec 精确一致、认证/Origin/方法/媒体类型/协议版本拒绝、无下载工具"):
+        probe_a = connector_mcp_probe(ctx, which="a")
+        mcp_summary = M.expect_mcp_endpoint_contract(
+            probe_a, ctx.mcp_spec, label="A",
+            expected_version=ctx.connector_build.get("version", ""),
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.ticket],
+        )
+        ctx.mcp_report = {
+            "endpoint": f"https://127.0.0.1:{ctx.connector_port}/mcp",
+            "server": mcp_summary.get("server"),
+            "tools": mcp_summary.get("tools"),
+            "download_tool_present": False,
+            "instructions_has_download": True,
+            "auth_rejections": ["missing", "non-bearer", "wrong-pat"],
+            "origin_rejected": True,
+            "methods_405_allow_post": ["GET", "DELETE", "OPTIONS"],
+            "media_type_errors": ["406 mcp.not_acceptable", "415 mcp.unsupported_media_type"],
+            "protocol_version_errors": ["400 -32602 (missing/unsupported)"],
+            "unknown_download_tool": "200 -32602",
+            "invalid_args_before_center": "mcp.invalid_arguments",
+            "non_loopback": "standalone listen_host=127.0.0.1；非 loopback 403 在离线容器实栈覆盖，单测覆盖分类",
+        }
+        ctx.capture("mcp:endpoint-summary", json.dumps(ctx.mcp_report, ensure_ascii=False, indent=2))
+
+    with ctx.suite.case("2.8", "MCP 三工具真实中心调用：搜索/详情/申请错误映射、溯源字段、无下载、日志无 q/purpose/tags/原文"):
+        probe_a = connector_mcp_probe(ctx, which="a")
+        # 项目标签 mcp_tag_token 是项目元数据，合法出现在搜索/详情响应中；只在连接器日志里禁止。
+        base_forbidden = [
+            ctx.alice_pat, ctx.connector_credential, ctx.ticket,
+            ctx.mcp_q_token, ctx.mcp_purpose_token, ctx.raw_marker,
+        ]
+        # q 仅用于日志泄漏探针：结果可为空，但响应不得回显 q；请求 ID 应等于传输头。
+        r_q = probe_a.call_tool(
+            "feedstock_search_projects", {"q": ctx.mcp_q_token, "search_mode": "keyword", "top_k": 5}, req_id=20
+        )
+        s_q = M.expect_tool_success(r_q, label="MCP search（q 探针）", req_id=20, forbidden=base_forbidden)
+        ctx.capture("mcp:tool-search-q-token", r_q.text)
+        expect_eq(s_q.get("schema_version"), "1", "MCP search schema_version")
+        expect_eq(s_q.get("request_id"), M.transport_request_id(r_q), "MCP search request_id 与传输 ID")
+        expect(isinstance(s_q.get("items"), list), "MCP search items 应为数组")
+        expect(isinstance(s_q.get("total"), int), "MCP search total 应为整数")
+        # 真实检索：run_id 同时命中项目文件路径；tags 过滤命中项目标签；断言溯源字段。
+        r_search = probe_a.call_tool(
+            "feedstock_search_projects",
+            {"q": ctx.run_id, "search_mode": "keyword", "tags": [ctx.mcp_tag_token], "top_k": 5},
+            req_id=21,
+        )
+        s_search = M.expect_tool_success(r_search, label="MCP search", req_id=21, forbidden=base_forbidden)
+        ctx.capture("mcp:tool-search", r_search.text)
+        expect_eq(s_search.get("schema_version"), "1", "MCP search schema_version")
+        expect_eq(s_search.get("request_id"), M.transport_request_id(r_search), "MCP search request_id 与传输 ID")
+        expect_eq(s_search.get("page"), 1, "MCP search page")
+        expect_eq(s_search.get("page_size"), 5, "MCP search page_size")
+        items = s_search.get("items") or []
+        card = next((it for it in items if isinstance(it, dict) and it.get("project_id") == ctx.project_id), None)
+        expect(card is not None, f"MCP search 未命中已接入项目（total={s_search.get('total')}）")
+        expect_eq(card.get("project_name"), ctx.project_name, "MCP search 卡片 project_name")
+        expect_eq(card.get("connector_id"), ctx.connector_id, "MCP search 卡片 connector_id（溯源 source id）")
+        expect_eq(card.get("connector_online"), True, "MCP search 卡片 connector_online（freshness）")
+        expect_eq(card.get("project_max_classification"), "L1", "MCP search 卡片 project_max_classification（policy）")
+        expect_eq((card.get("owner") or {}).get("user_id"), ctx.alice_user_id, "MCP search 卡片 owner")
+        expect_eq(card.get("access_summary"), "direct", "MCP search 卡片 access_summary")
+        expect(isinstance(card.get("updated_at"), str) and card["updated_at"] != "", "MCP search 卡片 updated_at")
+        mfiles = {f.get("path"): f for f in (card.get("matched_files") or []) if isinstance(f, dict)}
+        expect(ctx.file_path in mfiles, "MCP search 命中文件缺少夹具路径")
+        mf = mfiles[ctx.file_path]
+        expect_eq(mf.get("file_id"), ctx.file_id, "MCP search matched_files file_id")
+        expect_eq(mf.get("content_hash"), ctx.file_hash, "MCP search matched_files content_hash")
+        expect_eq(mf.get("classification"), "L1", "MCP search matched_files classification")
+        expect_eq(mf.get("access_status"), "owner", "MCP search matched_files access_status")
+        expect(isinstance(mf.get("updated_at"), str) and mf["updated_at"] != "", "MCP search matched_files updated_at")
+
+        # 项目详情：文件级溯源字段。
+        r_get = probe_a.call_tool("feedstock_get_project", {"project_id": ctx.project_id}, req_id=22)
+        s_get = M.expect_tool_success(r_get, label="MCP get_project", req_id=22, forbidden=base_forbidden)
+        ctx.capture("mcp:tool-get-project", r_get.text)
+        expect_eq(s_get.get("project_id"), ctx.project_id, "MCP get_project project_id")
+        expect_eq(s_get.get("project_name"), ctx.project_name, "MCP get_project project_name")
+        expect_eq(s_get.get("connector_id"), ctx.connector_id, "MCP get_project connector_id")
+        expect_eq(s_get.get("connector_online"), True, "MCP get_project connector_online")
+        expect_eq(s_get.get("project_max_classification"), "L1", "MCP get_project project_max_classification")
+        expect_eq((s_get.get("owner") or {}).get("user_id"), ctx.alice_user_id, "MCP get_project owner")
+        expect(s_get.get("discoverability") in ("public", "restricted", "hidden"), "MCP get_project discoverability")
+        expect(isinstance(s_get.get("updated_at"), str) and s_get["updated_at"] != "", "MCP get_project updated_at")
+        expect_eq(s_get.get("request_id"), M.transport_request_id(r_get), "MCP get_project request_id 与传输 ID")
+        gfiles = {f.get("path"): f for f in (s_get.get("files") or []) if isinstance(f, dict)}
+        expect(ctx.file_path in gfiles, "MCP get_project 缺少夹具文件")
+        gf = gfiles[ctx.file_path]
+        expect_eq(gf.get("file_id"), ctx.file_id, "MCP get_project file_id")
+        expect_eq(gf.get("content_hash"), ctx.file_hash, "MCP get_project content_hash")
+        expect_eq(gf.get("classification"), "L1", "MCP get_project classification")
+        expect_eq(gf.get("access_status"), "owner", "MCP get_project access_status")
+        expect(isinstance(gf.get("updated_at"), str) and gf["updated_at"] != "", "MCP get_project updated_at")
+
+        # 错误映射：不存在项目 → resource.not_found（不回显 ID）；所有者自申 → validation.failed/access.denied；
+        # manage_grants 参数 → mcp.invalid_arguments（不访问中心、不回显 purpose）。
+        missing_id = str(uuid.uuid4())
+        r_missing = probe_a.call_tool("feedstock_get_project", {"project_id": missing_id}, req_id=23)
+        e_missing = M.expect_tool_error(
+            r_missing, label="MCP get_project 不存在", req_id=23, code="resource.not_found",
+            forbidden=[ctx.alice_pat, ctx.connector_credential, missing_id],
+        )
+        ctx.capture("mcp:tool-error-not-found", r_missing.text)
+        expect_eq(e_missing.get("request_id"), M.transport_request_id(r_missing), "MCP 错误 request_id 与传输 ID")
+        r_self = probe_a.call_tool(
+            "feedstock_request_access",
+            {"resource_type": "file", "resource_id": ctx.file_id, "action": "view", "purpose": "所有者自申（应拒绝）"},
+            req_id=24,
+        )
+        e_self = M.expect_tool_error(
+            r_self, label="MCP request_access 所有者自申", req_id=24,
+            codes=("validation.failed", "access.denied"),
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.raw_marker],
+        )
+        ctx.capture("mcp:tool-error-self-request", r_self.text)
+        expect_eq(e_self.get("request_id"), M.transport_request_id(r_self), "MCP 自申错误 request_id 与传输 ID")
+        r_bad = probe_a.call_tool(
+            "feedstock_request_access",
+            {"resource_type": "file", "resource_id": ctx.file_id, "action": "manage_grants", "purpose": ctx.mcp_purpose_token},
+            req_id=25,
+        )
+        e_bad = M.expect_tool_error(
+            r_bad, label="MCP request_access manage_grants", req_id=25, code="mcp.invalid_arguments",
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.mcp_purpose_token],
+        )
+        ctx.capture("mcp:tool-error-invalid-args", r_bad.text)
+        expect_eq(e_bad.get("request_id"), M.transport_request_id(r_bad), "MCP 参数错误 request_id 与传输 ID")
+
+        # 日志：仅安全元数据；不得出现 PAT/凭据/q/tags/purpose/请求体/原文/查询词 run_id。
+        capture_instance_logs(ctx, "a-mcp", ctx.connector_install)
+        logs = connector_logs_for_tag(ctx, "a-mcp")
+        expect(logs.strip() != "", "未采集到 A 连接器日志")
+        for needle in ('"/mcp"', "request completed", "mcp tool call", "feedstock_search_projects",
+                       "feedstock_get_project", "feedstock_request_access"):
+            expect(needle in logs, f"A 连接器日志缺少 MCP 安全元数据 {needle!r}")
+        for forbidden in (ctx.alice_pat, ctx.connector_credential, ctx.raw_marker, ctx.mcp_q_token,
+                          ctx.mcp_tag_token, ctx.mcp_purpose_token, ctx.run_id,
+                          "Authorization", "Bearer ", "jsonrpc", "purpose"):
+            expect(forbidden not in logs, f"A 连接器日志命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
+        ctx.mcp_report.update({
+            "search_ok": True,
+            "get_project_ok": True,
+            "provenance_fields": ["connector_id", "path", "content_hash", "updated_at", "connector_online",
+                                  "classification", "access_status", "access_summary"],
+            "errors": {"not_found": "resource.not_found", "self_request": e_self.get("code"),
+                       "manage_grants": "mcp.invalid_arguments"},
+            "logs_no_sensitive": True,
+        })
+
+    with ctx.suite.case("2.9", "全局 CLI download 实栈：真实取数/六字段/字节与 SHA-256、--force/已存在/目录/错误文件/未运行、无敏感输出"):
+        probe_a = connector_mcp_probe(ctx, which="a")
+        dl_dir = ctx.work / "downloads"
+        target = dl_dir / "nested" / "deploy-note.md"
+        expect(not target.parent.exists(), "下载前父目录不应存在（验证自动创建）")
+        base_args = ["download", "--project-id", ctx.project_id, "--file-id", ctx.file_id]
+        proc = connector_cli(
+            ctx, "connector:download-json", [*base_args, "--out", str(target), "--json"], timeout=120
+        )
+        expect_eq(proc.returncode, 0, "download --json 退出码")
+        expect_eq((proc.stderr or "").strip(), "", "download --json stderr 应为空")
+        data = parse_json_stdout(proc, "download --json")
+        expect_eq(list(data.keys()), DOWNLOAD_JSON_FIELDS, "download --json 字段/顺序")
+        expect_eq(data.get("file_id"), ctx.file_id, "download --json file_id")
+        expect_eq(data.get("project_id"), ctx.project_id, "download --json project_id")
+        expect_eq(data.get("path"), str(target.resolve()), "download --json path 为宿主绝对目标")
+        expect_eq(data.get("bytes"), len(ctx.fixture_bytes), "download --json bytes")
+        expect_eq(data.get("sha256"), ctx.file_hash, "download --json sha256")
+        expect_eq(data.get("content_hash"), ctx.file_hash, "download --json content_hash")
+        expect_eq(data.get("sha256"), data.get("content_hash"), "download sha256 与 content_hash 应相等")
+        expect_eq(target.read_bytes(), ctx.fixture_bytes, "download 目标内容应与夹具字节一致")
+        expect_eq(H.mode_of(target), 0o600, "download 目标文件权限")
+        expect(not list(target.parent.glob(".feedstock-download*")), "download 后不应残留临时文件")
+        dl_out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        ctx.scan_text_secrets("connector:download-json", dl_out)
+        for forbidden in (ctx.alice_pat, ctx.connector_credential, ctx.ticket, "/v1/files/content"):
+            expect(forbidden not in dl_out, "download 输出不应包含 PAT/凭据/ticket/connector_url")
+
+        # 已存在且未 --force：失败、保留旧目标、不产生临时文件。
+        stale = b"stale-target-should-not-be-overwritten\n"
+        target.write_bytes(stale)
+        proc = connector_cli(ctx, "connector:download-exists", [*base_args, "--out", str(target)], timeout=120)
+        expect_eq(proc.returncode, 1, "download 目标已存在退出码")
+        expect_eq((proc.stdout or "").strip(), "", "download 目标已存在时 stdout 应为空")
+        eout = (proc.stderr or "")
+        expect("目标文件已存在" in eout and "--force" in eout, "download 已存在诊断应说明目标已存在与 --force")
+        expect_eq(target.read_bytes(), stale, "download 未 --force 不应覆盖旧目标")
+        expect(not list(target.parent.glob(".feedstock-download*")), "download 失败后不应残留临时文件")
+        ctx.scan_text_secrets("connector:download-exists", eout)
+
+        # --force 覆盖并恢复正确内容。
+        proc = connector_cli(
+            ctx, "connector:download-force", [*base_args, "--out", str(target), "--force", "--json"], timeout=120
+        )
+        expect_eq(proc.returncode, 0, "download --force 退出码")
+        fdata = parse_json_stdout(proc, "download --force --json")
+        expect_eq(fdata.get("path"), str(target.resolve()), "download --force path")
+        expect_eq(fdata.get("sha256"), ctx.file_hash, "download --force sha256")
+        expect_eq(target.read_bytes(), ctx.fixture_bytes, "download --force 应恢复正确内容")
+        expect_eq(H.mode_of(target), 0o600, "download --force 目标文件权限")
+        ctx.scan_text_secrets("connector:download-force", (proc.stdout or "") + (proc.stderr or ""))
+
+        # 人读输出：中文摘要，不含 PAT/凭据/ticket。
+        target_h = dl_dir / "human.md"
+        proc = connector_cli(ctx, "connector:download-human", [*base_args, "--out", str(target_h)], timeout=120)
+        expect_eq(proc.returncode, 0, "download 人读退出码")
+        expect_eq((proc.stderr or "").strip(), "", "download 人读 stderr 应为空")
+        hout = proc.stdout or ""
+        for token in ("已下载文件到", str(target_h.resolve()), "SHA-256", ctx.file_hash, str(len(ctx.fixture_bytes)), "项目 ID", "文件 ID"):
+            expect(token in hout, f"download 人读输出缺少 {token!r}")
+        expect_eq(target_h.read_bytes(), ctx.fixture_bytes, "download 人读目标内容")
+        ctx.scan_text_secrets("connector:download-human", hout)
+        for forbidden in (ctx.alice_pat, ctx.connector_credential, ctx.ticket):
+            expect(forbidden not in hout, "download 人读输出不应包含 PAT/凭据/ticket")
+
+        # 目标为目录：失败且不破坏目录。
+        dtarget = dl_dir / "a-directory"
+        dtarget.mkdir(parents=True, exist_ok=True)
+        proc = connector_cli(ctx, "connector:download-dir", [*base_args, "--out", str(dtarget)], timeout=120)
+        expect_eq(proc.returncode, 1, "download 目标为目录退出码")
+        dout = proc.stderr or ""
+        expect("目录" in dout, "download 目标为目录诊断应说明目录")
+        expect(dtarget.is_dir(), "download 目标为目录失败后不应删除目录")
+        expect_eq((dtarget / ".feedstock-download-temp").exists(), False, "download 目标为目录不应写入")
+        ctx.scan_text_secrets("connector:download-dir", dout)
+
+        # 错误文件 ID：中心错误映射（不请求 ticket、不写目标、不回显 ID）。
+        wrong_fid = str(uuid.uuid4())
+        target_w = dl_dir / "wrong.md"
+        proc = connector_cli(
+            ctx, "connector:download-wrong-file",
+            ["download", "--project-id", ctx.project_id, "--file-id", wrong_fid, "--out", str(target_w), "--json"],
+            timeout=120,
+        )
+        expect_eq(proc.returncode, 1, "download 错误文件退出码")
+        wout = (proc.stdout or "") + (proc.stderr or "")
+        expect("resource.not_found" in wout, "download 错误文件应透传中心 resource.not_found")
+        expect(wrong_fid not in wout, "download 错误输出不应回显 file_id")
+        expect(not target_w.exists(), "download 错误文件不应创建目标")
+        expect(not list(dl_dir.glob(".feedstock-download*")), "download 错误后不应残留临时文件")
+        ctx.scan_text_secrets("connector:download-wrong-file", wout)
+
+        # 连接器未运行：退出 1 并提示 feedstock-connector start；启动后下载可用、MCP/中心检索仍可用。
+        sp = connector_cli(ctx, "connector:download-stop", ["stop"], timeout=120)
+        expect_eq(sp.returncode, 0, "download 前 stop 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
+        target_s = dl_dir / "stopped.md"
+        proc = connector_cli(ctx, "connector:download-stopped", [*base_args, "--out", str(target_s), "--json"], timeout=120)
+        expect_eq(proc.returncode, 1, "连接器未运行时 download 退出码")
+        sout = (proc.stdout or "") + (proc.stderr or "")
+        expect("连接器未运行" in sout and "feedstock-connector start" in sout,
+               "连接器未运行诊断应说明原因与 start 下一步")
+        expect(not target_s.exists(), "连接器未运行时 download 不应创建目标")
+        ctx.scan_text_secrets("connector:download-stopped", sout)
+        ap = connector_cli(ctx, "connector:download-start", ["start"], timeout=120)
+        expect_eq(ap.returncode, 0, "download 后 start 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        # 下载后 MCP 与中心检索仍可用。
+        r_after = probe_a.call_tool("feedstock_get_project", {"project_id": ctx.project_id}, req_id=26)
+        s_after = M.expect_tool_success(
+            r_after, label="下载后 MCP get_project", req_id=26,
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.raw_marker, ctx.ticket],
+        )
+        afiles = {f.get("path"): f for f in (s_after.get("files") or []) if isinstance(f, dict)}
+        expect(ctx.file_path in afiles and afiles[ctx.file_path].get("content_hash") == ctx.file_hash,
+               "下载后 MCP 仍应返回项目文件与 hash")
+        ctx.capture("mcp:tool-get-project-after-download", r_after.text)
+        sra = ctx.alice_pat_client.call("POST", "/search", query={"q": ctx.run_id, "search_mode": "keyword"})
+        expect_status(sra, 200, label="下载后中心检索")
+        expect(any(it.get("project_id") == ctx.project_id for it in ((sra.data or {}).get("items") or [])),
+               "下载后中心检索仍应命中项目")
+        ctx.download_report = {
+            "method": "feedstock-connector download",
+            "json_fields": DOWNLOAD_JSON_FIELDS,
+            "path_is_host_target": True,
+            "bytes": len(ctx.fixture_bytes),
+            "sha256": ctx.file_hash,
+            "force_overwrite": True,
+            "exists_fails_without_force": True,
+            "directory_fails": True,
+            "wrong_file_maps_not_found": True,
+            "stopped_connector_fails_with_start_hint": True,
+            "mcp_and_center_search_after_download": True,
+        }
+
+    with ctx.suite.case("2.10", "PAT 缺失/轮换：/mcp 503 与 401 即时生效、mcp config/download 退出 2 并提示 setup、恢复后正常"):
+        probe_a = connector_mcp_probe(ctx, which="a")
+        pat_bytes = ctx.connector_pat.read_bytes()
+        pat_mode = H.mode_of(ctx.connector_pat)
+        hidden = ctx.connector_secrets / "pat.txt.hidden"
+        os.replace(ctx.connector_pat, hidden)
+        try:
+            M.expect_mcp_pat_not_configured(probe_a, ctx.mcp_spec, label="PAT 缺失")
+            mc = connector_cli(
+                ctx, "connector:mcp-config-no-pat",
+                ["--home", str(ctx.connector_install), "mcp", "config", "--json"],
+            )
+            expect_eq(mc.returncode, 2, "PAT 缺失时 mcp config 退出码")
+            expect_eq((mc.stdout or "").strip(), "", "PAT 缺失时 mcp config stdout 应为空")
+            mcerr = mc.stderr or ""
+            expect("PAT" in mcerr and "setup" in mcerr, "PAT 缺失时 mcp config 应提示 PAT 与 setup")
+            expect("fspat_" not in mcerr, "PAT 缺失错误不应包含 PAT 字面量")
+            ctx.scan_text_secrets("connector:mcp-config-no-pat", mcerr)
+            no_pat_target = ctx.work / "downloads" / "no-pat.md"
+            dl = connector_cli(
+                ctx, "connector:download-no-pat",
+                ["--home", str(ctx.connector_install), "download", "--project-id", ctx.project_id,
+                 "--file-id", ctx.file_id, "--out", str(no_pat_target), "--json"],
+            )
+            expect_eq(dl.returncode, 2, "PAT 缺失时 download 退出码")
+            dlerr = dl.stderr or ""
+            expect("PAT" in dlerr and "setup" in dlerr, "PAT 缺失时 download 应提示 PAT 与 setup")
+            expect(not no_pat_target.exists(), "PAT 缺失时 download 不应创建目标")
+            ctx.scan_text_secrets("connector:download-no-pat", (dl.stdout or "") + dlerr)
+        finally:
+            os.replace(hidden, ctx.connector_pat)
+            os.chmod(ctx.connector_pat, pat_mode)
+        expect_eq(ctx.connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
+        # 仅轮换本地 PAT 文件（中心 PAT 不变）：/mcp 立即改用新 PAT，旧 PAT 401；恢复后旧 PAT 可用。
+        fake_pat = "fspat_" + secrets.token_hex(16)
+        ctx.add_secret("pats", fake_pat)
+        ctx.connector_pat.write_text(fake_pat + "\n", encoding="utf-8")
+        os.chmod(ctx.connector_pat, 0o600)
+        try:
+            M.expect_mcp_problem(probe_a.tools_list(), ctx.mcp_spec, "pat_mismatch", label="PAT 轮换后旧 PAT")
+            res_new = probe_a.initialize(pat=fake_pat, headers={M.REQUEST_ID_HEADER: "mcp-e2e-rotated"})
+            doc_new = M.expect_mcp_jsonrpc(
+                res_new, label="PAT 轮换后新 PAT initialize", expect_id=1, request_id="mcp-e2e-rotated"
+            )
+            expect_eq(((doc_new.get("result") or {}).get("serverInfo") or {}).get("name"), "feedstock_mcp",
+                      "轮换后新 PAT 应可 initialize")
+        finally:
+            ctx.connector_pat.write_bytes(pat_bytes)
+            os.chmod(ctx.connector_pat, pat_mode)
+        expect_eq(ctx.connector_pat.read_bytes(), pat_bytes, "PAT 轮换恢复后文件内容应一致")
+        M.expect_mcp_initialize(probe_a, ctx.mcp_spec, label="PAT 恢复后", req_id=27)
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        ctx.mcp_report.update({"pat_lifecycle": {"missing_503": True, "rotation_immediate": True,
+                                                 "config_and_download_exit_2": True}})
+
+    with ctx.suite.case("2.11", "同目录升级：data/ 与连接器身份保留、旧 skills 目录清理、服务/检索/MCP 仍可用"):
         for rel in ("skills/legacy", "data/skills/legacy"):
             d = ctx.connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
@@ -1610,16 +2137,30 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(card is not None, "升级后检索丢失已接入项目")
         expect_eq(card.get("connector_online"), True, "升级后检索卡片 connector_online")
         expect_eq(card.get("project_max_classification"), "L1", "升级后项目密级")
+        # 升级后 MCP 随新连接器进程恢复：initialize/tools/list/search。
+        probe_up = connector_mcp_probe(ctx, which="a")
+        M.expect_mcp_initialize(probe_up, ctx.mcp_spec, label="升级后", req_id=30)
+        M.expect_mcp_tools_list(probe_up, ctx.mcp_spec, label="升级后", req_id=31)
+        r_up = probe_up.call_tool("feedstock_search_projects", {"q": ctx.run_id, "search_mode": "keyword", "top_k": 5}, req_id=32)
+        s_up = M.expect_tool_success(
+            r_up, label="升级后 MCP search", req_id=32,
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.raw_marker, ctx.ticket],
+        )
+        expect(any(it.get("project_id") == ctx.project_id for it in (s_up.get("items") or [])),
+               "升级后 MCP 搜索应仍命中项目")
+        expect_eq(s_up.get("request_id"), M.transport_request_id(r_up), "升级后 MCP request_id 与传输 ID")
+        ctx.capture("mcp:tool-search-after-upgrade", r_up.text)
         capture_instance_logs(ctx, "a-upgrade", ctx.connector_install)
         ctx.capture("connector:install.env", (ctx.connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
 
-    with ctx.suite.case("2.8", "第二实例与实例选择：--home > 环境变量 > 当前指针；use 校验/更新且不误改指针"):
+    with ctx.suite.case("2.12", "第二实例（bob）与实例选择：--home > 环境变量 > 当前指针；bob L2 项目经 MCP 申请为 pending 并留审计/待办"):
         b_port = free_port_near(ctx.connector_port + 1)
         must(b_port != ctx.connector_port and H.port_is_free(b_port), "第二实例端口不可用")
+        ctx.b_port = b_port
         proc = install_connector(
             ctx, "connector:install-b", ctx.connector_install_b,
             port=b_port, cli_dir=ctx.connector_cli_dir,
-            setup_args=setup_args_for_instance(ctx, pat_file=ctx.connector_pat, port=b_port),
+            setup_args=setup_args_for_instance(ctx, pat_file=ctx.bob_pat_file, port=b_port),
             timeout=300,
         )
         if proc.returncode != 0:
@@ -1635,10 +2176,152 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(state_b.get("INSTALL_KIND"), "standalone", "第二实例 INSTALL_KIND")
         expect_eq(state_b.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "第二实例应复用同一全局 CLI")
         cfg_b = json.loads((ctx.connector_install_b / "data" / "connector.json").read_text(encoding="utf-8"))
-        expect(cfg_b.get("connector_id") and cfg_b.get("connector_id") != ctx.connector_id,
-               "第二实例应使用独立连接器")
+        bob_connector_id = cfg_b.get("connector_id") or ""
+        expect(bool(bob_connector_id) and bob_connector_id != ctx.connector_id, "第二实例应使用独立连接器")
+        expect_eq(ctx.connector_pat_b.read_text(encoding="utf-8").strip(), ctx.bob_pat, "第二实例应使用 bob 的 PAT")
+        r_detail_b = ctx.admin_client.call("POST", "/connectors/detail", query={"connector_id": bob_connector_id})
+        expect_status(r_detail_b, 200, label="管理员查询 B 连接器详情")
+        expect_eq((((r_detail_b.data or {}).get("owner") or {}).get("user_id")), ctx.bob_user_id, "B 连接器 owner 应为 bob")
         capture_instance_logs(ctx, "b", ctx.connector_install_b)
-        # 当前指针 = B；环境变量只临时选择 A，不改指针
+
+        # bob 的 L2 项目经 B 连接器接入 → alice 通过中心与 MCP 检索/详情/申请 fetch_raw（pending）。
+        bob_fixture = ctx.work / "fixtures" / "bob-l2" / f"report-{ctx.run_id}.md"
+        bob_fixture.parent.mkdir(parents=True, exist_ok=True)
+        bob_marker = f"FEEDSTOCK-DEPLOY-BOB-RAW-{ctx.run_id.upper()}"
+        bob_text = f"# bob 的 L2 夹具\n\n唯一原文标记: {bob_marker}\n"
+        ctx.bob_fixture_bytes = bob_text.encode("utf-8")
+        bob_fixture.write_bytes(ctx.bob_fixture_bytes)
+        ctx.bob_file_hash = H.sha256_bytes(ctx.bob_fixture_bytes)
+        ctx.add_secret("raw_markers", bob_marker)
+        ctx.bob_project_name = f"MCP L2 申请验证项目 {ctx.run_id}"
+        bob_file_path = f"bob-l2/report-{ctx.run_id}.md"
+        bob_req_path = ctx.work / "fixtures" / "bob-ingest-request.json"
+        bob_req_path.write_text(json.dumps({
+            "schema_version": "1",
+            "project": {
+                "name": ctx.bob_project_name,
+                "summary": "bob 的 L2 项目：用于验证 alice 经 MCP 申请 L2 原文（pending）。",
+                "tags": ["MCP申请", "L2"],
+            },
+            "files": [{
+                "path": bob_file_path,
+                "local_disk_path": str(bob_fixture),
+                "summary": f"bob L2 原文夹具 {ctx.run_id}",
+                "content_hash": ctx.bob_file_hash,
+                "classification": "L2",
+            }],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(bob_req_path, 0o600)
+        ins = connector_cli(
+            ctx, "connector:bob-ingest",
+            ["--home", str(ctx.connector_install_b), "ingest", "--request", str(bob_req_path)], timeout=180,
+        )
+        expect_eq(ins.returncode, 0, f"bob 的 L2 项目 ingest 退出码（{(ins.stderr or '')[:160]}）")
+        iout = (ins.stdout or "") + "\n" + (ins.stderr or "")
+        ctx.scan_text_secrets("connector:bob-ingest", iout)
+        ires = parse_json_object(ins.stdout) or parse_json_object(iout)
+        expect(ires is not None and ires.get("status") == "created", "bob L2 项目 ingest 应 created")
+        ctx.bob_project_id = ires.get("project_id") or ""
+        expect(bool(ctx.bob_project_id), "bob L2 项目缺少 project_id")
+        # 中心检索（alice PAT）：bob 的 L2 项目可见、owner=bob、requestable、命中文件携带 file_id/hash。
+        sr_b = ctx.alice_pat_client.call("POST", "/search", query={"q": ctx.run_id, "search_mode": "keyword"})
+        expect_status(sr_b, 200, label="alice 检索 bob L2 项目")
+        card_b = next((it for it in ((sr_b.data or {}).get("items") or []) if it.get("project_id") == ctx.bob_project_id), None)
+        expect(card_b is not None, "alice 关键词检索未命中 bob 的 L2 项目")
+        expect_eq(card_b.get("project_max_classification"), "L2", "bob 项目密级")
+        expect_eq((card_b.get("owner") or {}).get("user_id"), ctx.bob_user_id, "bob 项目 owner")
+        expect_eq(card_b.get("connector_online"), True, "bob 项目 connector_online")
+        expect_eq(card_b.get("access_summary"), "requestable", "bob L2 项目对 alice 的 access_summary")
+        bm = {f.get("path"): f for f in (card_b.get("matched_files") or []) if isinstance(f, dict)}
+        expect(bob_file_path in bm, "alice 检索 bob L2 项目缺少命中文件")
+        expect_eq(bm[bob_file_path].get("access_status"), "requestable", "bob L2 文件对 alice 的 access_status")
+        ctx.bob_file_id = bm[bob_file_path].get("file_id") or ""
+        expect(bool(ctx.bob_file_id), "bob L2 文件 file_id 为空")
+
+        # MCP（alice PAT，A 连接器）搜索/详情 bob 的 L2 项目，并申请 fetch_raw → pending。
+        probe_bob = connector_mcp_probe(ctx, which="a")
+        bob_forbidden = [ctx.alice_pat, ctx.connector_credential, ctx.bob_pat, ctx.raw_marker, bob_marker, ctx.mcp_q_token]
+        r_bs = probe_bob.call_tool(
+            "feedstock_search_projects", {"q": ctx.run_id, "search_mode": "keyword", "top_k": 5}, req_id=40
+        )
+        s_bs = M.expect_tool_success(r_bs, label="MCP alice 搜索 bob L2", req_id=40, forbidden=bob_forbidden)
+        ctx.capture("mcp:tool-search-bob-l2", r_bs.text)
+        card_m = next((it for it in (s_bs.get("items") or []) if it.get("project_id") == ctx.bob_project_id), None)
+        expect(card_m is not None, "MCP 搜索未返回 bob 的 L2 项目")
+        expect_eq((card_m.get("owner") or {}).get("user_id"), ctx.bob_user_id, "MCP 搜索 bob 项目 owner")
+        expect_eq(card_m.get("project_max_classification"), "L2", "MCP 搜索 bob 项目密级")
+        expect_eq(card_m.get("access_summary"), "requestable", "MCP 搜索 bob 项目 access_summary")
+        mfb = {f.get("path"): f for f in (card_m.get("matched_files") or []) if isinstance(f, dict)}
+        expect(bob_file_path in mfb, "MCP 搜索 bob 项目缺少命中文件")
+        expect_eq(mfb[bob_file_path].get("file_id"), ctx.bob_file_id, "MCP 搜索 bob 文件 file_id")
+        expect_eq(mfb[bob_file_path].get("content_hash"), ctx.bob_file_hash, "MCP 搜索 bob 文件 content_hash")
+        expect_eq(mfb[bob_file_path].get("classification"), "L2", "MCP 搜索 bob 文件 classification")
+        expect_eq(mfb[bob_file_path].get("access_status"), "requestable", "MCP 搜索 bob 文件 access_status")
+        r_bg = probe_bob.call_tool("feedstock_get_project", {"project_id": ctx.bob_project_id}, req_id=41)
+        s_bg = M.expect_tool_success(r_bg, label="MCP get_project bob L2", req_id=41, forbidden=bob_forbidden)
+        ctx.capture("mcp:tool-get-project-bob-l2", r_bg.text)
+        expect_eq(s_bg.get("project_id"), ctx.bob_project_id, "MCP bob 项目详情 project_id")
+        expect_eq(s_bg.get("connector_id"), bob_connector_id, "MCP bob 项目详情 connector_id")
+        expect_eq((s_bg.get("owner") or {}).get("user_id"), ctx.bob_user_id, "MCP bob 项目详情 owner")
+        bfiles = {f.get("path"): f for f in (s_bg.get("files") or []) if isinstance(f, dict)}
+        expect(bob_file_path in bfiles, "MCP bob 项目详情缺少 L2 文件")
+        expect_eq(bfiles[bob_file_path].get("file_id"), ctx.bob_file_id, "MCP bob 详情 file_id")
+        expect_eq(bfiles[bob_file_path].get("content_hash"), ctx.bob_file_hash, "MCP bob 详情 content_hash")
+        expect_eq(bfiles[bob_file_path].get("access_status"), "requestable", "MCP bob 详情 access_status")
+        purpose = f"申请 bob 的 L2 原文用于部署验证（经 MCP）：{ctx.mcp_purpose_token}"
+        r_ra = probe_bob.call_tool(
+            "feedstock_request_access",
+            {"resource_type": "file", "resource_id": ctx.bob_file_id, "action": "fetch_raw", "purpose": purpose},
+            req_id=42,
+        )
+        s_ra = M.expect_tool_success(
+            r_ra, label="MCP request_access bob L2", req_id=42,
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.bob_pat, ctx.raw_marker, bob_marker],
+        )
+        ctx.capture("mcp:tool-request-access-bob-l2", r_ra.text)
+        grant_id = s_ra.get("grant_id") or ""
+        expect(bool(grant_id), "MCP request_access 缺少 grant_id")
+        expect_eq(s_ra.get("schema_version"), "1", "MCP request_access schema_version")
+        expect_eq(s_ra.get("resources"), [{"type": "file", "id": ctx.bob_file_id}], "MCP request_access resources")
+        expect_eq(s_ra.get("subject"), {"type": "user", "id": ctx.alice_user_id}, "MCP request_access subject 固定 alice")
+        expect_eq(s_ra.get("action"), "fetch_raw", "MCP request_access action")
+        expect_eq(s_ra.get("state"), "pending", "MCP request_access state 应为 pending")
+        expect_eq(s_ra.get("purpose"), purpose, "MCP request_access purpose")
+        expect(isinstance(s_ra.get("created_at"), str) and s_ra["created_at"] != "", "MCP request_access created_at")
+        expect(isinstance(s_ra.get("expires_at"), str) and s_ra["expires_at"] != "", "MCP request_access expires_at")
+        expect_eq(s_ra.get("request_id"), M.transport_request_id(r_ra), "MCP request_access request_id 与传输 ID")
+        # 审计 grant.request pending 与 alice 待办可见。
+        aq = ctx.admin_client.call(
+            "POST", "/audit/query",
+            query={"action": "grant.request", "resource_id": grant_id, "page": 1, "page_size": 20},
+        )
+        expect_status(aq, 200, label="audit grant.request")
+        aitems = (aq.data or {}).get("items") or []
+        expect(len(aitems) >= 1, "未找到 grant.request 审计")
+        expect(any(it.get("decision") == "pending" for it in aitems), "grant.request 审计 decision 应为 pending")
+        gl = ctx.alice_pat_client.call("POST", "/grants/list", query={"state": "pending"})
+        expect_status(gl, 200, label="alice grants/list pending")
+        expect(any(g.get("grant_id") == grant_id for g in (gl.data or [])), "alice 待办列表应包含 L2 申请")
+        # 日志：MCP 请求不泄露 run_id（q）、purpose、原文、PAT；B 日志不泄露秘密/原文。
+        capture_instance_logs(ctx, "a-bob-mcp", ctx.connector_install)
+        alogs = connector_logs_for_tag(ctx, "a-bob-mcp")
+        expect(alogs.strip() != "", "未采集到 A 连接器日志（bob L2 场景）")
+        for forbidden in (ctx.alice_pat, ctx.connector_credential, ctx.bob_pat, ctx.raw_marker, bob_marker,
+                          ctx.mcp_purpose_token, ctx.run_id, "Authorization", "Bearer ", "jsonrpc", "purpose"):
+            expect(forbidden not in alogs, f"A 连接器日志（bob L2 场景）命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
+        capture_instance_logs(ctx, "b-bob", ctx.connector_install_b)
+        blogs = connector_logs_for_tag(ctx, "b-bob")
+        expect(blogs.strip() != "", "未采集到 B 连接器日志")
+        for forbidden in (ctx.alice_pat, ctx.bob_pat, ctx.connector_credential, ctx.raw_marker, bob_marker,
+                          "Authorization", "Bearer ", "jsonrpc"):
+            expect(forbidden not in blogs, f"B 连接器日志命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
+        ctx.mcp_report.update({
+            "l2_request_access": {"grant_id": grant_id, "state": "pending", "subject": "current pat user (alice)",
+                                  "resource": "bob L2 file", "audit_grant_request": "pending",
+                                  "alice_pending_list": True},
+        })
+
+        # 实例选择：当前指针 = B；环境变量只临时选择 A，不改指针；--home > 环境变量；use 校验/更新。
         assert_status_json(ctx, "connector:status-env-a", install_dir=ctx.connector_install,
                            process_state="running", online=True,
                            overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)})
@@ -1673,7 +2356,93 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "use 后指针文件权限")
         expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "use 后指针目录权限")
 
-    with ctx.suite.case("2.9", "卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理"):
+    with ctx.suite.case("2.13", "全局 CLI mcp config：字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home 多实例、离线、未 setup"):
+        a_json_proc = mcp_config_json(ctx, "config:a-json", extra_args=["--home", str(ctx.connector_install)])
+        a_data = parse_mcp_config_output(ctx, "config:a-json", a_json_proc)
+        M.assert_mcp_config_data(
+            a_data, label="config:a-json", port=ctx.connector_port, pat=ctx.alice_pat,
+            data_dir=ctx.connector_data, ca_file=ctx.connector_ca, install_kind="standalone",
+        )
+        b_json_proc = mcp_config_json(ctx, "config:b-json", extra_args=["--home", str(ctx.connector_install_b)])
+        b_data = parse_mcp_config_output(ctx, "config:b-json", b_json_proc)
+        M.assert_mcp_config_data(
+            b_data, label="config:b-json", port=ctx.b_port, pat=ctx.bob_pat,
+            data_dir=ctx.connector_data_b, ca_file=ctx.connector_ca_b, install_kind="standalone",
+        )
+        # 当前指针 = B：无 --home 选 B；--home A / 环境变量 A 选 A，不改指针。
+        ptr_proc = mcp_config_json(ctx, "config:pointer-json")
+        ptr_data = parse_mcp_config_output(ctx, "config:pointer-json", ptr_proc)
+        expect_eq(ptr_data.get("url"), f"https://127.0.0.1:{ctx.b_port}/mcp", "指针默认选择 B 的 mcp url")
+        expect_eq((ptr_data.get("headers") or {}).get("Authorization"), f"Bearer {ctx.bob_pat}", "指针默认选择 B 的 PAT")
+        env_proc = mcp_config_json(
+            ctx, "config:env-a-json", overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)}
+        )
+        env_data = parse_mcp_config_output(ctx, "config:env-a-json", env_proc)
+        expect_eq(env_data.get("url"), f"https://127.0.0.1:{ctx.connector_port}/mcp", "环境变量选择 A 的 mcp url")
+        expect_eq((env_data.get("headers") or {}).get("Authorization"), f"Bearer {ctx.alice_pat}", "环境变量选择 A 的 PAT")
+        expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
+                  "mcp config --home/环境变量不应修改当前指针")
+        # 人读输出：含 PAT（按设计并标注敏感）、URL、CA、数据目录、下载命令、mcpServers；不含凭据/私钥/ticket。
+        human_proc = mcp_config_proc(ctx, "config:a-human", extra_args=["--home", str(ctx.connector_install)])
+        expect_eq(human_proc.returncode, 0, "mcp config 人读退出码")
+        expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
+        htext = human_proc.stdout or ""
+        for token in (f"https://127.0.0.1:{ctx.connector_port}/mcp", ctx.alice_pat, "敏感", "勿写入日志",
+                      str(ctx.connector_ca), str(ctx.connector_data), M.MCP_DOWNLOAD_COMMAND, "mcpServers", "仅同主机"):
+            expect(token in htext, f"mcp config 人读输出缺少 {token!r}")
+        for forbidden in (ctx.connector_credential, "PRIVATE KEY", ctx.ticket, ctx.bob_pat, ctx.raw_marker):
+            expect(forbidden not in htext, "mcp config 人读输出不应包含连接器凭据/私钥/ticket/bob PAT/原文")
+        ctx.mcp_config_report = {
+            "json_fields": list(a_data.keys()),
+            "url_standalone_a": a_data.get("url"),
+            "url_standalone_b": b_data.get("url"),
+            "ca_fingerprint_matches": a_data.get("ca_fingerprint") == H.cert_fingerprint(ctx.connector_ca),
+            "download_command": a_data.get("download_command"),
+            "multi_instance_selection": "--home > FEEDSTOCK_CONNECTOR_HOME > pointer",
+            "human_has_pat_by_design_and_warning": True,
+            "offline": True,
+        }
+        # 离线：停止 A 后 mcp config 仍可输出 A 配置；随后恢复 A。
+        stop_a = connector_cli(ctx, "connector:config-stop", ["--home", str(ctx.connector_install), "stop"], timeout=120)
+        expect_eq(stop_a.returncode, 0, "mcp config 离线验证 stop A 退出码")
+        off_proc = mcp_config_json(ctx, "config:offline-a-json", extra_args=["--home", str(ctx.connector_install)])
+        off_data = parse_mcp_config_output(ctx, "config:offline-a-json", off_proc)
+        M.assert_mcp_config_data(
+            off_data, label="config:offline-a-json", port=ctx.connector_port, pat=ctx.alice_pat,
+            data_dir=ctx.connector_data, ca_file=ctx.connector_ca, install_kind="standalone",
+        )
+        start_a = connector_cli(ctx, "connector:config-start", ["--home", str(ctx.connector_install), "start"], timeout=120)
+        expect_eq(start_a.returncode, 0, "mcp config 离线验证后 start A 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        # 未安装/未 setup：空目录与仅有 install.env 的目录均退出 2，无 JSON stdout、无 PAT 输出。
+        empty_dir = ctx.work / "mcp-config-empty"
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        e_proc = mcp_config_json(ctx, "config:not-installed", extra_args=["--home", str(empty_dir)])
+        expect_eq(e_proc.returncode, 2, "未安装目录 mcp config 退出码")
+        expect_eq((e_proc.stdout or "").strip(), "", "未安装目录 mcp config stdout 应为空")
+        e_err = e_proc.stderr or ""
+        expect("install.env" in e_err or "安装" in e_err, "未安装目录错误应说明缺少 install.env/安装")
+        ctx.scan_text_secrets("config:not-installed", e_err)
+        unsetup_dir = ctx.work / "mcp-config-unsetup"
+        (unsetup_dir / "data").mkdir(parents=True, exist_ok=True)
+        # 模拟“安装完成但尚未 setup”：有 install.env 与控制入口，但缺 connector.json。
+        shutil.copy2(ctx.connector_install / "connector.sh", unsetup_dir / "connector.sh")
+        os.chmod(unsetup_dir / "connector.sh", 0o755)
+        (unsetup_dir / "install.env").write_text(
+            "INSTALL_FORMAT=1\nINSTALL_KIND=standalone\n"
+            f"INSTALL_DIR={unsetup_dir}\nCONNECTOR_DATA_DIR={unsetup_dir / 'data'}\nCONNECTOR_PORT=9999\n",
+            encoding="utf-8",
+        )
+        u_proc = mcp_config_json(ctx, "config:not-setup", extra_args=["--home", str(unsetup_dir)])
+        expect_eq(u_proc.returncode, 2, "未 setup 目录 mcp config 退出码")
+        expect_eq((u_proc.stdout or "").strip(), "", "未 setup 目录 mcp config stdout 应为空")
+        u_err = u_proc.stderr or ""
+        expect("setup" in u_err and ("connector.json" in u_err or "尚未完成" in u_err),
+               "未 setup 错误应提示先完成 setup")
+        expect("fspat_" not in u_err, "未 setup 错误不应包含 PAT 字面量")
+        ctx.scan_text_secrets("config:not-setup", u_err)
+
+    with ctx.suite.case("2.14", "卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理"):
         # 当前指针 = B。
         p = connector_cli(ctx, "connector:uninstall-no-yes", ["--home", str(ctx.connector_install), "uninstall"])
         expect_eq(p.returncode, 2, "非交互卸载未 --yes 应退出 2")
@@ -1968,6 +2737,10 @@ def phase_scan(ctx: DeployCtx) -> None:
             if mode == "connector_json":
                 sm = {k: v for k, v in secrets_map.items() if k != "connector_credentials"}
                 patterns = H.PATTERNS_CONNECTOR_JSON
+            elif mode == "mcp_config":
+                # `mcp config` 输出按设计含 PAT（Authorization / headers / mcpServers）；其余秘密仍须为 0 命中。
+                sm = {k: v for k, v in secrets_map.items() if k != "pats"}
+                patterns = tuple(p for p in H.PATTERNS_DEFAULT if p != "pattern:fspat")
             else:
                 sm = secrets_map
                 patterns = H.PATTERNS_DEFAULT
@@ -1976,6 +2749,18 @@ def phase_scan(ctx: DeployCtx) -> None:
                 per_label[label] = counts
                 for k, v in counts.items():
                     total[k] = total.get(k, 0) + v
+
+        # `mcp config` 输出按设计含 PAT：内存捕获参与契约断言，但落盘捕获副本必须已脱敏；
+        # 任何捕获/日志文件都不得出现 PAT 明文或私钥标记。
+        mcp_config_targets = sum(1 for _, _, mode in ctx.captures if mode == "mcp_config")
+        expect(mcp_config_targets >= 3, "应至少有 mcp config JSON/人读/离线捕获目标")
+        for p in sorted(ctx.captures_dir.glob("*.log")):
+            ctext = p.read_text(encoding="utf-8", errors="replace")
+            for pat_val in (ctx.alice_pat, ctx.bob_pat):
+                if pat_val:
+                    expect(pat_val not in ctext, f"捕获/日志文件 {p.name} 不得包含 PAT 明文（mcp config 落盘须脱敏）")
+            expect("fspat_" not in ctext, f"捕获/日志文件 {p.name} 不得包含 fspat_ 令牌")
+            expect("PRIVATE KEY" not in ctext, f"捕获/日志文件 {p.name} 不得包含私钥标记")
 
         # 额外断言：connector.json 合法包含自身凭据、但不含 PAT/密码/私钥/原文标记。
         if ctx.connector_config.is_file():
@@ -1988,8 +2773,10 @@ def phase_scan(ctx: DeployCtx) -> None:
         ctx.scan_targets_count = len(ctx.captures)
         ctx.scan_result = {
             "targets": len(ctx.captures),
+            "mcp_config_targets_excluded_for_pat_only": mcp_config_targets,
             "secret_categories": {k: len(v) for k, v in sorted(secrets_map.items())},
             "patterns": sorted(H.TOKEN_PATTERNS.keys()),
+            "capture_files_pat_redacted": True,
             "hits": total,
         }
         if total:
@@ -2030,11 +2817,15 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
             "cli_removed_after_purge": not ctx.cli_path.exists(),
             "a_data_retained_after_default_uninstall": (ctx.connector_install / "data" / "connector.json").is_file(),
         },
+        "mcp": ctx.mcp_report,
+        "mcp_config": ctx.mcp_config_report,
+        "download_cli": ctx.download_report,
         "uncovered_manual_items": [
-            "Windows 原生安装/升级/托盘/全局 CLI PATH 与冲突交互/指针 ACL/卸载归属清理（仅静态结构检查）",
+            "Windows 原生安装/升级/托盘/全局 CLI PATH 与冲突交互/指针 ACL/卸载归属清理、Windows 本地 /mcp/mcp config/download（仅静态结构检查）",
             "系统信任安装成功路径（需要 root 或免密 sudo）",
             "真实业务语料检索验收（L5）",
             "人工验收环境 tmp/acceptance/feedstock-demo 不随本验证自动更新",
+            "非 loopback 403 在本独立包实栈未构造（listen_host=127.0.0.1）；由离线容器实栈与连接器单测覆盖",
         ],
         "scan": ctx.scan_result,
         "cases": ctx.suite.cases,
@@ -2061,8 +2852,21 @@ def summary(ctx: DeployCtx) -> None:
               f"cli={ctx.connector_state.get('GLOBAL_CLI_PATH')} "
               f"pointer_mode={oct(H.mode_of(ctx.connector_pointer.parent)) if ctx.connector_pointer.parent.exists() else 'n/a'}",
               flush=True)
+    if ctx.mcp_report:
+        tools = ",".join(ctx.mcp_report.get("tools") or [])
+        print(f"本地 MCP: endpoint={ctx.mcp_report.get('endpoint')} tools=[{tools}] "
+              f"l2_request_access={(ctx.mcp_report.get('l2_request_access') or {}).get('state', 'n/a')} "
+              f"logs_no_sensitive={ctx.mcp_report.get('logs_no_sensitive', 'n/a')}", flush=True)
+    if ctx.download_report:
+        print(f"CLI download: bytes={ctx.download_report.get('bytes')} sha256={ctx.download_report.get('sha256')}", flush=True)
+    if ctx.mcp_config_report:
+        print(f"mcp config: fields={len(ctx.mcp_config_report.get('json_fields') or [])} "
+              f"multi_instance={ctx.mcp_config_report.get('multi_instance_selection')} "
+              f"ca_fingerprint_matches={ctx.mcp_config_report.get('ca_fingerprint_matches')}", flush=True)
     if ctx.scan_result:
-        print(f"敏感扫描: targets={ctx.scan_result.get('targets')} hits={ctx.scan_result.get('hits')}", flush=True)
+        print(f"敏感扫描: targets={ctx.scan_result.get('targets')} "
+              f"mcp_config_targets（仅 PAT 例外）={ctx.scan_result.get('mcp_config_targets_excluded_for_pat_only')} "
+              f"hits={ctx.scan_result.get('hits')}", flush=True)
     if s.failed:
         print("失败用例: " + ", ".join(s.failed), flush=True)
         for c in s.cases:

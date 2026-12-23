@@ -193,7 +193,7 @@ copy_template() {
   chmod 0755 "$dest"
 }
 
-CMD_LIST=(status info setup start stop restart ingest logs use uninstall help)
+CMD_LIST=(status info setup start stop restart ingest download mcp logs use uninstall help)
 
 reset_env
 CLI_DIR="$TMP/cli"
@@ -850,6 +850,124 @@ assert_eq "全局参数后置组合仅输出 JSON" '{"install":"beta","command":
 assert_eq "转发调用不改写当前指针" "$B_INST" "$(cat "$BASE_PTR")"
 
 # ---------------------------------------------------------------------------
+section "download / mcp config：帮助、参数校验、--json 与转发"
+# ---------------------------------------------------------------------------
+
+reset_env
+run_cli "$T_WORK" "$CLI_UNREPLACED" use "$B_INST"
+assert_rc "download/mcp 测试建立当前指针" 0
+
+DL_PID="0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
+DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
+
+# 帮助：download / mcp 均列出用法、--home、--json、示例与下一步提示。
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --help
+assert_rc "download --help 退出 0" 0
+assert_contains "download 帮助含用法" "$OUT" "用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out"
+assert_contains "download 帮助含 --force" "$OUT" "--force"
+assert_contains "download 帮助含 --json" "$OUT" "--json"
+assert_contains "download 帮助含示例" "$OUT" "示例:"
+assert_contains "download 帮助含 --home" "$OUT" "--home"
+assert_contains "download 帮助说明需要连接器运行" "$OUT" "连接器正在运行"
+run_cli "$T_WORK" "$CLI_UNREPLACED" help download
+assert_rc "help download 退出 0" 0
+assert_contains "help download 含用法" "$OUT" "用法: feedstock-connector download"
+
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp --help
+assert_rc "mcp --help 退出 0" 0
+assert_contains "mcp 帮助含用法" "$OUT" "用法: feedstock-connector mcp config"
+assert_contains "mcp 帮助含 --json" "$OUT" "--json"
+assert_contains "mcp 帮助含示例" "$OUT" "示例:"
+assert_contains "mcp 帮助含 --home" "$OUT" "--home"
+assert_contains "mcp 帮助提示敏感 PAT" "$OUT" "勿写入日志"
+assert_contains "mcp 帮助提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
+run_cli "$T_WORK" "$CLI_UNREPLACED" help mcp
+assert_rc "help mcp 退出 0" 0
+assert_contains "help mcp 含用法" "$OUT" "用法: feedstock-connector mcp"
+assert_contains "help mcp 提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
+
+# download 转发：参数与 --json 透传，--home 只选实例。
+run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$TMP/out file.md" --force --json
+assert_rc "download 转发退出 0" 0
+assert_contains "download 选中 --home 实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "download 转发命令" "$OUT" "CONTROL_ARG[0]=<download>"
+assert_contains "download 转发 --project-id" "$OUT" "CONTROL_ARG[1]=<--project-id>"
+assert_contains "download 转发项目 ID" "$OUT" "CONTROL_ARG[2]=<$DL_PID>"
+assert_contains "download 转发 --file-id" "$OUT" "CONTROL_ARG[3]=<--file-id>"
+assert_contains "download 转发文件 ID" "$OUT" "CONTROL_ARG[4]=<$DL_FID>"
+assert_contains "download 转发 --out" "$OUT" "CONTROL_ARG[5]=<--out>"
+assert_contains "download 保留含空格目标路径" "$OUT" "CONTROL_ARG[6]=<$TMP/out file.md>"
+assert_contains "download 转发 --force" "$OUT" "CONTROL_ARG[7]=<--force>"
+assert_contains "download 转发 --json" "$OUT" "CONTROL_ARG[8]=<--json>"
+assert_not_contains "download 不把 --home 透传给控制入口" "$OUT" "<--home>"
+
+# 命令后的 --home 与 --json 同样生效；不带 --json 时不追加。
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$TMP/out.md" --home "$A_INST"
+assert_rc "download 无 --json 转发退出 0" 0
+assert_contains "download 命令后 --home 选中实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "download 无 --json 转发 --out" "$OUT" "CONTROL_ARG[5]=<--out>"
+assert_not_contains "download 无 --json 时不追加 --json" "$OUT" "<--json>"
+assert_not_contains "download 不转发 --home" "$OUT" "<--home>"
+
+run_cli "$T_WORK" "$CLI_UNREPLACED" --json download --project-id="$DL_PID" --file-id="$DL_FID" --out="$TMP/eq.md"
+assert_rc "download = 形式与全局 --json 退出 0" 0
+assert_contains "download = 形式转发项目 ID" "$OUT" "CONTROL_ARG[1]=<--project-id=$DL_PID>"
+assert_contains "download 全局 --json 转发" "$OUT" "CONTROL_ARG[4]=<--json>"
+
+# mcp config 转发：mcp config [--json]。
+run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" mcp config --json
+assert_rc "mcp config --json 转发退出 0" 0
+assert_contains "mcp config 选中 --home 实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "mcp 转发命令" "$OUT" "CONTROL_ARG[0]=<mcp>"
+assert_contains "mcp 转发 config" "$OUT" "CONTROL_ARG[1]=<config>"
+assert_contains "mcp config 转发 --json" "$OUT" "CONTROL_ARG[2]=<--json>"
+assert_not_contains "mcp config 不转发 --home" "$OUT" "<--home>"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --json mcp config
+assert_rc "全局 --json mcp config 退出 0" 0
+assert_contains "mb 全局 --json 转发（前置）" "$OUT" "CONTROL_ARG[2]=<--json>"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config
+assert_rc "mcp config 无 --json 退出 0" 0
+assert_eq "mcp config 无 --json 时只转发 mcp config" "CONTROL_ARG[0]=<mcp>" "$(printf '%s\n' "$OUT" | grep 'CONTROL_ARG\[0\]')"
+assert_not_contains "mcp config 无 --json 时不追加" "$OUT" "<--json>"
+
+# 参数校验：未知参数/缺必填/非法 UUID/非法子命令退出 2，且不触达实例控制入口。
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --bogus x
+assert_rc "download 未知参数退出 2" 2
+assert_contains "download 未知参数中文错误" "$ERR" "download 未知参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID"
+assert_rc "download 缺少 --out 退出 2" 2
+assert_contains "download 缺少 --out 提示" "$ERR" "--out"
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id not-a-uuid --file-id "$DL_FID" --out ./x
+assert_rc "download 非法 UUID 退出 2" 2
+assert_contains "download 非法 UUID 提示" "$ERR" "UUID"
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out ./dir/
+assert_rc "download --out 以 / 结尾退出 2" 2
+assert_contains "download --out 目录提示" "$ERR" "文件路径"
+run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out ./x extra
+assert_rc "download 位置参数退出 2" 2
+assert_contains "download 位置参数提示" "$ERR" "位置参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp
+assert_rc "mcp 缺少子命令退出 2" 2
+assert_contains "mcp 缺少子命令提示" "$ERR" "config"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp bogus
+assert_rc "mcp 未知子命令退出 2" 2
+assert_contains "mcp 未知子命令提示" "$ERR" "未知子命令"
+run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config extra
+assert_rc "mcp config 多余参数退出 2" 2
+assert_contains "mcp config 多余参数提示" "$ERR" "未知参数"
+
+# --json 白名单：start 等仍拒绝；download/mcp 允许。
+run_cli "$T_WORK" "$CLI_UNREPLACED" start --json
+assert_rc "start --json 仍退出 2" 2
+assert_contains "start --json 提示新白名单" "$ERR" "download"
+run_cli "$T_WORK" "$CLI_UNREPLACED" logs --json
+assert_rc "logs --json 仍退出 2" 2
+
+# 未选择/非法实例时，download/mcp 与既有命令一样退出 2。
+run_cli "$T_WORK" env -u FEEDSTOCK_CONNECTOR_HOME HOME="$TMP/empty-home" XDG_CONFIG_HOME="$TMP/empty-home/.config" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out ./x
+assert_rc "无有效实例时 download 退出 2" 2
+
+# ---------------------------------------------------------------------------
 section "Linux 全局 CLI 安装辅助"
 # ---------------------------------------------------------------------------
 
@@ -1450,8 +1568,8 @@ assert_contains ".ps1 未知命令退出 2" "$WIN_PS1_TEXT" "未知命令: \$cmd
 assert_contains ".ps1 未知参数退出 2" "$WIN_PS1_TEXT" "未知参数: \$a"
 assert_contains ".ps1 help 参数过多退出 2" "$WIN_PS1_TEXT" "help 参数过多"
 assert_contains ".ps1 命令不接受多余参数" "$WIN_PS1_TEXT" "不接受参数"
-assert_contains ".ps1 --json 仅 status/info" "$WIN_PS1_TEXT" "--json 仅适用于 status 与 info 命令"
-assert_contains ".ps1 拒绝 --json 用于 start" "$WIN_PS1_TEXT" "'--json 仅适用于 status 与 info 命令'"
+assert_contains ".ps1 --json 白名单含 download/mcp config" "$WIN_PS1_TEXT" "--json 仅适用于 status、info、download 与 mcp config 命令"
+assert_contains ".ps1 拒绝 --json 用于 start" "$WIN_PS1_TEXT" "'--json 仅适用于 status、info、download 与 mcp config 命令'"
 assert_contains ".ps1 logs 校验 --lines" "$WIN_PS1_TEXT" "'--lines'"
 assert_contains ".ps1 logs 校验 --lines N 数字" "$WIN_PS1_TEXT" "非负整数"
 assert_contains ".ps1 logs 支持 -f/--follow" "$WIN_PS1_TEXT" "'--follow'"
@@ -1465,6 +1583,16 @@ assert_contains ".ps1 use 更新指针" "$WIN_PS1_TEXT" "Write-PointerFile -Targ
 assert_contains ".ps1 use 成功提示当前实例" "$WIN_PS1_TEXT" "当前实例已设置为:"
 assert_contains ".ps1 use 成功给出下一步" "$WIN_PS1_TEXT" "下一步: feedstock-connector status"
 assert_contains ".ps1 use 失败退出 2" "$WIN_PS1_TEXT" "exit 2"
+assert_contains ".ps1 含 download 命令帮助" "$WIN_PS1_TEXT" "用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out"
+assert_contains ".ps1 含 mcp config 命令帮助" "$WIN_PS1_TEXT" "用法: feedstock-connector mcp config"
+assert_contains ".ps1 download 帮助含 --force" "$WIN_PS1_TEXT" "--force"
+assert_contains ".ps1 mcp 帮助提示敏感 PAT" "$WIN_PS1_TEXT" "勿写入日志"
+assert_contains ".ps1 mcp 帮助提示 listen_host 必须覆盖 loopback" "$WIN_PS1_TEXT" "listen_host 必须覆盖 loopback"
+assert_contains ".ps1 含 Test-DownloadArgs" "$WIN_PS1_TEXT" "function Test-DownloadArgs"
+assert_contains ".ps1 含 Test-McpArgs" "$WIN_PS1_TEXT" "function Test-McpArgs"
+assert_contains ".ps1 download/mcp 加入 KnownCommands" "$WIN_PS1_TEXT" "'ingest', 'download', 'mcp', 'logs'"
+assert_contains ".ps1 download 转发 --json" "$WIN_PS1_TEXT" '($cmd -eq '"'"'download'"'"' -or $cmd -eq '"'"'mcp'"'"')'
+assert_contains ".ps1 download 转发到实例控制入口" "$WIN_PS1_TEXT" '$forward += $cmd'
 assert_contains ".ps1 --home 解析覆盖（命令前/后）" "$WIN_PS1_TEXT" "Resolve-Instance -Quiet \$false -HomeOpt \$optHome -HomeSet \$optHomeSet"
 assert_contains ".ps1 -- 之后参数原样透传" "$WIN_PS1_TEXT" '$literal = $true'
 assert_contains ".ps1 setup/ingest 透传参数" "$WIN_PS1_TEXT" '$forward += $cmd'

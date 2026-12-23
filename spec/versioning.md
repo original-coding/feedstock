@@ -11,8 +11,8 @@
 | Embedding 内部 API | 路径前缀 `/v1`（仅 `POST /v1/embed`；健康检查为 `/healthz`） |
 | 跨组件/持久化 payload | `schema_version: "1"`（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应、连接器证书签发请求/响应） |
 | 快照 hash | `snapshot_hash_algorithm: "sha256-jcs-v1"` |
-| MCP 协议修订 | 初始化握手时代：`2025-11-25`（默认）或 `2025-06-18`；不支持 `2026-07-28` 无握手修订（见 [mcp/README.md](mcp/README.md) 第 4.1、4.5 节） |
-| MCP 服务版本 | `0.1.0`（`serverInfo.version`、`--version` 与发布包一致）；工具列表与 schema 在每个服务版本内固定（见 [mcp/README.md](mcp/README.md) 第 4.2、9 节） |
+| 本地 MCP 协议修订 | 初始化握手时代：`2025-11-25`（默认）或 `2025-06-18`；不支持 `2026-07-28` 无握手修订（见 [mcp/README.md](mcp/README.md) 第 4.1、4.5 节） |
+| 本地 MCP 服务版本 | `0.1.0`（`serverInfo.version` 与连接器版本一致）；工具列表与 schema 在每个连接器版本内固定（见 [mcp/README.md](mcp/README.md) 第 4.2、9 节） |
 
 中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带 `schema_version`。Embedding 服务契约见 `openapi/embedding-v1.yaml`（仅内部网络、无认证）。
 
@@ -24,10 +24,10 @@
 - 服务端遇到不支持的 API 主版本时返回版本错误，不按其他版本规则猜测处理。
 - 服务端遇到不支持的 `schema_version` 时返回 `422 version.unsupported`，不静默降级。
 - 服务端遇到不支持的 `snapshot_hash_algorithm` 时拒绝接入，不尝试用其他算法验证。
-- **MCP 协议版本策略**：MCP 表面只实现初始化握手时代的修订 `2025-11-25`（默认）与 `2025-06-18`；`initialize` 按 MCP 协商语义回显受支持版本，HTTP 非 `initialize` 请求的 `MCP-Protocol-Version` 必须精确属于受支持集合，否则返回 `400` + JSON-RPC `-32602`。不支持 `2026-07-28` 及之后的「无握手、逐请求 `_meta` 元数据」修订（不实现 `server/discover`、`resultType`、`Mcp-Method`/`Mcp-Name` 等）。协议版本只约束 MCP JSON-RPC 表面，不改变中心/连接器 v1 HTTP API 的版本。
-- **MCP 服务版本与工具列表**：`serverInfo.version`、`--version` 与发布包版本一致（当前 `0.1.0`）；工具名称、顺序、描述与输入/输出 schema 在每个二进制版本内固定，与 [mcp/tools.json](mcp/tools.json) 完全一致，不随用户或连接状态变化、不分页、不发送 `listChanged` 通知。工具集合或 schema 变化必须发布新的 MCP 服务版本并同批更新 `spec/mcp/`；成功工具结果继续带 `schema_version: "1"`，新增可选输出字段为同版本增量。详见 [mcp/README.md](mcp/README.md) 第 4.2、9 节。
+- **本地 MCP 协议版本策略**：连接器内嵌本地 MCP 只实现初始化握手时代的修订 `2025-11-25`（默认）与 `2025-06-18`；`initialize` 按 MCP 协商语义回显受支持版本，HTTP 非 `initialize` 请求的 `MCP-Protocol-Version` 必须精确属于受支持集合，否则返回 `400` + JSON-RPC `-32602`。不支持 `2026-07-28` 及之后的「无握手、逐请求 `_meta` 元数据」修订（不实现 `server/discover`、`resultType`、`Mcp-Method`/`Mcp-Name` 等）。协议版本只约束本地 MCP JSON-RPC 表面，不改变中心/连接器 v1 HTTP API 的版本。
+- **本地 MCP 服务版本与工具列表**：`serverInfo.version` 跟随连接器版本（当前 `0.1.0`），`--version` 输出连接器包版本；工具名称、顺序、描述与输入/输出 schema 在每个连接器版本内固定，与 [mcp/tools.json](mcp/tools.json) 完全一致，不随用户或连接状态变化、不分页、不发送 `listChanged` 通知。工具集合或 schema 变化必须发布新的连接器版本并同批更新 `spec/mcp/`；成功工具结果继续带 `schema_version: "1"`，新增可选输出字段为同版本增量。详见 [mcp/README.md](mcp/README.md) 第 4.2、9 节。
 - **部署 CA 与连接器证书端点**：`GET /api/v1/ca`（公开 PEM 证书链 + `X-Feedstock-CA-SHA256` 响应头）与 `POST /api/v1/connectors/certificate/issue`（请求 `connector-certificate-request.json`、响应 `connector-certificate-response.json`，均带 `schema_version: "1"`）属于 v1 中心 API；`/api/v1/ca` 返回 PEM 而非 JSON，不携带 `schema_version`。签发请求的 `schema_version` 缺失或不等于 `"1"` 返回 `422 version.unsupported`；新增可选响应字段或说明性字段可作为同版本增量，删除/改义字段或改变 SAN 安全边界属于破坏性变更。
-- **错误码与审计动作的版本说明**：`connector.certificate_unavailable`、`connector.certificate_san_not_allowed` 与证书字段级 `errors[].code`（如 `invalid_public_key`、`invalid_format`、`duplicate`、`too_many`、`center_identity`、`reserved_name`、`not_allowed`）是 v1 内新增的稳定错误码/字段码；审计动作 `connector.certificate_issue` 是 v1 内新增动作。新增错误码、字段级错误码或审计动作属于同主版本增量，必须同批更新 [errors.md](errors.md)、[audit-actions.md](audit-actions.md)、schema、fixtures 与契约测试，且不得改变已有错误码或动作的语义；MCP 不新增中心错误码或审计动作（`mcp.*` 为 MCP 本地错误码，见 [mcp/README.md](mcp/README.md)）。
+- **错误码与审计动作的版本说明**：`connector.certificate_unavailable`、`connector.certificate_san_not_allowed` 与证书字段级 `errors[].code`（如 `invalid_public_key`、`invalid_format`、`duplicate`、`too_many`、`center_identity`、`reserved_name`、`not_allowed`）是 v1 内新增的稳定错误码/字段码；审计动作 `connector.certificate_issue` 是 v1 内新增动作。新增错误码、字段级错误码或审计动作属于同主版本增量，必须同批更新 [errors.md](errors.md)、[audit-actions.md](audit-actions.md)、schema、fixtures 与契约测试，且不得改变已有错误码或动作的语义；本地 MCP 不新增中心错误码或审计动作（`mcp.*` 为 MCP 本地错误码，见 [mcp/README.md](mcp/README.md)）。
 - 当前不提供 v1 以外的兼容层、迁移器或旧客户端支持窗口；这些在引入 v2 时另行设计。
 - **稳定版本发布前不做兼容**：当前处于稳定版本发布前，不保留历史版本/旧数据兼容层、旧参数别名或旧数据迁移/回填工具；破坏性变更通过新主版本/重置数据并重新接入处理。稳定版本发布后再定义兼容窗口、迁移器与旧客户端支持策略。
 

@@ -1,6 +1,6 @@
 ---
 name: feedstock-data-governance
-description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过全局 CLI feedstock-connector 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（检索与取数由 MCP 或中心 Web 提供）。
+description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过全局 CLI feedstock-connector 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（检索与访问申请由本地 MCP 或中心 Web 提供，原文下载由全局 CLI `feedstock-connector download` 完成）。
 ---
 
 # feedstock 数据治理与接入
@@ -68,8 +68,8 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 在连接器主机上，对最终源文件字节计算 SHA-256（64 位小写十六进制）；hash 后不再修改文件。
 
 - 按 schema 写请求：`schema_version:"1"`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`；不要加入未知字段。
-- `local_disk_path` 必须是连接器主机上的绝对路径（容器安装形态会按请求中的宿主绝对路径只读挂载进连接器容器，相对路径可能被拒绝；请求文件也放在连接器主机可读位置），不提交中心；请求中不含 PAT、连接器凭据、私钥或 ticket。
-- 运行 `python3 scripts/check_ingest_request.py <request.json>`（在技能根目录可直接运行；相对 `local_disk_path` 按执行命令时的当前工作目录解析，仅用于本地示例自检；真实接入使用连接器主机上的绝对路径；示例见 [示例说明](assets/README.md)）。通过时输出 `[OK]` 且退出码 0；失败按提示修正后重跑。
+- `local_disk_path` 位于连接器主机（独立包/Windows 使用绝对路径；容器安装形态由控制入口按当前工作目录解析相对路径，并把宿主普通可读文件复制到任务临时目录、改写请求后提交，不挂载宿主源文件；请求文件也放在连接器主机可读位置），不提交中心；请求中不含 PAT、连接器凭据、私钥或 ticket。
+- 运行 `python3 scripts/check_ingest_request.py <request.json>`（在技能根目录可直接运行；相对 `local_disk_path` 按执行命令时的当前工作目录解析，仅用于本地示例自检；真实接入使用连接器主机上的可读路径，独立包/Windows 建议使用绝对路径；示例见 [示例说明](assets/README.md)）。通过时输出 `[OK]` 且退出码 0；失败按提示修正后重跑。
 - 可选：本机装有 Python `jsonschema` 时，用 `python3 -m jsonschema -i <request.json> <schema路径>` 按 [ingest-request schema](../../../spec/schemas/ingest-request.json) 再校验结构。
 
 完成条件：校验脚本退出码 0；[提交前检查清单](references/commit-checklist.md) 已逐项确认；请求是完整当前快照，且 hash 对应最终文件。
@@ -98,7 +98,7 @@ feedstock-connector ingest --request <ingest-request.json>
 - `status --json`：只检查 `install_kind`、`process_state`（`running|stopped|unknown`）与 `online`（`true|false|unknown`）等状态字段；`online=true` 表示最近 1 分钟有心跳。输出中的路径类字段不记录、不展示、不写入报告。
 - 若 `status` 失败（CLI 报实例无效、未完成 `setup` 或配置不可用）：**停止**，把 CLI 的错误与下一步提示转告用户，请用户先安装连接器并完成 `setup`；不要自行查找配置、PAT 或 CA，也不要绕过 CLI。
 - 若 `process_state` 不是 `running`：执行 `feedstock-connector start`，然后有限轮询 `feedstock-connector status --json`（例如每 2 秒一次，最多约 30 秒），直到 `process_state=running` 且 `online=true`；仍不可用则停止，把 CLI 输出与下一步提示转告用户，不要自行重启宿主服务或读取配置。
-- 实例就绪后执行 `feedstock-connector ingest --request <ingest-request.json>`；请求文件放在连接器主机可读位置，`local_disk_path` 使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载）。
+- 实例就绪后执行 `feedstock-connector ingest --request <ingest-request.json>`；请求文件放在连接器主机可读位置，`local_disk_path` 使用连接器主机上的路径（独立包/Windows 为绝对路径；容器安装形态按当前工作目录解析并由控制入口复制到任务临时目录、改写请求后提交）。
 - 只使用 CLI 的 `status`/`start`/`ingest` 公共命令；不要指定配置文件，不要传入 PAT、连接器凭据、私钥或任何文件位置，不要直接运行连接器内部命令，也不要自行写连接器配置。
 - 读取 stdout 单行结果：`status`（`created`/`updated`/`unchanged`）、`project_id`、`snapshot_hash`。首次接入应为 `created`，项目 `owner` 即当前 PAT 用户；`unchanged` 不是错误；`updated` 核对是否符合预期。
 - 退出码 `1` 时读取 stderr 的 problem 的 `code`、`errors`、`request_id`，按第 8 步与规范第 8.2 节处理；退出码 `2` 为用法、实例或配置问题，按 CLI 给出的错误和下一步命令处理；不要把 problem 原文或凭据贴到公开 issue。

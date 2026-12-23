@@ -66,7 +66,7 @@
 
 ## Agent 接入能力
 
-当前版本已提供检索 MCP 表面、独立交付的数据治理 SKILL 与连接器全局 CLI `feedstock-connector`；以下仅保留尚未提供的能力。
+当前版本已提供连接器内嵌本地 MCP（检索、项目详情、访问申请）、宿主机 CLI 下载 `feedstock-connector download`、独立交付的数据治理 SKILL 与连接器全局 CLI `feedstock-connector`；以下仅保留尚未提供的能力。
 
 ### 数据治理
 

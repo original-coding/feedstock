@@ -15,7 +15,7 @@
 在带空格路径（如 `C:\Users\<user>\feedstock connector\`）解压后逐项确认：
 
 - [ ] 包内包含 `feedstock-connector.cmd`/`.ps1`（包根应用入口，支持 `setup`/`serve`/`ingest`）、`connector.cmd`/`.ps1`（实例控制入口模板）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`（托盘应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新）、`uninstall-connector-windows.cmd`/`.ps1`（卸载）、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`runtime/LICENSE`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
-- [ ] 包内**不含** `skills/`、`node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致。
+- [ ] 包内**不含** `skills/`、`node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致；包内无旧独立 MCP 可执行文件、旧 MCP 示例或旧 MCP 文档。
 - [ ] `.cmd` 为 ASCII + CRLF；含中文的 `.ps1`（`connector.ps1`、`feedstock-connector-cli.ps1`、`install-connector-windows.ps1`、`uninstall-connector-windows.ps1`）为 UTF-8 BOM + CRLF；在 Windows PowerShell 5.1 下中文帮助与提示显示正常、无乱码（BOM 生效）。
 - [ ] 包根 `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
 - [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
@@ -39,8 +39,8 @@ feedstock-connector setup
 - [ ] 账户登录使用数据源账户；若首次登录被要求改密，在终端完成改密并重新登录；密码不落盘。
 - [ ] 创建或复用命名 PAT 与连接器；复用已有连接器时，若登录账户不是 owner（含管理员尝试复用他人连接器），明确拒绝且不产生副作用；不转移所有权、不输出他人凭据明文。
 - [ ] 自动向部署 CA 申请连接器证书；若中心未启用签发（503）或拒绝 SAN，给出可操作提示，不静默降级；也可验证已有证书/组织 CA 预签路径（`--tls-cert-file`/`--tls-key-file`）。
-- [ ] 产物：`connector.json`（不含 PAT、密码、私钥）、`secrets/pat.txt`、`secrets/ca.crt`（或系统信任模式不写）、`secrets/tls.crt`、`secrets/tls.key`、`storage/`；确认秘密文件位置合理，非运行用户不可读（Windows 依赖目录 ACL；记录实际 ACL 设置）。
-- [ ] `setup` 不自动启动服务；输出包内直接运行方式的下一步命令（`serve --config` / `ingest --config`），安装后则以 `feedstock-connector status`/`start`/`ingest --request` 为主。
+- [ ] 产物：`connector.json`（不含 PAT、密码、私钥）、`secrets/pat.txt`、`secrets/ca.crt`（或系统信任模式不写）、`secrets/tls.crt`、`secrets/tls.key`、`storage/`；确认秘密文件位置合理，非运行用户不可读（Windows 依赖目录 ACL；记录实际 ACL 设置）。`secrets/pat.txt` 即后续本地 MCP `/mcp` 与 `feedstock-connector download` 使用的 PAT。
+- [ ] `setup` 不自动启动服务；输出包内直接运行方式的下一步命令（`serve --config` / `ingest --config`），安装后则以 `feedstock-connector status`/`start`/`ingest --request`/`download`/`mcp config` 为主。
 
 ## 4. 安装、升级与全局 CLI
 
@@ -58,6 +58,7 @@ feedstock-connector setup
 - [ ] **全局 CLI 位置与 PATH**：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`（若存在且位于 HKCU 用户 `Path`）；否则使用 HKCU 用户 `Path` 中首个存在、非重解析点、可写的目录；都不可用时回退创建 `<InstallDir>\bin`，将其追加到 HKCU `Path` 并提示重新打开终端。确认 HKCU `Path` 原有值、顺序、空项与 `REG_EXPAND_SZ`/`REG_SZ` 类型保持不变，未重复追加，未使用 `setx`。
 - [ ] 重新打开终端后 `Get-Command feedstock-connector` 指向 `<cli-dir>\feedstock-connector.cmd`；`<cli-dir>` 同时存在配套 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF，首行 `# feedstock-connector-managed: v1`）。
 - [ ] `feedstock-connector --help`/`-h`/`help`/`help status`/`status --help`/`--version` 可用，中文帮助含示例与 `--home`/`--json` 说明，退出码 0；无参数显示总帮助；未知命令/参数退出码 2；`--version --bogus`/`--version extra` 退出 2，`--version --home <InstallDir>` 输出该实例版本；`setup -- --non-interactive ...`/`ingest -- --request ...` 的字面 `--` 被实例控制入口消费且不传给 `cli.js`，`setup -- --help` 显示 setup 帮助。
+- [ ] `feedstock-connector download --help` 与 `feedstock-connector mcp config --help` 可用，中文帮助含示例与退出码；`--json` 白名单为 `status`/`info`/`download`/`mcp config`（`mcp` 仅 `config`），其他命令传 `--json` 退出 2。
 - [ ] `feedstock-connector status --json` 输出 8 个固定字段（`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`process_state`、`online`、`control_entry`），stdout 仅 JSON，无 PAT/连接器凭据/私钥/证书内容；`online` 可为 `true`、`false` 或 `"unknown"`，中心不可达时为 `"unknown"` 且命令仍退出 0。`info --json` 输出 8 个固定字段（含 `install_format`、`source_version`）。
 - [ ] `-CliDir <目录>` 覆盖 CLI 位置（不存在时创建；拒绝文件、重解析点、不可写目录）；`-ForceCli` 只对未知同名文件显式覆盖，目录即使 `-ForceCli` 也拒绝。
 - [ ] **冲突行为**：在目标 `<cli-dir>` 预置一个非本项目同名 `feedstock-connector.cmd`。非交互安装（stdin 被重定向或没有交互终端）应拒绝并提示 `-CliDir`/`-ForceCli`，不静默覆盖；交互安装应询问“清空并替换？”，默认否/取消并终止，选择否不覆盖。改用 `-ForceCli` 或 `-CliDir` 后成功；目标为符号链接/重解析点时 `-ForceCli` 只替换链接本身、不写穿。
@@ -85,6 +86,9 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 - [ ] 托盘应用：开始菜单快捷方式启动后无控制台窗口、托盘图标可见；`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Exit` 行为符合预期；退出菜单停止连接器并清理 pid，任务管理器无残留 `node.exe`。
 - [ ] 安装脚本默认不启动托盘；`-Start` 安装后立即启动；`-AutoStart` 创建当前用户启动文件夹快捷方式，`-NoAutoStart` 仅移除属于本安装的启动项（核对目标/参数）；注销/重新登录后自启与托盘菜单勾选状态一致。
 - [ ] 开始菜单出现托盘快捷方式与卸载快捷方式；`UninstallString` 带 `-InstallDir "<InstallDir>"`，`QuietUninstallString` 追加 `-Yes`；`InstallLocation` 指向本安装目录；Windows“应用和功能”出现卸载项。
+- [ ] **本地 MCP（`/mcp`）**：`feedstock-connector start` 后，在连接器主机用 `curl --cacert data\secrets\ca.crt` 访问 `https://127.0.0.1:9045/mcp`（PAT 取自 `data\secrets\pat.txt`）：无/错 PAT（含 `initialize`/`tools/list`）返回 `401` + `WWW-Authenticate: Bearer realm="feedstock-mcp"`；PAT 文件缺失/为空返回 `503`；`GET`/`DELETE`/`OPTIONS` 返回 `405` + `Allow: POST`；带 `Origin` 返回 `403`；`initialize` 返回 `feedstock_mcp`/连接器版本/含 CLI 下载指引的 `instructions`；`tools/list` 恰为三工具（检索/详情/申请）且无下载工具；三工具可调用中心并返回 `request_id`/溯源字段；从本机非 loopback 地址访问被 `403` 拒绝。
+- [ ] **`mcp config`**：连接器停止/离线时仍可运行；`--json` stdout 仅 JSON，字段与 `docs/mcp.md` 第 3 节一致（`transport`、`url`、`headers`、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcp_servers`、`instructions`），端口取本实例配置，`ca_file` 为本机宿主路径/指纹与独立计算一致，`mcp_servers.feedstock_mcp` 为 `http` + `url` + `Authorization`；人读输出含 URL、PAT（标注敏感）、CA、数据目录、下载命令与客户端示例；PAT 缺失/为空/未 setup 退出 2 并提示先 `setup`；`--home` 输出对应实例配置；不要把整段输出写入共享日志或仓库。
+- [ ] **`download`**：用 MCP 检索/详情得到 `project_id`/`file_id`；`feedstock-connector download --project-id <uuid> --file-id <uuid> --out <宿主目标路径> --json` 退出 0，stdout 仅六字段 JSON（`file_id`、`project_id`、`path`、`bytes`、`sha256`、`content_hash`），目标文件字节/SHA-256 与源文件一致、内容正确；目标为已存在文件且未传 `--force` 退出 1 且保留旧目标；`--force` 覆盖目标；目标为目录失败；相对 `--out` 按当前目录解析、父目录自动创建；失败/中断不留下半成品或临时文件；目标为符号链接时 `--force` 只替换链接不写穿；连接器停止时退出 1 并提示 `start`；PAT 缺失/未 setup 退出 2 并提示 `setup`；输出与日志不含 PAT、连接器凭据或 ticket。
 - [ ] 按 [docs/connector-setup.md](connector-setup.md) 与 [docs/data-governance.md](data-governance.md) 准备一个 L1 合成夹具项目并提交：
 
   ```powershell
@@ -92,9 +96,9 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
   ```
 
   接入返回 `created`（重试返回 `unchanged`）；中心检索（keyword 或 hybrid）命中项目；项目 owner 为数据源账户，`project_max_classification`、文件 hash、密级与访问状态正确；`local_disk_path` 使用连接器主机绝对路径（Windows 路径由连接器直接读取）。
-- [ ] 申请 ticket 并从连接器下载（Web 下载或 MCP/调用方直连），校验下载字节与 SHA-256 一致；`Content-Disposition`、CORS 头符合预期。
+- [ ] 申请 ticket 并从连接器下载（Web 下载或 `feedstock-connector download`），校验下载字节与 SHA-256 一致；`Content-Disposition`、CORS 头符合预期。
 - [ ] 中心/连接器日志与审计无 PAT、ticket、密码、连接器凭据或原文标记；服务日志不含本地绝对路径。
-- [ ] 托盘安装与安装脚本不创建任何 `skills\` 目录；数据治理 SKILL 作为独立包单独安装，只通过 PATH 中的全局 `feedstock-connector` 工作。
+- [ ] 托盘安装与安装脚本不创建任何 `skills\` 目录；数据治理 SKILL 作为独立包单独安装，只通过 PATH 中的全局 `feedstock-connector` 工作；安装目录、`app\`、`data\` 与开始菜单/卸载项中无旧独立 MCP 文件/入口/示例残留。
 
 ## 6. 多实例与卸载
 
@@ -131,6 +135,9 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 | 升级保留 `data\`（连接器 ID/PAT/证书）与残留 `skills\` 清理 | |
 | 卸载确认/`-Yes`/`-PurgeData`、清理项与数据保留、自删除失败提示 | |
 | 多实例卸载不误删其他实例 CLI/PATH/指针/快捷方式/注册项 | |
+| 本地 MCP `/mcp`（loopback/PAT/三工具/无下载工具）与 `mcp config` 字段/敏感提示 | |
+| `download`（宿主目标/覆盖/目录/原子性/六字段 JSON/敏感输出） | |
+| 无旧独立 MCP/skills 残留 | |
 | 日志/输出脱敏结论与 ACL 检查 | |
 | 未通过项与处理 | |
 
@@ -138,7 +145,7 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 
 - 自动化在 Linux 上只验证包结构、运行时/文件哈希、脚本内容与编码（ASCII/UTF-8 BOM + CRLF）、模板/安装器/卸载器静态契约、`verify-package` 的 Windows 检查与宿主 Node launcher 转发，**不等同于 Windows 实机通过**。
 - Windows 不提供 POSIX 权限位；秘密文件保护依赖目录 ACL 与运行账户隔离；`certutil -user` 只影响当前用户根存储，管理员可用 `certutil -addstore Root` 写入本机存储。
-- Windows 交付包含自带 Node 运行时的包、托盘后台应用、实例控制入口、全局 CLI 与安装/卸载脚本；WinForms 托盘、PowerShell 入口、全局 CLI PATH 生效、指针 `icacls`、安装/更新/卸载与自删除行为必须在真实 Windows 上按本清单验收。
+- Windows 交付包含自带 Node 运行时的包、托盘后台应用、实例控制入口、全局 CLI 与安装/卸载脚本；WinForms 托盘、PowerShell 入口、全局 CLI PATH 生效、指针 `icacls`、安装/更新/卸载与自删除行为、本地 `/mcp`、`mcp config` 与 `download` 必须在真实 Windows 上按本清单验收。Linux 自动化只做静态检查，不宣称 Windows 已通过。
 - 不提供 Windows Service 注册、自动续期、CRL/OCSP；托盘应用需要用户登录会话运行，无人登录的服务器场景的服务化仍由部署方自行托管。
 - 多个实例共享固定名快捷方式与卸载注册项：安装会覆盖为本安装，卸载按归属核对避免误删；多个实例同时存在时 Windows 设置只显示最后安装的实例。
 - Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

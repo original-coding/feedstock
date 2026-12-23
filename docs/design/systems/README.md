@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 契约 | [contract.md](contract.md) | OpenAPI/JSON Schema、规范化、版本预留、生成客户端和契约测试 |
 | 检索中心 | [center.md](center.md) | 身份、授权、目录、检索、ticket、审计和连接器管理 |
-| 连接器 | [connector.md](connector.md) | 本机快照、原文存储、接入 CLI、状态上报、ticket 核销和取数 |
+| 连接器 | [connector.md](connector.md) | 本机快照、原文存储、接入 CLI、内嵌本地 MCP、CLI 下载、状态上报、ticket 核销和取数 |
 | Embedding | [embedding.md](embedding.md) | 自有模型推理服务、模型版本与评测 |
 | Web | [web.md](web.md) | 管理与发现界面、浏览器下载和会话 |
 | 平台 | [platform.md](platform.md) | Compose、本地验证脚本、E2E 和部署 |

@@ -3,7 +3,7 @@
 > 状态：连接器内嵌本地 MCP 实现契约 · 2026-12-23
 > 业务规则：[docs/current.md](../../docs/current.md)（唯一业务规则来源）
 > 基础契约：[spec/README.md](../README.md) · [中心 API](../openapi/center-v1.yaml) · [连接器 API](../openapi/connector-v1.yaml) · [错误模型](../errors.md) · [认证](../auth.md)
-> 架构决策：[docs/adr/0010-mcp-surface.md](../../docs/adr/0010-mcp-surface.md) · [docs/adr/](../../docs/adr/)
+> 架构决策：[docs/adr/0013-connector-hosted-local-mcp.md](../../docs/adr/0013-connector-hosted-local-mcp.md) · [docs/adr/](../../docs/adr/)
 
 本文定义**连接器 HTTPS 服务内建的本地 MCP 表面**：连接器在现有 HTTPS 端口上提供 `POST /mcp`，只接受同一主机上的回环连接，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。文件下载不通过 MCP 提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
 

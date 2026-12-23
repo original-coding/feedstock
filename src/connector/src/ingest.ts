@@ -70,6 +70,8 @@ export class IngestService {
   private readonly center: CenterClient;
   private readonly logger: Logger;
   private readonly hooks?: IngestHooks;
+  /** In-process project locks: a project currently ingesting rejects concurrent requests. */
+  private readonly locks = new Set<string>();
 
   constructor(deps: IngestServiceDeps) {
     this.storage = deps.storage;
@@ -78,15 +80,17 @@ export class IngestService {
     this.hooks = deps.hooks;
   }
 
+  isLocked(key: string): boolean {
+    return this.locks.has(key);
+  }
+
   /** Handle one local ingest request body (already authenticated by the HTTP layer). */
   async ingest(rawBody: string, pat: string, requestId: string): Promise<IngestResult> {
     const request = validateIngestRequest(parseBody(rawBody));
     const key = projectKey(request.project.name);
-    // Cross-process per-project lock in shared storage: the serving connector and the container
-    // control entry's one-shot --direct process both acquire the same lock, so a project being
-    // processed by either rejects concurrent submissions with 409 connector.conflict.
-    const lock = await this.storage.acquireProjectLock(key);
-    if (lock === null) {
+    // The serving connector is the only ingest process (one-shot ingest containers call its local
+    // API), so an in-process project lock is sufficient for the 409 connector.conflict semantics.
+    if (this.locks.has(key)) {
       throw new ProblemError({
         status: 409,
         code: 'connector.conflict',
@@ -94,10 +98,11 @@ export class IngestService {
         headers: { 'Retry-After': '1' },
       });
     }
+    this.locks.add(key);
     try {
       return await this.runLocked(key, request, pat, requestId);
     } finally {
-      await lock.release();
+      this.locks.delete(key);
     }
   }
 

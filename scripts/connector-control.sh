@@ -6,9 +6,11 @@
 # 调用本入口。Windows 对应入口为 <InstallDir>\connector.cmd（connector.ps1）。
 #
 # 公共命令：status / info / start / stop / restart / logs / setup / ingest / uninstall / help。
-# 容器 ingest：请求中 files[].local_disk_path 为宿主绝对路径时，把对应普通文件逐个只读挂载到容器内
-# 同一绝对路径（不挂载整个宿主、不改写请求、去重）；已在 /data 下的路径直接使用；相对路径、容器
-# 系统路径、缺失或不可读的源文件会被拒绝并给出下一步。
+# 容器 ingest：宿主机解析请求中 files[].local_disk_path，把需转换的宿主普通可读文件复制到
+# <data>/.ingest-tmp/<任务ID>/，生成请求临时副本把对应路径改写为 /data/.ingest-tmp/<任务ID>/...；
+# 相对路径按当前工作目录解析，/data 或 /data/... 保持原样；不挂载宿主源文件。随后经一次性容器
+# `ingest --config /data/connector.json --request -` 走常驻 serve 本地 API；成功/失败/中断清理任务
+# 临时目录，start/setup 清理陈旧 .ingest-tmp 残留。用户原始请求文件不被修改。
 # 本脚本不打印 PAT、连接器凭据、私钥或证书内容；--json 模式下 stdout 只有 JSON。
 
 set -uo pipefail
@@ -56,15 +58,24 @@ INGEST_PAT=""
 INGEST_PAT_SET=0
 INGEST_PAT_FILE=""
 INGEST_PAT_FILE_SET=0
-INGEST_TMP_DIR=""
+INGEST_HOST_TMP=""
+INGEST_TASK_DIR=""
+# 主目录内超过该秒数且无存活持有进程的 .ingest-tmp 任务目录会在 start/setup 时清理。
+INGEST_STALE_SECONDS=3600
 
 cleanup_ingest_tmp() {
-  if [ -n "${INGEST_TMP_DIR:-}" ] && [ -d "$INGEST_TMP_DIR" ]; then
-    rm -rf -- "$INGEST_TMP_DIR" 2>/dev/null || true
+  if [ -n "${INGEST_TASK_DIR:-}" ] && [ -d "$INGEST_TASK_DIR" ]; then
+    rm -rf -- "$INGEST_TASK_DIR" 2>/dev/null || true
+  fi
+  if [ -n "${INGEST_HOST_TMP:-}" ] && [ -d "$INGEST_HOST_TMP" ]; then
+    rm -rf -- "$INGEST_HOST_TMP" 2>/dev/null || true
   fi
   return 0
 }
 trap cleanup_ingest_tmp EXIT
+trap 'cleanup_ingest_tmp; exit 130' INT
+trap 'cleanup_ingest_tmp; exit 143' TERM
+trap 'cleanup_ingest_tmp; exit 129' HUP
 
 # ---------------------------------------------------------------------------
 # Output / error helpers
@@ -781,6 +792,8 @@ cmd_restart() {
 
 cmd_start_container() {
   local timeout="${1:-$DEFAULT_CONTAINER_TIMEOUT}"
+  # 启动前清理陈旧任务临时目录；正在运行的任务按 .owner-pid 保护，不影响 data/ 其他内容。
+  cleanup_stale_ingest_tmp
   require_container_runtime
   compose up -d || die "连接器启动失败；请查看日志：feedstock-connector logs --lines 100" \
     "请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector start"
@@ -948,6 +961,8 @@ cmd_setup_standalone() {
 }
 
 cmd_setup_container() {
+  # 重新配置/重启前先清理陈旧任务临时目录（正在运行的任务按 .owner-pid 保护）。
+  cleanup_stale_ingest_tmp
   require_container_runtime
   local non_interactive=0 arg
   for arg in "$@"; do
@@ -1077,13 +1092,14 @@ cmd_ingest_standalone() {
   "$NODE" "$CLI_JS" "${cargs[@]}"
 }
 
-# 在容器内用 node 解析接入请求 JSON，输出 NUL 分隔的 local_disk_path 列表；不修改请求内容。
-container_ingest_scan_script() {
+# 解析/改写 helper 运行在连接器镜像内（镜像自带 node），只经 stdin/stdout 工作，不挂载宿主源目录。
+container_ingest_parse_script() {
   cat <<'NODE_EOF'
 'use strict';
-// FEEDSTOCK_INGEST_PATH_SCAN_V1: 扫描请求中引用的 local_disk_path，供宿主侧构造只读挂载。
+// FEEDSTOCK_INGEST_PARSE_V1: 解析接入请求 JSON，输出去重后的 files[].local_disk_path（NUL 分隔）；不修改请求。
+const fs = require('fs');
 let raw = '';
-try { raw = require('fs').readFileSync(0, 'utf8'); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
+try { raw = fs.readFileSync(0, 'utf8'); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
 let req;
 try { req = JSON.parse(raw); } catch { process.stderr.write('invalid-json\n'); process.exit(3); }
 const paths = [];
@@ -1103,13 +1119,48 @@ for (const p of paths) process.stdout.write(p + '\0');
 NODE_EOF
 }
 
-container_ingest_scan_local_paths() { # request_file paths_out
-  local request_file="$1" paths_out="$2" scan_err="$INGEST_TMP_DIR/scan.err" rc=0 script
-  script="$(container_ingest_scan_script)"
+container_ingest_rewrite_script() {
+  cat <<'NODE_EOF'
+'use strict';
+// FEEDSTOCK_INGEST_REWRITE_V1: 按宿主映射改写 local_disk_path，输出临时请求 JSON；不修改原始请求或宿主源文件。
+const fs = require('fs');
+let buf;
+try { buf = fs.readFileSync(0); } catch { process.stderr.write('read-failed\n'); process.exit(4); }
+const sep = buf.indexOf(0);
+if (sep < 0) { process.stderr.write('protocol-error\n'); process.exit(5); }
+let req;
+try { req = JSON.parse(buf.subarray(0, sep).toString('utf8')); } catch { process.stderr.write('invalid-json\n'); process.exit(3); }
+const map = new Map();
+const rest = buf.subarray(sep + 1);
+let i = 0;
+while (i < rest.length) {
+  const a = rest.indexOf(0, i);
+  if (a < 0) break;
+  const b = rest.indexOf(0, a + 1);
+  if (b < 0) break;
+  const from = rest.subarray(i, a).toString('utf8');
+  const to = rest.subarray(a + 1, b).toString('utf8');
+  if (from.length > 0) map.set(from, to);
+  i = b + 1;
+}
+if (req && Array.isArray(req.files)) {
+  for (const f of req.files) {
+    if (f && typeof f === 'object' && typeof f.local_disk_path === 'string' && map.has(f.local_disk_path)) {
+      f.local_disk_path = map.get(f.local_disk_path);
+    }
+  }
+}
+process.stdout.write(JSON.stringify(req) + '\n');
+NODE_EOF
+}
+
+container_ingest_parse_local_paths() { # request_file paths_out
+  local request_file="$1" paths_out="$2" err="$INGEST_HOST_TMP/parse.err" rc=0 script
+  script="$(container_ingest_parse_script)"
   ensure_docker_config
   docker_raw run --rm -i --pull=never --entrypoint node --network none \
     --user "$CONNECTOR_UID:$HOST_GID" "$CONNECTOR_IMAGE" -e "$script" \
-    <"$request_file" >"$paths_out" 2>"$scan_err" || rc=$?
+    <"$request_file" >"$paths_out" 2>"$err" || rc=$?
   if [ "$rc" -eq 0 ]; then
     return 0
   fi
@@ -1117,73 +1168,116 @@ container_ingest_scan_local_paths() { # request_file paths_out
     usage_error "接入请求 JSON 无效，无法解析 local_disk_path" \
       "请检查请求文件是否为合法 JSON 后重试：feedstock-connector ingest --request <文件>"
   fi
-  printf '错误：无法解析接入请求中的 local_disk_path（容器内扫描失败，退出码 %s）。\n' "$rc" >&2
-  if [ -s "$scan_err" ]; then
-    tail -n 5 -- "$scan_err" >&2 || true
+  printf '错误：无法解析接入请求中的 local_disk_path（容器内解析失败，退出码 %s）。\n' "$rc" >&2
+  if [ -s "$err" ]; then
+    tail -n 5 -- "$err" >&2 || true
   fi
   printf '下一步：请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector ingest --request <文件>\n' >&2
   exit 1
 }
 
-container_ingest_validate_local_path() { # path
-  local p="$1" first="" canon=""
-  # 规范性与可安全挂载性：拒绝控制字符、冒号（Docker -v 参数分隔符）与非规范路径。
+container_ingest_rewrite_request() { # input_file output_file
+  local in="$1" out="$2" err="$INGEST_HOST_TMP/rewrite.err" rc=0 script
+  script="$(container_ingest_rewrite_script)"
+  ensure_docker_config
+  docker_raw run --rm -i --pull=never --entrypoint node --network none \
+    --user "$CONNECTOR_UID:$HOST_GID" "$CONNECTOR_IMAGE" -e "$script" \
+    <"$in" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" -eq 0 ] && [ -s "$out" ]; then
+    return 0
+  fi
+  if [ "$rc" -eq 3 ]; then
+    usage_error "接入请求 JSON 无效，无法改写 local_disk_path" \
+      "请检查请求文件是否为合法 JSON 后重试：feedstock-connector ingest --request <文件>"
+  fi
+  printf '错误：无法改写接入请求中的 local_disk_path（容器内改写失败，退出码 %s）。\n' "$rc" >&2
+  if [ -s "$err" ]; then
+    tail -n 5 -- "$err" >&2 || true
+  fi
+  printf '下一步：请确认 Docker 服务与连接器镜像可用后重试：feedstock-connector ingest --request <文件>\n' >&2
+  exit 1
+}
+
+# 规范化要求：/data、/data/... 与绝对宿主路径不得包含 .、..、// 或末尾 /。
+container_ingest_require_canonical_path() { # path
+  local p="$1"
   case "$p" in
-    *$'\n'*|*$'\r'*|*$'\t'*)
-      usage_error "local_disk_path 包含不允许的控制字符：$p" "请改用普通绝对路径后重试：feedstock-connector ingest --request <文件>"
-      ;;
-    *:*)
-      usage_error "local_disk_path 包含冒号（:），无法构造容器只读挂载：$p" "请把源文件放到不含冒号的路径后重试：feedstock-connector ingest --request <文件>"
-      ;;
     /|*/..|*/../*|*/./*|*/.|*//*|*/)
-      usage_error "local_disk_path 必须是规范化的绝对文件路径（不能包含 .、..、//、末尾 / 或指向目录）：$p" "请改为具体普通文件的绝对路径后重试：feedstock-connector ingest --request <文件>"
+      usage_error "local_disk_path 必须是规范化路径（不能包含 .、..、// 或末尾 /）：$p" \
+        "请改为不含 .、..、// 且不以 / 结尾的路径后重试：feedstock-connector ingest --request <文件>"
       ;;
-    /*) ;;
+  esac
+}
+
+# 校验一个 local_disk_path，并设置：
+#   INGEST_PATH_KIND=data|host  INGEST_PATH_REAL=真实宿主路径  INGEST_PATH_DISPLAY=错误展示路径
+container_ingest_classify_path() { # path
+  local p="$1" resolved="" real=""
+  INGEST_PATH_KIND=""
+  INGEST_PATH_REAL=""
+  INGEST_PATH_DISPLAY="$p"
+  case "$p" in
+    *[[:cntrl:]]*)
+      usage_error "local_disk_path 包含不允许的控制字符：$p" \
+        "请改用不含控制字符的普通文件路径后重试：feedstock-connector ingest --request <文件>"
+      ;;
+  esac
+  case "$p" in
+    /data)
+      INGEST_PATH_KIND="data"
+      INGEST_PATH_REAL="$p"
+      return 0
+      ;;
+    /data/*)
+      container_ingest_require_canonical_path "$p"
+      INGEST_PATH_KIND="data"
+      INGEST_PATH_REAL="$p"
+      return 0
+      ;;
+    /*)
+      container_ingest_require_canonical_path "$p"
+      INGEST_PATH_REAL="$p"
+      ;;
     *)
-      usage_error "接入请求包含相对 local_disk_path：$p" "请改用连接器主机上的绝对路径（例如 /home/<用户>/...）；请求文件不会被修改。"
+      # 相对路径按 CLI 当前工作目录解析为宿主绝对路径。
+      resolved="$(readlink -m -- "$p" 2>/dev/null || true)"
+      if [ -z "$resolved" ] || [ "${resolved#/}" = "$resolved" ]; then
+        usage_error "无法解析相对 local_disk_path：$p" \
+          "请检查路径后重试：feedstock-connector ingest --request <文件>"
+      fi
+      INGEST_PATH_DISPLAY="$resolved"
+      INGEST_PATH_REAL="$resolved"
       ;;
   esac
-  # 容器内 /data 已由数据目录挂载提供（含其下真实普通文件），规范路径直接使用，不再单独挂载。
-  # 注意：必须先完成上面的规范化检查，避免 /data/ 之类的路径提前放行。
-  case "$p" in
-    /data|/data/*) return 0 ;;
-  esac
-  # 拒绝覆盖容器系统目录，避免请求借挂载替换容器运行时代码或读取受限路径。
-  first="${p#/}"
-  first="${first%%/*}"
-  case "/$first" in
-    /app|/bin|/sbin|/lib|/lib32|/lib64|/libx32|/usr|/etc|/proc|/sys|/dev|/run|/boot|/root)
-      usage_error "local_disk_path 指向容器系统路径，拒绝挂载：$p" \
-        "请将要接入的源文件放到数据目录或普通数据路径（例如 /home/<用户>/...、/srv/...），不要指向容器系统目录。"
-      ;;
-  esac
-  case "$p" in
-    /var/run|/var/run/*|/var/lib/docker|/var/lib/docker/*|/var/lib/containerd|/var/lib/containerd/*)
-      usage_error "local_disk_path 指向容器系统路径，拒绝挂载：$p" \
-        "请将要接入的源文件放到数据目录或普通数据路径（例如 /home/<用户>/...、/srv/...），不要指向容器系统目录。"
-      ;;
-  esac
-  # 挂载路径必须与真实路径一致：拒绝符号链接（含父目录中的符号链接分量），避免借链接绕过黑名单。
-  canon="$(readlink -f -- "$p" 2>/dev/null || true)"
-  if [ -n "$canon" ] && [ "$canon" != "$p" ]; then
-    usage_error "local_disk_path 必须是规范真实路径（不能是符号链接或包含符号链接分量）：$p" \
-      "请把源文件放到普通数据目录并使用真实绝对路径后重试（不要使用符号链接）：feedstock-connector ingest --request <文件>"
+  # 符号链接解析为真实普通文件；悬空链接按缺失处理，链接到目录按目录处理。
+  real="$(readlink -f -- "$INGEST_PATH_REAL" 2>/dev/null || true)"
+  if [ -n "$real" ]; then
+    INGEST_PATH_REAL="$real"
   fi
-  if [ ! -e "$p" ]; then
-    die "接入请求引用的源文件不存在：$p" \
-      "请确认 local_disk_path 是连接器主机上的绝对路径且文件存在，然后重试：feedstock-connector ingest --request <文件>"
+  if [ ! -e "$INGEST_PATH_REAL" ]; then
+    die "接入请求引用的源文件不存在：$INGEST_PATH_DISPLAY" \
+      "请确认 local_disk_path 是连接器主机上可读的普通文件（相对路径按当前工作目录解析）后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ -d "$p" ]; then
-    usage_error "local_disk_path 指向目录，仅支持普通文件：$p" "请把 local_disk_path 改为具体文件路径后重试：feedstock-connector ingest --request <文件>"
+  if [ -d "$INGEST_PATH_REAL" ]; then
+    usage_error "local_disk_path 指向目录，仅支持普通文件：$INGEST_PATH_DISPLAY" \
+      "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ ! -f "$p" ]; then
-    usage_error "local_disk_path 不是普通文件：$p" "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
+  if [ ! -f "$INGEST_PATH_REAL" ]; then
+    usage_error "local_disk_path 不是普通文件（仅支持普通文件）：$INGEST_PATH_DISPLAY" \
+      "请把 local_disk_path 改为具体普通文件路径后重试：feedstock-connector ingest --request <文件>"
   fi
-  if [ ! -r "$p" ]; then
-    die "接入请求引用的源文件不可读：$p" \
+  if [ ! -r "$INGEST_PATH_REAL" ]; then
+    die "接入请求引用的源文件不可读：$INGEST_PATH_DISPLAY" \
       "请检查文件权限（当前用户需可读）后重试：feedstock-connector ingest --request <文件>"
   fi
+  INGEST_PATH_KIND="host"
   return 0
+}
+
+# root 安装时宿主 data/ 归 root，容器以 CONNECTOR_UID 运行，需要把任务目录与复制文件 chown 给容器 UID。
+container_ingest_needs_chown() {
+  local host_uid="${HOST_UID:-$(id -u 2>/dev/null || printf '0')}"
+  [ "$host_uid" = "0" ] && [ -n "${CONNECTOR_UID:-}" ] && [ "$CONNECTOR_UID" != "0" ]
 }
 
 cmd_ingest_container() {
@@ -1243,45 +1337,148 @@ cmd_ingest_container() {
   require_container_runtime
   dargs+=(-v "$CONNECTOR_DATA_DIR:/data")
 
-  # 请求从 stdin 传入容器；含宿主绝对 local_disk_path 时先扫描请求，再逐个只读挂载源文件。
+  INGEST_HOST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-ingest.XXXXXX")" || \
+    die "无法创建临时目录以解析接入请求" "请检查 TMPDIR 或系统临时目录权限后重试：feedstock-connector ingest --request <文件>"
+  chmod 0700 "$INGEST_HOST_TMP" 2>/dev/null || true
+
   local request_file="$request"
-  if [ "$request" = "-" ] || grep -qF 'local_disk_path' "$request" 2>/dev/null; then
-    INGEST_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-ingest.XXXXXX")" || \
-      die "无法创建临时目录以解析接入请求" "请检查 TMPDIR 或系统临时目录权限后重试：feedstock-connector ingest --request <文件>"
-    chmod 0700 "$INGEST_TMP_DIR" 2>/dev/null || true
-  fi
   if [ "$request" = "-" ]; then
-    request_file="$INGEST_TMP_DIR/request.json"
+    request_file="$INGEST_HOST_TMP/request.json"
     ( umask 077; cat >"$request_file" ) || \
       die "无法读取标准输入中的接入请求" "请检查输入后重试：feedstock-connector ingest --request - < request.json"
     chmod 0600 "$request_file" 2>/dev/null || true
   fi
 
-  if grep -qF 'local_disk_path' "$request_file" 2>/dev/null; then
-    local paths_file="$INGEST_TMP_DIR/paths.bin" p extra_mounts=0
-    local -A mount_seen=()
-    : >"$paths_file"
-    container_ingest_scan_local_paths "$request_file" "$paths_file"
-    while IFS= read -r -d '' p; do
-      [ -n "$p" ] || continue
-      container_ingest_validate_local_path "$p"
-      case "$p" in
-        /data|/data/*) continue ;;
-      esac
-      if [ -n "${mount_seen[$p]:-}" ]; then continue; fi
-      mount_seen["$p"]=1
-      extra_mounts=$((extra_mounts + 1))
-      dargs+=(-v "$p:$p:ro")
-    done <"$paths_file"
-    # 只有确实新增了宿主文件只读挂载时才由一次性容器直接执行 ingest 管道（--direct）：常驻 serve
-    # 容器只挂载 /data，读不到这些宿主文件。无额外挂载（无 local_disk_path 或全部 /data/...）时
-    # 保持原有“一次性容器 → serve 本地 API”路径，沿用 serve 进程内行为与并发路径。
-    if [ "$extra_mounts" -gt 0 ]; then
-      cargs+=(--direct)
+  # 先用镜像内 node 解析 JSON 并取出 local_disk_path；非法 JSON 在启动 ingest 容器前报错。
+  local paths_file="$INGEST_HOST_TMP/paths.bin"
+  : >"$paths_file"
+  container_ingest_parse_local_paths "$request_file" "$paths_file"
+
+  # 校验所有路径：/data/... 保持原样；宿主路径解析符号链接、校验普通可读文件并规划任务临时文件名。
+  local -a map_orig=() map_real=() map_name=()
+  local p total_bytes=0 seq=0 size base name i dup j
+  while IFS= read -r -d '' p; do
+    [ -n "$p" ] || continue
+    dup=0
+    for j in ${map_orig[@]+"${!map_orig[@]}"}; do
+      if [ "${map_orig[$j]}" = "$p" ]; then
+        dup=1
+        break
+      fi
+    done
+    [ "$dup" -eq 1 ] && continue
+    container_ingest_classify_path "$p"
+    if [ "$INGEST_PATH_KIND" = "data" ]; then
+      continue
     fi
+    size="$(stat -c '%s' -- "$INGEST_PATH_REAL" 2>/dev/null || true)"
+    case "$size" in
+      ''|*[!0-9]*) die "无法读取源文件大小：$INGEST_PATH_DISPLAY" "请检查文件权限后重试：feedstock-connector ingest --request <文件>" ;;
+    esac
+    total_bytes=$((total_bytes + size))
+    seq=$((seq + 1))
+    base="$(basename -- "$INGEST_PATH_REAL" 2>/dev/null || printf 'file')"
+    base="$(printf '%s' "$base" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | cut -c1-80)"
+    [ -n "$base" ] || base="file"
+    printf -v name '%04d-%s' "$seq" "$base"
+    map_orig+=("$p")
+    map_real+=("$INGEST_PATH_REAL")
+    map_name+=("$name")
+  done <"$paths_file"
+
+  local request_to_send="$request_file"
+  if [ "${#map_orig[@]}" -gt 0 ]; then
+    # 复制前检查数据目录所在磁盘可用空间；空间不足时在启动 ingest 容器前报错并清理。
+    local avail_kb="" avail_bytes=""
+    avail_kb="$(df -Pk "$CONNECTOR_DATA_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || true)"
+    case "$avail_kb" in
+      ''|*[!0-9]*) ;;
+      *)
+        avail_bytes=$((avail_kb * 1024))
+        if [ "$total_bytes" -gt "$avail_bytes" ]; then
+          die "数据目录可用空间不足：本次需复制约 $total_bytes 字节，可用约 $avail_bytes 字节" \
+            "请清理数据目录所在磁盘空间或减少本次接入文件后重试：feedstock-connector ingest --request <文件>"
+        fi
+        ;;
+    esac
+
+    local ingest_root="$CONNECTOR_DATA_DIR/.ingest-tmp"
+    mkdir -p -- "$ingest_root" || die "无法创建任务临时目录根：$ingest_root" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0700 -- "$ingest_root" 2>/dev/null || die "无法设置任务临时目录根权限：$ingest_root" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    local owner="${CONNECTOR_UID:-0}:${HOST_GID:-${CONNECTOR_UID:-0}}"
+    local need_chown=0
+    if container_ingest_needs_chown; then
+      need_chown=1
+      chown "$owner" -- "$ingest_root" || die "无法设置任务临时目录归属（$owner）：$ingest_root" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+    fi
+    INGEST_TASK_DIR="$(mktemp -d "$ingest_root/task.XXXXXXXX")" || \
+      die "无法创建任务临时目录" "请检查数据目录权限与磁盘空间后重试：feedstock-connector ingest --request <文件>"
+    chmod 0700 -- "$INGEST_TASK_DIR" || die "无法设置任务临时目录权限：$INGEST_TASK_DIR" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    printf '%s\n' "$$" >"$INGEST_TASK_DIR/.owner-pid" || die "无法写入任务临时目录持有进程标记" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0600 -- "$INGEST_TASK_DIR/.owner-pid" 2>/dev/null || true
+    if [ "$need_chown" -eq 1 ]; then
+      chown "$owner" -- "$INGEST_TASK_DIR" "$INGEST_TASK_DIR/.owner-pid" || die "无法设置任务临时目录归属（$owner）：$INGEST_TASK_DIR" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+    fi
+
+    local task_id dst
+    task_id="$(basename -- "$INGEST_TASK_DIR")"
+    local -a map_container=()
+    for i in "${!map_orig[@]}"; do
+      dst="$INGEST_TASK_DIR/${map_name[$i]}"
+      cp -- "${map_real[$i]}" "$dst" || die "复制源文件失败：${map_orig[$i]}" "请检查源文件权限、数据目录磁盘空间后重试：feedstock-connector ingest --request <文件>"
+      chmod 0600 -- "$dst" 2>/dev/null || die "无法设置复制文件权限：${map_name[$i]}" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
+      if [ "$need_chown" -eq 1 ]; then
+        chown "$owner" -- "$dst" || die "无法设置复制文件归属（$owner）：${map_name[$i]}" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
+      fi
+      map_container+=("/data/.ingest-tmp/$task_id/${map_name[$i]}")
+    done
+
+    # 生成请求临时副本：原请求字节 + NUL + (原路径 NUL 容器路径 NUL)*；用户原文件不变。
+    local rewrite_in="$INGEST_HOST_TMP/rewrite.in"
+    {
+      cat -- "$request_file"
+      printf '\0'
+      for i in "${!map_orig[@]}"; do
+        printf '%s\0%s\0' "${map_orig[$i]}" "${map_container[$i]}"
+      done
+    } >"$rewrite_in" || die "无法准备请求改写输入" "请检查临时目录权限后重试：feedstock-connector ingest --request <文件>"
+    chmod 0600 "$rewrite_in" 2>/dev/null || true
+    local rewritten="$INGEST_HOST_TMP/request.rewritten.json"
+    container_ingest_rewrite_request "$rewrite_in" "$rewritten"
+    rm -f -- "$rewrite_in" 2>/dev/null || true
+    request_to_send="$rewritten"
   fi
 
-  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request_file"
+  local rc=0
+  docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${cargs[@]}" <"$request_to_send" || rc=$?
+  return "$rc"
+}
+
+# 清理陈旧 .ingest-tmp 残留：正在运行的任务（.owner-pid 仍存活）保留；其余超过
+# INGEST_STALE_SECONDS 的目录/文件删除。由 start/setup 在容器启动前调用，只触碰 .ingest-tmp。
+cleanup_stale_ingest_tmp() {
+  local root="$CONNECTOR_DATA_DIR/.ingest-tmp" entry pid mtime now age
+  [ -n "${CONNECTOR_DATA_DIR:-}" ] || return 0
+  [ -d "$root" ] || return 0
+  [ -L "$root" ] && return 0
+  now="$(date +%s 2>/dev/null || true)"
+  case "$now" in ''|*[!0-9]*) return 0 ;; esac
+  for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ -d "$entry" ] && [ ! -L "$entry" ] && [ -f "$entry/.owner-pid" ]; then
+      pid="$(tr -dc '0-9' <"$entry/.owner-pid" 2>/dev/null || true)"
+      if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
+    fi
+    mtime="$(stat -c %Y -- "$entry" 2>/dev/null || true)"
+    case "$mtime" in ''|*[!0-9]*) continue ;; esac
+    age=$((now - mtime))
+    if [ "$age" -ge "$INGEST_STALE_SECONDS" ]; then
+      rm -rf -- "$entry" 2>/dev/null || true
+    fi
+  done
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -1771,16 +1968,21 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
 说明:
   - 使用本实例的 data/connector.json 与 data/secrets/pat.txt；无需也不能覆盖 --config。
   - --request - 从 stdin 读取请求 JSON。
-  - 容器形态把请求通过 stdin 传入一次性容器，并挂载 data/ 与 PAT 文件。
-    - 请求中 files[].local_disk_path 为连接器主机绝对路径时，会把对应普通文件逐个只读挂载到容器内
-      同一绝对路径（不挂载整个宿主、不改写请求内容、重复路径只挂载一次）；这些宿主文件由一次性
-      容器直接执行接入管道读取（同一共享 data/ 存储与中心客户端），并受跨进程项目锁保护。
-    - 请求不含需额外挂载的宿主文件（无 local_disk_path 或全部在 /data 下）时，仍经常驻连接器的
-      本地 API 处理，行为不变。
-    - local_disk_path 已在 /data 下时直接使用（对应 data/ 已挂载到 /data），不额外挂载。
-    - 相对路径、容器系统路径（如 /etc、/app、/usr、/var/run）、目录、含冒号的路径会被拒绝；
-      源文件不存在或当前用户不可读时也会在启动容器前报错并给出下一步。
-    - 请使用连接器主机上的绝对路径，例如 /home/<用户>/文档/说明.md。
+  - 容器形态：宿主机解析请求中 files[].local_disk_path：
+    - /data 或 /data/... 保持原样（容器内已有 data 视图，data/ 挂载到 /data）。
+    - 相对路径按当前工作目录解析；其余宿主普通可读文件复制到 <data>/.ingest-tmp/<任务ID>/ 下的
+      唯一临时文件，并生成请求临时副本把对应 local_disk_path 改写为
+      /data/.ingest-tmp/<任务ID>/<临时文件名>；原始请求文件不会被修改，其余字段保持不变。
+    - 复制文件权限由 CLI 调整以确保容器运行 UID 可读（root 安装时归属 CONNECTOR_UID）；不挂载
+      任何宿主源文件路径；符号链接会解析为真实普通文件（悬空链接或指向目录按缺失/目录报错）。
+    - 随后经一次性容器执行 ingest --config /data/connector.json --request -，请求经 stdin 传入，
+      由常驻 serve 的本地 API 完成接入（进程内项目锁与 409 并发语义不变）。
+    - 成功、失败或中断都会清理任务临时目录；start/setup 会清理超过 1 小时的陈旧 .ingest-tmp 残留
+      （正在运行的任务按持有进程 PID 保护）。
+    - 缺失、不可读、目录、非普通文件、非规范路径（含 .、..、//、末尾 /）、含控制字符的
+      local_disk_path 或非法 JSON 会在启动 ingest 容器前报错；磁盘空间不足或复制失败同样不会
+      启动 ingest 容器。
+  - 独立包/Windows 形态直接读取宿主 local_disk_path，不复制、不改写。
 
 参数:
   --request <文件|->   接入请求 JSON（必填）
@@ -1790,8 +1992,8 @@ feedstock-connector ingest — 通过当前连接器提交数据接入请求
 
 退出码:
   0 成功（stdout 输出接入结果 JSON）
-  1 请求/网络/中心错误
-  2 用法、PAT 或配置错误
+  1 请求/网络/中心错误，或源文件缺失/不可读、复制/磁盘/容器失败
+  2 用法、PAT、配置或路径/JSON 错误
 
 示例:
   feedstock-connector ingest --request request.json

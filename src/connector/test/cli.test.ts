@@ -1,9 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { projectKey } from '../src/canonical';
 import { CONNECTOR_ROOT, makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { getFreePort, sha256, startStack, TEST_CREDENTIAL, TEST_PAT, type Stack } from './helpers/stack';
@@ -97,7 +96,7 @@ test('CLI surface: help/version and only the ingest command are exposed', async 
   assert.match(help.stdout, /ingest/);
   assert.match(help.stdout, /--config <path>/);
   assert.match(help.stdout, /--request <path\|->/);
-  assert.match(help.stdout, /--direct/);
+  assert.equal(help.stdout.includes('--direct'), false, 'the removed --direct option must not be advertised');
   assert.match(help.stdout, /FEEDSTOCK_PAT/);
   // No retrieval/status/remote-management commands are advertised.
   for (const word of ['fetch', 'status', 'serve', 'download', 'upload']) {
@@ -137,6 +136,13 @@ test('CLI surface: help/version and only the ingest command are exposed', async 
   assert.match(missingPat.stderr, /personal access token is required/);
 
   const secret = 'fspat_must_not_be_echoed_1234567890';
+  // The container control entry no longer runs ingest in-process: --direct is a plain unknown option.
+  const direct = await runCli(['ingest', '--config', 'c.json', '--request', 'r.json', '--pat', secret, '--direct']);
+  assert.equal(direct.status, 2);
+  assert.equal(direct.stdout, '');
+  assert.match(direct.stderr, /unknown option: --direct/);
+  assert.equal(direct.stderr.includes(secret), false);
+
   const unknownOption = await runCli(['ingest', '--config', 'c.json', '--request', 'r.json', '--pat', secret, '--bogus', 'value']);
   assert.equal(unknownOption.status, 2);
   assert.match(unknownOption.stderr, /unknown option: --bogus/);
@@ -380,78 +386,6 @@ test('server entrypoint: starts via dist/server.js, serves CLI ingest and fetch,
       child.kill('SIGKILL');
       await new Promise((resolvePromise) => child!.once('exit', () => resolvePromise(undefined)));
     }
-    await stack.cleanup();
-  }
-});
-
-test('ingest --direct runs the pipeline in the CLI process without the local API', async () => {
-  const stack = await startStack({ certs, autoStart: false });
-  try {
-    const snap = stack.snapshot({ name: 'direct-cli', tags: [] }, [
-      { path: 'a.md', content: 'direct-content', summary: 'A', classification: 'L1' },
-    ]);
-    const requestFile = join(stack.baseDir, 'direct-request.json');
-    writeFileSync(requestFile, JSON.stringify(snap.request));
-    const result = await runCli(
-      ['ingest', '--config', stack.configPath, '--request', requestFile, '--direct'],
-      { env: { FEEDSTOCK_PAT: TEST_PAT } },
-    );
-    assert.equal(result.status, 0, result.stderr);
-    const out = JSON.parse(result.stdout);
-    assert.equal(out.status, 'created');
-    assert.equal(stack.center.ingestRequests().length, 1);
-    assert.equal(
-      existsSync(join(stack.storageDir, 'current', `${projectKey('direct-cli')}.json`)),
-      true,
-      'direct ingest must switch the current snapshot in shared storage',
-    );
-    assert.equal(
-      existsSync(join(stack.storageDir, 'locks', projectKey('direct-cli'))),
-      false,
-      'direct ingest must release the cross-process project lock',
-    );
-  } finally {
-    await stack.cleanup();
-  }
-});
-
-test('ingest --direct shares the cross-process project lock with the serving local API', async () => {
-  const stack = await startStack({ certs });
-  try {
-    stack.center.setIngestDelay(2500);
-    const firstSnap = stack.snapshot({ name: 'direct-lock', tags: [] }, [
-      { path: 'a.md', content: 'A1', summary: 'A1', classification: 'L1' },
-    ]);
-    const firstPromise = stack.ingest(firstSnap.request);
-    await waitFor(() => stack.center.ingestRequests().length === 1, 4000, 'HTTP ingest to reach center');
-
-    const secondSnap = stack.snapshot({ name: 'direct-lock', tags: [] }, [
-      { path: 'a.md', content: 'A2', summary: 'A2', classification: 'L1' },
-    ]);
-    const requestFile = join(stack.baseDir, 'direct-lock-request.json');
-    writeFileSync(requestFile, JSON.stringify(secondSnap.request));
-    const conflict = await runCli(
-      ['ingest', '--config', stack.configPath, '--request', requestFile, '--direct'],
-      { env: { FEEDSTOCK_PAT: TEST_PAT } },
-    );
-    assert.equal(conflict.status, 1, conflict.stdout + conflict.stderr);
-    const problem = JSON.parse(conflict.stderr.trim());
-    assert.equal(problem.status, 409);
-    assert.equal(problem.code, 'connector.conflict');
-    assert.equal(stack.center.ingestRequests().length, 1, 'conflicting direct ingest must not reach the center');
-
-    const firstResult = await firstPromise;
-    assert.equal(firstResult.status, 200, firstResult.text);
-    assert.equal(firstResult.json.status, 'created');
-
-    // After the serving ingest releases the lock, a direct retry is accepted.
-    const retry = await runCli(
-      ['ingest', '--config', stack.configPath, '--request', requestFile, '--direct'],
-      { env: { FEEDSTOCK_PAT: TEST_PAT } },
-    );
-    assert.equal(retry.status, 0, retry.stderr);
-    assert.equal(JSON.parse(retry.stdout).status, 'updated');
-  } finally {
     await stack.cleanup();
   }
 });

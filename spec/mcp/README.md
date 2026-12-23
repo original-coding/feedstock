@@ -70,10 +70,10 @@
 ### 3.2 连接器 PAT 认证
 
 - **每个请求都认证**：`/mcp` 的所有请求（含 `initialize`、`tools/list`、`notifications/*`、`ping`）都必须带 `Authorization: Bearer <connector PAT>`。不提供未认证的 `initialize`/`tools/list` 例外。
-- **PAT 来源**：连接器数据目录下的 `<data>/secrets/pat.txt`（与 `connector.json`、`storage/` 同属数据目录；容器内为 `/data/secrets/pat.txt`，Windows/独立包为安装数据目录下的 `secrets\pat.txt`）。连接器运行期以 `storage_dir` 的父目录解析数据目录；标准安装布局为 `<data>/storage`。该 PAT 即连接器接入使用的数据源账户 PAT，不另设 MCP 专用 PAT。
-- **读取与比较**：每次请求读取 PAT 文件（不缓存），因此 setup 写入或轮换 PAT 后立即生效；按 UTF-8 读取，去除首尾空白与 CR/LF 后与 Bearer token 做常量时间比较。
+- **PAT 来源**：连接器数据目录下的 `<data>/secrets/pat.txt`（与 `connector.json`、`storage/` 同属数据目录；容器内为 `/data/secrets/pat.txt`，Windows/独立包为安装数据目录下的 `secrets\pat.txt`）。`<data>` 是 `connector.json` 所在目录：连接器运行期由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `storage_dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config`、`download` 与实例控制入口读取同一路径。该 PAT 即连接器接入使用的数据源账户 PAT，不另设 MCP 专用 PAT。
+- **读取与比较**：每次请求读取 PAT 文件（不缓存），因此 setup 写入或轮换 PAT 后立即生效；PAT 文件跟随符号链接，最终目标必须是可读普通文件（悬空链接、指向目录或不可读文件按未配置处理）。按 UTF-8 读取，去除首尾空白与 CR/LF 后与 Bearer token 做常量时间比较；令牌必须是单个不含空白/控制字符的令牌，且不超过 4096 字节。
 - **错误**：缺少 `Authorization`（或为空白）→ `401 auth.login_required`；`Authorization` 不是合法 `Bearer <token>`（scheme 不匹配、缺 token、token 含空白或超过 4096 字节）或不匹配连接器 PAT → `401 auth.token_invalid`；两者均带 `WWW-Authenticate: Bearer realm="feedstock-mcp"`。
-- **PAT 未配置**：PAT 文件缺失、不可读、不是可读普通文件、为空/仅空白、含控制字符、非法 UTF-8 或超过 4096 字节 → `503 service.unavailable`，detail 明确提示先完成 setup 或写入 PAT 文件；不泄露文件路径。
+- **PAT 未配置**：PAT 文件缺失、不可读（含悬空或指向目录的符号链接）、为空/仅空白、含空白/控制字符、非法 UTF-8 或令牌超过 4096 字节 → `503 service.unavailable`，detail 明确提示先完成 setup 或写入 PAT 文件；不泄露文件路径。
 - **端点不调用中心 `/auth/me`**：`/mcp` 的传输层认证只比对本地 PAT 文件，不请求中心。PAT 过期/撤销/账号禁用等状态由工具调用中心时由中心裁决，并以工具错误（`auth.*` 等中心错误码）返回。
 - **请求头解析**：`Authorization` scheme 大小写不敏感（`Bearer`/`bearer`）；`Bearer` 后为一个或多个空白加一个非空 token（不含空白）。校验顺序：先检查头存在与格式（401），再读取 PAT 文件（503），再比较（401）。
 
@@ -88,7 +88,7 @@
 ### 4.1 支持的协议修订
 
 - 本表面实现**初始化握手时代**的 MCP 修订：`2025-11-25`（默认）与 `2025-06-18`。两个修订在本表面所需的传输、生命周期与 tools 能力上一致；差异不影响本契约。
-- 不支持 `2026-07-28` 及之后的「无握手、逐请求 `_meta` 元数据」修订：不实现 `server/discover`、`resultType`、`Mcp-Method`/`Mcp-Name` 请求头、`subscriptions/listen` 或逐请求版本校验。客户端必须以 `initialize` 握手接入；仅支持现代修订的客户端会收到版本不支持或未初始化错误。
+- 不支持 `2026-07-28` 及之后的「无握手、逐请求 `_meta` 元数据」修订：不实现 `server/discover`、`resultType`、`Mcp-Method`/`Mcp-Name` 请求头、`subscriptions/listen` 或逐请求版本校验。客户端必须以 `initialize` 握手接入；仅支持现代修订的客户端不会获得工具能力：缺少/发送不支持的 `MCP-Protocol-Version` 的非 `initialize` 请求返回 `400` + JSON-RPC `-32602`，未知方法（如 `server/discover`）返回 `-32601`。服务端无状态，不强制先调用 `initialize`（见 §3.1），但客户端仍应按 MCP 生命周期先握手并发送协商后的版本头。
 - 协议修订只约束 MCP JSON-RPC 表面；中心/连接器仍是 v1 HTTP API（`/api/v1`、`/v1`）。
 
 ### 4.2 能力、生命周期与工具列表版本策略
@@ -123,7 +123,7 @@
 - 所有 HTTP 响应（含 problem、`202` 与 JSON-RPC 响应）带 `X-Request-Id` 与 `Cache-Control: no-store`；传输 problem 还带 `request_id`。
 - problem 的 `type` 为 `urn:feedstock:error:<code>`，`instance` 等于 `request_id`；不返回原始异常、堆栈或上游响应体。
 - 不支持 CORS：不返回 CORS 响应头，`OPTIONS` 返回 `405`。
-- 客户端断开连接时，服务端取消该请求上下文；不发送 JSON-RPC 响应。
+- 客户端断开连接时，服务端取消该请求上下文：中止进行中的中心请求（含 `feedstock_request_access` 的 `/auth/me`/`/grants/create` 阶段），不发送 JSON-RPC 响应；已取消的工具调用只记录安全的元数据日志。
 
 **响应状态**
 
@@ -187,7 +187,7 @@ MCP-Protocol-Version: 2025-11-25
 | `ping` | 请求 | 返回 `{}`；忽略 `params`；无副作用。 |
 | `tools/list` | 请求 | 返回 `{"tools":[...]}`，与 [tools.json](tools.json) 完全一致；无分页。 |
 | `tools/call` | 请求 | 校验 `params`；执行工具；成功或工具错误都返回 `result`（见第 5、6 节）。 |
-| `notifications/cancelled` | 通知 | 接受并忽略；不取消在途调用；HTTP `202`。 |
+| `notifications/cancelled` | 通知 | 接受并忽略；不取消在途调用（客户端断开连接才会取消，见 §4.3）；HTTP `202`。 |
 | 其他通知 | 通知 | 接受并忽略；HTTP `202`。 |
 | 其他请求方法 | 请求 | `-32601`（Method not found）；HTTP `200` + JSON-RPC 错误。 |
 
@@ -224,7 +224,7 @@ MCP-Protocol-Version: 2025-11-25
 | 项 | 值 |
 | --- | --- |
 | JSON-RPC 消息 / HTTP 请求体上限 | 1 MiB |
-| 中心 API 单次请求总超时 | 15 秒 |
+| 中心 API 单次请求总超时 | 15 秒（从发出到读完响应的总时限；慢滴流响应同样在超时后中止并映射 `mcp.center_unreachable`） |
 | 中心响应体读取上限 | 64 MiB |
 | 入站连接/读写超时 | 沿用连接器 HTTPS 服务配置 |
 
@@ -235,6 +235,7 @@ MCP-Protocol-Version: 2025-11-25
 - 每个 `/mcp` HTTP 请求有一个传输 `request_id`：沿用连接器 `X-Request-Id` 规则（客户端可提供匹配 `^[A-Za-z0-9_.-]{1,128}$` 的合法值，否则生成 `req_<32 位十六进制>`），在响应头 `X-Request-Id` 返回，并写入连接器请求日志。
 - 工具调用对中心的每次 HTTP 请求都发送 `X-Request-Id: <当前 request_id>`，并默认以本次传输请求 ID 作为工具结果 `request_id`；若中心响应返回合法 `request_id`（problem 的 `request_id` 或 `X-Request-Id`），以响应值为准，并传递给后续中心请求（如 `request_access` 的 `/auth/me` → `/grants/create`）。此时工具结果 `request_id` 可能与 HTTP 响应头 `X-Request-Id` 不同（传输头保持传输 ID）。
 - 成功结果与工具错误都包含 `request_id`；传输 problem 也包含。它用于关联中心日志/审计与连接器日志。
+- 默认生成值为 `req_<32 位十六进制>`；示例中的 UUID 形式 `request_id` 表示客户端提供的合法 `X-Request-Id`（或中心返回值），同样符合本规则。
 
 ### 5.2 成功结果
 
@@ -408,8 +409,8 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [
 3. `initialize` 结果按 [server.json](server.json) 的 `initialize_result` 校验 `protocolVersion`、`capabilities`、`serverInfo`、`instructions`；`serverInfo.version` 与连接器版本一致；协商逻辑按 4.4 节覆盖 `2025-11-25`、`2025-06-18` 与不支持版本。
 4. 对每个工具：用 `examples/<tool>.request.json` 的 `params.arguments` 校验 `inputSchema`；用 `examples/<tool>.result.json` 的 `structuredContent` 校验 `outputSchema` 并确认 `content[0].text` 解析后等于 `structuredContent`；错误示例的文本校验 `schemas/tool-error.json`，且错误结果无 `structuredContent`。
 5. 端点：loopback 允许；非 loopback 对端 `403 access.denied`；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` `404`。
-6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读、为空或格式非法 `503 service.unavailable`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
+6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读（含悬空/目录符号链接）、为空或格式非法 `503 service.unavailable`；指向可读普通文件的符号链接可用；自定义 `storage_dir` 时仍按 `connector.json` 目录读取 `<data>/secrets/pat.txt`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
 7. 协议：`Accept`/`Content-Type`/`Content-Encoding` 与大小/媒体类型顺序；不支持或缺失 `MCP-Protocol-Version` → `400` + `-32602` + `data.supported`；通知 → `202`；工具错误为 HTTP `200` + `isError:true`；所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`、无 SSE、无 CORS 头。
-8. 工具：三工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具。
+8. 工具：三工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
 9. 敏感信息扫描：日志与错误文本中不出现 PAT、`Authorization`、`q`、`purpose`、`tags`、请求/响应体、原文标记与 `connector_url`。
 10. 连接器既有 `/v1/projects/ingest`、`/v1/files/content` 行为不回归；连接器 MCP 测试位于 `src/connector/test/mcp*.test.ts`（`cd src/connector && npm test`）。

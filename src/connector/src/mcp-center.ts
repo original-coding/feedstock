@@ -82,7 +82,10 @@ export class McpCenterClient {
 
   /**
    * POST a center API endpoint. Resolves with status/body/headers for any HTTP response;
-   * rejects with CenterUnreachableError when no complete response was received.
+   * rejects with CenterUnreachableError when no complete response was received, when the
+   * total timeout elapses (including slow trickling bodies), or when `signal` aborts.
+   *
+   * The timeout is a deadline for the whole request, not a socket idle timeout.
    */
   async post(
     pat: string,
@@ -90,6 +93,7 @@ export class McpCenterClient {
     query: URLSearchParams | undefined,
     body: unknown,
     requestId: string,
+    signal?: AbortSignal,
   ): Promise<McpCenterResponse> {
     const url = new URL(this.baseUrl.toString());
     url.pathname = joinUrlPath(url.pathname, suffix);
@@ -109,13 +113,31 @@ export class McpCenterClient {
 
     return await new Promise<McpCenterResponse>((resolvePromise, reject) => {
       let settled = false;
+      let timer: NodeJS.Timeout | undefined;
+      let req: ReturnType<typeof https.request> | undefined;
+      const cleanup = () => {
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        signal?.removeEventListener('abort', onAbort);
+      };
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
+        cleanup();
         fn();
       };
       const fail = () => finish(() => reject(new CenterUnreachableError()));
-      let req: ReturnType<typeof https.request>;
+      const onAbort = () => {
+        if (settled) return;
+        req?.destroy(Object.assign(new Error('center request aborted'), { code: 'ABORT_ERR' }));
+        fail();
+      };
+      if (signal?.aborted) {
+        fail();
+        return;
+      }
       try {
         req = https.request(
           url,
@@ -141,6 +163,9 @@ export class McpCenterClient {
             res.on('data', onData);
             res.on('error', fail);
             res.on('aborted', fail);
+            res.on('close', () => {
+              if (!res.complete) fail();
+            });
             res.on('end', () => {
               if (!res.complete) {
                 fail();
@@ -163,10 +188,16 @@ export class McpCenterClient {
         fail();
         return;
       }
-      req.setTimeout(this.timeoutMs, () => {
-        req.destroy(Object.assign(new Error('center request timed out'), { code: 'ETIMEDOUT' }));
-      });
+      timer = setTimeout(() => {
+        req?.destroy(Object.assign(new Error('center request timed out'), { code: 'ETIMEDOUT' }));
+        fail();
+      }, this.timeoutMs);
+      timer.unref?.();
+      signal?.addEventListener('abort', onAbort, { once: true });
       req.on('error', fail);
+      req.on('close', () => {
+        if (!settled) fail();
+      });
       req.end(bodyBuffer);
     });
   }
@@ -242,10 +273,6 @@ export function toolFailureFromCenter(res: McpCenterResponse, fallbackRid: strin
     };
   }
   return { code: 'mcp.center_invalid_response', request_id: preferredRequestId(null, res, fallbackRid) };
-}
-
-export function toolFailureUnreachable(fallbackRid: string): ToolError {
-  return { code: 'mcp.center_unreachable', request_id: fallbackRid };
 }
 
 /** Decode a center JSON object strictly; returns undefined on invalid UTF-8/JSON or non-object. */

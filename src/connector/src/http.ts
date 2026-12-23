@@ -126,6 +126,8 @@ function readBody(req: IncomingMessage, limit: number): Promise<Buffer> {
 
 export interface RequestHandlerDeps {
   config: ConnectorConfig;
+  /** Path of the loaded connector.json; its directory is `<data>` for the PAT file. */
+  configPath?: string;
   ingest: IngestService;
   fetch: FetchService;
   logger: Logger;
@@ -142,7 +144,7 @@ export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void
 
 export function createRequestHandler(deps: RequestHandlerDeps): RequestHandler {
   const { config, ingest, fetch, logger } = deps;
-  const mcp = createMcpEndpoint({ config, logger });
+  const mcp = createMcpEndpoint({ config, configPath: deps.configPath, logger });
 
   async function handleIngest(req: IncomingMessage, res: ServerResponse, ctx: RequestContext): Promise<void> {
     // 1. Direct TCP peer must be loopback; proxy headers are never trusted.

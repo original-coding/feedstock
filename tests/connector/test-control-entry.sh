@@ -1869,6 +1869,7 @@ assert_eq "0" "$RUN_RC" "help mcp exits 0"
 assert_contains "$RUN_OUT" "feedstock-connector mcp config" "help mcp documents mcp config"
 assert_contains "$RUN_OUT" "PAT" "help mcp mentions PAT"
 assert_contains "$RUN_OUT" "勿写入日志" "help mcp warns about sensitive PAT"
+assert_contains "$RUN_OUT" "listen_host 必须覆盖 loopback" "help mcp documents the listen_host loopback requirement"
 run_entry "$ROOT_DIR" mcp --help
 assert_eq "0" "$RUN_RC" "mcp --help exits 0"
 assert_contains "$RUN_OUT" "用法: feedstock-connector mcp config" "mcp --help shows mcp usage"
@@ -1983,6 +1984,25 @@ assert_eq "https://127.0.0.1:9044/mcp" "$(json_field "$TMP_ROOT/mcp-config-port-
 cp "$DIR/install.env.bak" "$ROOT_DIR/install.env"
 cp "$DIR/config.port.bak" "$ROOT_DIR/data/connector.json"
 
+# listen_host 不覆盖 loopback：JSON/人读仍输出配置，但 stderr 给出中文提示且 instructions 标明本地 MCP 不可用。
+cp "$ROOT_DIR/data/connector.json" "$DIR/config.listen.bak"
+"$NODE_BIN" -e 'const fs=require("fs");const p=process.argv[1];const j=JSON.parse(fs.readFileSync(p,"utf8"));j.listen_host="192.168.1.10";fs.writeFileSync(p,JSON.stringify(j,null,2));' "$ROOT_DIR/data/connector.json"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "mcp config with non-loopback listen_host still exits 0"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/mcp-config-nonloopback.json"
+assert_valid_json "$TMP_ROOT/mcp-config-nonloopback.json" "non-loopback listen_host still outputs JSON"
+assert_eq "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP_ROOT/mcp-config-nonloopback.json")" "non-loopback listen_host keeps the documented JSON fields"
+assert_contains "$RUN_ERR" "listen_host=192.168.1.10" "non-loopback listen_host warning names the configured host"
+assert_contains "$RUN_ERR" "未覆盖 loopback" "non-loopback listen_host warning explains the loopback requirement"
+assert_contains "$RUN_ERR" "本地 MCP 不可用" "non-loopback listen_host warning says local MCP is unavailable"
+assert_contains "$(json_field "$TMP_ROOT/mcp-config-nonloopback.json" instructions)" "未覆盖 loopback" "non-loopback listen_host instructions carry the warning"
+assert_contains "$RUN_OUT" "listen_host=192.168.1.10" "non-loopback JSON instructions name the configured host"
+run_entry "$ROOT_DIR" mcp config
+assert_eq "0" "$RUN_RC" "human mcp config with non-loopback listen_host exits 0"
+assert_contains "$RUN_ERR" "未覆盖 loopback" "human mcp config prints the non-loopback warning to stderr"
+assert_contains "$RUN_OUT" "未覆盖 loopback" "human mcp config instructions carry the warning"
+cp "$DIR/config.listen.bak" "$ROOT_DIR/data/connector.json"
+
 # CA 文件存在时输出宿主路径与指纹；文件不存在时回退 null。
 if [ "$HAVE_OPENSSL" -eq 1 ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -keyout "$DIR/ca.key" -out "$ROOT_DIR/data/secrets/ca.crt" -days 1 -sha256 -subj '/CN=control-entry-test-ca' >/dev/null 2>&1
@@ -2018,6 +2038,26 @@ run_entry "$ROOT_DIR" mcp config --json
 assert_eq "2" "$RUN_RC" "mcp config with invalid PAT exits 2"
 assert_contains "$RUN_ERR" "无效" "mcp config with invalid PAT says it is invalid"
 assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_has internal space" "mcp config invalid PAT error does not leak the PAT content"
+
+# PAT 符号链接：跟随到可读普通文件时接受；悬空链接与指向目录拒绝（与运行时/下载一致）。
+printf 'fspat_control_entry_secret_pat_0123456789\n' >"$DIR/pat.real"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+ln -s "$DIR/pat.real" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "0" "$RUN_RC" "mcp config accepts a PAT symlink to a readable regular file"
+assert_contains "$RUN_OUT" "fspat_control_entry_secret_pat_0123456789" "mcp config reads the PAT through a symlink"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+ln -s "$DIR/missing-pat.txt" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config rejects a dangling PAT symlink"
+assert_contains "$RUN_ERR" "PAT" "dangling PAT symlink error mentions PAT"
+rm -f "$ROOT_DIR/data/secrets/pat.txt"
+mkdir -p "$ROOT_DIR/data/secrets/pat-dir"
+ln -s "$ROOT_DIR/data/secrets/pat-dir" "$ROOT_DIR/data/secrets/pat.txt"
+run_entry "$ROOT_DIR" mcp config --json
+assert_eq "2" "$RUN_RC" "mcp config rejects a PAT symlink to a directory"
+assert_contains "$RUN_ERR" "PAT" "directory PAT symlink error mentions PAT"
+rm -rf "$ROOT_DIR/data/secrets/pat.txt" "$ROOT_DIR/data/secrets/pat-dir"
 cp "$DIR/pat.bak" "$ROOT_DIR/data/secrets/pat.txt"
 mv "$ROOT_DIR/data/connector.json" "$DIR/config.mcp.bak"
 run_entry "$ROOT_DIR" mcp config --json
@@ -2507,8 +2547,14 @@ for (const needle of [
   'feedstock-connector mcp config', '--json 仅支持 status、info、download 与 mcp config',
   'streamable-http', 'mcp_servers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
   'PAT（敏感）', '勿写入日志',
+  'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
+  'ReadAllBytes', 'UTF8Encoding($false, $true)', '令牌超过 4096 字节', 'IsWhiteSpace',
 ]) {
   if (!text.includes(needle)) problems.push(`missing ${needle}`);
+}
+// CA 可读性：ca_file 只在 ReadAllText 成功后设置；读取失败时 ca_file/ca_fingerprint 为 null。
+if (!/try \{\s*\$pem = \[System\.IO\.File\]::ReadAllText\(\$caHost[\s\S]{0,160}?\$caFile = \$caHost[\s\S]{0,160}?\} catch \{[\s\S]{0,120}?\$caFile = \$null/.test(text)) {
+  problems.push('CA readability: ca_file must only be set after a successful read and reset to null on read failure');
 }
 const pidHelperMatch = text.match(/function Stop-ProcessFromPidFile[\s\S]*?\r?\n\}/);
 if (!pidHelperMatch) {

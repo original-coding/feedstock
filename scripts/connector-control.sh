@@ -69,7 +69,6 @@ INGEST_TASK_DIR=""
 INGEST_STALE_SECONDS=3600
 DOWNLOAD_PROJECT_ID=""
 DOWNLOAD_FILE_ID=""
-DOWNLOAD_OUT_RAW=""
 DOWNLOAD_TARGET=""
 DOWNLOAD_FORCE=0
 DOWNLOAD_TASK_DIR=""
@@ -1307,7 +1306,7 @@ container_ingest_classify_path() { # path
 }
 
 # root 安装时宿主 data/ 归 root，容器以 CONNECTOR_UID 运行，需要把任务目录与复制文件 chown 给容器 UID。
-container_ingest_needs_chown() {
+container_task_needs_chown() {
   local host_uid="${HOST_UID:-$(id -u 2>/dev/null || printf '0')}"
   [ "$host_uid" = "0" ] && [ -n "${CONNECTOR_UID:-}" ] && [ "$CONNECTOR_UID" != "0" ]
 }
@@ -1439,7 +1438,7 @@ cmd_ingest_container() {
     chmod 0700 -- "$ingest_root" 2>/dev/null || die "无法设置任务临时目录根权限：$ingest_root" "请检查数据目录权限后重试：feedstock-connector ingest --request <文件>"
     local owner="${CONNECTOR_UID:-0}:${HOST_GID:-${CONNECTOR_UID:-0}}"
     local need_chown=0
-    if container_ingest_needs_chown; then
+    if container_task_needs_chown; then
       need_chown=1
       chown "$owner" -- "$ingest_root" || die "无法设置任务临时目录归属（$owner）：$ingest_root" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector ingest --request <文件>"
     fi
@@ -1545,12 +1544,24 @@ cleanup_stale_download_tmp() {
 # ---------------------------------------------------------------------------
 
 # 读取并校验 PAT 文件，成功设置 PAT_TOKEN；失败直接 usage_error（退出 2，不输出 PAT 内容）。
+# 与运行时/下载规则一致：跟随符号链接，最终目标必须是可读普通文件；令牌去首尾空白后为
+# 单个不含空白/控制字符的令牌，最多 4096 字节。
 read_pat_token() { # pat_file
-  local pat_file="$1" text pat
+  local pat_file="$1" text pat size bytes
   if [ ! -f "$pat_file" ] || [ ! -r "$pat_file" ]; then
     usage_error "未找到可用的 PAT 文件：$pat_file" \
       "请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets/pat.txt。"
   fi
+  size="$(stat -Lc '%s' -- "$pat_file" 2>/dev/null || true)"
+  case "$size" in
+    ''|*[!0-9]*) ;;
+    *)
+      if [ "$size" -gt 8192 ]; then
+        usage_error "PAT 文件内容无效（文件过大）：$pat_file" \
+          "请重新完成配置：feedstock-connector setup"
+      fi
+      ;;
+  esac
   text="$(cat -- "$pat_file" 2>/dev/null || true)"
   pat="$(printf '%s' "$text" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   if [ -z "$pat" ]; then
@@ -1563,6 +1574,11 @@ read_pat_token() { # pat_file
         "请重新完成配置：feedstock-connector setup"
       ;;
   esac
+  bytes="$(printf '%s' "$pat" | wc -c | tr -d ' ')"
+  if [ "${bytes:-0}" -gt 4096 ]; then
+    usage_error "PAT 文件内容无效（令牌超过 4096 字节）：$pat_file" \
+      "请重新完成配置：feedstock-connector setup"
+  fi
   PAT_TOKEN="$pat"
 }
 
@@ -1597,6 +1613,14 @@ mcp_config_host_path() { # raw path -> host path (maps container /data to the ho
     /data/*) printf '%s/%s' "$CONNECTOR_DATA_DIR" "${raw#/data/}" ;;
     /*) printf '%s' "$raw" ;;
     *) printf '%s/%s' "$CONNECTOR_DATA_DIR" "$raw" ;;
+  esac
+}
+
+# /mcp 只接受 loopback 对端；listen_host 必须覆盖 loopback，否则本地 MCP 不可用。
+mcp_listen_host_covers_loopback() { # listen_host（空值按配置校验默认视为覆盖）
+  case "$1" in
+    ''|0.0.0.0|::|127.0.0.1|::1|localhost|::ffff:127.0.0.1) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -1660,6 +1684,12 @@ cmd_mcp() { # json_flag args...
   local instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
   if [ "$INSTALL_KIND" = "container" ]; then
     instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用；容器内数据目录为 /data。'
+  fi
+  local listen_host
+  listen_host="$(mcp_config_json_string "$cfg" listen_host)"
+  if ! mcp_listen_host_covers_loopback "$listen_host"; then
+    instructions="$instructions；注意：listen_host=$listen_host 未覆盖 loopback，本地 MCP 不可用。"
+    printf '注意：connector.json 的 listen_host=%s 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。\n' "$listen_host" >&2
   fi
 
   if [ "$json_flag" -eq 1 ]; then
@@ -1762,7 +1792,6 @@ download_resolve_target() { # raw out
 parse_download_args() {
   DOWNLOAD_PROJECT_ID=""
   DOWNLOAD_FILE_ID=""
-  DOWNLOAD_OUT_RAW=""
   DOWNLOAD_TARGET=""
   DOWNLOAD_FORCE=0
   local pid="" fid="" out="" force=0 saw_pid=0 saw_fid=0 saw_out=0 raw
@@ -1829,7 +1858,6 @@ parse_download_args() {
   DOWNLOAD_PROJECT_ID="$UUID_NORM"
   download_validate_uuid "file-id" "$fid"
   DOWNLOAD_FILE_ID="$UUID_NORM"
-  DOWNLOAD_OUT_RAW="$out"
   DOWNLOAD_FORCE="$force"
   if ! DOWNLOAD_TARGET="$(download_resolve_target "$out")" || [ -z "$DOWNLOAD_TARGET" ]; then
     usage_error "无法解析 --out 路径：$out" "请检查目标路径后重试。"
@@ -1934,7 +1962,7 @@ cmd_download_container() { # json_flag
   chmod 0700 -- "$root" 2>/dev/null || die "无法设置下载任务临时目录根权限：$root" "请检查数据目录权限后重试：feedstock-connector download ..."
   local owner="${CONNECTOR_UID:-0}:${HOST_GID:-${CONNECTOR_UID:-0}}"
   local need_chown=0
-  if container_ingest_needs_chown; then
+  if container_task_needs_chown; then
     need_chown=1
     chown "$owner" -- "$root" || die "无法设置下载任务临时目录归属（$owner）：$root" "请确认容器运行 UID 可访问数据目录后重试：feedstock-connector download ..."
   fi
@@ -2567,6 +2595,8 @@ print_help_mcp() {
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、
     data/secrets/pat.txt 与 CA 文件（容器形态也不启动容器）。
   - PAT 缺失、不可读或为空时退出 2 并提示先完成 setup；PAT 过期/撤销无法离线判断，工具调用时由中心校验。
+  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
+    mcp config 会在 stderr 给出提示。
   - 输出（--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - --json 输出字段：transport、url、headers、ca_file、ca_fingerprint、data_dir、download_command、
     mcp_servers、instructions（stdout 仅 JSON）。

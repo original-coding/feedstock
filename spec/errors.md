@@ -70,6 +70,18 @@
 - `422 version.unsupported`：`schema_version` 缺失或不等于 `"1"`。
 - 认证、所有权与可见性沿用通用规则：未认证 401；需先改密/账号停用等 403；连接器不存在或非所有者且非管理员 404 `resource.not_found`（不泄露存在性；管理员可为任意连接器签发）。
 
+### 3.2 CLI 下载本地错误码与限制
+
+`feedstock-connector download` 是连接器主机上的 CLI 命令，不是 HTTP 端点，也不在 MCP 工具列表中；失败时以中文诊断写 stderr（`错误：<message>（错误码：<code>[；请求 ID：<request_id>]）`），stdout 不输出结果。退出码：`0` 成功；`1` 运行期/目标/中心/连接器/校验/写入/连接器未运行错误；`2` 用法/配置/PAT/CA 错误。
+
+下载命令使用的错误码分为三类：
+
+- **CLI 本地目标/写入码**（仅 CLI 使用，不在 `/mcp` 端点出现）：`download.target_exists`（目标已存在且未 `--force`）、`download.target_is_directory`（目标为目录）、`download.target_not_regular`（目标不是普通文件/符号链接）、`download.write_failed`（无法检查目标路径或路径权限错误）。
+- **下载本地校验/传输码**（沿用 `mcp.*` 命名，但仅出现在 CLI stderr，不属于 `spec/mcp/errors.json` 的 MCP 端点或工具错误码）：`mcp.download_too_large`（文件超过 1 GiB 上限：`1,073,741,824` 字节，`Content-Length` 或实际流式字节超限）、`mcp.download_incomplete`（响应中断或字节数与 `Content-Length` 不符）、`mcp.download_hash_mismatch`（响应头或实际 SHA-256 与 ticket `file_hash` 不符）、`mcp.download_write_failed`（创建临时文件、写入、`fsync` 或原子重命名失败）、`mcp.center_unreachable`/`mcp.center_invalid_response`（访问中心失败或响应非法）、`mcp.connector_unreachable`/`mcp.connector_invalid_response`（直连连接器取数失败或响应非法）。
+- **透传码**：中心或连接器返回合法 problem 时保留其稳定 `code` 与安全 `message`（如 `resource.not_found`、`access.denied`、`connector.offline`、`ticket.invalid`/`ticket.expired`/`ticket.used`、`auth.*`、`validation.failed`、`service.unavailable`）；这些码的语义见第 3 节，不改写。文件不属于请求项目时使用 `resource.not_found`。
+
+`spec/mcp/errors.json` 只描述 `/mcp` 端点错误与 MCP 工具错误；CLI 下载错误码、1 GiB 上限与退出码以本小节和 `docs/mcp.md` 第 7 节为准。超限、校验失败、写入失败或响应中断均不写入最终目标、清理临时文件并保留旧目标。
+
 ## 4. 示例
 
 ```json

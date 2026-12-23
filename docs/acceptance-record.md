@@ -1,36 +1,34 @@
 # feedstock 当前验收记录
 
-> 验收日期：2026-12-23（连接器内嵌本地 MCP 与三工具、宿主机 CLI `download` / `mcp config`、容器 `ingest` 任务临时目录、旧独立 MCP 退役、连接器包与安装器回归、全量 E2E 门禁；Asia/Shanghai，16:27–16:49）
-> 验收基线：功能与测试提交 `9985c2912fd3`（分支 `e05-e2e-acceptance`，基于 `integration/connector-embedded-mcp`）；验收记录/题单文档提交 `5e1a7b8` 上复跑 `e2e-installers.sh` 27/27（118s）、`npm test` 239/239、`check-docs` 与差异检查均通过；后续仅验收记录文字补充，不改变连接器/中心包输入路径、测试行为与业务权限、审批或检索规则
+> 验收日期：2026-12-23（连接器内嵌本地 MCP 与三工具、宿主机 CLI `download` / `mcp config`、容器 `ingest` 任务临时目录、旧独立 MCP 退役、代码评审修复、连接器包与安装器回归、全量 E2E 门禁；Asia/Shanghai，17:18–17:29）
+> 验收基线：功能、测试与文档提交 `253f00cabe183460c973da98e8633100afa8b2b1`（`253f00c`，分支 `e06-review-fixes`，基于 `integration/connector-embedded-mcp@512d117`）；本提交包含评审修复（PAT 路径/符号链接统一、中心总超时与断连取消、Windows CA 可读性、`listen_host` 提示、下载错误码/1 GiB 上限契约、`request_id` 规则与文档一致化）；后续仅验收记录与题单文字补充，不改变连接器/中心包输入路径、测试行为与业务权限、审批或检索规则
 > 自动化验收环境：Linux 本机（Docker 29.7.2 / Docker Compose v5.5.0 / OpenSSL 3.0.2）；全量 E2E 按设计重置并重建开发栈 `feedstock`（8443）；人工验收环境 `feedstock-demo`（8543）未更新；部署/安装器/离线包验证使用独立临时项目、端口与工作目录并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），本轮未创建或更新
-> 验收对象：连接器 HTTPS 服务内嵌的本地 MCP（`POST /mcp`、仅同主机 loopback、连接器 PAT、三工具、无下载工具、不代理原文）、全局 CLI `download` 与 `mcp config`、容器 `ingest` 的 `.ingest-tmp` 复制/路径改写/清理与 `storage/locks` 移除、旧独立 `feedstock-mcp` 退役（`src/mcp`/`src/cmd/feedstock-mcp`/`scripts/package-mcp.sh`/`scripts/e2e-mcp.sh`/`tests/mcp` 删除）、Linux 容器离线包与独立包、Windows 安装包与托盘应用（结构/脚本/编码静态检查）、安装/升级/卸载、数据治理 SKILL 独立包、中心 Linux 安装器与部署 CA/签发流程回归
-> 结论：**本轮分项与全量门禁全部通过（退出码均为 0）**，含 `bash scripts/e2e.sh --with-gates` 全绿（279s）。MCP 仅为连接器主机本地的同主机能力；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署或远端 MCP/远端文件系统/远端下载交付，这些不属于当前设计，也不列为待办。Windows 原生实机行为、系统信任安装成功路径、L5 真实业务语料检索验收、真实多机/NAT 等仍未完成；语义召回冻结门禁/公开集评测本轮未重跑（见第 1.3 节与第 3 节）。
+> 验收对象：连接器 HTTPS 服务内嵌的本地 MCP（`POST /mcp`、仅同主机 loopback、连接器 PAT、三工具、无下载工具、不代理原文）、全局 CLI `download` 与 `mcp config`、容器 `ingest` 的 `.ingest-tmp` 复制/路径改写/清理与 `storage/locks` 移除、旧独立 `feedstock-mcp` 退役（`src/mcp`/`src/cmd/feedstock-mcp`/`scripts/package-mcp.sh`/`scripts/e2e-mcp.sh`/`tests/mcp` 删除）、PAT 路径与符号链接/可读性统一、中心请求总超时与客户端断连取消、Windows `mcp config` CA 可读性与 `listen_host` 提示、下载错误码/1 GiB 上限契约、Linux 容器离线包与独立包、Windows 安装包与托盘应用（结构/脚本/编码静态检查）、安装/升级/卸载、数据治理 SKILL 独立包、中心 Linux 安装器与部署 CA/签发流程回归
+> 结论：**本轮分项与全量门禁全部通过（退出码均为 0）**，含 `bash scripts/e2e.sh --with-gates` 全绿（约 276s）。MCP 仅为连接器主机本地的同主机能力；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署或远端 MCP/远端文件系统/远端下载交付，这些不属于当前设计，也不列为待办。Windows 原生实机行为、系统信任安装成功路径、L5 真实业务语料检索验收、真实多机/NAT 等仍未完成；语义召回冻结门禁/公开集评测本轮未重跑（见第 1.3 节与第 3 节）。
 
 ## 1. 本轮结果
 
 | 门禁 / 专项 | 命令 | 退出码 / 耗时 | 结果摘要 |
 | --- | --- | --- | --- |
-| 连接器单元/集成测试 | `cd src/connector && npm test` | 0 / 9s | 239 tests / 239 pass，0 fail、0 skipped（含 `mcp-*.test.ts` 与 `download.test.ts`） |
+| 连接器单元/集成测试 | `cd src/connector && npm test` | 0 / 8s | 247 tests / 247 pass，0 fail、0 skipped（含 `mcp-*.test.ts`、`mcp-center.test.ts` 与 `download.test.ts`） |
 | 连接器类型检查 | `cd src/connector && npm run typecheck` | 0 / 1s | 通过 |
 | 连接器 shell 测试（总入口） | `bash scripts/e2e-installers.sh` 首先运行 6 个脚本 | 0 / 约 53s | 6 个脚本全部通过；单独复核断言数见下 |
-| 实例控制入口 | `bash tests/connector/test-control-entry.sh` | 0 / 22s | 745 passed，0 failed（含容器 `.ingest-tmp`/`.download-tmp`、`mcp config` 离线、`download` 未运行/覆盖/目录/清理、无 `--direct`/宿主只读挂载负向断言） |
-| 全局 CLI | `bash tests/connector/test-global-cli.sh` | 0 / 8s | pass: 757，fail: 0（含 `download`/`mcp config` 帮助/参数校验/`--json` 白名单/`--home` 转发） |
+| 实例控制入口 | `bash tests/connector/test-control-entry.sh` | 0 / 22s | 763 passed，0 failed（含容器 `.ingest-tmp`/`.download-tmp`、`mcp config` 离线、`listen_host` 非 loopback 提示、PAT 符号链接、`download` 未运行/覆盖/目录/清理、无 `--direct`/宿主只读挂载负向断言） |
+| 全局 CLI | `bash tests/connector/test-global-cli.sh` | 0 / 8s | pass: 760，fail: 0（含 `download`/`mcp config` 帮助/参数校验/`--json` 白名单/`--home` 转发、`listen_host` 帮助提示） |
 | 容器安装器/控制入口/任务临时目录 | `bash tests/connector/test-container-install.sh` | 0 / 6s | pass: 497，fail: 0（含 `.ingest-tmp` 复制改写、`.download-tmp` 校验复制、`mcp config`、无宿主源文件挂载/无 `--direct`/无 `storage/locks`） |
 | 独立包安装器 | `bash tests/connector/test-standalone-install.sh` | 0 / 15s | pass: 344，fail: 0（含 `mcp config`、`download` 宿主目标/覆盖/停止提示、升级保数据） |
-| Windows 模板/安装器/卸载器静态检查 | `bash tests/connector/test-windows-files.sh` | 0 / <1s | 107 passed，0 failed（含 `download`/`mcp config` 帮助、映射、`--json` 白名单、无旧独立 MCP、无秘密/PEM 字面量） |
+| Windows 模板/安装器/卸载器静态检查 | `bash tests/connector/test-windows-files.sh` | 0 / <1s | 109 passed，0 failed（含 `download`/`mcp config` 帮助、映射、`--json` 白名单、`listen_host` 提示、CA 不可读回落、PAT 严格读取、无旧独立 MCP、无秘密/PEM 字面量） |
 | SKILL 独立包校验 | `bash tests/connector/test-skill-package.sh` | 0 / 1s | 全部断言通过（仅治理包、9 文件、CLI-only、停止条件、`--format tar.gz`） |
-| SKILL 打包 | `bash scripts/package-skills.sh` | 0 / <1s | 仅 `feedstock-data-governance.zip`；9 文件、53,042 字节、sha256 `82f1f296b4b570b5eb561dd38fec1b752939d5659ba7102c9a6c1f81e8c83b90` |
-| 连接器包构建与校验 | `bash scripts/package-connector.sh`（另在 `e2e.sh` 内以 `--smoke` 重建最终产物） | 0 / 21s（`e2e.sh` 内 22s） | `verify: PASS`（Linux full-smoke + Windows 结构/哈希/条目；Windows 原生 SKIPPED）；最终产物见 1.1；`smoke: ok`、`connector_online: true`、`cli_ingest_status: unchanged` |
-| 部署安装器端到端（默认） | `bash scripts/e2e-installers.sh` | 0 / 116s（验证 57.2s） | 27/27 用例通过（含 6 个连接器测试）；本地 MCP 端点/三工具/L2 申请、`mcp config`、`download`、PAT 生命周期；敏感扫描 133 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中（其中 `mcp config` 8 目标仅 PAT 例外，落盘捕获已脱敏）；无残留容器/网络/卷/镜像，9143/9644 空闲；开发栈与人工验收栈保持健康 |
-| 部署安装器端到端（`--no-build`） | `bash scripts/e2e-installers.sh --no-build` | 0 / 115s（验证 57.0s） | 复用 `tmp/center-package/feedstock-center-9985c2912.tar.gz` 与与当前 HEAD 兼容的连接器包；27/27 通过；敏感扫描 133 目标 → 0 命中 |
-| 部署安装器端到端（最终包复验） | `bash scripts/e2e-installers.sh --no-build`（在 `e2e.sh` 重建最终连接器包后） | 0 / 116s（验证 57.3s） | 复用最终连接器包（Linux sha256 `aabe1910…`、Windows sha256 `3748df21…`）与中心发布包；27/27 通过；敏感扫描 133 目标 → 0 命中 |
-| 离线包端到端 | `bash scripts/e2e-offline-packages.sh --rebuild` | 0 / 170s | 重建当前 HEAD 中心离线包与容器包；离线包校验、中心安装、容器连接器安装/升级/卸载/重装、在线三态、本地 MCP（含非 loopback `172.27.152.155 → 403`）、PAT 缺失/轮换、`/data`+宿主绝对/相对+重名 `ingest`（`.ingest-tmp` 清理、无 `storage/locks`）、MCP 三工具、`mcp config`、容器 `download`（`.download-tmp` 清理）全部通过；敏感扫描 65 目标（`mcp config` 7 目标仅 PAT 例外）/ 15 条已知秘密 / 5 类兜底模式 → 0 命中；无残留离线容器/网络/项目镜像，9153/9654 空闲 |
-| 全量 E2E + 门禁 | `bash scripts/e2e.sh --with-gates` | 0 / 279s | 全绿：reset 2s、dev-up 14s、后端 E2E 60/60（50s）、连接器包+smoke 22s、Web E2E 78s、日志扫描 0 命中、docs 检查 1s、Go 测试 70s（临时 PG 55439）、contract-check 30s、embedding pytest 3s、web check 7s；结论“全绿” |
-| 文档检查 | `bash scripts/check-docs.sh` | 0 / 1s | OK（79 个 Markdown、783 条相对链接；README 87/120 行，AGENTS 100/180 行） |
+| SKILL 打包 | `bash scripts/package-skills.sh` | 0 / <1s | 仅 `feedstock-data-governance.zip`；9 文件、53,080 字节、sha256 `24a3ae2b3fb7c272a73292de601a2ff6fcad20fa9b1468ce105ca48d57289f21`（`docs/data-governance.md` 同步后重建） |
+| 连接器包构建与校验 | `bash scripts/package-connector.sh`（另在 `e2e.sh` 内以 `--smoke` 重建最终产物） | 0 / 21s（`e2e.sh` 内 23s） | `verify: PASS`（Linux full-smoke + Windows 结构/哈希/条目；Windows 原生 SKIPPED）；最终产物见 1.1；`smoke: ok`、`connector_online: true`、`cli_ingest_status: unchanged` |
+| 部署安装器端到端（默认） | `bash scripts/e2e-installers.sh` | 0 / 约 122s（验证 66.1s） | 27/27 用例通过（含 6 个连接器测试）；本地 MCP 端点/三工具/L2 申请、`mcp config`、`download`、PAT 生命周期；敏感扫描 133 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中（其中 `mcp config` 8 目标仅 PAT 例外，落盘捕获已脱敏）；无残留容器/网络/卷/镜像，9143/9644 空闲；开发栈与人工验收栈保持健康；使用连接器包 Linux sha256 `859ae656…` / Windows `108b8776…`（commit `253f00c`）与中心发布包 `d0256fdd…` |
+| 离线包端到端 | `bash scripts/e2e-offline-packages.sh --rebuild` | 0 / 约 177s | 重建当前 HEAD 中心离线包与容器包；离线包校验、中心安装、容器连接器安装/升级/卸载/重装、在线三态、本地 MCP（含非 loopback `172.27.152.155 → 403`）、PAT 缺失/轮换、`/data`+宿主绝对/相对+重名 `ingest`（`.ingest-tmp` 清理、无 `storage/locks`）、MCP 三工具、`mcp config`、容器 `download`（`.download-tmp` 清理）全部通过；敏感扫描 65 目标（`mcp config` 7 目标仅 PAT 例外）/ 15 条已知秘密 / 5 类兜底模式 → 0 命中；无残留离线容器/网络/项目镜像，9153/9654 空闲 |
+| 全量 E2E + 门禁 | `bash scripts/e2e.sh --with-gates` | 0 / 约 276s | 全绿：reset 2s、dev-up 15s、后端 E2E 60/60（49s）、连接器包+smoke 23s、Web E2E 80s、日志扫描 0 命中、docs 检查 0s、Go 测试 72s（临时 PG 55439）、contract-check 22s、embedding pytest 3s、web check 7s；结论“全绿”；重建最终连接器包（Linux `7aa2fab3…`、Windows `97fd3672…`，commit `253f00c`） |
+| 文档检查 | `bash scripts/check-docs.sh` | 0 / 1s | OK（79 个 Markdown、784 条相对链接；README 87/120 行，AGENTS 100/180 行） |
 | 差异检查 | `git -c core.whitespace=cr-at-eol diff --check` | 0 / — | 通过 |
 
-最终 HEAD 复跑（文档提交 `5e1a7b8`）：`bash scripts/e2e-installers.sh` 27/27 通过（118s，验证 58.5s，敏感扫描 133 目标 → 0 命中，无残留且开发/人工验收栈保持健康）、`cd src/connector && npm test` 239/239、`bash scripts/check-docs.sh` OK、`git -c core.whitespace=cr-at-eol diff --check` 通过；包输入与测试行为相对验收基线 `9985c2912fd3` 未变化。
+最终 HEAD 复跑（文档提交 `f0b90e4`，仅刷新验收记录；包输入与 `253f00c` 相同）：`bash scripts/e2e-installers.sh --no-build` 27/27 通过（验证 57.2s，复用最终连接器包 Linux `7aa2fab3…` / Windows `97fd3672…` 与中心发布包 `954e8a02…`；敏感扫描 133 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；无残留且开发/人工验收栈保持健康）、`cd src/connector && npm test` 247/247、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK（79/784）、`git -c core.whitespace=cr-at-eol diff --check` 通过；后续仅题单文字提交，不改变包输入、测试行为或业务规则。
 
 `e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与清理残留 `skills/`、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 
@@ -38,17 +36,26 @@
 
 | 产物 | 大小 / 摘要 |
 | --- | --- |
-| 连接器 Linux 独立包 `tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz` | 40 文件；44,119,245 字节；sha256 `aabe1910467e0a937a7c4ce00a1ba90c3958335bae99948e80ed1a3925dbd56b`；内置 Node v22.22.2；BUILD-INFO commit `9985c2912fd3`（`e2e.sh` 内最终重建；同 commit 的先前构建曾用于首次 `e2e-installers`/离线验证，最终包经 `--no-build` 复验通过） |
-| 连接器 Windows 包 `tmp/connector-package/feedstock-connector-windows-x64.zip` | 48 文件；33,411,518 字节；sha256 `3748df212c9b476c3cb1d923ee1c5e7c33728b8792c41964852d0a0769a4a247`；仅结构/哈希/脚本与编码检查，原生执行未验证 |
-| 中心源码发布包 `tmp/center-package/feedstock-center-9985c2912.tar.gz` | 345 文件；5,999,943 字节；sha256 `4a34712c42096378c5cfffe8873f53cfd0d313dff34d861186b5069388664aca`；commit `9985c2912fd3` |
-| 中心离线包 `tmp/center-package-offline/feedstock-center-9985c2912-linux-amd64.tar.gz` | 10 文件；390,970,385 字节；sha256 `4d670e0c0d89ead02d424477a0c3c5bde303c2ae20e64b562ba737851ae49488`；`center_tar_sha256=51ea9d96…`、`embedding_tar_sha256=06a0d37b…` |
-| 连接器 Linux 容器离线包 `tmp/connector-container-package/feedstock-connector-9985c2912-linux-amd64.tar.gz` | 11 文件；70,623,624 字节；sha256 `b095eec6d68fc4f21da65bd115f6c80a4e49cad7ab393475b9954503f64748f2`；`image_tar_sha256=7338dc15…`；`contents=installer-control-cli-and-image`；commit `9985c2912fd3` |
-| SKILL 独立包 `tmp/skill-packages/feedstock-data-governance.zip` | 9 文件；53,042 字节；sha256 `82f1f296b4b570b5eb561dd38fec1b752939d5659ba7102c9a6c1f81e8c83b90` |
+| 连接器 Linux 独立包 `tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz` | 41 文件；44,122,853 字节；sha256 `7aa2fab374b39949cd0d4caf9644adb2f129c19d3279ec3a5aa922b60e46a02c`；内置 Node v22.22.2；BUILD-INFO commit `253f00c`（`e2e.sh` 内最终重建；同 commit 的先前构建 `859ae656…` 已用于 `e2e-installers.sh` 27/27 复验） |
+| 连接器 Windows 包 `tmp/connector-package/feedstock-connector-windows-x64.zip` | 49 文件；33,413,773 字节；sha256 `97fd367221abde86f92083831b8cf4245c78d08b7ba7b58ddfd0c41ebe03cce4`；仅结构/哈希/脚本与编码检查，原生执行未验证（`e2e-installers.sh` 使用同 commit 的 `108b8776…`） |
+| 中心源码发布包 `tmp/center-package/feedstock-center-253f00cab.tar.gz` | 346 文件；6,008,102 字节；sha256 `954e8a02a132b9e2dbdfe954cc52a3122f4fc136f2fe7b11d91acc693bddd141`；commit `253f00c`（`e2e-installers.sh` 现场构建的包为 `d0256fdd…`，验证后工作目录清理） |
+| 中心离线包 `tmp/center-package-offline/feedstock-center-253f00cab-linux-amd64.tar.gz` | 10 文件；390,970,578 字节；sha256 `ce94f0cd7902761ae3c672ecfdb084c37fcabf6919267bb091dd4fc49d22ec54`；`center_tar_sha256=65e2c1ad…`、`embedding_tar_sha256=333c0bd0…` |
+| 连接器 Linux 容器离线包 `tmp/connector-container-package/feedstock-connector-253f00cab-linux-amd64.tar.gz` | 11 文件；70,628,753 字节；sha256 `2b556f884543ba8fc3cdf103c57b84dbcaab3ee01e4aba9dae67fb94ba00bd29`；`image_tar_sha256=8efc0cc9…`；`contents=installer-control-cli-and-image`；commit `253f00c` |
+| SKILL 独立包 `tmp/skill-packages/feedstock-data-governance.zip` | 9 文件；53,080 字节；sha256 `24a3ae2b3fb7c272a73292de601a2ff6fcad20fa9b1468ce105ca48d57289f21` |
 
 > 连接器、容器、中心与 SKILL 包哈希随构建 commit、归档时间戳与文档内容变化；同一 commit 的重复构建也可能因 `BUILD-INFO` 构建时间不同而哈希不同。复跑后以 `tmp/connector-package/package-info.txt`、`tmp/connector-container-package/package-info.txt`、`tmp/center-package-offline/package-info.txt`、各包 `BUILD-INFO.json` 与 `scripts/package-skills.sh` 输出为准；本表为最终构建结果。
 
-### 1.2 本轮验证覆盖（MCP / CLI / 容器 ingest / 安装器）
+### 1.2 本轮验证覆盖（MCP / CLI / 容器 ingest / 安装器 / 评审修复）
 
+- **评审修复专项**：
+  - **PAT 路径**：`/mcp`、`download`、`mcp config`、实例控制入口与 Windows 模板统一按 `connector.json` 所在目录读取 `<data>/secrets/pat.txt`；自定义 `--storage-dir`（storage 在 data 外）时 `/mcp` 与 `download` 仍读取 `<data>/secrets/pat.txt` 并忽略 storage 父目录的诱饵 PAT（`mcp-auth-local.test.ts`、`download.test.ts` 覆盖），默认布局不回归。
+  - **PAT 符号链接/可读性**：统一跟随符号链接并要求最终为可读普通文件；指向可读普通文件的链接可用（含轮换即时生效），悬空链接、指向目录、不可读、为空、内部空白/控制字符、非法 UTF-8 或令牌 >4096 字节被拒绝：`/mcp` 503、`mcp config`/`download` 退出 2（`mcp-auth-local.test.ts`、`download.test.ts`、`test-control-entry.sh` 覆盖）；`setup` 正常写出的 PAT 文件可用。
+  - **中心超时与取消**：中心请求改为 15 秒总超时（慢滴流响应按 deadline 中止并映射 `mcp.center_unreachable`，不再被分块续命）；客户端断连时中止进行中的中心请求、不写 JSON-RPC 响应、仅记录安全元数据，端点保持可用（`mcp-center.test.ts` 覆盖慢滴流、`AbortSignal`、真实客户端断连；`notifications/cancelled` 仍接受并忽略）。
+  - **Windows `mcp config`**：CA 读取失败时 `ca_file`/`ca_fingerprint` 为 `null`；PAT 严格 UTF-8/大小/空白校验；`listen_host` 非 loopback 时 stderr 提示并写入 `instructions`（`test-windows-files.sh`、`test-control-entry.sh` 静态断言）。
+  - **`listen_host` 提示**：Linux/Windows `mcp --help`、`help mcp` 说明必须覆盖 loopback；`mcp config` 在非 loopback 时 stderr 输出中文提示、`instructions` 标明本地 MCP 不可用，JSON 字段与顺序不变（`test-control-entry.sh`、`test-global-cli.sh`、`test-windows-files.sh` 覆盖）。
+  - **下载错误码与 1 GiB 上限**：`spec/errors.md` 第 3.2 节新增 CLI 下载本地错误码/复用码/透传码分类、退出码与 1 GiB（1,073,741,824 字节）上限；`docs/mcp.md` 第 7 节补齐全部实际码（含 `download.write_failed`、`mcp.download_too_large`、`mcp.download_write_failed`、`mcp.center_*` 等）与上限/退出码；`download.test.ts` 新增目标非普通文件、不可读路径与只读目录失败码用例；`spec/mcp/errors.json` 仍只含 MCP 端点/工具码。
+  - **`request_id`**：`/mcp` 采用连接器 `X-Request-Id` 规则（合法客户端值回显，否则 `req_<32hex>`，非 UUID v4）；工具结果/中心关联/响应头一致，中心 problem 或响应头可覆盖工具结果 `request_id`；`spec/mcp/README.md`、`docs/mcp.md`、`.scratch` 规划与测试一致。
+  - **清理与文档**：移除 `DOWNLOAD_OUT_RAW`、`MCP_LOCAL_TOOL_CODES`、`toolFailureUnreachable`、`IngestService.isLocked`，`container_task_needs_chown` 复用；`download.ts` 复用共享 `sanitizeMessage` 与中心 problem 解析；`docs/data-governance.md` 改回 serve 进程内项目锁（无 `storage/locks`）；`spec/mcp/README.md` 现代修订客户端症状与 `spec/versioning.md` 节号修正；`docs/connector.md` 错误映射与 PAT 规则修正。
 - **本地 MCP 端点（`POST /mcp`，连接器同端口/TLS/CA）**：`initialize` 结果与 `spec/mcp/server.json` 深度一致（`serverInfo.name=feedstock_mcp`、版本跟随连接器 `0.1.0`、instructions 指引 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>`）；`tools/list` 与 `spec/mcp/tools.json` 深度一致（固定顺序三工具、无 `feedstock_download_file`、无分页）；`ping`、`notifications/initialized`（202 空体）、无会话/无 SSE/无 CORS；协议版本 `2025-11-25`/`2025-06-18` 及不支持版本回退，缺失/不支持 `MCP-Protocol-Version` → `400 -32602`；无/非 Bearer/错 PAT → `401` + `WWW-Authenticate: Bearer realm="feedstock-mcp"`；任意 `Origin` → `403 access.denied`；`GET`/`DELETE`/`OPTIONS` → `405` + `Allow: POST`；`/mcp/` → `404`；`Accept`/`Content-Type`/`Content-Encoding` → `406`/`415`；非法 JSON → `400 -32700`；未知下载工具 → `200 -32602`；未知参数 → `mcp.invalid_arguments`（不访问中心）。
 - **本地限制**：独立包（`listen_host=127.0.0.1`）覆盖 loopback 允许与全部鉴权/协议拒绝；容器离线包（host 网络）额外用宿主非 loopback IPv4（`172.27.152.155`，unverified TLS 仅用于观察拒绝）验证 `403 access.denied` 且不调用中心。
 - **PAT 生命周期**：移走 `data/secrets/pat.txt` → `/mcp` `503 service.unavailable`，`mcp config` 与 `download` 退出 2 并提示 setup；恢复后正常；仅轮换本地 PAT 文件后旧 PAT `401`、新 PAT 可 `initialize`（端点不访问中心），恢复后旧 PAT 可用且 `online` 恢复；独立包与容器形态均覆盖。
@@ -96,7 +103,7 @@
 - **新代码在 Ecom 公开集的直接验证缺口**：EcomRetrieval 复跑使用既有离线脚本，不经过中心 Go 新词法/摘要关键词实现，且 Ecom 仅商品标题；新代码对 Ecom 的直接影响未做 live 重测，列为剩余风险。
 - **首次接入归属的服务端校验缺口**：`setup` 复用已有连接器时强制校验 owner 与登录账户一致，但中心 `POST /api/v1/connector/ingest` 只校验连接器凭据与有效用户身份，不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的项目 owner 归属由流程与 `setup` 约束保证，接入后应按 [docs/data-governance.md](data-governance.md) 第 7.1 节核对项目 `owner`。
 - **连接器与安装器边界**：项目锁仅在 serve 进程内，同一 `storage_dir` 不支持多个常驻连接器或跨进程共享写入；容器 `ingest` 复制源文件到 `data/.ingest-tmp/` 会带来额外磁盘/耗时（磁盘不足/复制失败在启动容器前报错并清理；`.ingest-tmp`/`.download-tmp` 空根保留，超过 1 小时且无存活持有进程的残留由 `start`/`setup` 清理，PID 复用保守保留）；磁盘不足/复制失败与 root 安装 `chown` 由控制入口测试用 stub/fake 覆盖，未在真实 root 安装实跑；同版本容器升级可能保持同一容器；交互式 TTY 安装/setup 仅由 `tests/connector/test-*.sh` 的伪 TTY 覆盖部分分支；卸载在指针缺失/无效/指向其他安装时保守保留 CLI/指针，需按提示确认无其他实例后手动清理。
-- **MCP 边界**：MCP 仅用于连接器主机本地的单用户 agent/CLI（共享同一连接器 PAT 身份）；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付（不属于设计，不列为待办）；`listen_host` 只绑定非 loopback 地址时 `/mcp` 不可用（预期限制）；非 loopback `403` 在容器离线包用真实 LAN 地址覆盖、独立包因 `listen_host=127.0.0.1` 未构造并由单测覆盖分类；`request_access` pending 成功流程由 `e2e-installers` 两用户/L2 场景覆盖；1 MiB 请求体上限与分块超限、PAT 文件不可读/非普通文件/含控制字符/>4096 字节、`2026-07-28` 无握手修订回退、未知/畸形信封、中心不可达/非法响应/超时、重复/并发请求等边界由 `src/connector/test/mcp-*.test.ts` 覆盖，未全部在真实安装栈重复；审批/拒绝/撤销/过期由中心/后端 E2E 覆盖，MCP 不提供审批入口；Windows 上的 `/mcp`/`mcp config`/`download` 实机未验证。
+- **MCP 边界**：MCP 仅用于连接器主机本地的单用户 agent/CLI（共享同一连接器 PAT 身份）；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付（不属于设计，不列为待办）；`listen_host` 只绑定非 loopback 地址时 `/mcp` 不可用（预期限制，`mcp config` 给出提示）；非 loopback `403` 在容器离线包用真实 LAN 地址覆盖、独立包因 `listen_host=127.0.0.1` 未构造并由单测覆盖分类；`request_access` pending 成功流程由 `e2e-installers` 两用户/L2 场景覆盖；1 MiB 请求体上限与分块超限、PAT 文件不可读/悬空或目录符号链接/内部空白/含控制字符/>4096 字节、自定义 `storage_dir` 的 PAT 路径、中心 15 秒总超时（慢滴流响应）与客户端断连取消、`2026-07-28` 无握手修订回退、未知/畸形信封、重复/并发请求等边界由 `src/connector/test/mcp-*.test.ts` 与 `mcp-center.test.ts` 覆盖，未在真实安装栈逐项重复；1 GiB 下载上限以超限 `Content-Length` 用例覆盖，未构造真实 >1 GiB 流式响应；审批/拒绝/撤销/过期由中心/后端 E2E 覆盖，MCP 不提供审批入口；Windows 上的 `/mcp`/`mcp config`/`download` 实机、CA 不可读回落与 `listen_host` 提示仅静态/单测覆盖，待实机验证。
 - **真实环境与生产事项**：跨设备真实多机/NAT 取数、浏览器/Edge 人工证书信任、反向代理/TLS 终止、CRL/OCSP、部署 CA 轮换、systemd/Windows Service 未完成；`e2e-installers.sh` 与 `e2e-offline-packages.sh` 使用独立临时栈，不验证生产网络。
 - **人工验收环境**：`tmp/acceptance/feedstock-demo` 本轮未创建或更新；人工验收仍需在明确要求时另行执行。
 - **当前版本不包含**：检索 CLI、检索 SKILL、数据治理 MCP、L3/L4 密级、SSO/MFA、字段级脱敏、项目 ZIP、断点续传、HTTP Range、取数回执、备份恢复、登录失败锁定、连接器 IP 白名单、默认 LLM 重排/查询改写/新 embedding 模型、系统配置 API/界面；独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付、`--direct` 与宿主文件只读挂载、跨进程项目锁、`feedstock_download_file` 下载工具均不提供；旧机制已退役。
@@ -134,7 +141,7 @@ bash scripts/check-docs.sh
 ```
 
 - 全量验收 `bash scripts/e2e.sh --with-gates` 会重置开发栈 `feedstock` 的数据卷并重建 Compose；分项命令见 [docs/deployment.md](deployment.md) 第 8.4 节。`scripts/e2e.sh` 与 `scripts/dev-up.sh` 不更新人工验收环境 `tmp/acceptance/feedstock-demo`。
-- 本轮产物位于 `tmp/connector-package/`、`tmp/center-package/`、`tmp/center-package-offline/`、`tmp/connector-container-package/`、`tmp/skill-packages/`、`tmp/logs/e05/`、`tmp/logs/e2e-run/`；`tmp/` 已 gitignore，不提交、不外传。
+- 本轮产物位于 `tmp/connector-package/`、`tmp/center-package/`、`tmp/center-package-offline/`、`tmp/connector-container-package/`、`tmp/skill-packages/`、`tmp/logs/e2e-run/`；`tmp/` 已 gitignore，不提交、不外传。
 - 部署/离线实栈使用工作目录内隔离 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`--cli-dir`，不写真实 `~/.local/bin`、`~/.config/feedstock-connector/current`、`/usr/local/bin`；验证结束后清理临时容器/网络/卷/镜像与工作目录。`mcp config` 输出按设计含 PAT，不会被写入日志/捕获文件；复跑时不要把其输出重定向到仓库或共享日志。
 - 复跑前确认 `9143/9644`（独立包）、`9153/9654`（离线包）及开发/人工验收端口无冲突；不要与开发栈或人工验收环境共用 Compose 项目；全量 E2E 会重置开发栈，需与开发栈使用协调。
 - 连接器包复用/兼容检查覆盖 `src/connector`、`scripts/install-connector*.sh`、`scripts/connector-control.sh`、`scripts/connector-cli*.sh`、`scripts/package-connector*.sh`、`docker/connector*`、`docs/connector*.md`、`docs/mcp.md`、`docs/center-install.md` 等当前源码/文档；任一变化需重建相应包（`--no-build` 会直接失败并提示）。

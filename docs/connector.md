@@ -55,7 +55,7 @@
 补充：
 
 - `listen_host` 需覆盖 loopback（默认 `0.0.0.0` 或本机配置地址）才能接受本地 `/mcp` 请求；只绑定非 loopback 地址时本地 MCP 不可用。
-- 本地 MCP 与 `download` 使用 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT（运行时按 `dirname(storage_dir)/secrets/pat.txt` 解析，标准布局为 `<data>/storage`）；`mcp config` 离线读取同一文件。
+- 本地 MCP 与 `download` 使用 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT：`<data>` 为 `connector.json` 所在目录，运行时由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `--storage-dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config` 离线读取同一文件。PAT 文件跟随符号链接，最终目标必须为可读普通文件；内容为单个不含空白/控制字符的令牌（≤4096 字节）。缺失、不可读、为空或非法时 `/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示先完成 setup。
 - 相对路径（`storage_dir`、`tls_cert_file`、`tls_key_file`、`ca_cert_file`）相对**配置文件所在目录**解析；绝对路径按原样规范化。
 - 配置加载只做结构/格式校验，不检查证书文件是否存在或可读；缺失的证书/CA 文件在服务启动（或 CLI 初始化）时产生明确错误。
 - `allowed_origins` 只影响取数端点的 CORS 响应头；不会拒绝未知 `Origin` 的非浏览器请求（CORS 由浏览器执行）。
@@ -248,8 +248,8 @@
 ### 4.6 本地 MCP（`POST /mcp`）
 
 - **端点与本地限制**：路径精确为 `/mcp`，方法仅 `POST`；只接受直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）的请求，非 loopback 与任意带 `Origin` 的请求返回 `403 access.denied`；非 `POST` 返回 `405 mcp.method_not_allowed` + `Allow: POST`；`/mcp/` 等其他路径返回 `404`。不信任转发头，不返回 CORS 头。
-- **认证**：每个 `/mcp` 请求（含 `initialize`、`tools/list`、通知）必须带 `Authorization: Bearer <PAT>`，PAT 即 `<data>/secrets/pat.txt` 中数据源账户 PAT（运行时按 `dirname(storage_dir)/secrets/pat.txt` 解析），每请求读取、常量时间比较；缺失/格式错误返回 `401 auth.login_required`（`WWW-Authenticate: Bearer realm="feedstock-mcp"`），不匹配返回 `401 auth.token_invalid`，PAT 文件缺失/不可读/为空/格式非法返回 `503 service.unavailable`。端点不调用中心 `/auth/me`；PAT 过期/撤销/禁用由工具调用中心时由中心裁决。
-- **协议**：无状态 Streamable HTTP，仅返回单个 JSON 对象（无会话、无 SSE、无服务端请求/通知）；支持 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28`；非 `initialize` 请求必须带受支持的 `MCP-Protocol-Version`；`Content-Type: application/json`、`Accept` 需接受 `application/json`、请求体 ≤ 1 MiB；响应带 `X-Request-Id` 与 `Cache-Control: no-store`。
+- **认证**：每个 `/mcp` 请求（含 `initialize`、`tools/list`、通知）必须带 `Authorization: Bearer <PAT>`，PAT 即 `<data>/secrets/pat.txt` 中数据源账户 PAT（`<data>` 为 `connector.json` 所在目录；PAT 文件跟随符号链接，最终目标须为可读普通文件），每请求读取、常量时间比较；缺失/空白 `Authorization` 返回 `401 auth.login_required`，非 Bearer/格式错误或与 PAT 不匹配返回 `401 auth.token_invalid`（均带 `WWW-Authenticate: Bearer realm="feedstock-mcp"`）；PAT 文件缺失/不可读/为空/格式非法返回 `503 service.unavailable`。端点不调用中心 `/auth/me`；PAT 过期/撤销/禁用由工具调用中心时由中心裁决。
+- **协议**：无状态 Streamable HTTP，仅返回单个 JSON 对象（无会话、无 SSE、无服务端请求/通知）；支持 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28`；非 `initialize` 请求必须带受支持的 `MCP-Protocol-Version`；`Content-Type: application/json`、`Accept` 需接受 `application/json`、请求体 ≤ 1 MiB；响应带 `X-Request-Id` 与 `Cache-Control: no-store`。`X-Request-Id` 沿用连接器规则：合法客户端值回显，否则生成 `req_<32 位十六进制>`；工具调用与中心请求共用该 ID，中心 problem/响应头返回合法 ID 时以中心值为准作为工具结果 `request_id`（传输响应头保持传输 ID）。连接器到中心的单次请求总超时为 15 秒（含响应读取）；客户端断开连接时取消进行中的中心请求。
 - **工具**：`tools/list` 固定顺序返回 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`（无下载工具）；`tools/call` 以连接器 PAT 调用中心 `POST /api/v1/search`、`POST /api/v1/projects/detail`、`POST /api/v1/auth/me` + `POST /api/v1/grants/create`，不复制权限/审批/检索逻辑。`initialize.serverInfo.name` 为 `feedstock_mcp`，`version` 跟随连接器版本；`instructions` 指引下载在宿主机执行 `feedstock-connector download`。
 - **错误与日志**：工具失败为 HTTP `200` + `isError:true`、`content[0].text` 为 `{code, message, request_id}`；协议层错误使用 JSON-RPC error（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）。MCP 日志进入连接器日志，仅记录安全元数据，不记录 PAT、查询词、用途、请求/响应体、原文或 `connector_url`。
 - **配置与下载**：`feedstock-connector mcp config [--json]` 离线输出 URL、Authorization（PAT）、CA、数据目录、下载命令与 `mcpServers` 片段（见 §6.4）；下载由宿主机 CLI `feedstock-connector download` 完成（见 §6.4）。完整契约与示例见 [spec/mcp/README.md](../spec/mcp/README.md) 与 [docs/mcp.md](mcp.md)。

@@ -24,6 +24,8 @@ export interface ToolCallContext {
   pat: string;
   requestId: string;
   center: McpCenterClient;
+  /** Aborted when the MCP client disconnects; in-flight center requests are cancelled. */
+  signal?: AbortSignal;
 }
 
 export interface ToolExecutionResult {
@@ -164,7 +166,7 @@ async function toolSearchProjects(
   let rid = ctx.requestId;
   let res: McpCenterResponse;
   try {
-    res = await ctx.center.post(ctx.pat, '/api/v1/search', params, undefined, rid);
+    res = await ctx.center.post(ctx.pat, '/api/v1/search', params, undefined, rid, ctx.signal);
   } catch {
     return unreachable(rid);
   }
@@ -194,7 +196,7 @@ async function toolGetProject(
   query.set('project_id', projectId);
   let res: McpCenterResponse;
   try {
-    res = await ctx.center.post(ctx.pat, '/api/v1/projects/detail', query, undefined, rid);
+    res = await ctx.center.post(ctx.pat, '/api/v1/projects/detail', query, undefined, rid, ctx.signal);
   } catch {
     return unreachable(rid);
   }
@@ -245,7 +247,7 @@ async function toolRequestAccess(
   let rid = ctx.requestId;
   let meRes: McpCenterResponse;
   try {
-    meRes = await ctx.center.post(ctx.pat, '/api/v1/auth/me', undefined, undefined, rid);
+    meRes = await ctx.center.post(ctx.pat, '/api/v1/auth/me', undefined, undefined, rid, ctx.signal);
   } catch {
     return unreachable(rid);
   }
@@ -265,7 +267,7 @@ async function toolRequestAccess(
 
   let res: McpCenterResponse;
   try {
-    res = await ctx.center.post(ctx.pat, '/api/v1/grants/create', undefined, body, rid);
+    res = await ctx.center.post(ctx.pat, '/api/v1/grants/create', undefined, body, rid, ctx.signal);
   } catch {
     return unreachable(rid);
   }

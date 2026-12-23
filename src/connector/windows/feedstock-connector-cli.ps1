@@ -305,6 +305,8 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
   - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
+  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
+    mcp config 会在 stderr 给出提示。
   - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 '@

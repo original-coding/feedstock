@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { startConnector, type ConnectorHandle, type StartConnectorOptions } from '../../src/app';
 import { loadConfig, type ConnectorConfig } from '../../src/config';
 import { Storage } from '../../src/storage';
@@ -61,6 +61,11 @@ export interface StackOptions {
   autoStart?: boolean;
   /** Connector PAT written to <data>/secrets/pat.txt (default TEST_PAT); null leaves the file absent. */
   mcpPat?: string | null;
+  /**
+   * Override storage_dir (default `<data>/storage`). The config file stays at
+   * `<data>/connector.json` and the PAT always at `<data>/secrets/pat.txt`.
+   */
+  storageDir?: string;
 }
 
 export interface RequestOptions {
@@ -123,7 +128,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   const baseDir = makeTempDir('stack-');
   // Mirror the install layout: <data>/{connector.json,secrets/pat.txt,storage/}.
   const dataDir = join(baseDir, 'data');
-  const storageDir = join(dataDir, 'storage');
+  const storageDir = options.storageDir !== undefined ? resolve(options.storageDir) : join(dataDir, 'storage');
   const secretsDir = join(dataDir, 'secrets');
   const patFile = join(secretsDir, 'pat.txt');
   mkdirSync(storageDir, { recursive: true });
@@ -263,6 +268,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
       stack.connector = await startConnector(config, {
         logSink: (line) => logs.push(line),
         hooks: options.hooks,
+        configPath,
       });
     },
     async stopConnector() {

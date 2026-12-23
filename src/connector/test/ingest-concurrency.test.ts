@@ -40,6 +40,11 @@ test('same project: an in-flight ingest makes a concurrent submission fail fast 
     const firstPromise = stack.ingest(first.request, { headers: { 'X-Request-Id': 'req-first-ingest' } });
     // Wait until the first request is inside the center call (project lock held, current not switched yet).
     await waitFor(() => stack.center.ingestRequests().length === 1);
+    assert.equal(
+      existsSync(join(stack.storageDir, 'locks')),
+      false,
+      'the in-process project lock must not create a storage/locks/ layout',
+    );
     assert.equal(currentHash(stack, 'serial'), null, 'current must not switch before the center acknowledges');
     assert.deepEqual(
       JSON.parse(readFileSync(join(stack.storageDir, 'pending', `${projectKey('serial')}.json`), 'utf8')),

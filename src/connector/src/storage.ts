@@ -5,7 +5,6 @@
 //   manifests/<projectKey>/<snapshot>.json immutable snapshot manifest
 //   current/<projectKey>.json              {"snapshot_hash": "..."} current pointer
 //   pending/<projectKey>.json              {"snapshot_hash": "...", "phase": "prepared"|"submitted"}
-//   locks/<projectKey>/                    cross-process per-project ingest lock (owner token + lease mtime)
 //   tmp/                                   half-written files; cleaned on startup
 //
 // projectKey = SHA-256(project_name) lowercase hex.
@@ -23,7 +22,6 @@ import {
   rm,
   stat,
   unlink,
-  utimes,
 } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { projectKey } from './canonical';
@@ -177,26 +175,12 @@ function validateManifestShape(value: unknown, expectedKey: string, expectedHash
   };
 }
 
-export const DEFAULT_PROJECT_LOCK_LEASE_MS = 30_000;
-
-export interface ProjectLockOptions {
-  /** A lock whose lease mtime is older than this is considered abandoned and may be reclaimed. */
-  leaseMs?: number;
-}
-
-export interface ProjectLockHandle {
-  readonly key: string;
-  /** Release the lock; only removes the lock when this handle still owns it. */
-  release(): Promise<void>;
-}
-
 export class Storage {
   readonly root: string;
   readonly blobsDir: string;
   readonly manifestsDir: string;
   readonly currentDir: string;
   readonly pendingDir: string;
-  readonly locksDir: string;
   readonly tmpDir: string;
 
   constructor(root: string) {
@@ -205,7 +189,6 @@ export class Storage {
     this.manifestsDir = join(root, 'manifests');
     this.currentDir = join(root, 'current');
     this.pendingDir = join(root, 'pending');
-    this.locksDir = join(root, 'locks');
     this.tmpDir = join(root, 'tmp');
   }
 
@@ -215,93 +198,8 @@ export class Storage {
     await mkdir(this.manifestsDir, { recursive: true });
     await mkdir(this.currentDir, { recursive: true });
     await mkdir(this.pendingDir, { recursive: true });
-    await mkdir(this.locksDir, { recursive: true });
     await mkdir(this.tmpDir, { recursive: true });
     return this.recover();
-  }
-
-  lockPath(key: string): string {
-    return join(this.locksDir, key);
-  }
-
-  /**
-   * Acquire the cross-process per-project ingest lock.
-   *
-   * The lock is an atomically created directory under locks/<projectKey>/. Its mtime is the lease
-   * timestamp and is refreshed periodically while held; a crashed holder's lock becomes reclaimable
-   * after leaseMs. An owner token file guards release/takeover so an old holder never deletes a lock
-   * that another process acquired after the lease expired. Returns null when another live holder
-   * owns the lock (callers map this to 409 connector.conflict).
-   */
-  async acquireProjectLock(key: string, options: ProjectLockOptions = {}): Promise<ProjectLockHandle | null> {
-    const leaseMs = options.leaseMs ?? DEFAULT_PROJECT_LOCK_LEASE_MS;
-    if (!Number.isFinite(leaseMs) || leaseMs < 1) throw new StorageError('invalid_lock_lease', 'lock lease must be positive');
-    const lockDir = this.lockPath(key);
-    const token = randomBytes(16).toString('hex');
-    await mkdir(this.locksDir, { recursive: true });
-    await mkdir(this.tmpDir, { recursive: true });
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      try {
-        await mkdir(lockDir);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
-        let info;
-        try {
-          info = await stat(lockDir);
-        } catch (statErr) {
-          if ((statErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw statErr;
-        }
-        const ageMs = Date.now() - info.mtimeMs;
-        if (ageMs <= leaseMs) return null;
-        // Move the abandoned lock aside atomically: only one contender wins the rename, so a fresh
-        // lock created by another contender is never deleted by a slower stale reclaimer.
-        const stale = `${lockDir}.stale.${randomBytes(6).toString('hex')}`;
-        try {
-          await rename(lockDir, stale);
-        } catch (renameErr) {
-          if ((renameErr as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw renameErr;
-        }
-        await rm(stale, { recursive: true, force: true }).catch(() => undefined);
-        continue;
-      }
-
-      try {
-        await writeFileAtomic(join(lockDir, 'owner'), `${token}\n`, this.tmpDir);
-      } catch (err) {
-        await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-        throw err;
-      }
-      const now = new Date();
-      await utimes(lockDir, now, now).catch(() => undefined);
-      const refreshMs = Math.max(20, Math.floor(leaseMs / 3));
-      const timer = setInterval(() => {
-        const stamp = new Date();
-        void utimes(lockDir, stamp, stamp).catch(() => undefined);
-      }, refreshMs);
-      timer.unref?.();
-
-      let released = false;
-      return {
-        key,
-        release: async () => {
-          if (released) return;
-          released = true;
-          clearInterval(timer);
-          let owner = '';
-          try {
-            owner = (await readFile(join(lockDir, 'owner'), 'utf8')).trim();
-          } catch {
-            return;
-          }
-          if (owner !== token) return;
-          await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
-        },
-      };
-    }
-    return null;
   }
 
   blobPath(hash: string): string {

@@ -1,7 +1,7 @@
 # feedstock 当前验收记录
 
-> 验收日期：2026-12-23（连接器内嵌本地 MCP 与三工具、宿主机 CLI `download` / `mcp config`、容器 `ingest` 任务临时目录、旧独立 MCP 退役、连接器包与安装器回归、全量 E2E 门禁；Asia/Shanghai，16:27–16:44）
-> 验收基线：功能与测试提交 `9985c2912fd3`（分支 `e05-e2e-acceptance`，基于 `integration/connector-embedded-mcp`）；后续仅验收记录/题单文档提交，不改变连接器与中心包输入路径；本轮未改动业务权限、审批或检索规则
+> 验收日期：2026-12-23（连接器内嵌本地 MCP 与三工具、宿主机 CLI `download` / `mcp config`、容器 `ingest` 任务临时目录、旧独立 MCP 退役、连接器包与安装器回归、全量 E2E 门禁；Asia/Shanghai，16:27–16:49）
+> 验收基线：功能与测试提交 `9985c2912fd3`（分支 `e05-e2e-acceptance`，基于 `integration/connector-embedded-mcp`）；验收记录/题单文档提交 `5e1a7b8` 上复跑 `e2e-installers.sh` 27/27（118s）、`npm test` 239/239、`check-docs` 与差异检查均通过；后续仅验收记录文字补充，不改变连接器/中心包输入路径、测试行为与业务权限、审批或检索规则
 > 自动化验收环境：Linux 本机（Docker 29.7.2 / Docker Compose v5.5.0 / OpenSSL 3.0.2）；全量 E2E 按设计重置并重建开发栈 `feedstock`（8443）；人工验收环境 `feedstock-demo`（8543）未更新；部署/安装器/离线包验证使用独立临时项目、端口与工作目录并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），本轮未创建或更新
 > 验收对象：连接器 HTTPS 服务内嵌的本地 MCP（`POST /mcp`、仅同主机 loopback、连接器 PAT、三工具、无下载工具、不代理原文）、全局 CLI `download` 与 `mcp config`、容器 `ingest` 的 `.ingest-tmp` 复制/路径改写/清理与 `storage/locks` 移除、旧独立 `feedstock-mcp` 退役（`src/mcp`/`src/cmd/feedstock-mcp`/`scripts/package-mcp.sh`/`scripts/e2e-mcp.sh`/`tests/mcp` 删除）、Linux 容器离线包与独立包、Windows 安装包与托盘应用（结构/脚本/编码静态检查）、安装/升级/卸载、数据治理 SKILL 独立包、中心 Linux 安装器与部署 CA/签发流程回归
@@ -29,6 +29,8 @@
 | 全量 E2E + 门禁 | `bash scripts/e2e.sh --with-gates` | 0 / 279s | 全绿：reset 2s、dev-up 14s、后端 E2E 60/60（50s）、连接器包+smoke 22s、Web E2E 78s、日志扫描 0 命中、docs 检查 1s、Go 测试 70s（临时 PG 55439）、contract-check 30s、embedding pytest 3s、web check 7s；结论“全绿” |
 | 文档检查 | `bash scripts/check-docs.sh` | 0 / 1s | OK（79 个 Markdown、783 条相对链接；README 87/120 行，AGENTS 100/180 行） |
 | 差异检查 | `git -c core.whitespace=cr-at-eol diff --check` | 0 / — | 通过 |
+
+最终 HEAD 复跑（文档提交 `5e1a7b8`）：`bash scripts/e2e-installers.sh` 27/27 通过（118s，验证 58.5s，敏感扫描 133 目标 → 0 命中，无残留且开发/人工验收栈保持健康）、`cd src/connector && npm test` 239/239、`bash scripts/check-docs.sh` OK、`git -c core.whitespace=cr-at-eol diff --check` 通过；包输入与测试行为相对验收基线 `9985c2912fd3` 未变化。
 
 `e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与清理残留 `skills/`、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 

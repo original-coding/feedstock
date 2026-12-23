@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { canonicalSnapshot, snapshotHash } from '../../src/canonical';
 import { isPlainObject, isSha256Hex, isUuid } from '../../src/validation';
 import type { TestCerts } from './certs';
+import { MCP_USER_ID, mcpGrant, mcpProjectDetail, mcpSearchPage, mcpUser } from './mcp-fixtures';
 
 export const FAKE_CENTER_REQUEST_ID = 'req_fake_center';
 export const DEFAULT_TEST_USER_ID = 'aaaaaaaa-1111-4111-8111-111111111111';
@@ -95,7 +96,32 @@ export interface FakeCenterOptions {
   certs: TestCerts;
   credential: string;
   pats?: string[];
+  /** Current user returned by POST /api/v1/auth/me (default MCP_USER_ID). */
+  userId?: string;
 }
+
+export interface FakeProblemOptions {
+  detail?: string;
+  title?: string;
+  requestId?: string;
+  xRequestId?: string;
+  headers?: Record<string, string>;
+}
+
+/** Helper surface passed to a custom route handler; writes the response directly. */
+export interface FakeCenterExchange {
+  req: IncomingMessage;
+  res: ServerResponse;
+  record: RecordedCenterRequest;
+  url: URL;
+  sendJson(status: number, body: unknown, headers?: Record<string, string>): void;
+  sendRaw(status: number, raw: string | Buffer, contentType: string, headers?: Record<string, string>): void;
+  sendProblem(status: number, code: string, options?: FakeProblemOptions): void;
+}
+
+export type FakeRouteHandler = (exchange: FakeCenterExchange) => void | Promise<void>;
+
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/;
 
 function headerString(headers: IncomingHttpHeaders, name: string): string | undefined {
   const value = headers[name.toLowerCase()];
@@ -111,7 +137,9 @@ export class FakeCenter {
   readonly certs: TestCerts;
   credential: string;
   pats: Set<string>;
+  userId: string;
   requests: RecordedCenterRequest[] = [];
+  private readonly routeHandlers = new Map<string, FakeRouteHandler>();
   projects = new Map<string, FakeProject>();
   tickets = new Map<string, FakeTicket>();
   ingestFailureQueue: FailureMode[] = [];
@@ -131,6 +159,7 @@ export class FakeCenter {
     this.certs = options.certs;
     this.credential = options.credential;
     this.pats = new Set(options.pats ?? []);
+    this.userId = options.userId ?? MCP_USER_ID;
     this.serverCert = readFileSync(options.certs.centerCert);
     this.serverKey = readFileSync(options.certs.centerKey);
   }
@@ -166,6 +195,20 @@ export class FakeCenter {
 
   acceptPat(pat: string): void {
     this.pats.add(pat);
+  }
+
+  /** Override the response for one center API path (e.g. /api/v1/search); pass null to clear. */
+  setRoute(pathname: string, handler: FakeRouteHandler | null): void {
+    if (handler === null) this.routeHandlers.delete(pathname);
+    else this.routeHandlers.set(pathname, handler);
+  }
+
+  clearRoutes(): void {
+    this.routeHandlers.clear();
+  }
+
+  requestsFor(pathname: string): RecordedCenterRequest[] {
+    return this.requests.filter((r) => r.path.split('?')[0] === pathname);
   }
 
   failNextIngest(mode: FailureMode): void {
@@ -251,6 +294,12 @@ export class FakeCenter {
         this.sendJson(res, 404, fakeProblem(404, 'resource.not_found'));
         return;
       }
+      const exchange = this.exchangeFor(req, res, record, url);
+      const custom = this.routeHandlers.get(pathname);
+      if (custom) {
+        await custom(exchange);
+        return;
+      }
       switch (pathname) {
         case '/api/v1/connector/heartbeat':
           await this.handleHeartbeat(req, res, json);
@@ -260,6 +309,18 @@ export class FakeCenter {
           return;
         case '/api/v1/connector/tickets/redeem':
           await this.handleRedeem(req, res, json);
+          return;
+        case '/api/v1/auth/me':
+          exchange.sendJson(200, mcpUser(this.userId), { 'X-Request-Id': this.echoRequestId(record) });
+          return;
+        case '/api/v1/search':
+          exchange.sendJson(200, mcpSearchPage(), { 'X-Request-Id': this.echoRequestId(record) });
+          return;
+        case '/api/v1/projects/detail':
+          exchange.sendJson(200, mcpProjectDetail(), { 'X-Request-Id': this.echoRequestId(record) });
+          return;
+        case '/api/v1/grants/create':
+          this.defaultGrantsCreate(exchange);
           return;
         default:
           this.sendJson(res, 404, fakeProblem(404, 'resource.not_found'));
@@ -271,6 +332,74 @@ export class FakeCenter {
         res.destroy();
       }
     }
+  }
+
+  private echoRequestId(record: RecordedCenterRequest): string {
+    const rid = headerString(record.headers, 'x-request-id');
+    return rid !== undefined && REQUEST_ID_PATTERN.test(rid) ? rid : FAKE_CENTER_REQUEST_ID;
+  }
+
+  private exchangeFor(
+    req: IncomingMessage,
+    res: ServerResponse,
+    record: RecordedCenterRequest,
+    url: URL,
+  ): FakeCenterExchange {
+    return {
+      req,
+      res,
+      record,
+      url,
+      sendJson: (status, body, headers) => this.sendJson(res, status, body, headers),
+      sendRaw: (status, raw, contentType, headers) => {
+        const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+        res.writeHead(status, {
+          'Content-Type': contentType,
+          'Content-Length': String(buf.length),
+          ...(headers ?? {}),
+        });
+        res.end(buf);
+      },
+      sendProblem: (status, code, options = {}) => {
+        const fallbackRid = this.echoRequestId(record);
+        const rid = options.requestId ?? fallbackRid;
+        const body = fakeProblem(status, code, options.detail);
+        body.request_id = rid;
+        body.instance = rid;
+        if (options.title !== undefined) body.title = options.title;
+        this.sendJson(res, status, body, {
+          'Content-Type': 'application/problem+json',
+          'X-Request-Id': options.xRequestId ?? rid,
+          ...(options.headers ?? {}),
+        });
+      },
+    };
+  }
+
+  private defaultGrantsCreate(exchange: FakeCenterExchange): void {
+    const body = exchange.record.json;
+    const resource = isPlainObject(body) && Array.isArray(body.resources) ? body.resources[0] : undefined;
+    const subject = isPlainObject(body) && isPlainObject(body.subject) ? body.subject : undefined;
+    if (
+      !isPlainObject(resource) ||
+      typeof resource.type !== 'string' ||
+      typeof resource.id !== 'string' ||
+      !subject ||
+      typeof subject.id !== 'string' ||
+      typeof body.action !== 'string' ||
+      typeof body.purpose !== 'string'
+    ) {
+      exchange.sendProblem(422, 'validation.failed', { detail: 'invalid grant request' });
+      return;
+    }
+    const grant = mcpGrant({
+      resourceType: resource.type,
+      resourceId: resource.id,
+      subjectId: subject.id,
+      action: body.action,
+      purpose: body.purpose,
+    });
+    exchange.sendJson(201, grant, { 'X-Request-Id': this.echoRequestId(exchange.record) });
   }
 
   private sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {

@@ -1,6 +1,7 @@
 // HTTPS request handler for the connector's single port:
 //   POST /v1/projects/ingest  (loopback only, PAT + connector credential)
 //   POST /v1/files/content    (one-time ticket, CORS, streaming download)
+//   POST /mcp                 (loopback only, connector PAT, local MCP surface)
 // Everything else is 404. Errors are RFC 9457 problem+json with X-Request-Id.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -10,6 +11,7 @@ import type { ConnectorConfig } from './config';
 import type { FetchService } from './fetch';
 import type { IngestService } from './ingest';
 import { Logger, errorMeta } from './logger';
+import { createMcpEndpoint } from './mcp';
 import { ProblemError, buildProblem, sendProblem } from './problem';
 import { requestIdFromRequest } from './request-id';
 import { isLoopbackPeer, isUuid } from './validation';
@@ -140,6 +142,7 @@ export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void
 
 export function createRequestHandler(deps: RequestHandlerDeps): RequestHandler {
   const { config, ingest, fetch, logger } = deps;
+  const mcp = createMcpEndpoint({ config, logger });
 
   async function handleIngest(req: IncomingMessage, res: ServerResponse, ctx: RequestContext): Promise<void> {
     // 1. Direct TCP peer must be loopback; proxy headers are never trusted.
@@ -288,6 +291,10 @@ export function createRequestHandler(deps: RequestHandlerDeps): RequestHandler {
   }
 
   async function route(req: IncomingMessage, res: ServerResponse, ctx: RequestContext): Promise<void> {
+    if (ctx.pathname === '/mcp') {
+      await mcp.handle(req, res, ctx.requestId);
+      return;
+    }
     if (ctx.pathname === '/v1/projects/ingest') {
       if (ctx.method !== 'POST') {
         throw new ProblemError({ status: 404, code: 'resource.not_found', detail: 'The requested resource was not found.' });

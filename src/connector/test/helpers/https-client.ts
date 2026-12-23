@@ -21,6 +21,8 @@ export interface HttpsRequestOptions {
   /** Override the TCP connect address while keeping the URL host for Host/SNI (unused by default). */
   connectHost?: string;
   connectPort?: number;
+  /** Send the body with chunked transfer encoding (no Content-Length header). */
+  chunked?: boolean;
 }
 
 export function headerValue(
@@ -38,7 +40,12 @@ export async function httpsRequest(url: string, options: HttpsRequestOptions): P
   const headers: Record<string, string> = {
     ...(options.headers ?? {}),
   };
-  if (body !== undefined && headers['Content-Length'] === undefined && headers['content-length'] === undefined) {
+  if (
+    body !== undefined &&
+    options.chunked !== true &&
+    headers['Content-Length'] === undefined &&
+    headers['content-length'] === undefined
+  ) {
     headers['Content-Length'] = String(body.length);
   }
   return await new Promise<HttpResult>((resolvePromise, reject) => {
@@ -74,7 +81,15 @@ export async function httpsRequest(url: string, options: HttpsRequestOptions): P
       req.destroy(Object.assign(new Error('request timed out'), { code: 'ETIMEDOUT' }));
     });
     req.on('error', reject);
-    if (body !== undefined) req.write(body);
+    if (body !== undefined) {
+      if (options.chunked === true) {
+        for (let offset = 0; offset < body.length; offset += 64 * 1024) {
+          req.write(body.subarray(offset, offset + 64 * 1024));
+        }
+      } else {
+        req.write(body);
+      }
+    }
     req.end();
   });
 }

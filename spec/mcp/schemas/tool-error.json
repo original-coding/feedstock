@@ -14,18 +14,18 @@
     "code": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
-      "description": "中心/连接器稳定错误码，或 spec/mcp/errors.json 中的 mcp.* 本地错误码。"
+      "description": "中心稳定错误码，或 spec/mcp/errors.json 中的 mcp.* 本地错误码。"
     },
     "message": {
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "description": "安全说明；不含原文、凭据、ticket、请求参数值或原始响应体。"
+      "description": "安全说明；不含原文、凭据、请求参数值或原始响应体。"
     },
     "request_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_.-]{1,128}$",
-      "description": "中心/连接器响应中的 request_id（若存在），否则为本次工具调用生成的 request_id。"
+      "description": "中心 problem 或响应头中的 request_id（若存在且合法），否则为本次 HTTP 请求的 request_id。"
     }
   }
 }

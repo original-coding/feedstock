@@ -3,7 +3,7 @@
     {
       "name": "feedstock_search_projects",
       "title": "检索 feedstock 项目",
-      "description": "检索当前用户可见的 feedstock 项目。提供 q 时按中心混合检索排序；省略 q（或 q 去空白后为空）时按项目更新时间倒序浏览。返回项目卡片与命中文件，保留连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态等溯源字段，不返回原文。可见性、权限与访问状态完全由中心服务端裁决；不暴露 RRF 常数、候选深度、向量下限或权重等诊断参数。分页使用 page 与 top_k。",
+      "description": "检索当前用户可见的 feedstock 项目。提供 q 时按中心混合检索排序；省略 q（或 q 去空白后为空）时按项目更新时间倒序浏览。返回项目卡片与命中文件，保留连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态等溯源字段，不返回原文。可见性、权限与访问状态完全由中心服务端裁决；不暴露 RRF 常数、候选深度、向量下限或权重等诊断参数。分页使用 page 与 top_k。MCP 不提供下载工具；需要原文时由调用方在本机执行 feedstock-connector download。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -143,7 +143,7 @@
                   "type": "string",
                   "format": "uuid",
                   "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                  "description": "项目 ID；查看详情或下载文件时使用。"
+                  "description": "项目 ID；查看详情、申请访问或在本机执行 feedstock-connector download 时使用。"
                 },
                 "connector_id": {
                   "type": "string",
@@ -227,7 +227,7 @@
                         "type": "string",
                         "format": "uuid",
                         "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                        "description": "文件 ID；下载时与 project_id 一起传入 feedstock_download_file。"
+                        "description": "文件 ID；查看项目详情、申请访问或在本机执行 feedstock-connector download 时与 project_id 一起使用。"
                       },
                       "path": {
                         "type": "string",
@@ -330,7 +330,7 @@
     {
       "name": "feedstock_get_project",
       "title": "查看 feedstock 项目详情",
-      "description": "按 project_id 返回当前用户可见的项目详情与可见文件列表，包含连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态。项目或文件不可见时按中心规则返回 resource.not_found，不泄露其存在性；权限与访问状态由中心服务端裁决。本工具不返回原文。",
+      "description": "按 project_id 返回当前用户可见的项目详情与可见文件列表，包含连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态。项目或文件不可见时按中心规则返回 resource.not_found，不泄露其存在性；权限与访问状态由中心服务端裁决。本工具不返回原文，也不下载文件；需要原文时由调用方在本机执行 feedstock-connector download。",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -470,7 +470,7 @@
                   "type": "string",
                   "format": "uuid",
                   "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                  "description": "文件 ID；下载时与 project_id 一起传入 feedstock_download_file。"
+                  "description": "文件 ID；申请访问或在本机执行 feedstock-connector download 时与 project_id 一起使用。"
                 },
                 "path": {
                   "type": "string",
@@ -724,179 +724,6 @@
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
-        "idempotentHint": false,
-        "openWorldHint": true
-      }
-    },
-    {
-      "name": "feedstock_download_file",
-      "title": "下载 feedstock 文件原文",
-      "description": "向中心申请 file_id 的一次性取数 ticket，再直连中心返回的连接器下载单个完整文件，保存到 MCP 启动时配置的下载目录；文件名按服务端响应安全归一化，先写临时文件，校验 SHA-256 后原子重命名，失败时清理临时文件。必须同时提供 project_id：中心没有按 file_id 查询描述符的接口，需通过 project_id 读取项目详情，才能在结果中返回连接器、路径、更新时间/在线状态、密级、可见性与访问状态。结果不包含原文内容，只返回本地保存路径、字节数、校验 hash 与中心侧定位信息。ticket 只放请求头，不写日志/不落盘。访问权限、L2 授权与连接器在线状态由中心与连接器裁决。",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "file_id",
-          "project_id"
-        ],
-        "properties": {
-          "file_id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-            "description": "要下载的文件 ID；必须是 project_id 的可见文件。"
-          },
-          "project_id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-            "description": "文件所属项目 ID；用于调用中心项目详情获取路径、密级、可见性与访问状态（中心没有按 file_id 查询描述符的接口）。"
-          }
-        }
-      },
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "schema_version",
-          "request_id",
-          "file_id",
-          "project_id",
-          "project_name",
-          "connector_id",
-          "owner",
-          "path",
-          "content_hash",
-          "bytes",
-          "filename",
-          "saved_path",
-          "classification",
-          "discoverability",
-          "access_status",
-          "updated_at",
-          "connector_online"
-        ],
-        "properties": {
-          "schema_version": {
-            "type": "string",
-            "const": "1"
-          },
-          "request_id": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_.-]{1,128}$",
-            "description": "本次工具调用/HTTP 请求的请求 ID，与中心/连接器 X-Request-Id 对应。"
-          },
-          "file_id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-          },
-          "project_id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-          },
-          "project_name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "connector_id": {
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-            "description": "来源连接器 ID（source id）。"
-          },
-          "owner": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "user_id",
-              "display_name"
-            ],
-            "properties": {
-              "user_id": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-              },
-              "display_name": {
-                "type": "string",
-                "minLength": 1
-              }
-            }
-          },
-          "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "description": "文件在项目内的中心侧定位路径（locator）。"
-          },
-          "content_hash": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$",
-            "description": "本次实际下载并校验通过的 SHA-256 十六进制摘要（等于 ticket.file_hash 与实际字节摘要）。"
-          },
-          "bytes": {
-            "type": "integer",
-            "minimum": 0,
-            "description": "实际写入的字节数。"
-          },
-          "filename": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200,
-            "description": "安全归一化后的最终文件名（不含目录）。"
-          },
-          "saved_path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 4096,
-            "description": "最终文件在 MCP 主机上的绝对路径；必位于启动时配置的下载目录内。"
-          },
-          "classification": {
-            "type": "string",
-            "enum": [
-              "L1",
-              "L2"
-            ]
-          },
-          "discoverability": {
-            "type": "string",
-            "enum": [
-              "public",
-              "restricted",
-              "hidden"
-            ]
-          },
-          "access_status": {
-            "type": "string",
-            "enum": [
-              "owner",
-              "direct",
-              "granted",
-              "pending",
-              "requestable"
-            ],
-            "description": "下载前读取项目详情时服务端给出的访问状态快照。"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
-            "description": "项目详情读取时的文件更新时间快照。"
-          },
-          "connector_online": {
-            "type": "boolean",
-            "description": "项目详情读取时连接器在线状态快照。"
-          }
-        }
-      },
-      "annotations": {
-        "readOnlyHint": false,
-        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true
       }

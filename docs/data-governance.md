@@ -352,7 +352,7 @@
    feedstock-connector ingest --request <ingest-request.json>
    ```
 
-   - `local_disk_path` 必须是连接器主机上的绝对路径：容器安装形态会把请求引用的宿主绝对路径只读挂载进连接器容器，相对路径可能被拒绝；独立安装形态同样使用绝对路径。请求文件放在连接器主机可读位置。
+   - `local_disk_path` 使用连接器主机上的路径：独立包/Windows 直接读取绝对路径；容器安装形态会把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求中的 `local_disk_path`（相对路径按控制入口当前工作目录解析；`/data` 或 `/data/...` 保持原样），不挂载宿主源文件。请求文件放在连接器主机可读位置。
    - `ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/实例/配置错误。
    - 失败时按 CLI 输出的错误与下一步命令处理；不要绕过 CLI 直接运行连接器内部命令，也不要自行写配置或索要秘密。
    - CLI 只封装连接器本机接入接口，不做请求语义校验（校验由连接器服务完成），不提供取数或远程管理命令。
@@ -478,7 +478,7 @@ shasum -a 256 "<源目录>/面试/题库.md"
 (Get-FileHash -Algorithm SHA256 "<源目录>\面试\题库.md").Hash.ToLower()
 ```
 
-`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。请求中的 `local_disk_path` 使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载；相对路径可能被拒绝）。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
+`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。请求中的 `local_disk_path` 使用连接器主机上的路径（独立包/Windows 用绝对路径；容器安装形态把宿主普通可读文件复制到任务临时目录并改写请求，相对路径按控制入口当前工作目录解析，`/data` 或 `/data/...` 保持原样）。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
 
 **步骤 2：生成请求并在提交前自检**
 
@@ -715,7 +715,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | --- | --- |
 | 身份与权限 | 首次接入使用数据账户（王强）PAT 与自己的连接器；未使用管理员/共享服务账号；项目 owner 即该账户。 |
 | 文件选择 | 2 个文件同属招聘面试主题；无秘密、无未脱敏个人信息、无临时/测试文件；`files` 非空。 |
-| 路径 | `面试/题库.md`、`面试/评估表.md`：相对 POSIX、无前导/尾随 `/`、无空段/`.`/`..`/NUL，唯一且语义清晰；`local_disk_path` 为连接器主机上的绝对路径且可读（容器安装形态按宿主绝对路径只读挂载）。 |
+| 路径 | `面试/题库.md`、`面试/评估表.md`：相对 POSIX、无前导/尾随 `/`、无空段/`.`/`..`/NUL，唯一且语义清晰；`local_disk_path` 为连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由控制入口复制到任务临时目录并改写请求）。 |
 | Hash | 按 `scripts/seed-demo.py` 的 `project_file_content(...)` 生成源文件后计算 SHA-256；两文件 `content_hash` 与本地内容一致，自检脚本通过。 |
 | 摘要 | 项目摘要覆盖主题、对象（各岗位、面试官）、材料类型（题库、评估表、录用建议）与用途；文件摘要主题/对象清楚；不含测试信息、秘密、个人信息或原文样本。 |
 | 标签 | 3 个（`招聘`、`面试`、`人才`），≤10，均 1..64 码点、非空、无 NUL；覆盖名称之外的常用词与身份词。 |
@@ -738,7 +738,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 
 只读、不联网，仅使用 Python 3 标准库。校验字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式与本地文件 SHA-256 一致性。它不能替代连接器/中心校验：不检查项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线与 discoverability。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源。
 
-保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的绝对路径（容器安装形态按宿主绝对路径只读挂载；相对路径仅便于本地自检，真实接入可能被拒绝）；相对路径按当前工作目录解析。
+保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由控制入口按当前工作目录解析相对路径并复制到任务临时目录）；自检脚本按当前工作目录解析相对路径，最终以连接器/中心校验为准。
 
 ```python
 #!/usr/bin/env python3

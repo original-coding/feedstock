@@ -10,11 +10,11 @@ Windows 连接器以普通用户桌面上的后台应用交付，并与其他安
 
 - 用户解压交付包后执行安装脚本，完成安装或同目录更新；
 - 安装后以托盘应用后台运行，不需要保留终端窗口，也不需要管理员权限；
-- 安装器生成实例控制入口 `<InstallDir>\connector.cmd`/`connector.ps1`，并把全局 CLI `feedstock-connector` 安装到用户 PATH 目录；全局 CLI 与容器/独立包共用命令面（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`use`/`uninstall`）；
+- 安装器生成实例控制入口 `<InstallDir>\connector.cmd`/`connector.ps1`，并把全局 CLI `feedstock-connector` 安装到用户 PATH 目录；全局 CLI 与容器/独立包共用命令面（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`）；
 - 配置、PAT、TLS 证书、CA 与原文存储在安装目录的 `data\` 下，升级时保留；
-- `setup`、`ingest`、`serve` 仍复用现有 CLI 与配置格式，中心、连接器协议和业务规则不变；
+- `setup`、`ingest`、`serve`、`download` 与 `mcp config` 仍复用现有 CLI 与配置格式；连接器 HTTPS 服务同时提供本地 MCP（`/mcp`，仅 loopback、连接器 PAT、三工具），中心、连接器协议和业务规则不变；
 - 不要求安装 Node/npm，包内自带官方 Node 运行时；不注册 Windows Service，开机自启动为可选项；
-- 连接器包不含 `skills\`；Agent 数据治理 SKILL 独立打包交付，连接器操作只通过全局 CLI 进行。
+- 连接器包不含 `skills\`；Agent 数据治理 SKILL 独立打包交付，连接器操作只通过全局 CLI 进行。下载由 `feedstock-connector download` 完成，本地 MCP 配置由 `feedstock-connector mcp config` 离线输出。
 
 ## 2. 目录与文件布局
 
@@ -113,9 +113,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 
 ## 5. 实例控制入口与全局 CLI 的关系
 
-- `<InstallDir>\connector.cmd`（转发到 `connector.ps1`）是实例控制入口：`status [--json]`、`info [--json]`、`start [--timeout <秒>]`、`stop`、`restart [--timeout <秒>]`、`logs [--lines N] [-f]`、`setup`、`ingest --request`、`uninstall [--purge-data] [--yes]`、`help`。`start` 复用托盘应用与 pid/CIM 进程归属管理；`stop` 同时停止托盘与连接器；`setup`/`ingest` 委托 `app\dist\cli.js` 或 `app\feedstock-connector.cmd`；`uninstall` 委托 `uninstall-connector-windows.ps1`。
-- 全局 CLI `<cli-dir>\feedstock-connector.cmd` 负责实例选择（`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前指针 > 默认目录）与公共命令分发，最终调用所选实例的 `connector.cmd`；`--home` 不修改指针，`--json` 仅用于 `status`/`info`。
-- 托盘只负责启动、停止、重启与状态/日志展示，不实现协议、权限、证书校验或取数逻辑；`setup`/`ingest`/`serve` 继续使用同一 `connector.json` 与 `dist/cli.js`。
+- `<InstallDir>\connector.cmd`（转发到 `connector.ps1`）是实例控制入口：`status [--json]`、`info [--json]`、`start [--timeout <秒>]`、`stop`、`restart [--timeout <秒>]`、`logs [--lines N] [-f]`、`setup`、`ingest --request`、`download`、`mcp config`、`uninstall [--purge-data] [--yes]`、`help`。`start` 复用托盘应用与 pid/CIM 进程归属管理；`stop` 同时停止托盘与连接器；`setup`/`ingest`/`download` 委托 `app\dist\cli.js` 或 `app\feedstock-connector.cmd`；`mcp config` 离线读取安装目录；`uninstall` 委托 `uninstall-connector-windows.ps1`。
+- 全局 CLI `<cli-dir>\feedstock-connector.cmd` 负责实例选择（`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前指针 > 默认目录）与公共命令分发，最终调用所选实例的 `connector.cmd`；`--home` 不修改指针，`--json` 仅用于 `status`/`info`/`download`/`mcp config`。
+- 托盘只负责启动、停止、重启与状态/日志展示，不实现协议、权限、证书校验或取数逻辑；`setup`/`ingest`/`serve`/`download` 与本地 MCP 继续使用同一 `connector.json`、`dist/cli.js` 与连接器 HTTPS 服务。
 - 配置、证书申请、CA 信任、所有权约束、CLI 退出码和日志脱敏规则不变，见 [connector-setup.md](../connector-setup.md) 与 [connector.md](../connector.md)。
 - Linux 运维场景使用 [连接器 Linux 容器化安装](../connector-container.md) 或独立包；Windows 使用本文的托盘安装形态；三者共用连接器实现、实例控制命令面、全局 CLI 与数据布局。
 
@@ -132,6 +132,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 ## 7. 验证与边界
 
 - Linux 自动化能验证：包结构、文件/运行时哈希、脚本与模板存在性及编码（ASCII/UTF-8 BOM + CRLF）、marker/占位符/命令转发、安装器参数/PATH/指针/冲突/卸载归属的静态契约；`verify-package` 的 Windows 检查与宿主 Node launcher 转发；**不能执行 Windows PowerShell、WinForms 托盘、`icacls`、`certutil` 或注册表/PATH 变更**。
-- Windows 实机必须按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 完成：包结构/编码、安装/首次 `setup`/`-SetupArgs`/`-Reconfigure`、全局 CLI 位置与 PATH/重开终端、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘启动/退出/重启、多实例归属、卸载确认/`-Yes`/`-PurgeData`、数据保留、全局 CLI/配套 ps1/PATH/指针/快捷方式/注册项清理与自删除失败提示；未完成前不得宣称 Windows 已验证。
+- Windows 实机必须按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 完成：包结构/编码、安装/首次 `setup`/`-SetupArgs`/`-Reconfigure`、全局 CLI 位置与 PATH/重开终端、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘启动/退出/重启、多实例归属、卸载确认/`-Yes`/`-PurgeData`、数据保留、全局 CLI/配套 ps1/PATH/指针/快捷方式/注册项清理与自删除失败提示、本地 `/mcp`、`mcp config` 与 `download`；未完成前不得宣称 Windows 已验证。
 - 不包含：Windows Service、系统级安装、MSI/EXE 签名安装器、代码签名、自动更新服务、托盘图标自定义/本地化、自动崩溃重启、日志轮转、自动续期、macOS。
 - 托盘应用需要用户会话运行；无人登录的服务器场景应使用 Windows Service 或其他托管方式，该形态不在当前交付范围。

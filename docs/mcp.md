@@ -1,101 +1,109 @@
-# MCP 接入指南
+# 本地 MCP 使用指南（连接器内嵌）
 
-> 面向使用者的接入说明：为本地 agent 配置 stdio、以 Streamable HTTP 部署共享服务、调用四个工具并正确理解权限、访问申请与下载校验。
+> 面向使用者：为同主机 agent 接入连接器内嵌的本地 MCP，使用 `feedstock-connector mcp config` 获取配置，调用三个工具，并通过 `feedstock-connector download` 完成原文下载。
 > 规范正文：[spec/mcp/README.md](../spec/mcp/README.md)（机器可读镜像：[tools.json](../spec/mcp/tools.json)、[server.json](../spec/mcp/server.json)、[errors.json](../spec/mcp/errors.json)、[examples/](../spec/mcp/examples/)）
-> 安装与运行细节：[src/mcp/README.md](../src/mcp/README.md) · 业务规则唯一来源：[docs/current.md](current.md) · 架构决策：[ADR-0010](adr/0010-mcp-surface.md)
+> 连接器与安装：[docs/connector.md](connector.md) · [docs/connector-setup.md](connector-setup.md) · [docs/connector-container.md](connector-container.md) · 业务规则：[docs/current.md](current.md) · 架构决策：[ADR-0013](adr/0013-connector-hosted-local-mcp.md)
 
-`feedstock-mcp` 是独立运行在 agent 侧的 MCP 进程：把检索、项目详情、访问申请和原文下载封装为四个工具。它只是新的接入表面，不替代中心或连接器：检索、可见性、密级、审批、ticket 与审计仍由中心与连接器按 [docs/current.md](current.md) 裁决。
+MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST /mcp` 上提供：与连接器同端口、同 TLS 证书、同 CA，只接受同主机 loopback 连接，使用连接器保存的数据源账户 PAT 认证，提供**检索、项目详情、访问申请**三个工具。文件下载不在 MCP 中提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只做协议适配与参数映射；检索、可见性、密级、审批、ticket 与审计仍由中心与连接器按 [docs/current.md](current.md) 裁决。
 
 ## 1. 能力与边界
 
 提供的能力：
 
-- **四种工具**：`feedstock_search_projects`（检索）、`feedstock_get_project`（项目详情）、`feedstock_request_access`（以当前用户身份提交访问申请）、`feedstock_download_file`（下载并校验单个文件）。
-- **两种传输**：本地 MCP 客户端启动的 stdio；受信网络内的 Streamable HTTP（`POST /mcp`）。
-- **最小披露**：工具结果返回摘要、路径、hash、时效/在线状态、密级、可见性与访问状态，不返回原文；日志只写 stderr，不记录 PAT、ticket、查询词、用途、文件路径或原文。
-- **直连取数**：下载时 MCP 向中心申请一次性 ticket，再直连中心返回的连接器地址取数并校验 SHA-256；中心只签发 ticket，不代理、不缓存、不转发原文。
+- **一个端点**：`POST https://127.0.0.1:<CONNECTOR_PORT>/mcp`；Streamable HTTP、无状态、无会话、无 SSE、无 CORS。
+- **仅本地**：只有直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、IPv4-mapped `::ffff:127.0.0.1`）的请求被接受；带 `Origin` 的请求与所有非 `POST` 方法被拒绝。
+- **连接器 PAT 认证**：每个请求（含 `initialize` 与 `tools/list`）都必须携带 `Authorization: Bearer <PAT>`；PAT 即连接器 `data/secrets/pat.txt` 中的同一数据源账户 PAT，不另设 MCP PAT。
+- **三个工具**：`feedstock_search_projects`（检索）、`feedstock_get_project`（项目详情）、`feedstock_request_access`（以当前用户身份提交访问申请）；工具列表与顺序固定。
+- **最小披露与溯源**：结果只返回摘要、路径、hash、更新时间/在线状态、密级、可见性与访问状态，不返回原文；日志不记录 PAT、查询词、用途、请求/响应体或原文。
+- **下载走 CLI**：需要原文时在连接器主机执行 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>`；下载按中心签发的一次性 ticket 直连连接器，校验 SHA-256 后原子写入宿主机目标文件。
 
 明确不做：
 
-- 不做数据治理 MCP：不接入数据、不提交快照、不修改描述符/discoverability、不管理用户/用户组/连接器；数据接入通过连接器 `setup`/`ingest` 与 [docs/data-governance.md](data-governance.md)、[docs/connector-setup.md](connector-setup.md) 完成。
-- 不做管理或审批操作：不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限的入口；`feedstock_request_access` 的受益人固定为当前 PAT 所属用户。
-- 不提供检索 CLI、项目 ZIP、HTTP Range、断点续传、取数回执或原文代理；一次下载只取单个完整文件。
+- **不提供独立 MCP 进程、独立端口或 stdio**：MCP 随连接器进程启动/停止，不需要额外安装、配置、systemd/Windows Service。
+- **不提供共享 HTTP 部署或远端 MCP**：不面向多用户共享服务，不支持其他主机、其他容器或远端文件系统；容器形态依赖 host 网络，宿主 agent 访问 `127.0.0.1:<CONNECTOR_PORT>`。
+- **不提供下载工具**：MCP 不接收目标路径、不写本地文件、不申请 ticket；也不提供远端文件下载交付。
+- **不做数据治理 MCP 与检索 CLI**：不接入数据、不提交快照、不修改描述符/discoverability、不管理用户/用户组/连接器；数据治理通过 [docs/data-governance.md](data-governance.md) 与连接器 `ingest` 完成。
+- **不做审批与管理操作**：不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限；`feedstock_request_access` 的受益人固定为当前 PAT 用户。
+- **不支持 `2026-07-28` 无握手协议修订**；只支持初始化握手时代的 `2025-11-25`（默认）与 `2025-06-18`。
 
-协议与版本边界见第 7 节；完整字段、错误码和安全规则见 [spec/mcp/README.md](../spec/mcp/README.md)。
+完整字段、错误码与安全边界以 [spec/mcp/README.md](../spec/mcp/README.md) 为准。
 
 ## 2. 前置条件
 
-开始前确认：
+1. **连接器已安装、完成 setup 并运行中**：`feedstock-connector status --json` 的 `process_state` 为 `running`；未运行时 `feedstock-connector start` 启动。安装、配置与 CA/证书见 [docs/connector-setup.md](connector-setup.md) 与 [docs/connector-container.md](connector-container.md)。
+2. **监听地址覆盖 loopback**：连接器默认监听 `0.0.0.0`（容器/独立包）或本机配置地址；若 `listen_host` 只绑定非 loopback 地址，本地 MCP 不可用，需调整为覆盖 loopback 的监听地址。
+3. **连接器 PAT 已写入**：`data/secrets/pat.txt` 由 `setup` 写入（与数据接入使用同一数据源账户 PAT）。PAT 缺失/为空/不可读时 `/mcp` 返回 `503 service.unavailable`，`mcp config` 退出 2 并提示先完成 setup。
+4. **CA 信任**：调用方必须信任连接器的部署 CA（或组织 CA）。`mcp config --json` 输出 `ca_file`（配置了文件型 CA 且存在时）与 `ca_fingerprint`；系统信任模式下 `ca_file` 为 `null`。首次信任应核对指纹，不使用跳过 TLS 校验的客户端选项。部署 CA 获取与指纹核对见 [docs/connector-setup.md](connector-setup.md) 第 5 节。
+5. **MCP 客户端**：支持初始化握手的 MCP 修订（`2025-11-25` 或 `2025-06-18`）的 Streamable HTTP 客户端；仅支持 `2026-07-28` 的客户端不能接入。
 
-1. **中心可用**：MCP 与中心之间为 HTTPS，`--center-url` 是中心源站地址（如 `https://localhost:8443` 或安装器输出的 `https://<访问主机>:<端口>`）。中心部署、健康检查与 CA 见 [docs/center-install.md](center-install.md) 与 [docs/deployment.md](deployment.md)。
-2. **当前用户的 PAT**：在中心（Web 管理台或既有 PAT 接口）以使用 MCP 的用户身份创建 personal access token；PAT 与网页会话权限等同，创建时只显示一次。创建与撤销方式见 [docs/web.md](web.md)、[spec/auth.md](../spec/auth.md) 与 [docs/current.md](current.md)。
-3. **CA 信任锚**：从部署方/管理员获取部署 CA 文件与指纹，或从中心公开接口 `GET /api/v1/ca` 下载部署 CA 并核对 `X-Feedstock-CA-SHA256` 指纹（DER 编码 SHA-256 小写十六进制）。若中心与连接器证书已由系统信任的 CA 签发，可省略 `--ca-file` 使用系统信任根。首次信任必须核对指纹，不能仅凭一次下载静默建立。
-4. **数据源连接器在线**：需要下载时，连接器须在线且其 `public_fetch_url` 对 **MCP 进程所在主机**可达；连接器的配置、证书 SAN 与防火墙见 [docs/connector.md](connector.md) 与 [docs/deployment.md](deployment.md)。
-5. **专用下载目录**：必须显式指定；Linux 上须为当前运行用户所有且权限 `0700`，不存在时进程会以 `0700` 创建；Windows 上依赖用户目录 ACL。详见 [src/mcp/README.md](../src/mcp/README.md) 第 6 节。
-6. **MCP 客户端**：支持初始化握手时代的 MCP 修订（`2025-11-25` 或 `2025-06-18`）。仅支持 `2026-07-28` 无握手修订的客户端不能接入本表面。
+`initialize` 与 `tools/list` 只认证本地 PAT，不访问中心；工具调用才访问中心。中心不可达时 `/mcp` 仍可完成握手与列出工具，但工具调用返回 `mcp.center_unreachable`（或中心 problem）。
 
-## 3. 本地 agent 接入（stdio）
-
-stdio 适合单用户、单机 agent：客户端启动 `feedstock-mcp`，下载的文件直接落在本机下载目录。完整安装、参数与排查见 [src/mcp/README.md](../src/mcp/README.md)，这里给出从零配置路径。
-
-### 3.1 准备二进制与凭据
+## 3. 获取本地 MCP 配置：`feedstock-connector mcp config`
 
 ```bash
-# 1) 解压发布包并核对版本（包结构与校验见 src/mcp/README.md 第 1 节）
-sudo mkdir -p /opt/feedstock-mcp
-sudo tar -xzf feedstock-mcp-0.1.0-linux-amd64.tar.gz -C /opt/feedstock-mcp --strip-components=1
-/opt/feedstock-mcp/feedstock-mcp --version
-
-# 2) PAT 文件：用编辑器或秘密管理工具写入，不要放进命令行参数或仓库
-sudo install -d -m 700 /etc/feedstock-mcp
-sudo install -m 600 /dev/null /etc/feedstock-mcp/pat
-sudo chmod 600 /etc/feedstock-mcp/pat
-
-# 3) CA 文件：保存经指纹核对的部署 CA（PEM）；按实际路径调整
-sudo install -m 644 ca.crt /opt/feedstock-mcp/ca.crt
-
-# 4) 专用下载目录：属主为运行用户，权限 0700
-sudo install -d -m 700 /var/lib/feedstock-mcp/downloads
-sudo chown "$USER" /var/lib/feedstock-mcp/downloads
+feedstock-connector mcp config            # 人读中文摘要
+feedstock-connector mcp config --json     # stdout 仅 JSON
+feedstock-connector mcp --help            # 子命令帮助
 ```
 
-- PAT 只支持 `--pat-file` / `FEEDSTOCK_MCP_PAT_FILE` 或 `FEEDSTOCK_MCP_PAT`；没有 `--pat` 参数。同时配置 PAT 文件与环境变量时只使用 PAT 文件。
-- 不要把 PAT 写入客户端配置的 `args`、命令记录、仓库或日志。
-- Windows 下使用 `feedstock-mcp.exe`、绝对路径与用户 ACL 保护的 PAT 文件；POSIX 模式位检查不适用。
+- 离线可用：从安装目录读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA 文件；不要求连接器、Docker 或中心在线（容器形态也不启动容器）。
+- `--home <安装目录>` 或 `FEEDSTOCK_CONNECTOR_HOME` 选择其他实例，输出对应实例的 URL、PAT 与 CA；多实例各自使用自己的端口、配置、PAT 与 CA。
+- 未安装/未完成 setup 退出 2；PAT 缺失、不可读或为空退出 2 并提示先完成 `feedstock-connector setup`。PAT 过期或撤销无法离线判断，配置仍会输出，工具调用时由中心报错。
+- **输出含 PAT 明文**（按设计）；把人读输出或 JSON 写入日志、票据、仓库或共享位置会造成凭据泄露。自动化应只把配置传给本机客户端，不打印整段输出。
 
-### 3.2 客户端配置
+`--json` 字段：
 
-MCP 服务端 `initialize` 返回的服务标识 `serverInfo.name` 为 `feedstock_mcp`（可执行文件与发布包仍为 `feedstock-mcp`）；工具名使用下划线连接。把示例服务 key `feedstock_mcp` 加入客户端的 MCP 服务列表。多数客户端使用 `mcpServers` 结构；若你的客户端使用其他字段（如 `servers` 或 `command`/`args` 顶层结构），按客户端文档映射同名配置：
+| 字段 | 说明 |
+| --- | --- |
+| `transport` | `streamable-http` |
+| `url` | `https://127.0.0.1:<CONNECTOR_PORT>/mcp`；端口取实例配置/`install.env`（Linux 默认 9044，Windows 默认 9045） |
+| `headers` | `{"Authorization": "Bearer <PAT>"}` |
+| `ca_file` | 配置了文件型 CA 且文件存在时为宿主机路径（容器形态把 `/data` 映射为宿主数据目录）；系统信任模式或 CA 文件不可用时为 `null` |
+| `ca_fingerprint` | CA 首张证书 DER 编码 SHA-256 小写十六进制；无法计算时为 `null` |
+| `data_dir` | 连接器数据目录的宿主路径（容器内挂载为 `/data`） |
+| `download_command` | 下载命令示例 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>` |
+| `mcp_servers` | 通用 `mcpServers` 片段，服务 key 为 `feedstock_mcp`，含 `type: "http"`、`url`、`headers` |
+| `instructions` | 简短使用说明（检索/详情/申请走 MCP；下载走宿主机 CLI；仅同主机本地使用） |
+
+示例（`<PAT>`、端口与 CA 按实例实际值替换）：
 
 ```json
 {
-  "mcpServers": {
+  "transport": "streamable-http",
+  "url": "https://127.0.0.1:9044/mcp",
+  "headers": {
+    "Authorization": "Bearer <PAT>"
+  },
+  "ca_file": "/opt/feedstock-connector/data/secrets/ca.crt",
+  "ca_fingerprint": "<64位小写hex>",
+  "data_dir": "/opt/feedstock-connector/data",
+  "download_command": "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>",
+  "mcp_servers": {
     "feedstock_mcp": {
-      "command": "/opt/feedstock-mcp/feedstock-mcp",
-      "args": [
-        "--center-url", "https://localhost:8443",
-        "--ca-file", "/opt/feedstock-mcp/ca.crt",
-        "--download-dir", "/var/lib/feedstock-mcp/downloads",
-        "--pat-file", "/etc/feedstock-mcp/pat"
-      ]
+      "type": "http",
+      "url": "https://127.0.0.1:9044/mcp",
+      "headers": {
+        "Authorization": "Bearer <PAT>"
+      }
     }
-  }
+  },
+  "instructions": "本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。"
 }
 ```
 
-也可以改用环境变量（`FEEDSTOCK_CENTER_URL`、`FEEDSTOCK_MCP_CA_FILE`、`FEEDSTOCK_MCP_DOWNLOAD_DIR`、`FEEDSTOCK_MCP_PAT_FILE`），启动参数优先于环境变量。Windows 示例（路径按实际调整）：
+## 4. 配置本机 MCP 客户端
+
+把 `mcp config --json` 的 `mcp_servers` 片段加入客户端配置；多数客户端使用 `mcpServers` 结构（若客户端使用其他字段或传输类型名称，按客户端文档映射同名配置：`type` 对应 Streamable HTTP，`url` 为端点，`headers` 原样发送）：
 
 ```json
 {
   "mcpServers": {
     "feedstock_mcp": {
-      "command": "C:\\ProgramData\\feedstock-mcp\\feedstock-mcp.exe",
-      "args": [
-        "--center-url", "https://localhost:8443",
-        "--ca-file", "C:\\ProgramData\\feedstock-mcp\\ca.crt",
-        "--download-dir", "C:\\ProgramData\\feedstock-mcp\\downloads",
-        "--pat-file", "C:\\ProgramData\\feedstock-mcp\\pat"
-      ]
+      "type": "http",
+      "url": "https://127.0.0.1:9044/mcp",
+      "headers": {
+        "Authorization": "Bearer <PAT>"
+      }
     }
   }
 }
@@ -103,161 +111,79 @@ MCP 服务端 `initialize` 返回的服务标识 `serverInfo.name` 为 `feedstoc
 
 配置要点：
 
-- `command` 使用绝对路径；运行客户端的用户必须能读取 PAT 文件与 CA 文件，并拥有下载目录。
-- 客户端应捕获 MCP 的 stderr 日志以便排查；不要在启动前向 stdout 打印横幅（stdout 只承载协议消息）。
-- 同一个 agent 要切换用户时，为不同用户配置不同的 PAT 文件/下载目录，不要共用同一进程或同一 PAT。
-- 如果 agent 运行在容器/远程环境，确保其可访问中心与连接器；远程交付不在支持范围，文件会落到 MCP 进程所在主机。
+- **仅同主机**：`url` 使用 loopback；不要改写成 LAN IP、域名或反向代理地址，非 loopback 对端会被拒绝（`403`）。
+- **PAT**：`headers.Authorization` 中的 PAT 即连接器 `data/secrets/pat.txt` 中的 token；客户端应把它保存在本机用户受保护配置中，不提交仓库、不写日志。轮换或重新运行 `setup` 更新 PAT 后，MCP 端立即使用新 PAT，客户端配置需同步更新；PAT 过期/撤销需重新创建并运行 `setup`。
+- **CA 信任**：客户端必须信任 `ca_file` 指向的部署 CA。支持自定义 CA 的客户端可配置 `ca_file`；Node 生态客户端可设置 `NODE_EXTRA_CA_CERTS=<ca_file>`；其他客户端可把 CA 导入系统/客户端信任库（与连接器 `setup --install-system-ca` 或浏览器信任方式一致）。不得通过关闭 TLS 校验绕过。`ca_file` 为 `null` 时说明使用系统信任或 CA 文件不可用，需按系统信任方式配置。
+- **多实例**：对每个实例分别运行 `feedstock-connector --home <安装目录> mcp config --json`，各自配置独立服务条目与 PAT；端口、CA 可不同。
+- **容器形态**：连接器使用 host 网络，宿主 agent 直接访问 `127.0.0.1:<CONNECTOR_PORT>`；`mcp config` 输出宿主 `data_dir` 与 CA 路径，`instructions` 注明容器内 `/data`。不需要进入容器运行 agent。
+- **Windows**：全局 CLI 与 `mcp config` 使用本机路径与 `https://127.0.0.1:<端口>/mcp`；Windows 实机客户端配置与验收尚未自动验证，见 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md)。
 
-### 3.3 验证本地接入
+## 5. 验证接入
 
-`initialize` 与 `tools/list` 不访问中心，可先离线验证；真正的工具调用才访问中心：
-
-```bash
-printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual-check","version":"1.0.0"}}}' \
-  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | /opt/feedstock-mcp/feedstock-mcp \
-      --center-url https://localhost:8443 \
-      --ca-file /opt/feedstock-mcp/ca.crt \
-      --download-dir /var/lib/feedstock-mcp/downloads \
-      --pat-file /etc/feedstock-mcp/pat
-```
-
-预期 stdout 只有两行 JSON-RPC 响应（`initialize` 与 `tools/list`），`tools/list` 返回四个工具且顺序固定；stderr 为日志。随后在 agent 中调用 `feedstock_search_projects`（见第 5.1 节）验证中心访问与鉴权。
-
-## 4. 以 HTTP 模式部署共享服务
-
-### 4.1 形态与拓扑
-
-HTTP 模式把 MCP 作为受信网络内的共享服务：多个调用方连接同一个 MCP 主机，每个 HTTP 请求携带自己的 PAT；服务端用中心 `/api/v1/auth/me` 实时校验身份。适合团队内少量受信 agent/工具共享调用，不适合多租户或公网直接暴露。
-
-推荐拓扑：
-
-```text
-agent / 调用方 ── HTTPS ──> 反向代理（TLS 终止、访问控制）── HTTP ──> feedstock-mcp（仅监听 127.0.0.1:8765）
-                                                                    ├── HTTPS ──> 中心 API（/api/v1/auth/me、/api/v1/search、/api/v1/projects/detail、/api/v1/grants/create、/api/v1/files/fetch-ticket）
-                                                                    └── HTTPS ──> 连接器（ticket 直连取数，落到 MCP 主机的下载目录）
-```
-
-也可以让 MCP 直接对外监听 HTTPS：非回环 `--listen` 必须同时提供 `--tls-cert` 与 `--tls-key`（PEM、匹配、最低 TLS 1.2）。MCP 不信任 `X-Forwarded-*`/`Forwarded` 等转发头；若由反向代理终止 TLS，请让 MCP 只监听回环。
-
-### 4.2 启动与托管
+先在连接器主机用 `curl` 做一次离线协议检查（`initialize` 与 `tools/list` 不访问中心；`<PAT>` 从安装数据目录 `data/secrets/pat.txt` 读取，不要写入日志）：
 
 ```bash
-FEEDSTOCK_MCP_TRANSPORT=http \
-FEEDSTOCK_CENTER_URL=https://localhost:8443 \
-FEEDSTOCK_MCP_CA_FILE=/opt/feedstock-mcp/ca.crt \
-FEEDSTOCK_MCP_DOWNLOAD_DIR=/var/lib/feedstock-mcp/downloads \
-/opt/feedstock-mcp/feedstock-mcp --listen 127.0.0.1:8765
-```
+CA_FILE=/opt/feedstock-connector/data/secrets/ca.crt   # 或 mcp config --json 的 ca_file
+PAT="$(tr -d '\r\n' < /opt/feedstock-connector/data/secrets/pat.txt)"
 
-不提供系统服务注册；需要常驻时由部署方用 systemd、容器编排或 Windows 服务包装器托管。以下为 Linux systemd 手工托管示例（路径与运行用户按实际调整，未经自动化验收）：
-
-```ini
-# /etc/systemd/system/feedstock-mcp.service
-[Unit]
-Description=feedstock MCP server
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=feedstock
-Group=feedstock
-Environment=FEEDSTOCK_MCP_TRANSPORT=http
-Environment=FEEDSTOCK_CENTER_URL=https://localhost:8443
-Environment=FEEDSTOCK_MCP_CA_FILE=/opt/feedstock-mcp/ca.crt
-Environment=FEEDSTOCK_MCP_DOWNLOAD_DIR=/var/lib/feedstock-mcp/downloads
-Environment=FEEDSTOCK_MCP_LISTEN=127.0.0.1:8765
-ExecStart=/opt/feedstock-mcp/feedstock-mcp
-Restart=on-failure
-RestartSec=3
-StandardOutput=journal
-StandardError=journal
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/feedstock-mcp
-
-[Install]
-WantedBy=multi-user.target
-```
-
-托管要点：
-
-- 运行用户须拥有下载目录（`0700`）与 PAT/CA 文件读取权；HTTP 模式不需要 PAT 文件或 `FEEDSTOCK_MCP_PAT`，每个请求自带 `Authorization: Bearer <PAT>`。
-- 私钥、CA 与配置文件建议 `0600`；MCP 不打印秘密，但 systemd/容器日志仍应交由部署方按最小披露管理。
-- `--allowed-origin` 默认空列表，拒绝任何带 `Origin` 的请求；仅当确有非浏览器客户端需要携带 `Origin` 时显式列出精确来源。不返回 CORS 头，`OPTIONS` 返回 `405`，浏览器直连不在支持范围。
-- 对外暴露时限制网络来源（防火墙/内网/代理鉴权），并保证 MCP 主机可访问中心与各连接器；MCP 不读取代理环境变量、不跟随重定向。
-- 共享下载目录约束见第 4.4 节与第 7 节。
-
-### 4.3 请求格式与示例
-
-端点固定为 `POST /mcp`，只返回单个 JSON 对象（`application/json`）；无会话、无 SSE；`GET`/`DELETE`/`OPTIONS` 返回 `405`（`Allow: POST`）；其他路径返回 `404`。
-
-| 请求头 | 要求 |
-| --- | --- |
-| `Content-Type` | `application/json`（可带 `charset=utf-8`）；否则 `415` |
-| `Accept` | 必须接受 `application/json`（例如 `application/json, text/event-stream`）；否则 `406` |
-| `Authorization` | 每个 `POST` 必须为 `Bearer <PAT>`；缺失或格式非法返回 `401` + `WWW-Authenticate` |
-| `MCP-Protocol-Version` | 非 `initialize` 请求必须；值为 `2025-11-25` 或 `2025-06-18`；缺失/不支持返回 `400` + `-32602` |
-| `Origin` | 若出现必须匹配 `--allowed-origin`；否则 `403` |
-| `Mcp-Session-Id` | 不使用；忽略；服务端不签发 |
-
-`initialize` 示例（直接对外 HTTPS 时用 `--cacert` 信任对应 CA；回环明文调试可用 `http://127.0.0.1:8765`）：
-
-```bash
-curl -sS https://mcp.example.internal:8765/mcp \
-  --cacert /opt/feedstock-mcp/ca.crt \
-  -H 'Authorization: Bearer <PAT>' \
+curl -sS https://127.0.0.1:9044/mcp \
+  --cacert "$CA_FILE" \
+  -H "Authorization: Bearer $PAT" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl-example","version":"1.0.0"}}}'
-```
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"manual-check","version":"1.0.0"}}}'
 
-后续请求（`tools/list`、`tools/call`、通知）必须带 `MCP-Protocol-Version`：
-
-```bash
-curl -sS https://mcp.example.internal:8765/mcp \
-  --cacert /opt/feedstock-mcp/ca.crt \
-  -H 'Authorization: Bearer <PAT>' \
+curl -sS https://127.0.0.1:9044/mcp \
+  --cacert "$CA_FILE" \
+  -H "Authorization: Bearer $PAT" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H 'MCP-Protocol-Version: 2025-11-25' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"feedstock_search_projects","arguments":{"q":"年度 经营 报告","top_k":5}}}'
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
-- `initialize` 与 `tools/list` 也要求有效 PAT；服务端每个请求都调用中心 `/auth/me`，不缓存结果。中心不可用或 `/auth/me` 响应非法时返回 `503 service.unavailable`。
-- 工具执行失败仍是 HTTP `200` + JSON-RPC 结果 `isError: true`；只有传输层失败（鉴权、Origin、媒体类型、版本头、请求体过大、方法/路径）才使用非 `200` 或 problem 响应。
-- 通知（如 `notifications/initialized`）返回 `202` 空体；非法 JSON/信封返回 `400` + JSON-RPC 错误；请求体超过 1 MiB 返回 `413`。
-- 所有 HTTP 响应带 `X-Request-Id` 与 `Cache-Control: no-store`；可用该 ID 关联中心日志/审计与 MCP 日志。
+预期：
 
-### 4.4 共享部署的下载与隔离
+- `initialize` 返回 `serverInfo.name` 为 `feedstock_mcp`、`serverInfo.version` 跟随连接器版本（当前 `0.1.0`）、`protocolVersion` 为协商结果，`instructions` 说明本地 MCP 与 CLI 下载；`capabilities` 只含 `tools.listChanged=false`。
+- `tools/list` 返回三个工具且顺序为 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`，无下载工具。
+- 所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`；通知（如 `notifications/initialized`）返回 `202` 空响应体。
+- 后续请求（`tools/list`、`tools/call`、通知）必须带 `MCP-Protocol-Version: 2025-11-25` 或 `2025-06-18`；缺失/不支持返回 `400` + JSON-RPC `-32602`。
 
-- HTTP 模式下所有调用共享 MCP 主机上的同一个 `--download-dir`；MCP 不按用户或 PAT 建立子目录，不做跨用户文件隔离。不同用户下载同名文件时按原子替换处理，最后完成者生效。
-- 调用方下载后得到的是 **MCP 主机**上的 `saved_path`；调用方必须能访问该主机目录，或改用本地 stdio 模式。远程文件交付、按用户分发下载目录与多租户隔离不在本表面范围。
-- 部署方应通过主机文件系统权限、网络访问控制与独立运行账户保护下载目录；不要把下载目录指向通用共享目录或文件系统根目录。
-- 下载安全规则（专用目录、`0700`/`0600`、临时文件、hash 校验、目录穿越防护）对两种传输一致，详见第 6.3 节与 [spec/mcp/README.md](../spec/mcp/README.md) 第 7 节。
+常见 HTTP 状态与排查：
 
-## 5. 四个工具与示例
+| 状态 / 现象 | 原因与处理 |
+| --- | --- |
+| 连接失败/超时 | 连接器未运行、`listen_host` 未覆盖 loopback、端口不是实例 `CONNECTOR_PORT`；`feedstock-connector status`/`start`，核对 `mcp config` 的 `url` |
+| `403 access.denied` | 请求来自非 loopback 地址，或带有 `Origin` 头；改用 `127.0.0.1`/`::1`，移除 `Origin`，不经过反向代理 |
+| `401 auth.login_required` / `401 auth.token_invalid` + `WWW-Authenticate` | 缺少/格式错误 `Authorization`，或 PAT 与 `data/secrets/pat.txt` 不匹配；重新执行 `mcp config` 核对 PAT |
+| `503 service.unavailable` | PAT 文件缺失、不可读、为空或格式非法；完成 `feedstock-connector setup` 并确认 `data/secrets/pat.txt` 可读 |
+| `405` + `Allow: POST` | 使用了 `GET`/`DELETE`/`OPTIONS` 等；MCP 只接受 `POST /mcp`，无 SSE、无会话 |
+| `404 resource.not_found` | 路径不是精确 `/mcp`（如 `/mcp/`） |
+| `406 mcp.not_acceptable` | `Accept` 未接受 `application/json`；使用 `Accept: application/json, text/event-stream` |
+| `415 mcp.unsupported_media_type` | `Content-Type` 不是 `application/json`，或 `Content-Encoding` 不是 `identity`/缺省 |
+| `413 mcp.request_too_large` | 请求体超过 1 MiB |
+| `400` + JSON-RPC `-32602` | `MCP-Protocol-Version` 缺失或不受支持；`data.supported` 为支持版本 |
+| `400` + JSON-RPC `-32700`/`-32600` | 非法 JSON/UTF-8 或 JSON-RPC 信封 |
+| 工具结果 `isError: true` | 工具执行失败仍是 HTTP `200`；按 `code` 与 `request_id` 排查，见第 6.4 节 |
 
-通用调用形式（stdio 与 HTTP 相同）：
+## 6. 三个工具
+
+通用调用：
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"<tool>","arguments":{}}}
 ```
 
-- 成功结果为 `{"content":[{"type":"text","text":"<compact JSON>"}],"structuredContent":{...},"isError":false}`；`content[0].text` 是 `structuredContent` 的紧凑 JSON 序列化，`structuredContent` 只含对应 `outputSchema` 字段，并带 `schema_version: "1"` 与 `request_id`。
-- 工具失败为 `isError: true`，不含 `structuredContent`；`content[0].text` 是 `{code, message, request_id}`，`message` 只含安全说明。完整 schema 与示例见 [tools.json](../spec/mcp/tools.json) 与 [examples/](../spec/mcp/examples/)。
-- 所有工具都按当前 PAT 用户执行；任何参数都不能指定他人身份、角色、权限或 `manage_grants`。
+- 成功结果：`{"content":[{"type":"text","text":"<compact JSON>"}],"structuredContent":{...},"isError":false}`；`content[0].text` 为 `structuredContent` 的紧凑 JSON，`structuredContent` 只含对应 `outputSchema` 字段，含 `schema_version: "1"` 与 `request_id`。
+- 工具失败：`isError: true`，不含 `structuredContent`；`content[0].text` 为 `{code, message, request_id}`，`message` 为安全说明。
+- 所有工具都以当前 PAT 用户身份执行；不接受 `role`/`permissions`/`owner`/`actor`/`subject`/`user_id` 等身份参数，未知字段返回 `mcp.invalid_arguments`。完整 schema 与示例见 [tools.json](../spec/mcp/tools.json) 与 [examples/](../spec/mcp/examples/)。
 
-### 5.1 `feedstock_search_projects`：发现数据
+### 6.1 `feedstock_search_projects`：检索可见项目
 
-- **用途**：按查询与精确过滤检索可见项目，返回项目卡片、命中文件与访问状态汇总。
-- **关键参数**：`q`（可选，≤2048 字符）、`search_mode`（`hybrid` 默认 / `keyword` / `semantic`，仅在 `q` 生效时发送）、`connector_id`、`tags`（重复 tag 去重）、`classification`（`L1`/`L2`）、`project_name`、`path`、`updated_from`/`updated_to`（RFC 3339）、`access_status`（`owner`/`direct`/`granted`/`pending`/`requestable`）、`top_k`（默认 10，1..200）、`page`（默认 1）。
-- **不暴露**：`candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`、`page_size` 等诊断/内部参数；传入会返回 `mcp.invalid_arguments`。
-- **结果**：项目卡片保留 `connector_id`、`connector_online`、`project_max_classification`、`owner`、`updated_at`、`access_summary`；`matched_files` 保留 `file_id`、`path`、`content_hash`、`classification`、`discoverability`、`access_status`、`updated_at` 与 `matched_by`。无 `q` 时按更新时间倒序返回可见项目，`matched_files` 为空数组。
+- **用途**：按查询词与精确过滤检索当前用户可见的项目，返回项目卡片、命中文件与访问状态汇总。
+- **关键参数**：`q`（可选，≤2048 字符）、`search_mode`（`hybrid` 默认 / `keyword` / `semantic`，仅在 `q` 生效时发送）、`connector_id`、`tags`、`classification`（`L1`/`L2`）、`project_name`、`path`、`updated_from`/`updated_to`（RFC 3339）、`access_status`、`top_k`（默认 10，1..200）、`page`（默认 1）。
+- **不暴露**：`candidate_k`、`rrf_k`、`semantic_min_score`、`metadata_min_score`、`lexical_weight`、`metadata_weight`、`semantic_weight`、`page_size` 等诊断/内部参数；传入返回 `mcp.invalid_arguments`。
+- **结果**：项目卡片保留 `project_id`、`project_name`、`connector_id`、`connector_online`、`project_max_classification`、`owner`、`updated_at`、`matched_files` 与 `access_summary`；命中文件保留 `file_id`、`path`、`content_hash`、`classification`、`discoverability`、`access_status`、`updated_at` 与 `matched_by`。无 `q` 时按更新时间倒序返回可见项目，`matched_files` 为空数组。
 - **分页**：`page=1` 时发送 `top_k`；`page>=2` 时发送 `page` + `page_size=<top_k>`；响应含 `page`、`page_size`、`total`。
 
 请求示例：
@@ -300,11 +226,9 @@ curl -sS https://mcp.example.internal:8765/mcp \
 }
 ```
 
-拿到 `project_id` 与 `file_id` 后，可继续查看项目详情或申请/下载。
+### 6.2 `feedstock_get_project`：查看项目与可见文件
 
-### 5.2 `feedstock_get_project`：查看项目与可见文件
-
-- **用途**：查看项目详情、当前用户可见文件列表与每个文件的访问状态；也是下载前确认 `file_id` 属于该项目的权威入口。
+- **用途**：查看项目详情、当前用户可见文件列表与每个文件的访问状态；也是选择要下载的 `file_id` 的权威入口。
 - **输入**：`project_id`（必填 UUID）。
 - **结果**：项目级 `project_id`、`connector_id`、`project_name`、`project_summary`、`tags`、`project_max_classification`、`owner`、`discoverability`、`updated_at`、`connector_online`；文件级 `files[]` 含 `file_id`、`path`、`summary`、`content_hash`、`classification`、`discoverability`、`access_status`、`updated_at`。
 - **不可见/不存在**：返回中心 `resource.not_found`（不泄露存在性）。
@@ -315,36 +239,13 @@ curl -sS https://mcp.example.internal:8765/mcp \
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"feedstock_get_project","arguments":{"project_id":"0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"}}}
 ```
 
-`structuredContent` 示例（节选）：
-
-```json
-{
-  "schema_version": "1",
-  "request_id": "4d2b0e3f-8c5a-4d9b-af2e-3a4b5c6d7e8f",
-  "project_id": "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01",
-  "connector_online": true,
-  "files": [
-    {
-      "file_id": "9c8b7a65-4321-4fed-8cba-0123456789ab",
-      "path": "reports/2026/annual-summary.pdf",
-      "content_hash": "6db23940dd6bb612ae795b188cb2542a5c6eca991ba35e467f7f66d088f0aaa7",
-      "classification": "L2",
-      "access_status": "granted",
-      "updated_at": "2026-12-18T08:25:00Z"
-    }
-  ]
-}
-```
-
-查看 `access_status` 后再决定：已有访问权（`owner`/`direct`/`granted`）通常可直接下载；`requestable` 可提交申请；`pending` 等待审批，不要重复申请。
-
-### 5.3 `feedstock_request_access`：申请访问
+### 6.3 `feedstock_request_access`：申请访问
 
 - **用途**：以当前 PAT 用户身份，为项目或文件提交 `view` 或 `fetch_raw` 访问申请。
 - **输入**：`resource_type`（`project`/`file`）、`resource_id`（UUID）、`action`（仅 `view`/`fetch_raw`）、`purpose`（1..1024 字符，去空白后非空）、可选 `expires_in_days`（1..3650；不传时由中心按默认期限处理）。
-- **固定语义**：`subject` 固定为当前 PAT 用户；不发送 `manage_grants`、他人或用户组身份，不调用审批/拒绝/撤销端点。`manage_grants`、身份类字段或非法 `action` 会返回 `mcp.invalid_arguments`。
-- **结果**：中心返回的 `Grant` 可见字段（`grant_id`、`resources`、`subject`、`action`、`state`、`purpose`、`created_at` 与可选 `expires_at`/`decided_at`/`decided_by`）+ `schema_version`/`request_id`。普通申请通常返回 `state: "pending"`；是否 pending/active/rejected 由中心裁决，MCP 不修改状态。
-- **审批在中心完成**：是否批准、拒绝、撤销、过期由资源所有者与中心按 [docs/current.md](current.md) 处理；MCP 不提供审批入口。`pending` 不产生访问权，审批通过后重新检索/查看详情或直接下载即可。
+- **固定语义**：请求先调用中心 `/api/v1/auth/me` 取得当前用户，再以 `subject` 固定为当前用户调用 `/api/v1/grants/create`；不发送 `manage_grants`、他人或用户组身份，不调用审批/拒绝/撤销端点。`manage_grants`、身份类字段或非法 `action` 返回 `mcp.invalid_arguments`。
+- **结果**：中心返回的 `Grant` 可见字段（`grant_id`、`resources`、`subject`、`action`、`state`、`purpose`、`created_at` 与可选 `expires_at`/`decided_at`/`decided_by`）+ `schema_version`/`request_id`。普通申请通常返回 `state: "pending"`；是否 pending/active/rejected 由中心裁决。
+- **审批在中心完成**：是否批准、拒绝、撤销、过期由资源所有者与中心按 [docs/current.md](current.md) 处理；MCP 不提供审批入口。`pending` 不产生访问权，审批通过后重新检索/查看详情即可看到新的 `access_status`。
 
 请求示例：
 
@@ -352,80 +253,16 @@ curl -sS https://mcp.example.internal:8765/mcp \
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"feedstock_request_access","arguments":{"resource_type":"file","resource_id":"9c8b7a65-4321-4fed-8cba-0123456789ab","action":"fetch_raw","purpose":"用于年度经营分析。","expires_in_days":30}}}
 ```
 
-`structuredContent` 示例（节选）：
+资源所有者为自己资源申请时中心返回 `validation.failed`（无需申请）；L2 与可见性/授权规则见 [docs/current.md](current.md)。
 
-```json
-{
-  "schema_version": "1",
-  "request_id": "5e3c1f40-9d6b-4eac-b03f-4b5c6d7e8f90",
-  "grant_id": "4d5e6f70-8a9b-4c1d-9e2f-3a4b5c6d7e8f",
-  "resources": [{"type": "file", "id": "9c8b7a65-4321-4fed-8cba-0123456789ab"}],
-  "subject": {"type": "user", "id": "2a3b4c5d-6e7f-4809-9a1b-2c3d4e5f6a7b"},
-  "action": "fetch_raw",
-  "state": "pending",
-  "purpose": "用于年度经营分析。",
-  "created_at": "2026-12-18T09:10:00Z",
-  "expires_at": "2026-12-25T09:10:00Z"
-}
-```
-
-说明：资源所有者为自己资源申请时中心会返回 `validation.failed`（无需申请）；L2 与可见性/授权规则见 [docs/current.md](current.md)。
-
-### 5.4 `feedstock_download_file`：下载并校验
-
-- **用途**：向中心申请一次性 ticket，直连中心返回的连接器下载单个完整文件，校验 hash 后原子保存到 MCP 主机的下载目录。
-- **输入**：`project_id` 与 `file_id`（均必填 UUID）。`project_id` 用于读取项目详情，取得结果中的路径、密级、可见性与访问状态，并确认文件属于该项目；`file_id` 来自检索或详情结果。
-- **流程**（顺序固定）：参数校验 → `POST /api/v1/projects/detail` 查文件（不在可见文件列表时本地返回 `resource.not_found`）→ `POST /api/v1/files/fetch-ticket` 取 ticket → 校验 `ticket`/`file_hash`/`connector_url`/`expires_at` → 直连连接器（仅携带 `Authorization: Bearer <ticket>`，不发送 PAT/Cookie，不跟随重定向）→ 校验 `Content-Type`/`Content-Disposition`/`Content-Length`/响应头 hash → 流式写临时文件并计算 SHA-256 → 校验通过后原子重命名，失败则清理且不覆盖既有目标。
-- **结果字段**：定位（`file_id`、`project_id`、`project_name`、`connector_id`、`owner`、`path`）、内容与校验（`content_hash`、`bytes`、`filename`、`saved_path`）、策略与时效（`classification`、`discoverability`、`access_status`、`updated_at`、`connector_online`）、关联与版本（`schema_version`、`request_id`）。**不返回原文**。
-- **调用方校验**：`content_hash` 是本次实际下载并校验的值（等于 ticket 的 `file_hash` 与实际字节 SHA-256）；调用方可再次核对 `saved_path` 文件大小与 SHA-256 是否与结果一致，并记录 `connector_id`/`path`/`content_hash`/`updated_at`/`access_status` 用于溯源。
-
-请求示例：
-
-```json
-{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"feedstock_download_file","arguments":{"project_id":"0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01","file_id":"9c8b7a65-4321-4fed-8cba-0123456789ab"}}}
-```
-
-`structuredContent` 示例（节选，`saved_path` 为 MCP 主机上的实际路径）：
-
-```json
-{
-  "schema_version": "1",
-  "request_id": "6f4d2051-ae7c-4fbd-c140-5c6d7e8f90a1",
-  "file_id": "9c8b7a65-4321-4fed-8cba-0123456789ab",
-  "project_id": "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01",
-  "project_name": "2026 年度经营分析",
-  "connector_id": "6a1d2c3b-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  "path": "reports/2026/annual-summary.pdf",
-  "content_hash": "6db23940dd6bb612ae795b188cb2542a5c6eca991ba35e467f7f66d088f0aaa7",
-  "bytes": 31,
-  "filename": "annual-summary.pdf",
-  "saved_path": "/var/lib/feedstock-mcp/downloads/annual-summary.pdf",
-  "classification": "L2",
-  "discoverability": "public",
-  "access_status": "granted",
-  "updated_at": "2026-12-18T08:25:00Z",
-  "connector_online": true
-}
-```
-
-常见失败与处理：
-
-- `resource.not_found`：项目/文件不可见，或 `file_id` 不属于该 `project_id` 的可见文件；不要用未知 ID 反复试探。
-- `access.denied`、`grant.*`：没有有效访问权或申请状态不满足规则；按 `access_status` 申请并等待审批，规则见 [docs/current.md](current.md)。
-- `connector.offline`：连接器离线；等待恢复后重试（中心在签发 ticket 时返回）。
-- `mcp.connector_unreachable`：MCP 主机无法连接 `connector_url` 或 TLS 校验失败；检查连接器 `public_fetch_url`、证书 SAN、防火墙与 CA 信任。
-- `ticket.expired` / `ticket.used`：ticket 过期或已核销；重新调用工具获取新 ticket，不要复用已核销的 ticket。
-- `mcp.download_hash_mismatch`：实际字节或响应头 hash 与 ticket 不符；失败不会留下最终文件，不要手工使用不完整内容；重试仍失败时联系数据所有者/部署方。
-- `mcp.download_path_invalid`、`mcp.download_too_large`、`mcp.download_incomplete`、`mcp.download_write_failed`：分别对应文件名/路径不安全、超过 `--max-download-bytes`、读取中断/超时、落盘失败；按 [src/mcp/README.md](../src/mcp/README.md) 第 10 节排查。
-
-### 5.5 错误结构与排查
+### 6.4 错误结构与排查
 
 工具失败示例（HTTP 仍为 `200`）：
 
 ```json
 {
   "jsonrpc": "2.0",
-  "id": 6,
+  "id": 5,
   "result": {
     "content": [{"type": "text", "text": "{\"code\":\"resource.not_found\",\"message\":\"The resource does not exist or is not visible to the caller.\",\"request_id\":\"7a6b5c4d-3e2f-4a1b-9c8d-7e6f5a4b3c2d\"}"}],
     "isError": true
@@ -433,82 +270,68 @@ curl -sS https://mcp.example.internal:8765/mcp \
 }
 ```
 
-- 工具错误保留中心/连接器稳定错误码与 `request_id`；本地失败使用 `mcp.*`（`mcp.invalid_arguments`、`mcp.center_unreachable`、`mcp.center_invalid_response`、`mcp.connector_unreachable`、`mcp.connector_invalid_response`、`mcp.download_*`、`mcp.internal_error`），完整定义见 [errors.json](../spec/mcp/errors.json) 与 [spec/errors.md](../spec/errors.md)。
-- `message` 是安全说明（≤512 字符），不回显参数值、原始响应体、凭据或原文；`request_id` 可用于关联中心日志/审计与 MCP 日志。
-- 参数错误在发起中心/连接器请求前返回；只有方法/信封/协议层错误才使用 JSON-RPC error（`-32600`、`-32601`、`-32602`、`-32603`、`-32700`）。
-- 工具错误与 HTTP 传输错误的对应关系见 [spec/mcp/README.md](../spec/mcp/README.md) 第 4.4、5 节。
+- 工具错误保留中心稳定错误码与 `request_id`；本地失败使用 `mcp.invalid_arguments`、`mcp.center_unreachable`、`mcp.center_invalid_response`、`mcp.internal_error`，完整定义见 [errors.json](../spec/mcp/errors.json)。
+- `message` 是安全说明（≤512 字符），不回显参数值、原始响应体、凭据或原文；`request_id` 用于关联中心日志/审计与连接器日志。
+- 参数校验在发起中心请求前完成；方法/信封/协议层错误使用 JSON-RPC error（`-32700`、`-32600`、`-32601`、`-32602`、`-32603`）。
+- 常见处理：`resource.not_found` 检查项目/文件可见性与 `project_id`；`access.denied`/`grant.*` 按 `access_status` 申请并等待审批；`connector.offline` 检查连接器状态；`auth.*` 检查 PAT 是否过期/撤销；`mcp.center_unreachable` 检查连接器到中心的可达性、`center_url` 与 CA。
 
-## 6. 权限、访问申请、下载校验与最小披露
+## 7. 下载闭环：`feedstock-connector download`
 
-### 6.1 服务端裁决与身份
-
-- 每次检索、详情、申请、取票都由中心按当前用户、资源状态与授权状态实时裁决；MCP 不在本地做权限判断、不缓存身份、不信任客户端声明的角色/权限。调用方身份就是 PAT 所属用户；MCP 不接收 `role`、`permissions`、`owner`、`actor`、`subject`、`user_id` 等身份参数。
-- 哪些用户能看见哪些资源、L1/L2 密级与 `view`/`fetch_raw` 规则、`pending`/`active`/`rejected`/`revoked`/`expired` 状态、审批与有效期、撤销与停用影响，全部以 [docs/current.md](current.md) 为准；本文不重复这些业务规则。`access_status`、`access_summary`、`state` 等字段只是服务端当次裁决结果的呈现。
-- MCP 不新增中心 API、权限、角色或审计动作；检索/查看/申请/取票的审计由中心与连接器按 [spec/audit-actions.md](../spec/audit-actions.md) 与 [docs/current.md](current.md) 记录。MCP 不记录下载成功回执，也不代中心做审计。
-
-### 6.2 访问申请语义
-
-- `feedstock_request_access` 只是提交申请：受益人固定当前 PAT 用户，`action` 仅 `view`/`fetch_raw`；不提供 `manage_grants`、代他人/用户组申请、审批、拒绝、撤销或修改资源所有权。
-- 所有者主动授权、审批通过/拒绝、撤回与撤销、授权期限与到期，均在中心（Web/API）完成；MCP 不提供这些入口，也不轮询或修改授权状态。申请后可用 `feedstock_get_project`/`feedstock_search_projects` 查看 `access_status`，或等待所有者在中心处理。
-- `feedstock_request_access` 不保证获批；`pending` 期间不能取数；重复申请不会绕过审批。申请是否合法（例如所有者为自己资源申请、资源不可见、密级/动作不匹配）由中心判定，MCP 原样返回错误码与 `request_id`。
-
-### 6.3 下载校验与文件安全
-
-- 下载前须已有访问权：中心在签发 ticket 时校验用户状态、可见性与 `fetch_raw` 权限，连接器核销 ticket 时再次校验；任一条件变化即失败。MCP 不能绕过、缓存或预取 ticket。
-- ticket 一次性、短期有效并绑定用户/连接器/文件/hash/动作；MCP 只把 ticket 放在发往连接器的 `Authorization` 头中，不写入 URL、结果、文件或日志；PAT 只发往中心，绝不发往连接器。
-- 文件内容以 ticket 的 `file_hash`（SHA-256）为准：MCP 流式校验实际字节摘要与响应头 `X-Feedstock-Content-Hash`（若存在），不一致则失败并清理临时文件；不完整响应、超限响应、重定向或媒体类型不符也会失败。
-- 文件只写入启动时配置并校验通过的专用下载目录：临时文件 `0600`、唯一命名、`fsync` 后原子重命名；最终文件 `0600`、位于下载目录内且为直接子项；文件名从 `Content-Disposition`/中心路径安全归一化，目录穿越与不安全文件名被拒绝或回退。MCP 不创建目录外文件、不跟随符号链接、不覆盖非普通文件。
-- 下载成功只表示文件已保存并通过校验；`saved_path` 在 MCP 主机上。调用方应按业务需要再次校验文件 hash，并保存/展示来源连接器、路径、hash、更新时间/在线状态、密级与访问状态等溯源字段。
-
-### 6.4 最小披露
-
-- 结果不包含原文；日志只写 stderr，且不记录 PAT、`Authorization`、ticket、密码、连接器凭据、原文片段、请求/响应体、`q`、`purpose`、`tags`、文件路径、`Content-Disposition`、`connector_url`、原始错误体或堆栈。
-- 工具错误与传输 problem 只包含稳定错误码、安全说明与 `request_id`；MCP 不向调用方转发中心/连接器的原始错误体。中心/连接器 `detail` 仅作为安全说明并截断、清理控制字符。
-- 最小披露不代表调用方可以忽略本地安全：调用方应保护 PAT 文件、CA/TLS 私钥与下载目录，避免把 `saved_path` 内容或敏感结果写入不受控日志。
-
-## 7. 已知限制
-
-- **共享 HTTP 下载目录**：HTTP 模式下所有调用写 MCP 主机同一 `--download-dir`，不做按用户隔离、不做远程文件交付；不同用户同名文件按原子替换处理（最后完成者生效）。远程调用方须能访问该主机目录，或改用本地 stdio；部署方负责目录与主机访问控制。多租户共享下载不在支持范围。
-- **非回环 TLS 要求**：非回环 `--listen` 必须同时提供 `--tls-cert` 与 `--tls-key`；不提供跳过证书/主机名校验的开关或默认回退。反向代理终止 TLS 时 MCP 只应监听回环；MCP 不信任转发头。没有自动证书签发、自动 CA 下载/安装或系统信任修改；首次信任必须核对 CA 指纹。
-- **版本边界**：MCP 修订仅 `2025-11-25`（默认）与 `2025-06-18`，通过 `initialize` 协商；不支持 `2026-07-28` 无握手修订。工具集合与 schema 随二进制版本固定，工具列表无分页、无 `listChanged` 通知、无 SSE/会话/服务端请求；结果契约当前为 `schema_version: "1"`，客户端应在 `serverInfo.version` 变化后重新读取 `tools/list`。
-- **不支持治理 MCP 与管理操作**：不提供接入/快照/描述符修改、discoverability 修改、用户/用户组/连接器管理，也不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限。
-- **中心不代理原文**：下载由 MCP 直连连接器；中心只签发 ticket 并由连接器核销，不接收、不缓存、不转发原文字节。MCP 也不上传或转发原文给中心。
-- **HTTP 场景边界**：仅 `POST /mcp`，无 CORS/`OPTIONS` 预检，无 `GET` SSE 流，无会话；浏览器直连不在支持范围。每个 HTTP 请求（含 `initialize`/`tools/list`）都依赖中心 `/auth/me`，中心不可用时 HTTP 入口不可用。不读取代理环境变量、不跟随重定向。
-- **下载与规模**：只下载单个完整文件；不支持项目 ZIP、HTTP Range、断点续传、并发去重、取消或进度；默认单文件上限 1 GiB（`--max-download-bytes`），固定超时（中心 API 单次 15 秒、连接器连接/TLS 10 秒、响应头 30 秒、单次下载 30 分钟等）。进程被强制终止可能遗留 `.feedstock-tmp-*`，需人工清理。
-- **Windows 运行边界**：发布包含 `feedstock-mcp.exe`（`windows/amd64`），已完成包结构、PE 架构与哈希校验；实际 Windows 运行、证书信任与 ACL 行为需在 Windows 环境确认。Windows 跳过 POSIX 目录模式/属主检查，下载目录访问控制依赖用户目录 ACL；本包不提供 Windows 服务注册。
-- **服务化与证书生命周期**：不提供 systemd/Windows Service 安装，托管与日志轮转由部署方负责；不提供 CRL/OCSP、自动续期或在线轮换；更换 CA/证书后需重新分发信任并重启进程。
-- **其他**：不提供检索 CLI、取数回执、项目 ZIP、字段级脱敏、L3/L4；数据治理 SKILL（独立交付，连接器操作只调用全局 CLI `feedstock-connector`）与连接器 `setup`/`ingest` 属于接入侧能力，不通过 MCP 提供；检索、申请与下载由 MCP 或中心 Web 提供。
-
-## 8. 验证与排障清单
-
-快速自检：
+MCP 不提供下载工具。拿到 `project_id`、`file_id` 与 `access_status` 后，在连接器主机执行：
 
 ```bash
-# 二进制与参数（不需要配置）
-/opt/feedstock-mcp/feedstock-mcp --version
-/opt/feedstock-mcp/feedstock-mcp --help
-
-# 离线协议检查：initialize + tools/list（不访问中心）
-printf '%s\n' \
-  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"self-check","version":"1.0.0"}}}' \
-  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-  '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | /opt/feedstock-mcp/feedstock-mcp \
-      --center-url https://localhost:8443 \
-      --download-dir /var/lib/feedstock-mcp/downloads \
-      --pat-file /etc/feedstock-mcp/pat
+feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.pdf
+feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.pdf --force --json
 ```
 
-- 启动失败先看 stderr 的配置项提示与退出码（`2` 配置/用法，`1` 运行期）；`--help`/`--version` 不需要任何配置。
-- HTTP 调用失败先看状态码与 `request_id`：`401` 检查 PAT；`403` 检查 Origin；`400 -32602` 检查 `MCP-Protocol-Version`；`405`/`406`/`415`/`413` 检查方法、`Accept`、`Content-Type` 与请求大小；`503` 检查中心可达性与 CA。
-- 工具错误按 `code` 与 `request_id` 排查；CA/下载目录/连接器可达性/TLS 与下载错误见 [src/mcp/README.md](../src/mcp/README.md) 第 10 节。
-- 打包与冒烟验证：`bash scripts/package-mcp.sh` 会交叉构建 Linux/Windows 包并验证结构、哈希、`--help`/`--version`、stdio `initialize`/`tools/list` 与 fake 中心四工具调用；产物在 `tmp/mcp-package/`，校验摘要见 `tmp/mcp-package/package-info.txt`。
-- 日志与审计：MCP 日志在 stderr；中心/连接器日志与审计查询按 [docs/deployment.md](deployment.md) 与 [docs/current.md](current.md)。日志扫描不应出现 PAT、ticket、密码或原文。
+- **参数**：`--project-id`、`--file-id`（UUID，必填；`file_id` 必须属于该项目且当前账户有权取数）、`--out`（目标文件路径，必填；相对路径按当前工作目录解析，父目录不存在时创建）、`--force`（覆盖已存在目标）、`--json`（stdout 仅 JSON）。支持全局 `--home` 选择实例。
+- **前提**：连接器必须正在运行（ticket 由本机连接器核销并取数）；未运行退出 1 并提示 `feedstock-connector start`；未完成 setup/PAT 缺失退出 2 并提示 `feedstock-connector setup`。
+- **流程**：用当前实例的 `connector.json`、CA 与 `data/secrets/pat.txt` → 中心项目详情校验并确认文件属于项目 → 向中心申请一次性 ticket → 凭 ticket 直连连接器取数（PAT 不发送给取数请求）→ 校验响应头、大小与 SHA-256 → 原子写入 `--out`。不新增中心 API；原文不经过中心。
+- **目标路径规则**：`--out` 必须是非空文件路径；目标为目录失败；目标已存在（普通文件或符号链接）且未传 `--force` 失败；`--force` 只替换目标文件本身，不写穿符号链接；写入使用目标同目录唯一临时文件 + 流式 SHA-256 + `fsync` + 原子重命名；失败清理临时文件、不破坏既有目标，不留下半成品。
+- **容器形态**：宿主机在 `<data>/.download-tmp/<任务ID>/` 创建任务临时目录，一次性容器取数到容器内 `/data/.download-tmp/<任务ID>/payload`；宿主机校验 SHA-256/大小后原子复制到 `--out` 并清理任务目录；不把目标目录挂载进容器。独立包/Windows 直接由运行时写入宿主目标路径。
+- **输出**：`--json` 为单行 JSON，字段精确为 `file_id`、`project_id`、`path`（最终宿主目标路径）、`bytes`、`sha256`、`content_hash`（`sha256` 与 `content_hash` 相等）；人读为中文摘要。不打印 PAT、连接器凭据、ticket 或 `connector_url`。
+- **退出码**：`0` 成功；`1` 运行期/目标/中心/连接器/校验/写入/连接器未运行错误；`2` 用法/配置/PAT/CA 错误。
 
-## 9. 相关文档
+常见失败与处理：
 
-- [MCP 表面契约](../spec/mcp/README.md) · [工具 schema](../spec/mcp/tools.json) · [服务器元数据](../spec/mcp/server.json) · [错误码](../spec/mcp/errors.json) · [示例](../spec/mcp/examples/)
-- [feedstock-mcp 安装与运行](../src/mcp/README.md) · [打包脚本](../scripts/package-mcp.sh) · [MCP 自动化测试](../tests/mcp/README.md) · [MCP 实栈 E2E](../scripts/e2e-mcp.sh)
-- [当前版本业务规则](current.md)（权限、访问申请、审批、取数、审计的唯一来源）
-- [中心 Linux 安装](center-install.md) · [连接器终端配置](connector-setup.md) · [数据治理规范](data-governance.md) · [部署与验收手册](deployment.md) · [连接器说明](connector.md) · [Web 管理台](web.md)
-- [架构决策 ADR-0010](adr/0010-mcp-surface.md) · [认证契约](../spec/auth.md) · [错误模型](../spec/errors.md) · [审计动作](../spec/audit-actions.md)
+| 错误码 / 现象 | 原因与处理 |
+| --- | --- |
+| `download.target_exists` | 目标已存在且未传 `--force`；确认后加 `--force` 或换 `--out` |
+| `download.target_is_directory` / `download.target_not_regular` | `--out` 指向目录或非普通文件；改指目标文件路径 |
+| `resource.not_found` | 项目/文件不可见，或 `file_id` 不属于该项目；不要用未知 ID 反复试探 |
+| `access.denied` / `grant.*` | 没有有效访问权或申请状态不满足规则；按 `access_status` 申请并等待审批 |
+| `connector.offline` | 连接器离线；恢复后重试（中心在签发 ticket 时返回） |
+| `mcp.connector_unreachable` | 连接器主机无法连接中心返回的取数地址，或 TLS 校验失败；检查 `public_fetch_url`、证书 SAN、防火墙与 CA 信任 |
+| `mcp.connector_invalid_response` | 直连连接器取数返回非预期状态/响应头/响应体；检查连接器日志与网络，失败不会留下最终文件 |
+| `mcp.download_hash_mismatch` / `mcp.download_incomplete` | 实际字节、响应头 hash 或长度与 ticket 不符；临时文件已清理、旧目标未破坏；重试仍失败时联系数据所有者/部署方 |
+| `ticket.expired` / `ticket.used` | ticket 过期或已核销；重新执行下载命令获取新 ticket |
+| 连接器未运行（退出 1） | 启动连接器：`feedstock-connector start` |
+| PAT 缺失/无效或未 setup（退出 2） | `feedstock-connector setup` 或写入 `data/secrets/pat.txt` 后重试 |
+
+下载成功后，调用方可再次核对 `path` 文件的大小与 SHA-256，并保留 `connector_id`/`path`/`content_hash`/`updated_at`/`access_status` 等溯源字段（来自检索或详情工具结果）。下载审计由中心 `ticket.issue` 与连接器核销 `ticket.redeem` 记录，连接器不回传下载成功/失败。
+
+## 8. 安全边界与最小披露
+
+- **身份**：调用方身份就是连接器 PAT 所属用户；`/mcp` 端点认证只与本机 PAT 文件比对，不调用中心；工具调用中心时由中心按当前用户状态、资源可见性、密级与授权实时裁决。MCP 不接收身份/角色参数，不代他人操作。
+- **本地限制**：仅直接 loopback 对端；带 `Origin` 的请求直接拒绝，不返回 CORS 头，`OPTIONS` 返回 `405`；非 `POST` 返回 `405`；不信任 `X-Forwarded-For`/`Forwarded`。不要通过反向代理暴露 `/mcp`。
+- **单用户**：连接器与 PAT 服务单用户/专用主机；不提供多租户隔离。同一主机上应以系统账户与文件权限保护连接器数据目录、PAT 与 CA 私钥。
+- **凭据**：PAT 仅用于 `/mcp` 认证与调用中心；下载时 PAT 只发往中心，直连连接器的取数请求只携带一次性 ticket。`mcp config` 按设计输出 PAT 明文，属敏感信息；日志、错误、工具结果与下载输出不含 PAT、ticket、连接器凭据、原文、查询词、用途或请求体。
+- **TLS**：连接器 HTTPS 与中心调用均校验证书链与主机名（最低 TLS 1.2），不跟随重定向、不读取代理环境变量、不提供跳过校验的开关。
+- **最小披露**：结果不含原文；`request_id` 关联中心日志/审计与连接器日志；MCP 错误只含稳定错误码、安全说明与 `request_id`，不转发中心/连接器原始错误体。
+- **下载落盘**：只写入 `--out` 指定的宿主机路径；容器形态不挂载 agent 目标目录；临时文件与任务目录在失败/中断时清理。
+
+## 9. 已知限制
+
+- **仅同主机本地使用**：不提供远程 MCP、远端文件系统描述或远端下载交付；其他网络命名空间、其他主机或其他容器不在支持范围。容器形态依赖 host 网络；`listen_host` 只绑定非 loopback 地址时本地 MCP 不可用。
+- **单用户连接器 PAT**：不提供多用户/多租户隔离或每用户独立 MCP PAT；共享同一连接器的调用方共享同一数据源账户身份与 `mcp config` 输出中的 PAT。
+- **协议边界**：仅 `2025-11-25`（默认）与 `2025-06-18`；不支持 `2026-07-28` 无握手修订；无 SSE/会话/服务端请求/通知式工具变更；工具集合与 schema 随连接器版本固定，`serverInfo.version` 变化后客户端应重新读取 `tools/list`。
+- **不支持治理 MCP 与管理操作**：不提供接入/快照/描述符修改、discoverability 修改、用户/用户组/连接器管理，也不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限；不提供检索 CLI 或检索 SKILL。
+- **下载与规模**：只下载单个完整文件；不支持项目 ZIP、HTTP Range、断点续传、进度或取消；容器形态经任务临时目录复制，受磁盘空间与 `data/` 清理策略约束；`start`/`setup` 清理超过 1 小时的陈旧 `.ingest-tmp`/`.download-tmp` 残留。
+- **Windows**：`/mcp`、`mcp config` 与 `download` 的 Windows 原生运行需按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 实机验收，自动化只做静态检查；系统信任安装成功路径需 root/免密 sudo 环境补测。
+
+## 10. 相关文档
+
+- [本地 MCP 契约](../spec/mcp/README.md) · [工具 schema](../spec/mcp/tools.json) · [服务器元数据](../spec/mcp/server.json) · [错误码](../spec/mcp/errors.json) · [示例](../spec/mcp/examples/)
+- [连接器实现与协议](connector.md) · [连接器终端配置](connector-setup.md) · [连接器 Linux 容器化安装](connector-container.md) · [Windows 连接器人工验收](windows-connector-acceptance.md)
+- [当前版本业务规则](current.md)（权限、访问申请、审批、取数、审计的唯一来源） · [数据治理规范](data-governance.md) · [部署与验收手册](deployment.md) · [中心 Linux 安装](center-install.md)
+- [架构决策 ADR-0013](adr/0013-connector-hosted-local-mcp.md) · [认证契约](../spec/auth.md) · [错误模型](../spec/errors.md) · [审计动作](../spec/audit-actions.md)

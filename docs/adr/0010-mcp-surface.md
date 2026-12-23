@@ -1,6 +1,7 @@
 # MCP 表面：独立 agent 侧进程与直连取数
 
-> 状态：已接受 · 2026-12-18
+> 状态：已被 [ADR-0013](0013-connector-hosted-local-mcp.md) 取代（2026-12-23）· 原接受日期 2026-12-18
+> 说明：本文是历史决策记录。当前实现为连接器内嵌本地 MCP（三工具）与宿主机 CLI 下载，以 [ADR-0013](0013-connector-hosted-local-mcp.md) 与 [spec/mcp/README.md](../../spec/mcp/README.md) 为准；本文中的独立进程、stdio、共享 HTTP 部署、四工具与 `feedstock_download_file` 均不再实现。
 > 契约：[spec/mcp/README.md](../../spec/mcp/README.md) · 业务规则：[docs/current.md](../current.md) · 相关决策：[ADR-0005](0005-fetch-audit-and-connector-credentials.md) · [ADR-0007](0007-mvp-deployment-and-verification-scope.md)
 
 **决策**

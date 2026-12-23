@@ -619,17 +619,30 @@ function Invoke-McpConfig {
   if (-not (Test-Path -LiteralPath $script:PatFile -PathType Leaf)) {
     Fail-Usage "未找到可用的 PAT 文件：$($script:PatFile)" $patNext
   }
+  $patBytes = $null
+  try {
+    $patBytes = [System.IO.File]::ReadAllBytes($script:PatFile)
+  } catch {
+    Fail-Usage "未找到可用的 PAT 文件：$($script:PatFile)" $patNext
+  }
+  if ($patBytes.Length -gt 8192) {
+    Fail-Usage "PAT 文件内容无效（文件过大）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+  }
   $patRaw = ''
   try {
-    $patRaw = [System.IO.File]::ReadAllText($script:PatFile, [System.Text.Encoding]::UTF8)
+    $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+    $patRaw = $strictUtf8.GetString($patBytes)
   } catch {
-    Fail-Usage "无法读取 PAT 文件：$($script:PatFile)" $patNext
+    Fail-Usage "PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
   }
   $pat = $patRaw.Trim()
   if ($pat.Length -eq 0) { Fail-Usage "PAT 文件内容为空：$($script:PatFile)" $patNext }
+  if ([System.Text.Encoding]::UTF8.GetByteCount($pat) -gt 4096) {
+    Fail-Usage "PAT 文件内容无效（令牌超过 4096 字节）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
+  }
   foreach ($ch in $pat.ToCharArray()) {
     $codePoint = [int]$ch
-    if ($codePoint -le 32 -or $codePoint -eq 127) {
+    if ([char]::IsWhiteSpace($ch) -or $codePoint -le 31 -or ($codePoint -ge 127 -and $codePoint -le 159)) {
       Fail-Usage "PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：$($script:PatFile)" '请重新完成配置：feedstock-connector setup'
     }
   }
@@ -665,22 +678,31 @@ function Invoke-McpConfig {
     elseif ($caRaw.StartsWith('/data/')) { $caHost = Join-Path $script:DataDir ($caRaw.Substring(6)) }
     elseif (-not [System.IO.Path]::IsPathRooted($caRaw)) { $caHost = Join-Path $script:DataDir $caRaw }
     if (Test-Path -LiteralPath $caHost -PathType Leaf) {
-      $caFile = $caHost
+      # ca_file/ca_fingerprint 仅在 CA 文件可读时输出；读取失败按不可用处理为 null。
+      $pem = $null
       try {
         $pem = [System.IO.File]::ReadAllText($caHost, [System.Text.Encoding]::UTF8)
-        $beginMarker = '-----BEGIN ' + 'CERTIFICATE-----'
-        $endMarker = '-----END ' + 'CERTIFICATE-----'
-        $pemPattern = [regex]::Escape($beginMarker) + '\s*([\s\S]*?)\s*' + [regex]::Escape($endMarker)
-        $m = [regex]::Match($pem, $pemPattern)
-        if ($m.Success) {
-          $b64 = ($m.Groups[1].Value -replace '\s', '')
-          $der = [Convert]::FromBase64String($b64)
-          $sha = [System.Security.Cryptography.SHA256]::Create()
-          $hashBytes = $sha.ComputeHash($der)
-          $caFp = -join ($hashBytes | ForEach-Object { $_.ToString('x2') })
-        }
+        $caFile = $caHost
       } catch {
+        $caFile = $null
         $caFp = $null
+      }
+      if ($null -ne $pem) {
+        try {
+          $beginMarker = '-----BEGIN ' + 'CERTIFICATE-----'
+          $endMarker = '-----END ' + 'CERTIFICATE-----'
+          $pemPattern = [regex]::Escape($beginMarker) + '\s*([\s\S]*?)\s*' + [regex]::Escape($endMarker)
+          $m = [regex]::Match($pem, $pemPattern)
+          if ($m.Success) {
+            $b64 = ($m.Groups[1].Value -replace '\s', '')
+            $der = [Convert]::FromBase64String($b64)
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            $hashBytes = $sha.ComputeHash($der)
+            $caFp = -join ($hashBytes | ForEach-Object { $_.ToString('x2') })
+          }
+        } catch {
+          $caFp = $null
+        }
       }
     }
   }
@@ -688,6 +710,13 @@ function Invoke-McpConfig {
   $dataDir = $script:DataDir
   $downloadCommand = 'feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
   $instructions = '本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  $loopbackHosts = @('0.0.0.0', '::', '127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1')
+  $listenHost = ''
+  if ($null -ne $cfg.listen_host) { $listenHost = ([string]$cfg.listen_host).Trim() }
+  if ($listenHost.Length -gt 0 -and -not ($loopbackHosts -contains $listenHost)) {
+    $instructions = "$instructions；注意：listen_host=$listenHost 未覆盖 loopback，本地 MCP 不可用。"
+    [Console]::Error.WriteLine("注意：connector.json 的 listen_host=$listenHost 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。")
+  }
   $serverEntry = [ordered]@{
     type = 'http'
     url = $url
@@ -1003,6 +1032,8 @@ function Show-CommandHelp {
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
   - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
+  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
+    mcp config 会在 stderr 给出提示。
   - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 

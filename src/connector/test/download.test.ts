@@ -1,19 +1,21 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CONNECTOR_ROOT, makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { sha256, startStack, TEST_CONNECTOR_ID, TEST_CREDENTIAL, TEST_PAT, type Stack } from './helpers/stack';
@@ -85,6 +87,8 @@ interface FixtureOptions {
   registerTicket?: boolean;
   /** Customise routes after the default download routes are installed. */
   configure?: (ctx: FixtureContext) => void;
+  /** Override storage_dir (default `<data>/storage`); the PAT stays at `<data>/secrets/pat.txt`. */
+  storageDir?: string;
 }
 
 interface FixtureContext {
@@ -106,7 +110,10 @@ interface Fixture extends FixtureContext {
 let projectSeq = 0;
 
 async function setupFixture(options: FixtureOptions = {}): Promise<Fixture> {
-  const stack = await startStack({ certs });
+  const stack = await startStack({
+    certs,
+    ...(options.storageDir !== undefined ? { storageDir: options.storageDir } : {}),
+  });
   const workDir = makeTempDir('download-work-');
   try {
     projectSeq += 1;
@@ -400,6 +407,50 @@ test('download target rules: existing target needs --force, target directory fai
   }
 });
 
+test('download local error codes: non-regular target, unreadable target path and write failure', async () => {
+  const f = await setupFixture({ content: 'local errors\n' });
+  try {
+    // A FIFO is not a regular file or symlink: download.target_not_regular (no center call).
+    const fifo = join(f.workDir, 'a-fifo');
+    const made = spawnSync('mkfifo', [fifo]);
+    if (made.status === 0) {
+      const res = await runDownload(downloadArgs(f, fifo));
+      assert.equal(res.status, 1, res.stderr);
+      assert.match(res.stderr, /download\.target_not_regular/);
+      assert.equal(f.stack.center.requestsFor('/api/v1/projects/detail').length, 0);
+    }
+
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      // An unreadable target parent cannot be inspected: download.write_failed (no center call).
+      const locked = join(f.workDir, 'locked');
+      mkdirSync(locked);
+      chmodSync(locked, 0o000);
+      const unreadable = await runDownload(downloadArgs(f, join(locked, 'file.md')));
+      chmodSync(locked, 0o700);
+      assert.equal(unreadable.status, 1, unreadable.stderr);
+      assert.equal(unreadable.stdout, '');
+      assert.match(unreadable.stderr, /download\.write_failed/);
+      assert.equal(unreadable.stderr.includes(TEST_PAT), false);
+      assert.equal(f.stack.center.requestsFor('/api/v1/projects/detail').length, 0);
+
+      // A read-only target directory passes preconditions but fails when creating the temp file.
+      const readOnly = join(f.workDir, 'read-only');
+      mkdirSync(readOnly);
+      chmodSync(readOnly, 0o555);
+      const writeFail = await runDownload(downloadArgs(f, join(readOnly, 'file.md')));
+      chmodSync(readOnly, 0o700);
+      assert.equal(writeFail.status, 1, writeFail.stderr);
+      assert.equal(writeFail.stdout, '');
+      assert.match(writeFail.stderr, /mcp\.download_write_failed/);
+      assert.equal(existsSync(join(readOnly, 'file.md')), false);
+      assert.equal(writeFail.stderr.includes(TEST_PAT), false);
+      assert.equal(writeFail.stderr.includes(TICKET), false);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('download hash mismatch: fails without touching an existing target and cleans up temporary files', async () => {
   const f = await setupFixture({ ticketFileHash: sha256('a different file hash') });
   try {
@@ -568,6 +619,91 @@ test('download PAT/config errors: missing, empty or invalid PAT exits 2 with set
   }
 });
 
+
+test('download reads the PAT from the connector.json directory even when storage_dir is configured elsewhere', async () => {
+  const externalRoot = makeTempDir('download-external-storage-');
+  const externalStorage = join(externalRoot, 'nested', 'storage');
+  // The previous storage_dir-parent derivation would have looked here; this decoy must be ignored.
+  const decoyPat = join(externalRoot, 'nested', 'secrets', 'pat.txt');
+  let f: Fixture | undefined;
+  try {
+    mkdirSync(dirname(decoyPat), { recursive: true });
+    writeFileSync(decoyPat, 'fspat_decoy_pat_must_not_be_used\n', { mode: 0o600 });
+    f = await setupFixture({ storageDir: externalStorage });
+    assert.equal(f.stack.config.storage_dir, externalStorage);
+
+    const target = join(f.workDir, 'custom-storage.md');
+    const res = await runDownload(downloadArgs(f, target, ['--json']));
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).path, target);
+    assert.equal(f.stack.center.requestsFor('/api/v1/projects/detail')[0].headers.authorization, `Bearer ${TEST_PAT}`);
+
+    // With the real data-directory PAT removed, the decoy must not make download work.
+    const before = f.stack.center.requestsFor('/api/v1/projects/detail').length;
+    f.stack.removePat();
+    const missing = await runDownload(downloadArgs(f, join(f.workDir, 'no-pat.md')));
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.match(missing.stderr, /PAT/);
+    assert.equal(missing.stderr.includes(decoyPat), false, 'PAT error must not leak the decoy path');
+    assert.equal(f.stack.center.requestsFor('/api/v1/projects/detail').length, before, 'missing PAT must not touch the center');
+  } finally {
+    if (f !== undefined) await f.cleanup();
+    removeDir(externalRoot);
+  }
+});
+
+test('download follows a PAT symlink to a readable regular file and rejects dangling links, directories, unreadable files and internal whitespace', async () => {
+  const f = await setupFixture();
+  try {
+    const realPat = join(f.stack.dataDir, 'secrets', 'real-pat.txt');
+    const target = join(f.workDir, 'symlink-pat.md');
+    writeFileSync(realPat, `${TEST_PAT}\n`, { mode: 0o600 });
+    rmSync(f.stack.patFile, { force: true });
+    symlinkSync('real-pat.txt', f.stack.patFile);
+    const ok = await runDownload(downloadArgs(f, target, ['--json']));
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(JSON.parse(ok.stdout).path, target);
+
+    // Dangling symlink -> missing PAT (exit 2, no network).
+    rmSync(f.stack.patFile, { force: true });
+    symlinkSync('missing-pat.txt', f.stack.patFile);
+    const requestsBefore = f.stack.center.requestsFor('/api/v1/projects/detail').length;
+    const dangling = await runDownload(downloadArgs(f, join(f.workDir, 'dangling.md')));
+    assert.equal(dangling.status, 2, dangling.stderr);
+    assert.match(dangling.stderr, /PAT/);
+    assert.equal(f.stack.center.requestsFor('/api/v1/projects/detail').length, requestsBefore);
+
+    // Symlink to a directory is not a PAT file.
+    const dirTarget = join(f.stack.dataDir, 'secrets', 'pat-dir');
+    mkdirSync(dirTarget);
+    rmSync(f.stack.patFile, { force: true });
+    symlinkSync('pat-dir', f.stack.patFile);
+    const dirRes = await runDownload(downloadArgs(f, join(f.workDir, 'dir.md')));
+    assert.equal(dirRes.status, 2, dirRes.stderr);
+    assert.match(dirRes.stderr, /PAT/);
+    rmSync(f.stack.patFile, { force: true });
+    rmSync(dirTarget, { recursive: true, force: true });
+
+    // Internal whitespace is invalid.
+    writeFileSync(f.stack.patFile, 'fspat_has internal space\n');
+    const spaced = await runDownload(downloadArgs(f, join(f.workDir, 'spaced.md')));
+    assert.equal(spaced.status, 2, spaced.stderr);
+    assert.match(spaced.stderr, /PAT 文件内容无效/);
+    assert.equal(spaced.stderr.includes('fspat_has internal space'), false);
+
+    // A real file with no read permission is unavailable (skip when running as root).
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      writeFileSync(f.stack.patFile, `${TEST_PAT}\n`, { mode: 0o600 });
+      chmodSync(f.stack.patFile, 0o000);
+      const unreadable = await runDownload(downloadArgs(f, join(f.workDir, 'unreadable.md')));
+      assert.equal(unreadable.status, 2, unreadable.stderr);
+      assert.match(unreadable.stderr, /PAT/);
+      chmodSync(f.stack.patFile, 0o600);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
 
 interface FakeConnector {
   url: string;

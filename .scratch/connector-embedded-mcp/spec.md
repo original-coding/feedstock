@@ -34,10 +34,10 @@
 - **形态**：Streamable HTTP MCP，协议语义沿用现有 `spec/mcp/` 的 HTTP 形态（无状态、无会话、无 SSE、仅 `POST /mcp`），支持协议版本 `2025-11-25`（默认）与 `2025-06-18`；不支持 `2026-07-28`。
 - **仅本地**：仅当 TCP 对端为 loopback（`127.0.0.1`/`::1`，含 IPv4-mapped IPv6）时接受；非 loopback 对端返回 `403 access.denied` problem+json；任何带 `Origin` 头的请求返回 `403 access.denied`（不实现 CORS/预检）；`GET`/`DELETE`/`OPTIONS` 等非 POST 方法返回 `405` + `Allow: POST`。容器形态依赖 host 网络：宿主 agent 访问 `127.0.0.1:<CONNECTOR_PORT>`；其他网络命名空间/其他主机/其他容器不支持。
 - **认证**：所有 `/mcp` 请求（含 `initialize`、`tools/list`）必须带 `Authorization: Bearer <PAT>`；PAT 必须是连接器 `<data>/secrets/pat.txt` 中保存的数据源账户 PAT（常量时间比较）。缺失头 → `401 auth.login_required`；不匹配 → `401 auth.token_invalid`；均带 `WWW-Authenticate: Bearer`。PAT 文件缺失/不可读/为空 → `503 service.unavailable`（明确提示先完成 setup/写入 PAT），不提供未认证的 `initialize`/`tools/list` 例外。端点本身不调用中心 `/auth/me`；工具调用中心时由中心校验 PAT/权限/状态。
-- **配置前提**：连接器监听地址需覆盖 loopback（默认 `0.0.0.0`/Windows 默认配置即可）；若 `listen_host` 仅绑定非 loopback 地址，本地 MCP 不可用，CLI/文档需给出提示。
+- **配置前提**：连接器监听地址需覆盖 loopback（默认 `0.0.0.0`/Windows 默认配置即可）；若 `listen_host` 仅绑定非 loopback 地址，本地 MCP 不可用，CLI 帮助与 `mcp config` 需给出提示（`mcp config` 在 stderr 输出中文提示并在 `instructions` 标明，JSON 字段不变）。
 - **协议与工具**：
   - `initialize`：`serverInfo.name` 为 `feedstock_mcp`，`serverInfo.version` 跟随连接器版本（`src/connector/package.json` 的 `version`，当前 `0.1.0`）；`instructions` 说明本地 MCP、PAT 认证、三个工具以及“下载请在本机执行 `feedstock-connector download ...`”。
-  - `tools/list`：固定 3 个工具，顺序为 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`；**不再包含 `feedstock_download_file`**。三个工具的输入/输出 schema、错误映射、溯源字段、`request_id` 与旧契约保持一致（除与下载、独立进程、stdio/HTTP 入口相关的说明）。
+  - `tools/list`：固定 3 个工具，顺序为 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`；**不再包含 `feedstock_download_file`**。三个工具的输入/输出 schema、错误映射与溯源字段与旧契约保持一致；`request_id` 采用连接器 HTTP 规则（见第 7 节，不沿用旧独立 MCP 的 UUID v4 规则）。
   - `tools/call`：调用中心 API（`POST /api/v1/search`、`POST /api/v1/projects/detail`、`POST /api/v1/auth/me` + `POST /api/v1/grants/create`），使用连接器 PAT 作为 Bearer；不复制权限/审批/检索逻辑。
   - 错误：工具执行失败 `isError: true`，`content[0].text` 为 `{code, message, request_id}`；沿用中心 problem 码与 `mcp.*` 本地错误码；协议层错误用 JSON-RPC error。请求体上限 1 MiB；`Accept`/`Content-Type`/`MCP-Protocol-Version` 校验沿用旧契约。
   - 日志：MCP 请求进入连接器日志；不记录 PAT、Authorization、查询词 `q`、purpose、tags、请求/响应体、原文或 `connector_url`；可记录 request_id、工具名、错误码、状态/耗时等元数据。
@@ -55,7 +55,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标�
 - `--project-id`、`--file-id`、`--out` 必填；`--out` 必须是非空文件路径（相对路径按当前工作目录解析，父目录不存在时创建）；`--force` 允许覆盖已有目标；`--json` 输出机器可读结果；支持全局 `--home`/实例选择。
 - 成功结果（`--json`）：`file_id`、`project_id`、`path`（最终保存的目标路径）、`bytes`、`sha256`、`content_hash`；不使用 `saved_path` 命名。人读输出中文摘要；不打印 PAT、连接器凭据、ticket、私钥。
 - 目标路径规则：目标已存在且不是目录时，未传 `--force` 失败；目标为目录失败；`--force` 也只替换目标文件本身（不写穿符号链接）；写入使用目标目录内临时文件 + SHA-256 校验 + `fsync` + 原子重命名；失败清理临时文件、不留下半成品，不破坏原目标。
-- 数据来源/流程：使用当前实例的 `connector.json`、CA 与 `data/secrets/pat.txt`；沿用现有 MCP 下载的中心流程（详情校验文件属于项目 → 向中心申请一次性 ticket → 直连连接器取数 → 校验 SHA-256/响应头），不新增中心 API。
+- 数据来源/流程：使用当前实例的 `connector.json`、CA 与 `<data>/secrets/pat.txt`（`<data>` 为 `connector.json` 所在目录，与 `/mcp` 读取同一路径与规则）；沿用现有 MCP 下载的中心流程（详情校验文件属于项目 → 向中心申请一次性 ticket → 直连连接器取数 → 校验 SHA-256/响应头），不新增中心 API。
 - **必须有运行中的连接器实例**（ticket 在连接器端核销并取数）；未运行/未 setup 返回明确错误与 `feedstock-connector start`/`setup` 下一步。
 - **Linux 容器形态**：宿主机 CLI 在 `<data>/.download-tmp/<任务ID>/` 创建任务临时目录；一次性容器把文件取到容器内 `/data/.download-tmp/<任务ID>/...`；宿主机 CLI 再把文件校验/原子复制到 `--out` 目标，清理任务临时目录。不把 agent 指定目录挂载进容器；独立包/Windows 可直接由运行时写入目标路径（宿主机视图）。
 - **运行期命令**：连接器运行时新增内部下载命令（如 `dist/cli.js download --config ... --project-id ... --file-id ... --out ... [--force] [--json]`）供实例控制入口调用；全局 CLI 仍只经实例控制入口分发。
@@ -170,3 +170,15 @@ feedstock-connector mcp --help / help mcp
 2. T03（CLI download + mcp config）在 T02 合并后实现；T04（退役旧 MCP + 文档）与 T03 协调并行或随后。
 3. T05（测试/实栈/验收记录）。
 4. code-review（Standards/Spec 两轴）→ 修复 → 最终验收。
+
+## 7. 实施补充与授权变更（评审修复后定稿）
+
+评审修复确认以下行为，作为当前实现的契约补充，与 `spec/mcp/`、`spec/errors.md`、`docs/mcp.md` 一致：
+
+- **`request_id` 授权变更**：`/mcp` 采用连接器 HTTP 规则，而非旧独立 MCP 的 UUID v4。客户端可发送匹配 `^[A-Za-z0-9_.-]{1,128}$` 的 `X-Request-Id`，合法值原样回显，否则生成 `req_<32 位十六进制>`；响应头 `X-Request-Id`、连接器日志、工具结果与中心请求关联使用该 ID；中心 problem 的 `request_id` 或响应头 `X-Request-Id` 合法时以其为准作为工具结果 `request_id`（`request_access` 会传给 `/grants/create`），此时工具结果可能与传输响应头不同。示例中的 UUID 形式为客户端合法值与中心返回值。
+- **PAT 路径以配置目录为准**：`<data>/secrets/pat.txt`，`<data>` 为 `connector.json` 所在目录。`server.ts` 把配置路径传给 `startConnector` → `createRequestHandler` → MCP 端点；`download --config` 按配置路径的目录推导；`mcp config`/实例控制入口/Windows 读取同一路径。自定义 `--storage-dir` 时仍读取 `<data>/secrets/pat.txt`，默认布局不变。
+- **PAT 符号链接与可读性**：所有入口统一跟随符号链接，最终目标必须是可读普通文件；内容为单个不含空白/控制字符的令牌（≤4096 字节；文件首尾可含空白/换行）。悬空链接、指向目录、不可读、为空、含内部空白/控制字符、非法 UTF-8 或令牌超长一律视为不可用：`/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示 setup；`setup` 写出的 PAT 文件满足该规则。
+- **中心请求超时与取消**：连接器到中心的单次请求使用 15 秒总超时（deadline，覆盖慢滴流响应；超时销毁请求并映射 `mcp.center_unreachable`），不再是 socket 空闲超时。客户端断开连接时中止该请求及进行中的中心请求，不写 JSON-RPC 响应，只记录安全元数据日志；`notifications/cancelled` 通知仍接受并忽略（不取消在途调用）。
+- **下载错误契约与上限**：CLI 下载保留现有错误码命名：`download.target_exists`/`download.target_is_directory`/`download.target_not_regular`/`download.write_failed`，以及 `mcp.download_too_large`/`mcp.download_incomplete`/`mcp.download_hash_mismatch`/`mcp.download_write_failed`、`mcp.center_*`、`mcp.connector_*` 与中心/连接器 problem 透传码；单文件上限 1 GiB（`1,073,741,824` 字节）；退出码 0/1/2。正式定义见 `spec/errors.md` 第 3.2 节与 `docs/mcp.md` 第 7 节；`spec/mcp/errors.json` 仍只包含 `/mcp` 端点与工具错误码。
+- **`listen_host` 提示**：`mcp --help`（Linux/Windows）与 `mcp config` 说明 `listen_host` 必须覆盖 loopback（`0.0.0.0`/`::`/`127.0.0.1`/`::1`/`localhost`）；配置为非 loopback 时 `mcp config` 在 stderr 输出中文提示并在 `instructions` 标明本地 MCP 不可用，stdout JSON 字段与顺序不变。
+- **Windows `mcp config` CA 可读性**：`ca_file` 仅在 CA 文件成功读取后输出；读取失败时 `ca_file` 与 `ca_fingerprint` 均为 `null`，与 Linux 一致。

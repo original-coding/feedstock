@@ -80,10 +80,6 @@ export class IngestService {
     this.hooks = deps.hooks;
   }
 
-  isLocked(key: string): boolean {
-    return this.locks.has(key);
-  }
-
   /** Handle one local ingest request body (already authenticated by the HTTP layer). */
   async ingest(rawBody: string, pat: string, requestId: string): Promise<IngestResult> {
     const request = validateIngestRequest(parseBody(rawBody));

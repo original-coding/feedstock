@@ -880,9 +880,11 @@ assert_contains "mcp 帮助含 --json" "$OUT" "--json"
 assert_contains "mcp 帮助含示例" "$OUT" "示例:"
 assert_contains "mcp 帮助含 --home" "$OUT" "--home"
 assert_contains "mcp 帮助提示敏感 PAT" "$OUT" "勿写入日志"
+assert_contains "mcp 帮助提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
 run_cli "$T_WORK" "$CLI_UNREPLACED" help mcp
 assert_rc "help mcp 退出 0" 0
 assert_contains "help mcp 含用法" "$OUT" "用法: feedstock-connector mcp"
+assert_contains "help mcp 提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
 
 # download 转发：参数与 --json 透传，--home 只选实例。
 run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$TMP/out file.md" --force --json
@@ -1585,6 +1587,7 @@ assert_contains ".ps1 含 download 命令帮助" "$WIN_PS1_TEXT" "用法: feedst
 assert_contains ".ps1 含 mcp config 命令帮助" "$WIN_PS1_TEXT" "用法: feedstock-connector mcp config"
 assert_contains ".ps1 download 帮助含 --force" "$WIN_PS1_TEXT" "--force"
 assert_contains ".ps1 mcp 帮助提示敏感 PAT" "$WIN_PS1_TEXT" "勿写入日志"
+assert_contains ".ps1 mcp 帮助提示 listen_host 必须覆盖 loopback" "$WIN_PS1_TEXT" "listen_host 必须覆盖 loopback"
 assert_contains ".ps1 含 Test-DownloadArgs" "$WIN_PS1_TEXT" "function Test-DownloadArgs"
 assert_contains ".ps1 含 Test-McpArgs" "$WIN_PS1_TEXT" "function Test-McpArgs"
 assert_contains ".ps1 download/mcp 加入 KnownCommands" "$WIN_PS1_TEXT" "'ingest', 'download', 'mcp', 'logs'"

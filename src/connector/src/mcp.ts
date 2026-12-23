@@ -3,9 +3,7 @@
 // authenticated against the connector PAT file before JSON-RPC dispatch.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, join } from 'node:path';
 import { TextDecoder } from 'node:util';
 import type { ConnectorConfig } from './config';
 import { errorMeta, type Logger } from './logger';
@@ -17,7 +15,6 @@ import {
   MCP_ENDPOINT_DETAILS,
   MCP_MAX_BEARER_LENGTH,
   MCP_MAX_BODY_BYTES,
-  MCP_MAX_PAT_BYTES,
   MCP_PROTOCOL_VERSIONS,
   MCP_TOOL_BY_NAME,
   MCP_TOOLS,
@@ -28,14 +25,10 @@ import {
   type ToolError,
 } from './mcp-contract';
 import { executeTool, type ToolExecutionResult } from './mcp-tools';
+import { connectorPatFilePath, readConnectorPatFile } from './pat-file';
 import { ProblemError } from './problem';
 import { generateRequestId } from './request-id';
 import { isLoopbackPeer } from './validation';
-
-/** Path of the connector PAT file: `<data>/secrets/pat.txt` (parent of storage_dir). */
-export function mcpPatFilePath(config: Pick<ConnectorConfig, 'storage_dir'>): string {
-  return join(dirname(config.storage_dir), 'secrets', 'pat.txt');
-}
 
 function problem(
   status: number,
@@ -62,38 +55,6 @@ function safeEqual(a: string, b: string): boolean {
   const ha = createHash('sha256').update(a, 'utf8').digest();
   const hb = createHash('sha256').update(b, 'utf8').digest();
   return timingSafeEqual(ha, hb);
-}
-
-/**
- * Read the connector PAT file. Missing/unreadable/empty/malformed files return undefined
- * (mapped to 503 service.unavailable by the caller). Re-read on every request so setup or
- * manual PAT rotation takes effect immediately.
- */
-export function readConnectorPat(patFile: string): string | undefined {
-  let info;
-  try {
-    info = statSync(patFile);
-  } catch {
-    return undefined;
-  }
-  if (!info.isFile()) return undefined;
-  let raw: Buffer;
-  try {
-    raw = readFileSync(patFile);
-  } catch {
-    return undefined;
-  }
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
-  } catch {
-    return undefined;
-  }
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return undefined;
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed)) return undefined;
-  if (Buffer.byteLength(trimmed, 'utf8') > MCP_MAX_PAT_BYTES) return undefined;
-  return trimmed;
 }
 
 /** Parse `Authorization: Bearer <token>` per the MCP endpoint contract. */
@@ -351,6 +312,7 @@ function sendJsonRpc(
   body: unknown,
   requestId: string,
 ): void {
+  if (res.destroyed || res.writableEnded) return;
   const text = JSON.stringify(body);
   res.writeHead(status, {
     'Content-Type': 'application/json',
@@ -372,6 +334,7 @@ function sendRpcError(
 }
 
 function sendNotificationAccepted(res: ServerResponse, requestId: string): void {
+  if (res.destroyed || res.writableEnded) return;
   res.writeHead(202, { 'X-Request-Id': requestId, 'Cache-Control': 'no-store' });
   res.end();
 }
@@ -449,7 +412,9 @@ function normalizeToolError(err: ToolError | undefined, fallbackRid: string): { 
 export interface McpEndpointOptions {
   config: ConnectorConfig;
   logger: Logger;
-  /** Override the PAT file path (defaults to `<data>/secrets/pat.txt`). */
+  /** Path of the loaded connector.json; its directory is `<data>` for the PAT file. */
+  configPath?: string;
+  /** Override the PAT file path (tests); defaults to `<data>/secrets/pat.txt`. */
   patFile?: string;
   /** Override the center client (tests); defaults to one built from the connector config. */
   center?: McpCenterClient;
@@ -464,9 +429,17 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
   const center =
     options.center ??
     new McpCenterClient({ centerUrl: config.center_url, caCertFile: config.ca_cert_file });
-  const patFile = options.patFile ?? mcpPatFilePath(config);
+  const patFile = options.patFile ?? connectorPatFilePath(config, options.configPath);
 
   async function handle(req: IncomingMessage, res: ServerResponse, requestId: string): Promise<void> {
+    // Client disconnect cancels the in-flight tool call (and its center request).
+    const abortController = new AbortController();
+    const abortIfDisconnected = () => {
+      if (!res.writableEnded) abortController.abort();
+    };
+    res.on('close', abortIfDisconnected);
+    req.on('aborted', abortIfDisconnected);
+
     // 1. Local-only: direct TCP peer must be loopback; proxy headers are never trusted.
     if (!isLoopbackPeer(req.socket.remoteAddress)) {
       throw problem(403, 'access.denied', MCP_ENDPOINT_DETAILS.nonLoopback);
@@ -502,11 +475,11 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
           : MCP_ENDPOINT_DETAILS.tokenInvalid;
       throw problem(401, auth.error, detail, { 'WWW-Authenticate': MCP_WWW_AUTHENTICATE });
     }
-    const connectorPat = readConnectorPat(patFile);
-    if (connectorPat === undefined) {
+    const patResult = readConnectorPatFile(patFile);
+    if (!('pat' in patResult)) {
       throw problem(503, 'service.unavailable', MCP_ENDPOINT_DETAILS.patNotConfigured);
     }
-    if (!safeEqual(auth.token, connectorPat)) {
+    if (!safeEqual(auth.token, patResult.pat)) {
       throw problem(401, 'auth.token_invalid', MCP_ENDPOINT_DETAILS.tokenInvalid, {
         'WWW-Authenticate': MCP_WWW_AUTHENTICATE,
       });
@@ -585,7 +558,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
           return;
         }
         case 'tools/call': {
-          await handleToolsCall(res, env, rpcId, requestId, auth.token);
+          await handleToolsCall(res, env, rpcId, requestId, auth.token, abortController.signal);
           return;
         }
         default: {
@@ -604,6 +577,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
     rpcId: RpcId,
     requestId: string,
     pat: string,
+    signal: AbortSignal,
   ): Promise<void> {
     const parsedParams = parseToolCallParams(env);
     if ('message' in parsedParams) {
@@ -615,15 +589,23 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
       sendRpcError(res, 200, rpcId, { code: RPC_INVALID_PARAMS, message: `Unknown tool: ${name}` }, requestId);
       return;
     }
+    if (signal.aborted) return;
     const startedAt = process.hrtime.bigint();
     let execution: ToolExecutionResult;
     try {
-      execution = await executeTool(name, args, { pat, requestId, center });
+      execution = await executeTool(name, args, { pat, requestId, center, signal });
     } catch (err) {
       logger.error('mcp tool failed', { request_id: requestId, tool: name, ...errorMeta(err) });
       execution = { error: { code: 'mcp.internal_error', request_id: requestId }, requestId };
     }
     const durationMs = Math.round((Number(process.hrtime.bigint() - startedAt) / 1e6) * 1000) / 1000;
+
+    // The client disconnected while the tool was running: the center request was cancelled and
+    // no JSON-RPC response is written. Only safe metadata is logged.
+    if (signal.aborted || res.destroyed || res.writableEnded) {
+      logger.info('mcp tool call', { request_id: requestId, tool: name, duration_ms: durationMs });
+      return;
+    }
 
     if (execution.error !== undefined) {
       const normalized = normalizeToolError(execution.error, execution.requestId);

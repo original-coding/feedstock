@@ -57,13 +57,6 @@ export function initializeResultFor(requested: string): InitializeResult {
   };
 }
 
-export const MCP_LOCAL_TOOL_CODES = [
-  'mcp.invalid_arguments',
-  'mcp.center_unreachable',
-  'mcp.center_invalid_response',
-  'mcp.internal_error',
-] as const;
-
 export const MCP_SAFE_MESSAGES: Record<string, string> = {
   'mcp.invalid_arguments': 'The tool arguments are invalid.',
   'mcp.center_unreachable': 'The center service could not be reached.',

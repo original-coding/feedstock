@@ -11,8 +11,8 @@
 // Flow: project detail (file belongs to project) -> one-time fetch ticket -> direct connector fetch
 // with `Authorization: Bearer <ticket>` -> SHA-256 / response header / size checks -> temp file in
 // the target directory + fsync + atomic rename. The PAT is read from the instance data directory
-// (`<dirname storage_dir>/secrets/pat.txt`) and is only ever sent to the center; it is never
-// printed, passed to the connector, or written to the target.
+// (`<dir of connector.json>/secrets/pat.txt`, shared with the local MCP endpoint) and is only ever
+// sent to the center; it is never printed, passed to the connector, or written to the target.
 
 import { createHash, randomBytes } from 'node:crypto';
 import {
@@ -32,7 +32,10 @@ import https from 'node:https';
 import type { IncomingHttpHeaders } from 'node:http';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
-import { defaultTitle, isProblemCode } from './problem';
+import { parseCenterProblem, preferredRequestId, type McpCenterResponse } from './mcp-center';
+import { sanitizeMessage } from './mcp-contract';
+import { connectorPatFilePath, readConnectorPatFile } from './pat-file';
+import { defaultTitle } from './problem';
 import { REQUEST_ID_PATTERN, generateRequestId } from './request-id';
 import { isSha256Hex, isUuid } from './validation';
 
@@ -62,7 +65,6 @@ const CONNECTOR_IDLE_TIMEOUT_MS = 30_000;
 const MAX_CENTER_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 const MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
-const MAX_PAT_FILE_BYTES = 64 * 1024;
 const TEMP_PREFIX = '.feedstock-download-';
 
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -239,16 +241,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function sanitizeMessage(value: string, fallback: string): string {
-  const cleaned = value
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const text = cleaned.length > 0 ? cleaned : fallback;
-  const points = Array.from(text);
-  return points.length > 512 ? `${points.slice(0, 511).join('')}…` : text;
-}
-
 function headerString(headers: IncomingHttpHeaders, name: string): string | undefined {
   const value = headers[name.toLowerCase()];
   if (Array.isArray(value)) return value[0];
@@ -352,41 +344,32 @@ function validateOutValue(raw: string): string {
 const PAT_MISSING_NEXT = '请先完成配置（feedstock-connector setup），或检查数据目录下的 secrets/pat.txt。';
 
 function readPatFile(patFile: string): string {
-  let text: string;
-  try {
-    const info = lstatSync(patFile);
-    if (!info.isFile() || info.size > MAX_PAT_FILE_BYTES) {
-      throw new Error('invalid pat file');
-    }
-    text = readFileSync(patFile, 'utf8');
-  } catch {
-    throw new UsageError(`未找到可用的 PAT 文件：${patFile}`, PAT_MISSING_NEXT);
-  }
-  const pat = text.trim();
-  if (pat.length === 0) {
+  const result = readConnectorPatFile(patFile);
+  if ('pat' in result) return result.pat;
+  if (result.problem === 'empty') {
     throw new UsageError(`PAT 文件内容为空：${patFile}`, PAT_MISSING_NEXT);
   }
-  if (/[\s\u0000-\u001f\u007f]/.test(pat)) {
+  if (result.problem === 'invalid') {
     throw new UsageError(`PAT 文件内容无效（应为单个不含空白或控制字符的令牌）：${patFile}`, PAT_MISSING_NEXT);
   }
-  return pat;
+  throw new UsageError(`未找到可用的 PAT 文件：${patFile}`, PAT_MISSING_NEXT);
 }
 
 function loadDownloadConfig(
   configPath: string,
   cwd: string,
 ): { config: ConnectorConfig; patFile: string; ca?: Buffer } {
+  const absoluteConfigPath = resolve(cwd, configPath);
   let config: ConnectorConfig;
   try {
-    config = loadConfig(resolve(cwd, configPath));
+    config = loadConfig(absoluteConfigPath);
   } catch (err) {
     const detail = err instanceof ConfigError ? err.message : '无法读取配置';
     throw new UsageError(`无法加载连接器配置：${detail}`, '请确认已完成 setup，或重新运行：feedstock-connector setup');
   }
-  // Match the local MCP endpoint / runtime layout: <data>/secrets/pat.txt where <data> is the
-  // parent of the configured storage_dir (normally `<data>/storage`).
-  const dataDir = dirname(config.storage_dir);
-  const patFile = join(dataDir, 'secrets', 'pat.txt');
+  // Same layout as the local MCP endpoint and the control entry: <data>/secrets/pat.txt where
+  // <data> is the directory containing connector.json (not the parent of a custom storage_dir).
+  const patFile = connectorPatFilePath(config, absoluteConfigPath);
   let ca: Buffer | undefined;
   if (config.ca_cert_file !== undefined) {
     try {
@@ -480,43 +463,14 @@ function requestJson(
   });
 }
 
-interface ParsedProblem {
-  code: string;
-  message: string;
-  requestId?: string;
-}
-
-function parseProblemResponse(res: CenterJsonResponse): ParsedProblem | null {
-  if (res.status < 400 || res.status > 599) return null;
-  const contentType = headerString(res.headers, 'content-type') ?? '';
-  const mediaType = contentType.split(';', 1)[0].trim().toLowerCase();
-  if (mediaType !== 'application/problem+json') return null;
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(res.body);
-  } catch {
-    return null;
-  }
-  let doc: unknown;
-  try {
-    doc = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (!isPlainRecord(doc)) return null;
-  const { type, title, status, code, request_id: rid } = doc;
-  if (typeof type !== 'string' || type.length === 0) return null;
-  if (typeof title !== 'string' || title.length === 0) return null;
-  if (typeof status !== 'number' || !Number.isInteger(status) || status < 400 || status > 599) return null;
-  if (!isProblemCode(code)) return null;
-  if (typeof rid !== 'string' || rid.length === 0) return null;
-  const fallback = defaultTitle(code);
-  const detail = typeof doc.detail === 'string' && doc.detail.trim().length > 0 ? doc.detail : '';
-  const message = sanitizeMessage(detail.length > 0 ? detail : title, fallback);
+function toMcpResponse(res: CenterJsonResponse): McpCenterResponse {
   return {
-    code,
-    message,
-    ...(REQUEST_ID_PATTERN.test(rid) ? { requestId: rid } : {}),
+    status: res.status,
+    body: res.body,
+    ...(headerString(res.headers, 'content-type') !== undefined
+      ? { contentType: headerString(res.headers, 'content-type') }
+      : {}),
+    ...(res.requestId !== undefined ? { xRequestId: res.requestId } : {}),
   };
 }
 
@@ -525,15 +479,20 @@ function failureFromResponse(
   kind: 'center' | 'connector',
   context: DownloadContext,
 ): DownloadFailure {
-  const problem = parseProblemResponse(res);
+  // Reuse the strict center problem parser shared with the local MCP tools.
+  const adapted = toMcpResponse(res);
+  const problem = parseCenterProblem(adapted);
   if (problem !== null) {
-    const rid = problem.requestId ?? res.requestId ?? context.requestId;
+    const rid = preferredRequestId(problem, adapted, context.requestId);
     context.requestId = rid;
-    return new DownloadFailure(problem.code, problem.message, nextStepForProblem(problem.code), rid);
+    const fallback = defaultTitle(problem.code);
+    const detail = typeof problem.detail === 'string' && problem.detail.trim().length > 0 ? problem.detail : '';
+    const message = sanitizeMessage(detail.length > 0 ? detail : problem.title, fallback);
+    return new DownloadFailure(problem.code, message, nextStepForProblem(problem.code), rid);
   }
   const code = kind === 'center' ? 'mcp.center_invalid_response' : 'mcp.connector_invalid_response';
   const message = kind === 'center' ? '中心返回了非预期的响应' : '连接器返回了非预期的取数响应';
-  const rid = res.requestId ?? context.requestId;
+  const rid = preferredRequestId(null, adapted, context.requestId);
   context.requestId = rid;
   return new DownloadFailure(code, message, defaultNextStep(kind), rid);
 }

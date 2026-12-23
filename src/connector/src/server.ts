@@ -2,6 +2,7 @@
 // Connector process entrypoint: `node dist/server.js --config <path>`.
 // (The packaged wrapper also accepts `feedstock-connector serve --config <path>`.)
 
+import { resolve } from 'node:path';
 import { startConnector, type ConnectorHandle } from './app';
 import { ConfigError, loadConfig } from './config';
 import { Logger } from './logger';
@@ -91,7 +92,7 @@ async function main(): Promise<number> {
 
   let handle: ConnectorHandle;
   try {
-    handle = await startConnector(config);
+    handle = await startConnector(config, { configPath: resolve(args.configPath) });
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'unknown error';
     logger.error('failed to start connector', { reason });

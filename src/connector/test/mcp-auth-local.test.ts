@@ -2,7 +2,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { headerValue } from './helpers/https-client';
@@ -290,6 +290,85 @@ test('missing PAT file returns 503 service.unavailable until a PAT is written; u
     // Whitespace around the file content is trimmed before comparison.
     writeFileSync(stack.patFile, `  ${TEST_PAT}  \r\n`);
     expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 10, method: 'ping' }, { pat: TEST_PAT }));
+  });
+});
+
+test('PAT is read from the connector.json directory even when storage_dir is configured elsewhere', async () => {
+  const externalRoot = makeTempDir('mcp-external-storage-');
+  const externalStorage = join(externalRoot, 'nested', 'storage');
+  // The previous storage_dir-parent derivation would have looked here; this decoy must be ignored.
+  const decoyDir = join(externalRoot, 'nested', 'secrets');
+  try {
+    await withStack({ storageDir: externalStorage }, async (stack) => {
+      assert.equal(stack.config.storage_dir, externalStorage);
+      mkdirSync(decoyDir, { recursive: true });
+      writeFileSync(join(decoyDir, 'pat.txt'), `${WRONG_PAT}\n`, { mode: 0o600 });
+
+      expectProblem(
+        await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, { pat: WRONG_PAT }),
+        401,
+        'auth.token_invalid',
+        { wwwAuth: true },
+      );
+      expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 2, method: 'ping' }, { pat: TEST_PAT }));
+
+      // Without the real data-directory PAT, the decoy PAT must not make the endpoint available.
+      stack.removePat();
+      expectProblem(
+        await postMcp(stack, { jsonrpc: '2.0', id: 3, method: 'ping' }, { pat: TEST_PAT }),
+        503,
+        'service.unavailable',
+      );
+    });
+  } finally {
+    removeDir(externalRoot);
+  }
+});
+
+test('PAT symlinks are followed to a readable regular file; dangling links, directories, unreadable files and internal whitespace are rejected', async () => {
+  await withStack({}, async (stack) => {
+    const realPat = join(stack.dataDir, 'secrets', 'real-pat.txt');
+    writeFileSync(realPat, `${TEST_PAT}\n`, { mode: 0o600 });
+    rmSync(stack.patFile, { force: true });
+    symlinkSync('real-pat.txt', stack.patFile);
+    expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, { pat: TEST_PAT }));
+
+    // Rotation through the symlink target takes effect immediately.
+    writeFileSync(realPat, `${SECOND_PAT}\n`);
+    expectProblem(
+      await postMcp(stack, { jsonrpc: '2.0', id: 2, method: 'ping' }, { pat: TEST_PAT }),
+      401,
+      'auth.token_invalid',
+      { wwwAuth: true },
+    );
+    expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 3, method: 'ping' }, { pat: SECOND_PAT }));
+
+    // Dangling symlink.
+    rmSync(stack.patFile, { force: true });
+    symlinkSync('missing-pat.txt', stack.patFile);
+    expectProblem(await postMcp(stack, { jsonrpc: '2.0', id: 4, method: 'ping' }), 503, 'service.unavailable');
+
+    // Symlink to a directory is not a PAT file.
+    const dirTarget = join(stack.dataDir, 'secrets', 'pat-dir');
+    mkdirSync(dirTarget);
+    rmSync(stack.patFile, { force: true });
+    symlinkSync('pat-dir', stack.patFile);
+    expectProblem(await postMcp(stack, { jsonrpc: '2.0', id: 5, method: 'ping' }), 503, 'service.unavailable');
+    rmSync(stack.patFile, { force: true });
+    rmSync(dirTarget, { recursive: true, force: true });
+
+    // Internal whitespace is not a valid single-token PAT.
+    writeFileSync(stack.patFile, 'fspat_has internal space\n');
+    expectProblem(await postMcp(stack, { jsonrpc: '2.0', id: 6, method: 'ping' }), 503, 'service.unavailable');
+
+    // A real file with no read permission is unavailable (skip when running as root).
+    if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+      writeFileSync(stack.patFile, `${TEST_PAT}\n`, { mode: 0o600 });
+      chmodSync(stack.patFile, 0o000);
+      expectProblem(await postMcp(stack, { jsonrpc: '2.0', id: 7, method: 'ping' }), 503, 'service.unavailable');
+      chmodSync(stack.patFile, 0o600);
+      expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 8, method: 'ping' }, { pat: TEST_PAT }));
+    }
   });
 });
 

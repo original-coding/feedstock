@@ -10,7 +10,8 @@
   5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；
   6. 本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、无下载工具、
      instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、非 loopback 403；
-     PAT 缺失 503 与轮换即时生效；`mcp config` 字段/离线（停止时）/人读敏感提示/--home/未 setup；
+     PAT 缺失 503 与轮换即时生效；`mcp config` `--client` 可直接粘贴并以其 url/headers 驱动 `/mcp`、
+     `--json` 字段/离线（停止时）/人读敏感提示/--home/未 setup；
   7. 经全局 CLI ingest（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/重名；宿主文件复制到
      `.ingest-tmp` 并改写请求、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→ 检索 →
      ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector download` 真实
@@ -813,6 +814,13 @@ def main() -> int:
             no_pat_err = no_pat_proc.stderr or ""
             expect("PAT" in no_pat_err and "setup" in no_pat_err, "PAT 缺失时 mcp config 应提示 PAT 与 setup")
             expect("fspat_" not in no_pat_err, "PAT 缺失错误不应包含 PAT 字面量")
+            no_pat_client = run_mcp_config(["mcp", "config", "--client"], label="connector:mcp-config-no-pat-client")
+            assert_rc(no_pat_client, 2, "PAT 缺失时 mcp config --client 退出码")
+            expect_eq((no_pat_client.stdout or "").strip(), "", "PAT 缺失时 mcp config --client stdout 应为空")
+            no_pat_client_err = no_pat_client.stderr or ""
+            expect("PAT" in no_pat_client_err and "setup" in no_pat_client_err,
+                   "PAT 缺失时 mcp config --client 应提示 PAT 与 setup")
+            expect("fspat_" not in no_pat_client_err, "PAT 缺失 --client 错误不应包含 PAT 字面量")
         finally:
             os.replace(hidden, connector_pat)
             os.chmod(connector_pat, pat_mode)
@@ -1096,7 +1104,7 @@ def main() -> int:
         })
         ok("MCP 搜索/详情/访问申请错误映射、溯源字段与日志脱敏通过")
 
-        log("验证 mcp config（字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home、人读敏感提示、未 setup）")
+        log("验证 mcp config（--client 可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home、人读敏感提示、未 setup）")
         cfg_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-json")
         cfg_data = parse_mcp_config("connector:mcp-config-json", cfg_proc)
         M.assert_mcp_config_data(
@@ -1120,11 +1128,58 @@ def main() -> int:
         htext = human_proc.stdout or ""
         for token in (f"https://127.0.0.1:{args.connector_port}/mcp", alice_pat, "敏感", "勿写入日志",
                       str(connector_ca), str(connector_data), "/data", M.MCP_DOWNLOAD_COMMAND,
-                      "mcpServers", "仅同主机"):
+                      "mcpServers", "mcp config --client", "仅同主机"):
             expect(token in htext, f"容器 mcp config 人读输出缺少 {token!r}")
         for forbidden in (connector_credential, "PRIVATE KEY", fixture_marker, host_marker, rel_marker,
                           dup_a_marker, dup_b_marker):
             expect(forbidden not in htext, "容器 mcp config 人读输出不应包含连接器凭据/私钥/原文")
+        expect('"type"' not in htext, "容器 mcp config 人读示例不应含 type 字段")
+        # --client：stdout 仅可直接粘贴的完整 JSON；用输出中的 url/headers 直接调用 /mcp。
+        client_proc = run_mcp_config(
+            ["mcp", "config", "--client"], label="connector:mcp-config-client",
+            prefix=["--home", str(connector_install)],
+        )
+        assert_rc(client_proc, 0, "mcp config --client 退出码")
+        expect_eq((client_proc.stderr or "").strip(), "", "mcp config --client stderr 应为空")
+        try:
+            client_data = json.loads((client_proc.stdout or "").strip())
+        except Exception:  # noqa: BLE001
+            raise AssertionError("mcp config --client 输出不是合法 JSON")
+        client_entry = M.assert_mcp_client_config_data(
+            client_data, label="connector:mcp-config-client", port=args.connector_port, pat=alice_pat,
+        )
+        expect_eq(client_entry, (cfg_data.get("mcpServers") or {}).get("feedstock_mcp"),
+                  "mcp config --client 的 feedstock_mcp 应与 --json mcpServers 条目一致")
+        expect("feedstock 本地 MCP 配置" not in (client_proc.stdout or ""),
+               "mcp config --client stdout 不应混入人读文本")
+        client_probe = M.McpProbe.from_client_config(client_data, connector_ca, label="container-client-config")
+        M.expect_mcp_initialize(client_probe, mcp_spec, label="按 --client 配置", req_id=40,
+                                forbidden=mcp_forbidden)
+        M.expect_mcp_tools_list(client_probe, mcp_spec, label="按 --client 配置", req_id=41,
+                                forbidden=mcp_forbidden)
+        r_client_search = client_probe.call_tool(
+            "feedstock_search_projects",
+            {"q": uniq_tag, "search_mode": "keyword", "tags": [mcp_tag_token], "top_k": 5},
+            req_id=42,
+        )
+        s_client_search = M.expect_tool_success(
+            r_client_search, label="按 --client 配置 search", req_id=42, forbidden=mcp_forbidden,
+        )
+        expect(any(it.get("project_id") == project_id for it in (s_client_search.get("items") or [])),
+               "按 --client 配置搜索未命中已接入项目")
+        r_client_get = client_probe.call_tool("feedstock_get_project", {"project_id": project_id}, req_id=43)
+        s_client_get = M.expect_tool_success(
+            r_client_get, label="按 --client 配置 get_project", req_id=43, forbidden=mcp_forbidden,
+        )
+        expect_eq(s_client_get.get("project_id"), project_id, "按 --client 配置 get_project project_id")
+        expect_eq(s_client_get.get("project_name"), project_name, "按 --client 配置 get_project project_name")
+        combo_proc = run_mcp_config(
+            ["mcp", "config", "--client", "--json"], label="connector:mcp-config-client-json"
+        )
+        assert_rc(combo_proc, 2, "mcp config --client --json 退出码")
+        expect_eq((combo_proc.stdout or "").strip(), "", "mcp config --client --json stdout 应为空")
+        expect("不能同时使用 --client 与 --json" in (combo_proc.stderr or ""),
+               "mcp config --client --json 应提示互斥")
         # 未安装 / 未 setup（有 install.env 与控制入口但缺 connector.json）→ 退出 2、无 JSON stdout、提示 setup。
         empty_dir = work / "mcp-config-empty"
         empty_dir.mkdir(parents=True, exist_ok=True)
@@ -1136,6 +1191,14 @@ def main() -> int:
         expect_eq((e_proc.stdout or "").strip(), "", "未安装目录 mcp config stdout 应为空")
         e_err = e_proc.stderr or ""
         expect("install.env" in e_err or "安装" in e_err, "未安装目录错误应说明缺少 install.env/安装")
+        ec_proc = run_mcp_config(
+            ["mcp", "config", "--client"], label="connector:mcp-config-not-installed-client",
+            prefix=["--home", str(empty_dir)],
+        )
+        assert_rc(ec_proc, 2, "未安装目录 mcp config --client 退出码")
+        expect_eq((ec_proc.stdout or "").strip(), "", "未安装目录 mcp config --client stdout 应为空")
+        ec_err = ec_proc.stderr or ""
+        expect("install.env" in ec_err or "安装" in ec_err, "未安装目录 --client 错误应说明缺少 install.env/安装")
         unsetup_dir = work / "mcp-config-unsetup"
         (unsetup_dir / "data").mkdir(parents=True, exist_ok=True)
         shutil.copy2(connector_install / "connector.sh", unsetup_dir / "connector.sh")
@@ -1155,17 +1218,30 @@ def main() -> int:
         expect("setup" in u_err and ("connector.json" in u_err or "尚未完成" in u_err),
                "未 setup 错误应提示先完成 setup")
         expect("fspat_" not in u_err, "未 setup 错误不应包含 PAT 字面量")
+        uc_proc = run_mcp_config(
+            ["mcp", "config", "--client"], label="connector:mcp-config-not-setup-client",
+            prefix=["--home", str(unsetup_dir)],
+        )
+        assert_rc(uc_proc, 2, "未 setup 目录 mcp config --client 退出码")
+        expect_eq((uc_proc.stdout or "").strip(), "", "未 setup 目录 mcp config --client stdout 应为空")
+        uc_err = uc_proc.stderr or ""
+        expect("setup" in uc_err and ("connector.json" in uc_err or "尚未完成" in uc_err),
+               "未 setup --client 错误应提示先完成 setup")
+        expect("fspat_" not in uc_err, "未 setup --client 错误不应包含 PAT 字面量")
         mcp_config_report.update({
             "json_fields": list(cfg_data.keys()),
             "url": cfg_data.get("url"),
             "ca_fingerprint_matches": cfg_data.get("ca_fingerprint") == H.cert_fingerprint(connector_ca),
             "download_command": cfg_data.get("download_command"),
+            "client_fields": list(client_data.keys()),
+            "client_entry_fields": list(client_entry.keys()),
+            "client_used_for_mcp": {"initialize": True, "tools_list": True, "search": True, "get_project": True},
             "offline_when_stopped": True,
             "home_selection": True,
             "human_has_pat_by_design_and_warning": True,
             "not_installed_and_not_setup_exit_2": True,
         })
-        ok("容器 mcp config（字段/离线/--home/人读敏感提示/未 setup）通过")
+        ok("容器 mcp config（--client 可直接粘贴并驱动 /mcp、--json 字段/离线/--home/人读敏感提示/未 setup）通过")
 
         log("验证容器 download（.download-tmp 任务目录 + 宿主校验原子复制/清理、六字段、覆盖/目录/错误文件/未运行）")
         dl_dir = work / "downloads"

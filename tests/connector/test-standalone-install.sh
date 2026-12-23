@@ -697,13 +697,37 @@ assert_eq "mcp config ca_file 为宿主 CA 路径" "$C_INSTALL/data/secrets/ca.c
 assert_eq "mcp config ca_fingerprint 对非 PEM CA 为 null" "null" "$(json_get "$TMP/mcp-config.json" 'data.ca_fingerprint')"
 assert_eq "mcp config download_command" "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_get "$TMP/mcp-config.json" 'data.download_command')"
 assert_eq "mcp config Authorization 使用数据源 PAT" "Bearer fspat_stub_pat_do_not_leak" "$(json_get "$TMP/mcp-config.json" 'data.headers.Authorization')"
-assert_eq "mcp config mcp_servers 含 feedstock_mcp http" "http|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcp_servers.feedstock_mcp;process.stdout.write([s.type,s.url,s.headers.Authorization].join("|"));' "$TMP/mcp-config.json")"
+assert_eq "mcp config 字段含 mcpServers 且无 mcp_servers" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-config.json")"
+assert_eq "mcp config mcpServers 仅含 url/headers（无 type）" "url,headers|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(s).join(",")+"|"+s.url+"|"+s.headers.Authorization);' "$TMP/mcp-config.json")"
 assert_not_contains "mcp config 不含连接器凭据" "$OUT$ERR" "fsc_stub_credential_do_not_leak"
 assert_contains "mcp config 按设计输出 PAT" "$OUT" "fspat_stub_pat_do_not_leak"
+# --client：stdout 仅可直接粘贴的完整 JSON（顶层 mcpServers，feedstock_mcp 仅 url/headers）。
+run_case - feedstock-connector mcp config --client
+assert_rc "独立包 mcp config --client 退出 0" 0
+assert_eq "独立包 mcp config --client 无 stderr" "" "$ERR"
+printf '%s\n' "$OUT" >"$TMP/mcp-client.json"
+if "$NODE_BIN" -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))' "$TMP/mcp-client.json" 2>/dev/null; then pass "独立包 mcp config --client 输出为合法 JSON"; else fail "独立包 mcp config --client 输出为合法 JSON" "$OUT"; fi
+assert_eq "mcp config --client 顶层仅 mcpServers" "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-client.json")"
+assert_eq "mcp config --client 服务条目仅 url/headers" "url,headers|feedstock_mcp|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+Object.keys(j.mcpServers).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client.json")"
+assert_not_contains "mcp config --client 不含 type" "$OUT" '"type"'
+assert_not_contains "mcp config --client 不含 mcp_servers" "$OUT" "mcp_servers"
+assert_not_contains "mcp config --client 不含人读文本" "$OUT" "feedstock 本地 MCP 配置"
+assert_contains "mcp config --client 按设计输出 PAT" "$OUT" "fspat_stub_pat_do_not_leak"
+assert_not_contains "mcp config --client 不含连接器凭据" "$OUT$ERR" "fsc_stub_credential_do_not_leak"
+run_case - feedstock-connector --home "$C_INSTALL" mcp config --client
+assert_rc "独立包 --home mcp config --client 退出 0" 0
+printf '%s\n' "$OUT" >"$TMP/mcp-client-home.json"
+assert_eq "mcp config --client --home 选中实例 URL" "https://127.0.0.1:$PORT/mcp" "$(json_get "$TMP/mcp-client-home.json" 'data.mcpServers.feedstock_mcp.url')"
+run_case - feedstock-connector mcp config --client --json
+assert_rc "独立包 mcp config --client --json 退出 2" 2
+assert_eq "独立包 mcp config --client --json stdout 为空" "" "$OUT"
+assert_contains "独立包 mcp config --client --json 中文提示" "$ERR" "不能同时使用 --client 与 --json"
 run_case - feedstock-connector mcp config
 assert_rc "独立包 mcp config 人读输出退出 0" 0
 assert_contains "mcp config 人读提示敏感 PAT" "$OUT" "PAT（敏感）"
 assert_contains "mcp config 人读含 mcpServers 示例" "$OUT" "mcpServers 示例"
+assert_contains "mcp config 人读指向 --client" "$OUT" "mcp config --client"
+assert_not_contains "mcp config 人读示例无 type" "$OUT" '"type"'
 
 # --- download：独立包经运行时直接写入宿主目标 ---
 DL_OUT="$C_WORK/dl/report.md"

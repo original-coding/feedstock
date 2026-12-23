@@ -210,7 +210,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - setup 把 PAT 写入 `<pat-output-file>`（默认 `secrets/pat.txt`，`0600`），内容为单个 token 加换行；`connector.json` 与服务启动配置**不包含 PAT**。PAT 文件位置固定为 `<data>/secrets/pat.txt`（`<data>` 为 `connector.json` 所在目录，不随自定义 `storage_dir` 改变）；读取时跟随符号链接并要求最终为可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）。
 - 安装后的接入通过全局 CLI：`feedstock-connector ingest --request <ingest-request.json>`。实例控制入口读取 `data/connector.json` 与默认 `data/secrets/pat.txt`，无需也无法在命令行传入配置路径；`--pat-file`/`--pat` 仍可在需要时覆盖。
 - 包内 `ingest` 与 `dist/cli.js ingest` 保留 `--config` 与 PAT 读取：优先级 `--pat <PAT>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；`--pat-file` 读取 UTF-8 文件并去除首尾空白，空文件、不可读文件或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
-- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector download` 使用的凭据：`mcp config` 直接把该 PAT 写入 `Authorization` 与 `mcpServers` 片段（按设计明文输出，需保护），`download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新。
+- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector download` 使用的凭据：`mcp config --client` 把该 PAT 写入可直接粘贴的 `mcpServers` 客户端 JSON（`headers.Authorization`，无 `type`；按设计明文输出，需保护），`--json` 同时提供完整诊断字段，`download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新（重新运行 `feedstock-connector mcp config --client`）。
 - 推荐用法（避免 PAT 进入命令行参数、shell 历史或日志）：
 
   ```sh

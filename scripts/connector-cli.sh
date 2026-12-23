@@ -75,6 +75,7 @@ feedstock-connector — feedstock 连接器全局 CLI
   feedstock-connector start
   feedstock-connector ingest --request ./ingest-request.json
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector mcp config --client
   feedstock-connector mcp config --json
   feedstock-connector logs --lines 100
   feedstock-connector use /opt/feedstock-connector
@@ -92,7 +93,7 @@ feedstock-connector — feedstock 连接器全局 CLI
   ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                       下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--json]                 输出本地 MCP 配置（URL、PAT、CA、下载命令等；离线可用）
+  mcp config [--client|--json]        输出本地 MCP 配置（--client 可直接粘贴到本机客户端；离线可用）
   logs [--lines N] [-f]               查看当前实例日志
   use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
   uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data/）
@@ -291,27 +292,32 @@ EOF
       ;;
     mcp)
       cat <<'EOF'
-用法: feedstock-connector mcp config [--json] [--home <安装目录>]
+用法: feedstock-connector mcp config [--client | --json] [--home <安装目录>]
 
 输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
 数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
 
 选项:
-  --json            以 JSON 输出（stdout 仅 JSON）：transport、url、headers、ca_file、
-                    ca_fingerprint、data_dir、download_command、mcp_servers、instructions
+  --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
+                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；与 --json 互斥
+  --json            以 JSON 输出完整诊断字段（stdout 仅 JSON）：transport、url、headers、ca_file、
+                    ca_fingerprint、data_dir、download_command、mcpServers、instructions；
+                    用于诊断/自动化，不保证整段可直接粘贴
   --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
   --help, -h        显示本帮助
 
 示例:
+  feedstock-connector mcp config --client
   feedstock-connector mcp config
   feedstock-connector mcp config --json
-  feedstock-connector --home /opt/feedstock-connector mcp config --json
+  feedstock-connector --home /opt/feedstock-connector mcp config --client
 
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
   - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
   - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示。
+    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
+  - 如客户端要求显式声明传输类型，可按其文档补 "type": "http"；字段名/结构不同时按客户端文档映射。
   - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 EOF
@@ -1074,13 +1080,28 @@ validate_download_args() {
 validate_mcp_args() {
   local -a args=("$@")
   if [ "${#args[@]}" -eq 0 ]; then
-    usage_error "mcp 需要子命令 config" "示例: feedstock-connector mcp config [--json]"
+    usage_error "mcp 需要子命令 config" "示例: feedstock-connector mcp config [--client | --json]"
   fi
   if [ "${args[0]}" != "config" ]; then
-    usage_error "mcp 未知子命令: ${args[0]}" "示例: feedstock-connector mcp config [--json]"
+    usage_error "mcp 未知子命令: ${args[0]}" "示例: feedstock-connector mcp config [--client | --json]"
   fi
-  if [ "${#args[@]}" -gt 1 ]; then
-    usage_error "mcp config 未知参数: ${args[1]}" "运行 feedstock-connector mcp --help 查看用法"
+  local i=1 client=0
+  while [ "$i" -lt "${#args[@]}" ]; do
+    case "${args[$i]}" in
+      --client)
+        if [ "$client" -eq 1 ]; then
+          usage_error "mcp config 重复参数: --client" "运行 feedstock-connector mcp --help 查看用法"
+        fi
+        client=1
+        ;;
+      *)
+        usage_error "mcp config 未知参数: ${args[$i]}" "运行 feedstock-connector mcp --help 查看用法"
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  if [ "$client" -eq 1 ] && [ "$OPT_JSON" -eq 1 ]; then
+    usage_error "mcp config 不能同时使用 --client 与 --json" "请只选择一种输出方式：--client 可直接粘贴到本机客户端，--json 用于诊断/自动化"
   fi
 }
 

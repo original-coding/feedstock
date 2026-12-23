@@ -1390,7 +1390,7 @@ assert_rc "容器 mcp config --json 退出 0" 0
 assert_eq "容器 mcp config 不调用 Docker" "" "$(cat "$DOCKER_LOG")"
 printf '%s' "$OUT" >"$TMP/mcp-config-container.json"
 assert_valid_json "$TMP/mcp-config-container.json" "容器 mcp config 输出合法 JSON"
-assert_eq "mcp config 字段固定" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcp_servers,instructions" "$(json_keys "$TMP/mcp-config-container.json")"
+assert_eq "mcp config 字段固定" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$(json_keys "$TMP/mcp-config-container.json")"
 assert_eq "mcp config URL 使用容器端口" "https://127.0.0.1:$PORT_A/mcp" "$(json_field "$TMP/mcp-config-container.json" url)"
 assert_eq "mcp config transport" "streamable-http" "$(json_field "$TMP/mcp-config-container.json" transport)"
 assert_eq "mcp config data_dir 为宿主数据目录" "$INSTALL_A/data" "$(json_field "$TMP/mcp-config-container.json" data_dir)"
@@ -1399,12 +1399,35 @@ assert_contains "mcp config 说明容器内 /data" "$(json_field "$TMP/mcp-confi
 assert_contains "mcp config 含 PAT" "$OUT" "fspat_installer_stub_secret_pat_0123456789"
 assert_not_contains "mcp config 不含连接器凭据" "$OUT" "fsc_installer_stub_secret_credential_0123456789"
 assert_not_contains "mcp config 不含私钥" "$OUT" "BEGIN PRIVATE KEY"
+assert_eq "mcp config mcpServers 不含 type" "url,headers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j.mcpServers.feedstock_mcp).join(","));' "$TMP/mcp-config-container.json")"
+assert_not_contains "mcp config JSON 不含 mcp_servers" "$OUT" "mcp_servers"
 
+# --client：离线、不调用 Docker；stdout 仅可直接粘贴的完整 JSON。
+: >"$DOCKER_LOG"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --client
+assert_rc "容器 mcp config --client 退出 0" 0
+assert_eq "容器 mcp config --client 不调用 Docker" "" "$(cat "$DOCKER_LOG")"
+printf '%s' "$OUT" >"$TMP/mcp-client-container.json"
+assert_valid_json "$TMP/mcp-client-container.json" "容器 mcp config --client 输出合法 JSON"
+assert_eq "mcp config --client 顶层仅 mcpServers" "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-client-container.json")"
+assert_eq "mcp config --client 条目仅 url/headers" "url,headers|https://127.0.0.1:$PORT_A/mcp|Bearer fspat_installer_stub_secret_pat_0123456789" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client-container.json")"
+assert_not_contains "mcp config --client 不含 type" "$OUT" '"type"'
+assert_not_contains "mcp config --client 不含 mcp_servers" "$OUT" "mcp_servers"
+assert_contains "mcp config --client 含 PAT" "$OUT" "fspat_installer_stub_secret_pat_0123456789"
+assert_not_contains "mcp config --client 不含连接器凭据" "$OUT" "fsc_installer_stub_secret_credential_0123456789"
+run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --client --json
+assert_rc "容器 mcp config --client --json 退出 2" 2
+assert_eq "容器 mcp config --client --json stdout 为空" "" "$OUT"
+assert_contains "容器 mcp config --client --json 中文提示" "$ERR" "不能同时使用 --client 与 --json"
+: >"$DOCKER_LOG"
 run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config
 assert_rc "容器 mcp config 人读输出退出 0" 0
 assert_contains "mcp config 人读提示敏感 PAT" "$OUT$ERR" "PAT（敏感）"
 assert_contains "mcp config 人读含 mcpServers 示例" "$OUT$ERR" "mcpServers 示例"
 assert_contains "mcp config 人读说明容器内 /data" "$OUT$ERR" "容器内挂载为 /data"
+assert_contains "mcp config 人读指向 --client" "$OUT$ERR" "mcp config --client"
+assert_not_contains "mcp config 人读示例无 type" "$OUT$ERR" '"type"'
+assert_eq "容器 mcp config 人读不调用 Docker" "" "$(cat "$DOCKER_LOG")"
 
 run_with_env "$CLI_A/feedstock-connector" --home "$INSTALL_A" mcp config --json
 assert_rc "全局 CLI --home mcp config --json 退出 0" 0

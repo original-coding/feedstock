@@ -12,8 +12,9 @@
   4. 连接器内嵌本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、
      无下载工具、instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、
      三工具真实中心调用（搜索/详情/访问申请与溯源、错误映射、日志无 q/purpose/tags/原文）。
-  5. 全局 CLI `mcp config`（字段/URL/PAT/CA/指纹/data_dir/download_command/mcp_servers/instructions、
-     --home 多实例、离线、PAT 缺失/未 setup）与 `download`（真实取数、六字段、字节/SHA-256、
+  5. 全局 CLI `mcp config`（`--json` 字段/URL/PAT/CA/指纹/data_dir/download_command/mcpServers/instructions；
+     `--client` 可直接粘贴的完整 JSON，且用其 url/headers 实际调用 `/mcp`；--home 多实例、离线、
+     PAT 缺失/未 setup）与 `download`（真实取数、六字段、字节/SHA-256、
      --force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）；PAT 缺失/轮换对 `/mcp` 即时生效。
   6. 第二实例（bob 所有）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请 L2 原文，申请 pending
      与审计/待办可见；同目录重跑独立安装器升级保留 data/ 与连接器身份、清理旧 skills、服务与 MCP 恢复。
@@ -1202,9 +1203,10 @@ def capture_mcp_config(ctx: DeployCtx, label: str, proc: subprocess.CompletedPro
 
 
 def mcp_config_proc(ctx: DeployCtx, label: str, extra_args: list[str] | None = None,
-                    overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+                    overrides: dict[str, str] | None = None,
+                    suffix_args: list[str] | None = None) -> subprocess.CompletedProcess:
     """调用全局 CLI `mcp config`（输出含 PAT：不进入普通捕获，统一用 capture_mcp_config 登记）。"""
-    args = [*(extra_args or []), "mcp", "config"]
+    args = [*(extra_args or []), "mcp", "config", *(suffix_args or [])]
     proc = connector_cli(ctx, label, args, overrides=overrides, scan=False)
     capture_mcp_config(ctx, label, proc)
     return proc
@@ -1212,7 +1214,12 @@ def mcp_config_proc(ctx: DeployCtx, label: str, extra_args: list[str] | None = N
 
 def mcp_config_json(ctx: DeployCtx, label: str, *, extra_args: list[str] | None = None,
                     overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    return mcp_config_proc(ctx, label, [*(extra_args or []), "--json"], overrides=overrides)
+    return mcp_config_proc(ctx, label, extra_args, overrides=overrides, suffix_args=["--json"])
+
+
+def mcp_config_client(ctx: DeployCtx, label: str, *, extra_args: list[str] | None = None,
+                      overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return mcp_config_proc(ctx, label, extra_args, overrides=overrides, suffix_args=["--client"])
 
 
 def parse_mcp_config_output(ctx: DeployCtx, label: str, proc: subprocess.CompletedProcess) -> dict:
@@ -1220,6 +1227,14 @@ def parse_mcp_config_output(ctx: DeployCtx, label: str, proc: subprocess.Complet
     expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
     data = parse_json_stdout(proc, label)
     expect_eq(list(data.keys()), M.MCP_CONFIG_JSON_FIELDS, f"{label} 字段/顺序")
+    return data
+
+
+def parse_mcp_client_output(ctx: DeployCtx, label: str, proc: subprocess.CompletedProcess) -> dict:
+    expect_eq(proc.returncode, 0, f"{label} 退出码")
+    expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
+    data = parse_json_stdout(proc, label)
+    expect_eq(list(data.keys()), M.MCP_CLIENT_TOP_LEVEL_FIELDS, f"{label} 顶层字段/顺序（仅 mcpServers）")
     return data
 
 
@@ -1348,8 +1363,11 @@ def phase_connector(ctx: DeployCtx) -> None:
         with zipfile.ZipFile(ctx.connector_windows) as zf:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
             win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
-        for token in ("Invoke-Download", "Invoke-McpConfig", "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"):
+        for token in ("Invoke-Download", "Invoke-McpConfig", "--client", "mcpServers",
+                      "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"):
             expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")
+        expect("mcp_servers" not in win_connector_ps1 and "mcp_servers" not in win_cli_ps1,
+               "Windows 模板不应再输出 mcp_servers")
         expect("feedstock_download_file" not in win_connector_ps1, "Windows connector.ps1 不应包含旧下载工具")
         expect("feedstock-mcp" not in win_connector_ps1 and "feedstock-mcp" not in win_cli_ps1,
                "Windows 模板不应引用旧独立 MCP")
@@ -2059,6 +2077,16 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect("PAT" in mcerr and "setup" in mcerr, "PAT 缺失时 mcp config 应提示 PAT 与 setup")
             expect("fspat_" not in mcerr, "PAT 缺失错误不应包含 PAT 字面量")
             ctx.scan_text_secrets("connector:mcp-config-no-pat", mcerr)
+            mc_client = connector_cli(
+                ctx, "connector:mcp-config-no-pat-client",
+                ["--home", str(ctx.connector_install), "mcp", "config", "--client"],
+            )
+            expect_eq(mc_client.returncode, 2, "PAT 缺失时 mcp config --client 退出码")
+            expect_eq((mc_client.stdout or "").strip(), "", "PAT 缺失时 mcp config --client stdout 应为空")
+            mccerr = mc_client.stderr or ""
+            expect("PAT" in mccerr and "setup" in mccerr, "PAT 缺失时 mcp config --client 应提示 PAT 与 setup")
+            expect("fspat_" not in mccerr, "PAT 缺失 --client 错误不应包含 PAT 字面量")
+            ctx.scan_text_secrets("connector:mcp-config-no-pat-client", mccerr)
             no_pat_target = ctx.work / "downloads" / "no-pat.md"
             dl = connector_cli(
                 ctx, "connector:download-no-pat",
@@ -2356,7 +2384,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "use 后指针文件权限")
         expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "use 后指针目录权限")
 
-    with ctx.suite.case("2.13", "全局 CLI mcp config：字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home 多实例、离线、未 setup"):
+    with ctx.suite.case("2.13", "全局 CLI mcp config：--client 可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home 多实例、离线、未 setup"):
         a_json_proc = mcp_config_json(ctx, "config:a-json", extra_args=["--home", str(ctx.connector_install)])
         a_data = parse_mcp_config_output(ctx, "config:a-json", a_json_proc)
         M.assert_mcp_config_data(
@@ -2388,16 +2416,67 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
         htext = human_proc.stdout or ""
         for token in (f"https://127.0.0.1:{ctx.connector_port}/mcp", ctx.alice_pat, "敏感", "勿写入日志",
-                      str(ctx.connector_ca), str(ctx.connector_data), M.MCP_DOWNLOAD_COMMAND, "mcpServers", "仅同主机"):
+                      str(ctx.connector_ca), str(ctx.connector_data), M.MCP_DOWNLOAD_COMMAND,
+                      "mcpServers", "mcp config --client", "仅同主机"):
             expect(token in htext, f"mcp config 人读输出缺少 {token!r}")
         for forbidden in (ctx.connector_credential, "PRIVATE KEY", ctx.ticket, ctx.bob_pat, ctx.raw_marker):
             expect(forbidden not in htext, "mcp config 人读输出不应包含连接器凭据/私钥/ticket/bob PAT/原文")
+        expect('"type"' not in htext, "mcp config 人读示例不应含 type 字段")
+        # --client：stdout 仅可直接粘贴的完整 JSON；A/B/--home/环境变量选择一致；
+        # 用客户端输出的 url/headers 直接调用 /mcp（initialize/tools/list/搜索/详情）。
+        a_client_proc = mcp_config_client(ctx, "config:a-client", extra_args=["--home", str(ctx.connector_install)])
+        a_client = parse_mcp_client_output(ctx, "config:a-client", a_client_proc)
+        a_entry = M.assert_mcp_client_config_data(
+            a_client, label="config:a-client", port=ctx.connector_port, pat=ctx.alice_pat,
+        )
+        expect_eq(a_entry, (a_data.get("mcpServers") or {}).get("feedstock_mcp"),
+                  "mcp config --client 的 feedstock_mcp 应与 --json mcpServers 条目一致")
+        expect("feedstock 本地 MCP 配置" not in (a_client_proc.stdout or ""),
+               "mcp config --client stdout 不应混入人读文本")
+        b_client_proc = mcp_config_client(ctx, "config:b-client", extra_args=["--home", str(ctx.connector_install_b)])
+        b_client = parse_mcp_client_output(ctx, "config:b-client", b_client_proc)
+        M.assert_mcp_client_config_data(
+            b_client, label="config:b-client", port=ctx.b_port, pat=ctx.bob_pat,
+        )
+        env_client_proc = mcp_config_client(
+            ctx, "config:env-a-client", overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)}
+        )
+        env_client = parse_mcp_client_output(ctx, "config:env-a-client", env_client_proc)
+        M.assert_mcp_client_config_data(
+            env_client, label="config:env-a-client", port=ctx.connector_port, pat=ctx.alice_pat,
+        )
+        # 直接使用 --client 输出的 url/headers（不再拼 PAT）调用 /mcp，验证整段可直接粘贴使用。
+        client_probe = M.McpProbe.from_client_config(a_client, ctx.connector_ca, label="client-config")
+        client_forbidden = [ctx.alice_pat, ctx.connector_credential, ctx.raw_marker]
+        M.expect_mcp_initialize(
+            client_probe, ctx.mcp_spec, label="按 --client 配置", req_id=50, forbidden=client_forbidden,
+        )
+        M.expect_mcp_tools_list(
+            client_probe, ctx.mcp_spec, label="按 --client 配置", req_id=51, forbidden=client_forbidden,
+        )
+        c_search = client_probe.call_tool(
+            "feedstock_search_projects", {"q": ctx.project_name, "search_mode": "keyword", "top_k": 5}, req_id=52
+        )
+        c_search_data = M.expect_tool_success(
+            c_search, label="按 --client 配置 search", req_id=52, forbidden=client_forbidden,
+        )
+        expect(any(it.get("project_id") == ctx.project_id for it in (c_search_data.get("items") or [])),
+               "按 --client 配置搜索未命中 alice 项目")
+        c_get = client_probe.call_tool("feedstock_get_project", {"project_id": ctx.project_id}, req_id=53)
+        c_get_data = M.expect_tool_success(
+            c_get, label="按 --client 配置 get_project", req_id=53, forbidden=client_forbidden,
+        )
+        expect_eq(c_get_data.get("project_id"), ctx.project_id, "按 --client 配置 get_project project_id")
+        expect_eq(c_get_data.get("project_name"), ctx.project_name, "按 --client 配置 get_project project_name")
         ctx.mcp_config_report = {
             "json_fields": list(a_data.keys()),
             "url_standalone_a": a_data.get("url"),
             "url_standalone_b": b_data.get("url"),
             "ca_fingerprint_matches": a_data.get("ca_fingerprint") == H.cert_fingerprint(ctx.connector_ca),
             "download_command": a_data.get("download_command"),
+            "client_fields": list(a_client.keys()),
+            "client_entry_fields": list(a_entry.keys()),
+            "client_used_for_mcp": {"initialize": True, "tools_list": True, "search": True, "get_project": True},
             "multi_instance_selection": "--home > FEEDSTOCK_CONNECTOR_HOME > pointer",
             "human_has_pat_by_design_and_warning": True,
             "offline": True,
@@ -2423,6 +2502,19 @@ def phase_connector(ctx: DeployCtx) -> None:
         e_err = e_proc.stderr or ""
         expect("install.env" in e_err or "安装" in e_err, "未安装目录错误应说明缺少 install.env/安装")
         ctx.scan_text_secrets("config:not-installed", e_err)
+        ec_proc = mcp_config_client(ctx, "config:not-installed-client", extra_args=["--home", str(empty_dir)])
+        expect_eq(ec_proc.returncode, 2, "未安装目录 mcp config --client 退出码")
+        expect_eq((ec_proc.stdout or "").strip(), "", "未安装目录 mcp config --client stdout 应为空")
+        ec_err = ec_proc.stderr or ""
+        expect("install.env" in ec_err or "安装" in ec_err, "未安装目录 --client 错误应说明缺少 install.env/安装")
+        ctx.scan_text_secrets("config:not-installed-client", ec_err)
+        combo_proc = connector_cli(ctx, "config:client-json", ["mcp", "config", "--client", "--json"], scan=False)
+        capture_mcp_config(ctx, "config:client-json", combo_proc)
+        expect_eq(combo_proc.returncode, 2, "mcp config --client --json 退出码")
+        expect_eq((combo_proc.stdout or "").strip(), "", "mcp config --client --json stdout 应为空")
+        expect("不能同时使用 --client 与 --json" in (combo_proc.stderr or ""),
+               "mcp config --client --json 应提示互斥")
+        ctx.scan_text_secrets("config:client-json", combo_proc.stderr or "")
         unsetup_dir = ctx.work / "mcp-config-unsetup"
         (unsetup_dir / "data").mkdir(parents=True, exist_ok=True)
         # 模拟“安装完成但尚未 setup”：有 install.env 与控制入口，但缺 connector.json。
@@ -2441,6 +2533,14 @@ def phase_connector(ctx: DeployCtx) -> None:
                "未 setup 错误应提示先完成 setup")
         expect("fspat_" not in u_err, "未 setup 错误不应包含 PAT 字面量")
         ctx.scan_text_secrets("config:not-setup", u_err)
+        uc_proc = mcp_config_client(ctx, "config:not-setup-client", extra_args=["--home", str(unsetup_dir)])
+        expect_eq(uc_proc.returncode, 2, "未 setup 目录 mcp config --client 退出码")
+        expect_eq((uc_proc.stdout or "").strip(), "", "未 setup 目录 mcp config --client stdout 应为空")
+        uc_err = uc_proc.stderr or ""
+        expect("setup" in uc_err and ("connector.json" in uc_err or "尚未完成" in uc_err),
+               "未 setup --client 错误应提示先完成 setup")
+        expect("fspat_" not in uc_err, "未 setup --client 错误不应包含 PAT 字面量")
+        ctx.scan_text_secrets("config:not-setup-client", uc_err)
 
     with ctx.suite.case("2.14", "卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理"):
         # 当前指针 = B。

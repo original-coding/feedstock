@@ -348,13 +348,14 @@ feedstock-connector start                   # 启动（独立包后台 serve / �
 feedstock-connector logs --lines 100        # 查看日志
 feedstock-connector ingest --request ./ingest-request.json   # 提交本机接入
 feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md   # 下载已获授权文件
-feedstock-connector mcp config --json       # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
+feedstock-connector mcp config --client     # 可直接粘贴到本机 MCP 客户端的完整 JSON（含敏感 PAT；勿写入日志/仓库）
+feedstock-connector mcp config --json       # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes         # 卸载并保留 data/
 feedstock-connector use /opt/feedstock-connector             # 切换当前实例
 feedstock-connector --home /opt/feedstock-connector status   # 临时选择实例（不改指针）
 ```
 
-- 全局 CLI 命令面：`status`、`info`、`setup`、`start`、`stop`、`restart`、`ingest --request`、`download`、`mcp config`、`logs`、`use`、`uninstall`、`help`、`--version`；`--home`/`--json` 可写在命令前后（`--json` 仅 `status`/`info`/`download`/`mcp config`），帮助/版本退出 0、未知命令/参数退出 2；实例控制入口直接调用支持 `start/restart --timeout <秒>`。`status` 在有效安装但进程未运行或 `online` 为 `false`/`unknown` 时仍退出 0；安装不完整或未完成 setup 退出 2 且不输出 JSON。字段、`online` 三态与退出码见 [connector.md](connector.md) 第 6.4 节。
+- 全局 CLI 命令面：`status`、`info`、`setup`、`start`、`stop`、`restart`、`ingest --request`、`download`、`mcp config`、`logs`、`use`、`uninstall`、`help`、`--version`；`--home`/`--json` 可写在命令前后（`--json` 仅 `status`/`info`/`download`/`mcp config`）；`mcp config --client` 的 `--client` 是命令参数，与 `--json` 互斥（同时使用退出 2 且 stdout 为空），输出顶层 `mcpServers`、`feedstock_mcp` 仅 `url`/`headers`（无 `type`）的可粘贴完整 JSON；帮助/版本退出 0、未知命令/参数退出 2；实例控制入口直接调用支持 `start/restart --timeout <秒>`。`status` 在有效安装但进程未运行或 `online` 为 `false`/`unknown` 时仍退出 0；安装不完整或未完成 setup 退出 2 且不输出 JSON。字段、`online` 三态与退出码见 [connector.md](connector.md) 第 6.4 节。
 - 接入请求体形状见 `spec/schemas/ingest-request.json`：`schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`。`local_disk_path` 位于连接器主机：容器形态由控制入口把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求后经 serve 本地 API 提交（相对路径按当前工作目录解析；`/data` 或 `/data/...` 保持原样；不挂载宿主源文件）；独立包/Windows 直接读取宿主路径。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
 - 接入接口只接受本机回环直连（`127.0.0.1`/`::1`）；不信任 `X-Forwarded-For`/`Forwarded`。连接器每 `heartbeat_interval_ms`（默认 15 秒）向中心上报；超过 1 分钟未上报中心标记离线，取数返回 `409 connector.offline`。
 - 本地存储采用 `blobs/sha256/<hash>` + 不可变 `manifests/<projectKey>/<snapshot_hash>.json` + `current/<projectKey>.json` + `pending/<projectKey>.json`；写入先 `tmp/` 校验再原子重命名；重启会按 `pending` 状态恢复或丢弃半成品，不产生额外版本。
@@ -409,7 +410,7 @@ bash install-connector.sh
 - 包顶层 4 个脚本：`install-connector.sh`（安装/升级）、`connector-control.sh`（实例控制入口模板）、`connector-cli.sh`（全局 CLI 模板）、`connector-cli-install.sh`（全局 CLI 安装辅助）；`package-info.txt` 的 `contents` 为 `installer-control-cli-and-image`；包内不含 `skills/`。
 - 安装器默认交互式（询问安装目录、Compose 项目、端口；已有安装询问升级复用现有配置/升级重新运行 setup/取消；`--non-interactive` 用于自动化），支持 `--cli-dir`/`--force-cli` 与 `--reconfigure`。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
 - 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器）；同一目录不能切换为独立包/Windows 形态。
-- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|download|mcp config|uninstall|help`），并由全局 CLI 转发；`ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经一次性容器走 serve 本地 API（不挂载宿主源文件；`/data/...` 直接使用）；`download` 经 `.download-tmp` 任务临时目录取数后由宿主校验复制；`mcp config` 离线输出本地 MCP 配置。
+- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|download|mcp config|uninstall|help`），并由全局 CLI 转发；`ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经一次性容器走 serve 本地 API（不挂载宿主源文件；`/data/...` 直接使用）；`download` 经 `.download-tmp` 任务临时目录取数后由宿主校验复制；`mcp config --client` 离线输出可直接粘贴的客户端 JSON，`mcp config --json` 输出完整诊断字段。
 - 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP、实例控制命令面与全局 CLI；完整步骤、目录布局、`ingest`/`download` 任务临时目录规则与限制见 [connector-container.md](connector-container.md)。
 
 ---
@@ -605,9 +606,10 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | `feedstock-connector status` 报实例非法/指针无效 | 安装目录缺少/损坏 `install.env`、`INSTALL_DIR` 不一致，或指针指向非安装目录/符号链接 | 用 `feedstock-connector --home <安装目录> status` 定位；必要时重装，或 `feedstock-connector use <安装目录>` 重新写入指针 |
 | 容器 `ingest` 报 `local_disk_path` 错误 | 源文件缺失/不可读、目录/非普通文件、非规范路径（`.`/`..`/`//`/尾部 `/`）、控制字符、非法 JSON，或磁盘空间不足/复制失败 | 改用连接器主机上的普通可读文件路径（相对路径按当前工作目录解析，`/data`/`/data/...` 保持原样），确认 `data/` 所在磁盘空间与读权限后重试；失败不会启动 ingest 容器 |
 | 本地 MCP 返回 `403 access.denied` | 请求不是直接 loopback 对端，或带 `Origin` 头 | 使用 `https://127.0.0.1:<CONNECTOR_PORT>/mcp` 直连；不要经反向代理或浏览器调用 |
-| 本地 MCP 返回 `401`/`503` | PAT 缺失/不匹配，或 `data/secrets/pat.txt` 缺失/为空/不可读 | 重新运行 `feedstock-connector mcp config` 核对 PAT；完成 `feedstock-connector setup` 并确认 PAT 文件可读；检查 `WWW-Authenticate` 与错误码 |
+| 本地 MCP 返回 `401`/`503` | PAT 缺失/不匹配，或 `data/secrets/pat.txt` 缺失/为空/不可读 | 重新运行 `feedstock-connector mcp config --client` 核对 PAT；完成 `feedstock-connector setup` 并确认 PAT 文件可读；检查 `WWW-Authenticate` 与错误码 |
+| 粘贴 `mcp config` 输出到客户端报 JSON 解析错误 | 粘贴了 `--json` 的完整诊断 JSON（含多个顶层字段）或人读输出，而非纯客户端 JSON | 改用 `feedstock-connector mcp config --client`，stdout 仅完整 `mcpServers` JSON，可直接粘贴；`--json` 用于诊断/自动化 |
 | 本地 MCP 返回 `400` + `-32602` | 非 `initialize` 请求缺少或使用了不支持的 `MCP-Protocol-Version` | 发送 `MCP-Protocol-Version: 2025-11-25`（或 `2025-06-18`） |
-| `feedstock-connector mcp config` 退出 2 | 未完成 setup、配置缺失、PAT 缺失/为空或含非法字符 | 先完成 `feedstock-connector setup` 并写入 `data/secrets/pat.txt`；注意输出含敏感 PAT，勿写入日志/仓库 |
+| `feedstock-connector mcp config` 退出 2 | 未完成 setup、配置缺失、PAT 缺失/为空或含非法字符，或同时使用 `--client` 与 `--json` | 先完成 `feedstock-connector setup` 并写入 `data/secrets/pat.txt`；`--client` 与 `--json` 只选其一；注意输出含敏感 PAT，勿写入日志/仓库 |
 | `feedstock-connector download` 退出 1 且提示 start | 连接器未运行（下载需要本机连接器核销 ticket 并取数） | 运行 `feedstock-connector start` 后重试；若提示 `connector.offline` 检查中心在线状态 |
 | `feedstock-connector download` 报目标已存在/目录/符号链接 | `--out` 已存在且未传 `--force`、指向目录或非普通文件；`--force` 只替换目标本身不写穿符号链接 | 确认目标路径并加 `--force`，或换用新的 `--out` 文件名 |
 | 卸载提示保留全局 CLI/指针 | 当前指针缺失、指向其他安装或指针无效 | 先用 `feedstock-connector use <安装目录>` 指向要卸载的实例，或核对归属后手动清理 |
@@ -664,7 +666,8 @@ feedstock-connector status --json
 feedstock-connector start
 feedstock-connector ingest --request ./ingest-request.json
 feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
-feedstock-connector mcp config --json      # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
+feedstock-connector mcp config --client    # 可直接粘贴到本机 MCP 客户端的完整 JSON（含敏感 PAT；勿写入日志/仓库）
+feedstock-connector mcp config --json      # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes        # 默认保留 data/；--purge-data --yes 同时删除数据
 
 $DC ps

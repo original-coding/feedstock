@@ -142,7 +142,7 @@ Write scope: `scripts/connector-control.sh`、`scripts/connector-cli.sh`、`src/
 | `bash scripts/e2e-installers.sh`（默认） | 0 / 121s（验证 62.7s） | 27/27 用例；2.13 `--client` 直接驱动 `/mcp` 通过；扫描 140 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中（`mcp config` 14 目标仅 PAT 例外，落盘脱敏）；无残留、9143/9644 空闲、开发/人工验收栈健康 |
 | `bash scripts/e2e-offline-packages.sh --rebuild` | 0 / 174s | 离线包校验、中心安装、容器连接器安装/升级/卸载/重装、MCP（非 loopback `172.27.152.155 → 403`）、PAT 生命周期、`ingest`、MCP 三工具、`mcp config --client/--json`、`download` 全部通过；扫描 70 目标（`mcp config` 12 目标仅 PAT 例外）/ 15 条已知秘密 / 5 类兜底模式 → 0 命中；无残留、9153/9654 空闲 |
 | `bash scripts/e2e.sh --with-gates` | 0 / 272s | 全绿：reset 2s、dev-up 15s、backend 60/60（49s）、connector-package+smoke 23s、web 79s、log-scan 0 命中、docs 0s、go-test 71s、contract-check 21s、embedding 3s、web-check 6s；最终重建连接器包 Linux `c72ec451…`、Windows `861bc95b…` |
-| `bash scripts/package-center.sh` + `bash scripts/e2e-installers.sh --no-build` | 0 / 113s（验证 55.7s） | 复用最终连接器包 Linux `c72ec451…` / Windows `861bc95b…` 与中心发布包 `2c335b69…`；27/27 通过；扫描 140 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；无残留、栈健康 |
+| `bash scripts/package-center.sh` + `bash scripts/e2e-installers.sh --no-build` | 0 / 113s（验证 55.7s）；最终 HEAD 复跑 112s（验证 55.3s） | 复用最终连接器包 Linux `c72ec451…` / Windows `861bc95b…` 与中心发布包 `2c335b69…`；27/27 通过；扫描 140 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；无残留、栈健康 |
 | `git -c core.whitespace=cr-at-eol diff --check` | 0 / — | 通过 |
 
 #### 5. 包摘要（最终构建，commit `ebacefc`）

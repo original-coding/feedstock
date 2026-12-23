@@ -28,7 +28,7 @@
 | 文档检查 | `bash scripts/check-docs.sh` | 0 / 1s | OK（79 个 Markdown、784 条相对链接；README 87/120 行，AGENTS 100/180 行） |
 | 差异检查 | `git -c core.whitespace=cr-at-eol diff --check` | 0 / — | 通过 |
 
-最终 HEAD 复跑（验收记录/题单文字提交，不改变包输入、测试行为或业务规则）：`bash scripts/package-center.sh` 生成 `feedstock-center-ebacefc04.tar.gz`（`2c335b69…`）后，`bash scripts/e2e-installers.sh --no-build` 27/27 通过（113s，验证 55.7s；复用最终连接器包 Linux `c72ec451…` / Windows `861bc95b…`；敏感扫描 140 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；无残留且开发/人工验收栈保持健康）；`cd src/connector && npm test` 247/247、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK（79/784）、`git -c core.whitespace=cr-at-eol diff --check` 通过。
+最终 HEAD 复跑（验收记录/题单文字提交，不改变包输入、测试行为或业务规则）：`bash scripts/package-center.sh` 生成 `feedstock-center-ebacefc04.tar.gz`（`2c335b69…`）后，`bash scripts/e2e-installers.sh --no-build` 27/27 通过（首次 113s、验证 55.7s；验收记录/题单提交后最终 HEAD 复跑 112s、验证 55.3s；复用最终连接器包 Linux `c72ec451…` / Windows `861bc95b…`；敏感扫描 140 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；无残留且开发/人工验收栈保持健康）；`cd src/connector && npm test` 247/247、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK（79/784）、`git -c core.whitespace=cr-at-eol diff --check` 通过。
 
 `e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与清理残留 `skills/`、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 

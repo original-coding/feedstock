@@ -10,10 +10,11 @@ import (
 	"fmt"
 )
 
-// ServerName 与 Version 是 MCP serverInfo 的固定标识；Version 必须与
-// spec/mcp/server.json 的 server_info.version 及 --version 输出一致。
+// ServerName 是 MCP serverInfo 的固定标识；CLI/发布包文件名仍使用 BinaryName。
+// Version 必须与 spec/mcp/server.json 的 server_info.version 及 --version 输出一致。
 const (
-	ServerName = "feedstock-mcp"
+	ServerName = "feedstock_mcp"
+	BinaryName = "feedstock-mcp"
 	Version    = "0.1.0"
 )
 
@@ -59,4 +60,4 @@ func loadServerMetadata() (*serverMetadata, error) {
 	return &meta, nil
 }
 
-func versionLine() string { return ServerName + " " + Version }
+func versionLine() string { return BinaryName + " " + Version }

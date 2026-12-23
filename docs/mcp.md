@@ -65,12 +65,12 @@ sudo chown "$USER" /var/lib/feedstock-mcp/downloads
 
 ### 3.2 客户端配置
 
-把 `feedstock` 加入客户端的 MCP 服务列表。多数客户端使用 `mcpServers` 结构；若你的客户端使用其他字段（如 `servers` 或 `command`/`args` 顶层结构），按客户端文档映射同名配置：
+MCP 服务端 `initialize` 返回的服务标识 `serverInfo.name` 为 `feedstock_mcp`（可执行文件与发布包仍为 `feedstock-mcp`）；工具名使用下划线连接。把示例服务 key `feedstock_mcp` 加入客户端的 MCP 服务列表。多数客户端使用 `mcpServers` 结构；若你的客户端使用其他字段（如 `servers` 或 `command`/`args` 顶层结构），按客户端文档映射同名配置：
 
 ```json
 {
   "mcpServers": {
-    "feedstock": {
+    "feedstock_mcp": {
       "command": "/opt/feedstock-mcp/feedstock-mcp",
       "args": [
         "--center-url", "https://localhost:8443",
@@ -88,7 +88,7 @@ sudo chown "$USER" /var/lib/feedstock-mcp/downloads
 ```json
 {
   "mcpServers": {
-    "feedstock": {
+    "feedstock_mcp": {
       "command": "C:\\ProgramData\\feedstock-mcp\\feedstock-mcp.exe",
       "args": [
         "--center-url", "https://localhost:8443",

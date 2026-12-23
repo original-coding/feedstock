@@ -58,7 +58,7 @@
 
 ### 3.1 二进制与命令行
 
-构建产物为 `feedstock-mcp`；服务端 `serverInfo.name` 固定为 `feedstock-mcp`，版本以 [server.json](server.json) 的 `server_info.version` 为准（当前 `0.1.0`）。
+构建产物为 `feedstock-mcp`；服务端 `serverInfo.name` 固定为 `feedstock_mcp`，工具名使用下划线连接（`feedstock_search_projects` 等），不提供中划线工具名。版本以 [server.json](server.json) 的 `server_info.version` 为准（当前 `0.1.0`）。
 
 ```text
 feedstock-mcp [--transport stdio|http] [options]

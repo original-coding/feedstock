@@ -271,7 +271,7 @@ FEEDSTOCK_MCP_LISTEN=127.0.0.1:8765
 
 CLIENT_EXAMPLE = {
     "mcpServers": {
-        "feedstock": {
+        "feedstock_mcp": {
             "command": "/opt/feedstock-mcp/feedstock-mcp",
             "args": [
                 "--center-url",
@@ -788,7 +788,9 @@ def validate_examples(unpacked: Path) -> None:
     ):
         check(any(line.startswith(key + "=") for line in http_text.splitlines()), f"http 示例缺少 {key}")
     client_doc = load_json(unpacked / "examples/mcp-client.example.json")
-    args = client_doc.get("mcpServers", {}).get("feedstock", {}).get("args", [])
+    servers = client_doc.get("mcpServers", {})
+    check("feedstock_mcp" in servers, "客户端示例服务 key 应为 feedstock_mcp")
+    args = servers.get("feedstock_mcp", {}).get("args", [])
     for flag in ("--center-url", "--ca-file", "--download-dir", "--pat-file"):
         check(flag in args, f"客户端示例缺少 {flag}")
     check("--transport" not in args, "客户端示例不应强制指定 HTTP 传输")

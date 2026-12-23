@@ -41,6 +41,12 @@ class ContractSpecTest(unittest.TestCase):
         self.assertIn("auth.login_required", errors["transport_problem"]["reused_codes"])
         self.assertIn("auth.token_invalid", errors["transport_problem"]["reused_codes"])
 
+    def test_mcp_identifiers_use_underscores(self):
+        self.assertEqual(self.contract["server"]["initialize_result"]["serverInfo"]["name"], "feedstock_mcp")
+        for name in self.tool_names:
+            self.assertRegex(name, r"^feedstock_[a-z0-9_]+$", "MCP 工具名必须使用下划线连接")
+            self.assertNotIn("-", name, "MCP 工具名不得包含中划线")
+
     def test_tools_contract_shape(self):
         self.assertEqual(len(self.tools), 4)
         self.assertEqual(

@@ -1,6 +1,6 @@
 # feedstock-mcp 安装与运行
 
-`feedstock-mcp` 是 feedstock 的独立 agent 侧 MCP 进程：把检索、项目详情、访问申请和原文下载封装为四个 MCP 工具，支持本地客户端启动的 **stdio** 与受信网络内的 **Streamable HTTP** 两种传输。它不直连数据库、不复制权限/审批逻辑；所有操作调用中心 HTTP API，下载时向中心申请一次性 ticket 后直连连接器，校验 SHA-256 并落盘。
+`feedstock-mcp` 是 feedstock 的独立 agent 侧 MCP 进程，MCP 服务标识（`serverInfo.name`）为 `feedstock_mcp`；可执行文件与发布包仍为 `feedstock-mcp`，工具名使用下划线连接。把检索、项目详情、访问申请和原文下载封装为四个 MCP 工具，支持本地客户端启动的 **stdio** 与受信网络内的 **Streamable HTTP** 两种传输。它不直连数据库、不复制权限/审批逻辑；所有操作调用中心 HTTP API，下载时向中心申请一次性 ticket 后直连连接器，校验 SHA-256 并落盘。
 
 - 工具与协议契约：[spec/mcp/README.md](../../spec/mcp/README.md)（机器可读镜像：[tools.json](../../spec/mcp/tools.json)、[server.json](../../spec/mcp/server.json)、[errors.json](../../spec/mcp/errors.json)）
 - 面向使用者的接入指南：[docs/mcp.md](../../docs/mcp.md)
@@ -98,7 +98,7 @@ stdio 模式由本地 MCP 客户端启动进程，适合单用户、单机 agent
    ```json
    {
      "mcpServers": {
-       "feedstock": {
+       "feedstock_mcp": {
          "command": "/opt/feedstock-mcp/feedstock-mcp",
          "args": [
            "--center-url", "https://localhost:8443",

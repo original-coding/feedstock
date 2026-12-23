@@ -59,7 +59,7 @@ class StdioLifecycleTest(StdioTestBase):
         init = proc.initialize(req_id=1)
         self.assertEqual(init["id"], 1)
         self.assertEqual(init["result"]["protocolVersion"], "2025-11-25")
-        self.assertEqual(init["result"]["serverInfo"]["name"], "feedstock-mcp")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "feedstock_mcp")
         # 通知：initialized / cancelled / 未知通知都不产生 stdout 输出
         proc.notify("notifications/initialized")
         proc.notify("notifications/cancelled", {"requestId": 1, "reason": "test"})

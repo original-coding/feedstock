@@ -535,7 +535,7 @@ def main() -> int:
         expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
         expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
 
-        # 容器包内容：顶层 4 脚本 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
+        # 容器包内容：顶层 5 脚本 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
         actual_files = {str(p.relative_to(connector_pkg)) for p in connector_pkg.rglob("*") if p.is_file()}
         expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 5 脚本、无 skills/源码）")
         for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",

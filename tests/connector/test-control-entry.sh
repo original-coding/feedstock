@@ -105,11 +105,33 @@ new_case_dir() {
 }
 
 free_port() {
+  local seqfile="${TMP_ROOT:-/tmp}/.free-port-seq" seq=0
+  [ -f "$seqfile" ] && seq="$(cat "$seqfile" 2>/dev/null || true)"
+  case "$seq" in ''|*[!0-9]*) seq=0 ;; esac
+  seq=$((seq + 1))
+  printf '%s\n' "$seq" >"$seqfile"
   "$NODE_BIN" -e '
-    const net = require("net");
-    const s = net.createServer();
-    s.listen(0, "127.0.0.1", () => { process.stdout.write(String(s.address().port)); s.close(); });
-  '
+    const net = require("node:net");
+    const base = 20000 + (Number(process.argv[1]) % 20) * 1000;
+    const seq = Number(process.argv[2]);
+    const canBind = (port) => new Promise((resolve) => {
+      const s = net.createServer();
+      s.once("error", () => resolve(false));
+      s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
+    });
+    (async () => {
+      for (let i = 0; i < 20; i++) {
+        const p = base + ((seq + i) % 100) * 10;
+        let ok = true;
+        for (let d = 0; d <= 4; d++) ok = ok && (await canBind(p + d));
+        if (ok) {
+          process.stdout.write(String(p));
+          return;
+        }
+      }
+      process.exit(1);
+    })();
+  ' "$$" "$seq"
 }
 
 env_file_get_port() { # install.env -> CONNECTOR_PORT value

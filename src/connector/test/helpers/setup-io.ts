@@ -11,7 +11,7 @@ export interface TestIoOptions {
   stdin?: string;
   platform?: NodeJS.Platform;
   elevated?: boolean;
-  runCommand?: (command: string, args: string[]) => CommandResult;
+  runCommand?: (command: string, args: string[], options?: { interactive?: boolean }) => CommandResult;
 }
 
 export interface TestIo {

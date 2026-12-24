@@ -9,7 +9,7 @@ import { Logger } from './logger';
 import { PACKAGE_NAME, VERSION } from './version';
 
 export const SERVER_USAGE = `Usage:
-  ${PACKAGE_NAME} serve --config <path>     Start the connector HTTPS service
+  ${PACKAGE_NAME} serve --config <path>     Start the connector service
   node dist/server.js --config <path>       Same, using the bundled server entrypoint
 
 Options:
@@ -17,7 +17,9 @@ Options:
   --help, -h        Show this help
   --version, -V     Show the version
 
-The server listens on a single HTTPS port for local ingest and ticket-based fetch.
+The server listens on the configured HTTPS port (ingest, ticket-based fetch and browser
+download) and on a separate HTTP loopback port 127.0.0.1:<mcp_listen_port> that serves only
+POST /mcp for the local MCP surface. The MCP port defaults to listen_port + 1.
 `;
 
 interface ServerArgs {

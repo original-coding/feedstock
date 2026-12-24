@@ -2,8 +2,8 @@
 
 [返回文档索引](README.md) · [独立演示部署](demo-deploy.md) · [部署与验收手册](deployment.md) · [当前业务规则](current.md)
 
-> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy`（`--help` 给出访问地址/账号/命令；`./demo.sh info` 单独输出访问地址与账号），默认部署到 `tmp/acceptance/feedstock-demo`，访问 `https://localhost:8543/`，与开发栈（8443/9443/9444）并存且互不影响。
-> 本文档描述的是**开发工作区内的演示**（`bash scripts/demo-up.sh`，默认 `https://localhost:8443/`、连接器 9443/9444），适合本地迭代/验收；它与开发栈共用默认端口和 Compose 项目 `feedstock`。
+> **长期演示 / 与开发解耦**：请使用 [独立演示部署](demo-deploy.md)：单脚本 `bash scripts/demo.sh deploy`（`--help` 给出访问地址/账号/命令；`./demo.sh info` 单独输出访问地址与账号），默认部署到 `tmp/acceptance/feedstock-demo`，访问 `https://localhost:8543/`，与开发栈（8443/9443/9444，本地 MCP HTTP 回环 9445/9446）并存且互不影响。
+> 本文档描述的是**开发工作区内的演示**（`bash scripts/demo-up.sh`，默认 `https://localhost:8443/`、连接器 9443/9444、本地 MCP HTTP 回环 9445/9446），适合本地迭代/验收；它与开发栈共用默认端口和 Compose 项目 `feedstock`。
 
 > 适用范围：本机演示（Linux/WSL2 + Docker Compose + 系统 Chrome）。全部数据为合成示例，**不是真实业务数据**；固定演示密码仅用于本机演示，勿用于生产。
 
@@ -21,7 +21,7 @@ bash scripts/demo-up.sh
 1. 停止旧演示连接器、重置 `feedstock` Compose 数据卷（`pgdata`/`center-data`）与 `tmp/demo`；
 2. 构建并启动 Compose 栈（当前仓库代码的 center/embedding/db）；
 3. 构建连接器 `dist/`，通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
-4. 以 Docker 容器（开发演示默认 `feedstock-dev-demo-connector-zhangwei`、`feedstock-dev-demo-connector-wangqiang`，host 网络、挂载当前仓库/部署目录同路径）启动两个连接器（默认张伟 `9443`、王强 `9444`；独立部署默认 `9543`/`9544`）并等待中心显示在线；
+4. 以 Docker 容器（开发演示默认 `feedstock-dev-demo-connector-zhangwei`、`feedstock-dev-demo-connector-wangqiang`，host 网络、挂载当前仓库/部署目录同路径）启动两个连接器（默认张伟 HTTPS `9443`/MCP `9445`、王强 HTTPS `9444`/MCP `9446`；独立部署默认 HTTPS `9543`/`9544`、MCP `9545`/`9546`）并等待中心显示在线；两个连接器显式分配互不冲突的 MCP 回环端口（否则默认 `listen_port + 1` 会与第二个连接器 HTTPS 端口冲突）；
 5. 做一轮 API 自检（检索可见性、访问状态、下载 hash、待办），写出：
    - `tmp/demo/DEMO-SUMMARY.md`：账号、数据清单与自检结果（可读）；
    - `tmp/demo/demo-info.json`：项目/文件/授权/连接器 ID 清单（0600，含运行期信息，不提交）。
@@ -85,7 +85,7 @@ Import-Certificate -FilePath "C:\path\to\test-ca.crt" -CertStoreLocation Cert:\L
 ```
 
 - **Edge** 使用同一个 Windows 证书存储，安装后同样重启即可；**Firefox** 默认使用自己的证书库，如需可导入 `test-ca.crt` 或在 `about:config` 启用 `security.enterprise_roots.enabled`。
-- **独立演示部署**（`docs/demo-deploy.md`）使用同一张固定测试 CA，只是端口不同（默认 center `8543`、connector `9543`/`9544`）；在部署目录运行 `./demo.sh windows` 即可检查/安装 CA 与端口（或 `./demo.sh windows --print` 查看等价 PowerShell 命令）。
+- **独立演示部署**（`docs/demo-deploy.md`）使用同一张固定测试 CA，只是端口不同（默认 center `8543`、connector HTTPS `9543`/`9544`、本地 MCP HTTP 回环 `9545`/`9546`）；在部署目录运行 `./demo.sh windows` 即可检查/安装 CA 与端口（或 `./demo.sh windows --print` 查看等价 PowerShell 命令）。
 - 移除测试 CA（演示结束后可选）：`Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*feedstock Test CA*' } | Remove-Item`。
 
 ### 2.3 Windows 访问 WSL2 中的演示服务
@@ -124,8 +124,10 @@ foreach ($p in 8443,9443,9444) {
 
 连接器（均已在线，由演示脚本后台启动）：
 
-- **张伟的本机连接器**：端口 `9443`，承载运营周会、客户成功案例库、高管驾驶舱、数据治理规范、财务报销指南、季度经营复盘、客服常见问题。
-- **王强的本机连接器**：端口 `9444`，承载研发知识库、市场活动素材、产品需求池、销售培训资料、招聘面试题库。
+- **张伟的本机连接器**：HTTPS 端口 `9443`、本地 MCP HTTP 回环端口 `9445`，承载运营周会、客户成功案例库、高管驾驶舱、数据治理规范、财务报销指南、季度经营复盘、客服常见问题。
+- **王强的本机连接器**：HTTPS 端口 `9444`、本地 MCP HTTP 回环端口 `9446`，承载研发知识库、市场活动素材、产品需求池、销售培训资料、招聘面试题库。
+
+> 本地 MCP 走明文 HTTP 回环端口（`http://127.0.0.1:<mcp_port>/mcp`，无需测试 CA）；浏览器下载仍走连接器 HTTPS 端口，需信任测试 CA。MCP 客户端配置用全局 CLI `feedstock-connector mcp config --client`（见 [mcp.md](mcp.md)）。
 
 ## 4. 演示数据一览
 
@@ -213,7 +215,7 @@ foreach ($p in 8443,9443,9444) {
 | 为什么“设计和 WSL 有关”吗？ | 核心设计不变：浏览器仍直连连接器取数、中心不代理原文。WSL2 场景下 Windows 浏览器通过 `localhost`（WSL2 端口转发或 `netsh portproxy` 兜底）访问 8443/9443/9444；真正需要的是 Windows 信任测试 CA 与浏览器重启。真实部署时连接器在数据源机器上，`public_fetch_url` 用调用方可达的地址与对应 SAN 即可（见 deployment.md 第 11 节）。 |
 | 登录报密码错误 | 演示账号固定密码见上表；若环境被改动，执行 `bash scripts/demo-up.sh` 重置演示数据 |
 | 下载失败 / 连接器离线 | 确认连接器容器在运行（开发演示 `docker ps --filter name=feedstock-dev-demo-connector`；独立部署 `docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-dev-demo-connector-zhangwei` / `...-wangqiang`（独立部署用 `./demo.sh logs`）；`bash scripts/demo-up.sh` 或独立部署的 `./demo.sh up` 可重置演示数据并重启全部容器 |
-| 端口被占用（8443/9443/9444） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用 |
+| 端口被占用（8443/9443/9444，或 MCP 回环 9445/9446） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用；MCP 端口可用 `DEMO_CONNECTOR_MCP_PORTS` 覆盖 |
 | 想重新演示一遍 | `bash scripts/demo-up.sh`（会重置全部演示数据并重启连接器；约 1–2 分钟；**测试 CA 不变，无需重新安装信任**） |
 | 想保留当前演示数据只重启服务 | 不推荐手工拼装；直接 `bash scripts/demo-up.sh`（独立部署 `./demo.sh up`）重置演示数据最省事。仅重启 Compose 可用 `bash scripts/dev-down.sh` + `bash scripts/dev-up.sh --no-build`（开发演示连接器容器随 Docker 保持/用 `docker start feedstock-dev-demo-connector-*` 恢复） |
 | 演示结束 | `bash scripts/demo-down.sh --volumes --purge`（删除演示数据卷与 `tmp/demo`） |

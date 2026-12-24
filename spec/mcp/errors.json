@@ -6,6 +6,11 @@
       "code": "access.denied",
       "detail": "MCP only accepts direct loopback connections."
     },
+    "host_not_allowed": {
+      "status": 403,
+      "code": "access.denied",
+      "detail": "The Host header is not allowed for the local MCP endpoint."
+    },
     "origin_present": {
       "status": 403,
       "code": "access.denied",

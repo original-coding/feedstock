@@ -1,9 +1,12 @@
-// Local-only restriction and connector-PAT authentication for POST /mcp.
+// Local-only restriction, Host allowlist and connector-PAT authentication for POST /mcp
+// on the dedicated HTTP loopback listener.
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
 import { join } from 'node:path';
+import { createMcpEndpoint } from '../src/mcp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { headerValue } from './helpers/https-client';
 import {
@@ -37,6 +40,8 @@ const ALLOWED_LOG_KEYS = new Set([
   // Connector startup events share the same JSON-lines log.
   'listen_host',
   'listen_port',
+  'mcp_listen_host',
+  'mcp_listen_port',
   'connector_id',
   'software_version',
 ]);
@@ -87,7 +92,7 @@ test('loopback requests are accepted with no session, SSE or CORS; query strings
     assert.equal(listDoc.result.tools.length, 3);
 
     // Query strings are not used by /mcp.
-    const queryRes = await stack.request('/mcp?foo=bar', {
+    const queryRes = await stack.mcpRequest('/mcp?foo=bar', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -102,26 +107,128 @@ test('loopback requests are accepted with no session, SSE or CORS; query strings
   });
 });
 
-test('non-loopback peers are rejected with 403 access.denied before auth or dispatch', async () => {
+test('the MCP listener binds loopback IPv4 only; non-loopback peers are rejected before auth or dispatch', async () => {
   const ip = certs.localIPv4[0];
   await withStack({ listenHost: '0.0.0.0' }, async (stack) => {
-    if (ip === undefined) {
-      // No non-loopback IPv4 on this host: the loopback allow path is still covered; the
-      // peer classification itself is unit-tested in validation.test.ts.
-      return;
+    // The MCP port must not accept connections on a non-loopback address of this host.
+    if (ip !== undefined) {
+      const refused = await new Promise<boolean>((resolvePromise) => {
+        const socket = net.connect({ host: ip, port: stack.mcpPort });
+        const timer = setTimeout(() => {
+          socket.destroy();
+          resolvePromise(false);
+        }, 1500);
+        socket.once('connect', () => {
+          clearTimeout(timer);
+          socket.destroy();
+          resolvePromise(false);
+        });
+        socket.once('error', () => {
+          clearTimeout(timer);
+          resolvePromise(true);
+        });
+      });
+      assert.equal(refused, true, `MCP port ${stack.mcpPort} must not accept connections on ${ip}`);
     }
-    const res = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
-      host: ip,
-      pat: null,
-      protocolVersion: '2025-11-25',
+
+    // Handler-level check: a direct non-loopback peer is rejected before Host/auth/dispatch.
+    const endpoint = createMcpEndpoint({ config: stack.config, configPath: stack.configPath, logger: stack.connector!.logger });
+    const fakeReq = {
+      socket: { remoteAddress: ip ?? '192.0.2.10' },
+      rawHeaders: ['Host', `127.0.0.1:${stack.mcpPort}`, 'X-Forwarded-For', '127.0.0.1'],
+      headers: { host: `127.0.0.1:${stack.mcpPort}`, 'x-forwarded-for': '127.0.0.1' },
+      method: 'POST',
+      on() {},
+      off() {},
+    } as any;
+    const fakeRes = { on() {}, off() {}, writableEnded: false, destroyed: false } as any;
+    await assert.rejects(endpoint.handle(fakeReq, fakeRes, 'req_non_loopback'), (err: any) => {
+      assert.equal(err.status, 403);
+      assert.equal(err.code, 'access.denied');
+      return true;
     });
-    expectProblem(res, 403, 'access.denied');
-    assert.equal(headerValue(res.headers, 'www-authenticate'), undefined);
     assert.equal(mcpCenterRequests(stack).length, 0, 'rejected local check must not call the center');
 
-    // The same token/body is accepted from loopback.
+    // The same token/body is accepted from loopback with an allowed Host.
     const ok = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' });
     expectJsonRpc(ok);
+  });
+});
+
+test('Host allowlist accepts only loopback aliases with the exact MCP port and is checked before method/Origin/auth', async () => {
+  await withStack({}, async (stack) => {
+    const mcpPort = stack.mcpPort;
+    for (const host of [
+      `127.0.0.1:${mcpPort}`,
+      `localhost:${mcpPort}`,
+      `LOCALHOST:${mcpPort}`,
+      `[::1]:${mcpPort}`,
+      `[::1]:${mcpPort}`.toUpperCase(),
+    ]) {
+      const res = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, { host });
+      const doc = expectJsonRpc(res);
+      assert.deepEqual(doc.result, {});
+    }
+
+    for (const host of [
+      `127.0.0.1:${mcpPort + 1}`,
+      `127.0.0.1:${stack.port}`,
+      `localhost:${stack.port}`,
+      `evil.example:${mcpPort}`,
+      '127.0.0.1',
+      'localhost',
+      '[::1]',
+      `127.0.0.1:0${mcpPort}`,
+      `localhost.:${mcpPort}`,
+      `127.0.0.1:${mcpPort},evil.example`,
+    ]) {
+      const res = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, { host });
+      try {
+        expectProblem(res, 403, 'access.denied');
+      } catch (err) {
+        throw new Error(`disallowed host ${JSON.stringify(host)}: ${(err as Error).message}`);
+      }
+      assert.equal(headerValue(res.headers, 'www-authenticate'), undefined);
+      assert.equal(headerValue(res.headers, 'access-control-allow-origin'), undefined);
+      assert.equal(res.text.includes(host), false, 'problem must not echo the rejected Host value');
+    }
+
+    // Missing Host header.
+    const missing = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, { omitHost: true });
+    expectProblem(missing, 403, 'access.denied');
+
+    // Order: Host is checked before method, Origin and auth.
+    const badHostGet = await postMcp(stack, undefined, {
+      method: 'GET',
+      host: 'evil.example',
+      pat: null,
+      protocolVersion: null,
+      contentType: null,
+      accept: null,
+    });
+    expectProblem(badHostGet, 403, 'access.denied');
+    assert.equal(headerValue(badHostGet.headers, 'allow'), undefined);
+    const badHostOrigin = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
+      host: `127.0.0.1:${mcpPort + 1}`,
+      origin: 'https://evil.example',
+      pat: null,
+    });
+    expectProblem(badHostOrigin, 403, 'access.denied');
+    // Allowed Host still reaches the method check and Origin check.
+    const allowedHostGet = await postMcp(stack, undefined, {
+      method: 'GET',
+      pat: null,
+      protocolVersion: null,
+      contentType: null,
+      accept: null,
+    });
+    expectProblem(allowedHostGet, 405, 'mcp.method_not_allowed');
+    const allowedHostOrigin = await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }, {
+      origin: 'https://evil.example',
+      pat: null,
+    });
+    expectProblem(allowedHostOrigin, 403, 'access.denied');
+    assert.equal(mcpCenterRequests(stack).length, 0);
   });
 });
 
@@ -167,8 +274,8 @@ test('non-POST methods return 405 with Allow: POST; unknown paths stay 404', asy
     expectProblem(options, 405, 'mcp.method_not_allowed');
     assert.equal(headerValue(options.headers, 'allow'), 'POST');
 
-    for (const path of ['/mcp/', '/mcp/extra', '/other']) {
-      const res = await stack.request(path, { method: 'POST', headers: { Accept: 'application/json' } });
+    for (const path of ['/mcp/', '/mcp/extra', '/other', '/']) {
+      const res = await stack.mcpRequest(path, { method: 'POST', headers: { Accept: 'application/json' } });
       expectProblem(res, 404, 'resource.not_found');
     }
   });
@@ -429,7 +536,7 @@ test('MCP logs carry only safe metadata: no PAT, Authorization, q, purpose or bo
   });
 });
 
-test('existing /v1 ingest and fetch routes keep working alongside /mcp', async () => {
+test('existing /v1 ingest and fetch routes keep working on the HTTPS port while /mcp is served only on the HTTP MCP port', async () => {
   await withStack({}, async (stack) => {
     const { request } = stack.snapshot({ name: 'mcp-regression-project', tags: [] }, [
       { path: 'doc.md', content: 'mcp regression', summary: 'doc', classification: 'L1' },
@@ -450,7 +557,30 @@ test('existing /v1 ingest and fetch routes keep working alongside /mcp', async (
     assert.equal(fetched.status, 200, fetched.text);
     assert.equal(fetched.text, 'mcp regression');
 
-    // /mcp is still served on the same HTTPS port after /v1 traffic.
+    // The HTTPS connector port no longer serves /mcp: 404 resource.not_found for POST or GET.
+    for (const method of ['POST', 'GET']) {
+      const onHttps = await stack.request('/mcp', {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${TEST_PAT}`,
+          'MCP-Protocol-Version': '2025-11-25',
+        },
+        body: method === 'POST' ? JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) : undefined,
+      });
+      expectProblem(onHttps, 404, 'resource.not_found');
+    }
+    // The MCP HTTP port serves only POST /mcp: no /v1/*, no /health, no CORS.
+    for (const path of ['/v1/projects/ingest', '/v1/files/content', '/health']) {
+      const res = await stack.mcpRequest(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: '{}',
+      });
+      expectProblem(res, 404, 'resource.not_found');
+    }
+    // /mcp still answers on its HTTP loopback port after /v1 traffic.
     expectJsonRpc(await postMcp(stack, { jsonrpc: '2.0', id: 1, method: 'ping' }));
   });
 });

@@ -2,18 +2,22 @@
 """连接器内嵌本地 MCP 实栈校验辅助。
 
 供 `run_deploy_verification.py`（独立包）与 `run_offline_package_verification.py`（容器离线包）复用：
-通过真实 TLS/HTTP 访问已安装连接器的 `POST https://127.0.0.1:<CONNECTOR_PORT>/mcp`，按
-`spec/mcp/` 机器可读契约断言 initialize / tools/list / 三工具 / loopback / PAT / Origin / 方法 /
-媒体类型 / 协议版本 / 下载工具不存在等行为。
+通过真实明文 HTTP 访问已安装连接器的 `POST http://127.0.0.1:<MCP_PORT>/mcp`（无需 CA），按
+`spec/mcp/` 机器可读契约断言 initialize / tools/list / 三工具 / loopback / Host 白名单 / PAT /
+Origin / 方法 / 媒体类型 / 协议版本 / 下载工具不存在等行为；并断言 HTTPS 端口 `/mcp` 已移除、
+MCP 端口不提供 `/v1/*` 与 `/health`、监听地址仅为回环。
 
-只做断言与响应解析；不打印请求体、PAT 或 secret，不写日志文件。非 loopback 用例的证书 SAN
-不含 LAN IP，因此显式使用 `ca=None`（仅用于观察服务端 403 拒绝，不用于任何成功路径）。
+只做断言与响应解析；不打印请求体、PAT 或 secret，不写日志文件。需要精确控制 `Host` 头
+（缺失/重复/白名单外）的用例使用原始 socket 请求，不经过 urllib 的 Host 规范化。
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
+import shutil
 import socket
+import subprocess
 import uuid
 from pathlib import Path
 
@@ -114,18 +118,19 @@ def assert_no_forbidden(res: Res, forbidden: list[str] | tuple[str, ...], label:
 # 请求客户端
 # ---------------------------------------------------------------------------
 class McpProbe:
-    """针对单个连接器 `/mcp` 端点的真实 TLS/HTTP 客户端。"""
+    """针对单个连接器本地 MCP 端点（HTTP 回环）或 HTTPS 端点的真实 HTTP 客户端。"""
 
-    def __init__(self, url: str, pat: str | None, ca: Path | str | None, *, label: str = "mcp",
+    def __init__(self, url: str, pat: str | None, ca: Path | str | None = None, *, label: str = "mcp",
                  headers: dict[str, str] | None = None):
         self.url = url
         self.pat = pat
+        # 仅访问 HTTPS 端口（旧 `/mcp` 404 断言/非 MCP 回归）时使用；HTTP MCP 端点不使用 CA。
         self.ca = str(ca) if ca is not None else None
         self.label = label
         self.headers = dict(headers or {})
 
     @classmethod
-    def from_client_config(cls, client_config: dict, ca: Path | str | None, *, label: str = "mcp") -> "McpProbe":
+    def from_client_config(cls, client_config: dict, ca: Path | str | None = None, *, label: str = "mcp") -> "McpProbe":
         """按 `mcp config --client` 输出的 `url`/`headers` 构建客户端（headers 原样发送）。"""
         entry = client_config["mcpServers"]["feedstock_mcp"]
         return cls(entry["url"], None, ca, label=label, headers=entry["headers"])
@@ -244,6 +249,90 @@ class McpProbe:
 
     def notify(self, method: str = "notifications/initialized", *, protocol_version: str | None = PROTOCOL_DEFAULT) -> Res:
         return self.request(payload={"jsonrpc": "2.0", "method": method}, protocol_version=protocol_version)
+
+
+# ---------------------------------------------------------------------------
+# 原始 HTTP 请求（精确控制 Host 头）/ 回环绑定探测
+# ---------------------------------------------------------------------------
+def raw_http_request(port: int, *, method: str = "POST", path: str = "/mcp",
+                     headers: list[tuple[str, str]] | None = None, body: bytes = b"",
+                     host: str = "127.0.0.1", timeout: float = 20.0) -> Res:
+    """发送原始 HTTP/1.1 请求：不自动补全 Host，用于缺失/重复/Host 白名单外等精确断言。"""
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for name, value in headers or []:
+            conn.putheader(name, value)
+        if body:
+            conn.putheader("Content-Length", str(len(body)))
+        conn.endheaders(body or None)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return Res(resp.status, resp.headers, raw, f"http://{host}:{port}{path}")
+    except OSError as exc:
+        raise AssertionError(f"原始 HTTP 请求 {method} {path} 失败: {type(exc).__name__}: {str(exc)[:120]}") from exc
+    finally:
+        conn.close()
+
+
+def _init_payload(req_id=1, protocol_version: str = PROTOCOL_DEFAULT) -> dict:
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": protocol_version,
+            "capabilities": {},
+            "clientInfo": {"name": "feedstock-e2e", "version": "1.0.0"},
+        },
+    }
+
+
+def _post_headers(pat: str | None = None, *, hosts: list[str] | None = None,
+                  protocol: bool = True, content_type: str | None = "application/json") -> list[tuple[str, str]]:
+    h: list[tuple[str, str]] = []
+    for host in hosts or []:
+        h.append(("Host", host))
+    if content_type is not None:
+        h.append(("Content-Type", content_type))
+    h.append(("Accept", "application/json, text/event-stream"))
+    if pat is not None:
+        h.append(("Authorization", f"Bearer {pat}"))
+    if protocol:
+        h.append(("MCP-Protocol-Version", PROTOCOL_DEFAULT))
+    return h
+
+
+def listening_addresses(port: int) -> list[str] | None:
+    """返回本机监听在指定端口的本地地址列表（`ss -ltnH`）；无 `ss` 时返回 None。"""
+    if not shutil.which("ss"):
+        return None
+    proc = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True, timeout=15)
+    out: list[str] = []
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        local = parts[3]
+        if ":" in local and local.rsplit(":", 1)[1] == str(port):
+            out.append(local)
+    return sorted(set(out))
+
+
+def expect_mcp_loopback_only(port: int, lan_ip: str | None, *, label: str = "mcp") -> None:
+    """MCP 端口仅绑定 127.0.0.1；非 loopback 地址不可达（TCP 拒绝/不可连接）。"""
+    addrs = listening_addresses(port)
+    if addrs is not None:
+        expect(bool(addrs), f"{label} 未在监听地址中找到 MCP 端口 {port}")
+        expect_eq(addrs, [f"127.0.0.1:{port}"], f"{label} MCP 端口应仅监听 127.0.0.1:{port}（实际 {addrs}）")
+    if lan_ip:
+        try:
+            sock = socket.create_connection((lan_ip, port), timeout=1.5)
+        except OSError:
+            sock = None
+        if sock is not None:
+            sock.close()
+            raise AssertionError(f"{label} MCP 端口不应在非 loopback 地址 {lan_ip}:{port} 可连接")
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +490,8 @@ def expect_mcp_endpoint_contract(
     expect_eq((init.get("serverInfo") or {}).get("version"), expected_ver, f"{label} serverInfo.version 应跟随连接器版本")
     instructions = init.get("instructions") or ""
     for token in ("feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
-                  "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP"):
+                  "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP",
+                  "HTTP 回环", "无需部署 CA", "feedstock-connector ca trust"):
         expect(token in instructions, f"{label} initialize.instructions 缺少 {token!r}")
     expect("feedstock_download_file" not in instructions, f"{label} instructions 不应提及下载工具")
 
@@ -528,9 +618,57 @@ def expect_mcp_endpoint_contract(
     return {"server": init.get("serverInfo"), "tools": list(TOOL_ORDER), "instructions_has_download": True}
 
 
-def expect_mcp_non_loopback(probe_lan: McpProbe, spec: dict, *, label: str) -> dict:
-    """非 loopback 对端 → 403 access.denied（在鉴权/读体前，不调用中心）。"""
-    return expect_mcp_problem(probe_lan.initialize(pat=None), spec, "non_loopback", label=f"{label} 非 loopback")
+def expect_mcp_host_allowlist(port: int, pat: str, spec: dict, *, label: str = "mcp") -> None:
+    """Host 白名单：仅 127.0.0.1/localhost/[::1]:<mcp_port>（大小写不敏感、端口精确）；缺失/其他/重复 403。"""
+    body = json.dumps(_init_payload(req_id=1), ensure_ascii=False).encode("utf-8")
+    valid = [f"127.0.0.1:{port}", f"localhost:{port}", f"LOCALHOST:{port}", f"[::1]:{port}"]
+    for host in valid:
+        res = raw_http_request(port, headers=_post_headers(pat, hosts=[host]), body=body)
+        doc = expect_mcp_jsonrpc(res, label=f"{label} Host 允许 {host}", expect_id=1)
+        expect_json_equal(
+            doc.get("result"), _expected_initialize(spec, PROTOCOL_DEFAULT), f"{label} Host 允许 {host} initialize 结果"
+        )
+    invalid = [
+        ("缺失", []),
+        ("其他主机", ["evil.example"]),
+        ("其他端口", [f"127.0.0.1:{port + 1}"]),
+        ("localhost 其他端口", [f"localhost:{port + 1}"]),
+        ("缺端口", ["127.0.0.1"]),
+        ("重复 Host", [f"127.0.0.1:{port}", f"127.0.0.1:{port}"]),
+    ]
+    for name, hosts in invalid:
+        res = raw_http_request(port, headers=_post_headers(pat, hosts=hosts), body=body)
+        expect_mcp_problem(res, spec, "host_not_allowed", label=f"{label} Host 拒绝（{name}）")
+
+
+def expect_mcp_local_surface(port: int, pat: str, spec: dict, *, label: str = "mcp") -> None:
+    """MCP 端口只提供 POST /mcp：`/v1/*`、`/health`、根路径等一律 404（不代理其他接口）。"""
+    host = f"127.0.0.1:{port}"
+    cases = [
+        ("GET", "/health", None),
+        ("POST", "/health", b"{}"),
+        ("POST", "/v1/projects/ingest", b"{}"),
+        ("POST", "/v1/files/content", b"{}"),
+        ("GET", "/v1/files/content", None),
+        ("GET", "/", None),
+        ("POST", "/mcp/", b"{}"),
+        ("POST", "/MCP", b"{}"),
+    ]
+    for method, path, body in cases:
+        headers = _post_headers(pat, hosts=[host]) if body is not None else [("Host", host), ("Accept", "application/json")]
+        res = raw_http_request(port, method=method, path=path, headers=headers, body=body or b"")
+        expect_mcp_problem(res, spec, "path_not_mcp", label=f"{label} MCP 端口 {method} {path}")
+
+
+def expect_mcp_https_endpoint_gone(https_port: int, ca: Path | str, pat: str, spec: dict, *,
+                                   label: str = "mcp") -> None:
+    """HTTPS 连接器端口不再提供 `/mcp`：POST/GET 均 404 resource.not_found（旧端点已移除）。"""
+    base = f"https://127.0.0.1:{https_port}/mcp"
+    probe = McpProbe(base, pat, ca, label=label)
+    res = probe.initialize(pat=pat)
+    expect_mcp_problem(res, spec, "path_not_mcp", label=f"{label} HTTPS POST /mcp")
+    res_get = probe.request(method="GET", payload=None, body=b"", content_type=None, protocol_version=None)
+    expect_mcp_problem(res_get, spec, "path_not_mcp", label=f"{label} HTTPS GET /mcp")
 
 
 def expect_mcp_pat_not_configured(probe: McpProbe, spec: dict, *, label: str) -> dict:
@@ -618,8 +756,8 @@ MCP_CLIENT_ENTRY_FIELDS = ["url", "headers"]
 MCP_DOWNLOAD_COMMAND = "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"
 
 
-def assert_mcp_client_config_data(data: dict, *, label: str, port: int, pat: str) -> dict:
-    """断言 `mcp config --client` 输出：顶层仅 mcpServers，feedstock_mcp 仅 url/headers（无 type）。"""
+def assert_mcp_client_config_data(data: dict, *, label: str, mcp_port: int, pat: str) -> dict:
+    """断言 `mcp config --client` 输出：顶层仅 mcpServers，feedstock_mcp 仅 url（HTTP 回环）/headers（无 type/CA）。"""
     expect(isinstance(data, dict), f"{label} 输出应为 JSON 对象")
     expect_eq(list(data.keys()), MCP_CLIENT_TOP_LEVEL_FIELDS, f"{label} 顶层字段/顺序（仅 mcpServers）")
     servers = data.get("mcpServers")
@@ -628,7 +766,7 @@ def assert_mcp_client_config_data(data: dict, *, label: str, port: int, pat: str
     entry = servers.get(MCP_CLIENT_SERVER_KEY)
     expect(isinstance(entry, dict), f"{label} feedstock_mcp 应为对象")
     expect_eq(list(entry.keys()), MCP_CLIENT_ENTRY_FIELDS, f"{label} feedstock_mcp 字段/顺序（仅 url 与 headers，无 type）")
-    expect_eq(entry.get("url"), f"https://127.0.0.1:{port}/mcp", f"{label} url")
+    expect_eq(entry.get("url"), f"http://127.0.0.1:{mcp_port}/mcp", f"{label} url")
     expect_eq(entry.get("headers"), {"Authorization": f"Bearer {pat}"}, f"{label} headers")
     return entry
 
@@ -637,18 +775,19 @@ def assert_mcp_config_data(
     data: dict,
     *,
     label: str,
-    port: int,
+    mcp_port: int,
     pat: str,
     data_dir: Path | str,
     ca_file: Path | str,
     install_kind: str,
 ) -> None:
-    """断言 `mcp config --json` 的字段/值（字段顺序、URL、PAT、CA/指纹、data_dir、下载命令、片段、说明）。"""
+    """断言 `mcp config --json` 的字段/值（字段顺序、HTTP URL、PAT、CA/指纹保留、data_dir、下载命令、片段、说明）。"""
     import deploy_helpers as H  # 延迟导入：mcp_checks 也可独立用于轻量脚本
 
     expect_eq(list(data.keys()), MCP_CONFIG_JSON_FIELDS, f"{label} 字段/顺序")
     expect_eq(data.get("transport"), "streamable-http", f"{label} transport")
-    url = f"https://127.0.0.1:{port}/mcp"
+    expect_eq(list(data.get("headers") or {}), ["Authorization"], f"{label} headers 仅 Authorization")
+    url = f"http://127.0.0.1:{mcp_port}/mcp"
     expect_eq(data.get("url"), url, f"{label} url")
     headers = {"Authorization": f"Bearer {pat}"}
     expect_json_equal(data.get("headers"), headers, f"{label} headers")
@@ -664,8 +803,10 @@ def assert_mcp_config_data(
     expect_eq(data.get("data_dir"), str(data_dir), f"{label} data_dir")
     expect_eq(data.get("download_command"), MCP_DOWNLOAD_COMMAND, f"{label} download_command")
     instr = data.get("instructions") or ""
-    for token in ("feedstock-connector download", "仅同主机", "检索", "详情", "申请"):
+    for token in ("feedstock-connector download", "仅同主机", "HTTP 回环", "无需 CA", "ca trust",
+                  "检索", "详情", "申请"):
         expect(token in instr, f"{label} instructions 缺少 {token!r}")
+    expect("https://" not in instr, f"{label} instructions 不应再提示 HTTPS MCP")
     if install_kind == "container":
         expect("/data" in instr, f"{label} 容器 instructions 应说明容器内数据目录 /data")
     else:

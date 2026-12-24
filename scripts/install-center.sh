@@ -402,7 +402,7 @@ SET_ALLOWED_DOMAINS=0; CLI_ALLOWED_DOMAINS=""
 SET_ALLOWED_CIDRS=0; CLI_ALLOWED_CIDRS=""
 SET_CERT_TTL=0; CLI_CERT_TTL=""
 SET_MAX_SANS=0; CLI_MAX_SANS=""
-SET_TRUST_CA=0; CLI_TRUST_CA=0
+SET_TRUST_CA=0; CLI_TRUST_CA=""
 SET_NO_BUILD=0; CLI_NO_BUILD=0
 SET_FORCE_CERTS=0; CLI_FORCE_CERTS=0
 SET_HEALTH_TIMEOUT=0; CLI_HEALTH_TIMEOUT=""
@@ -437,8 +437,11 @@ usage_full() {
   --allowed-cidrs <列表>        允许签发的连接器网段 CIDR（逗号分隔；默认空；禁止 0.0.0.0/0、::/0）
   --cert-ttl <时长>             连接器证书有效期（默认 720h；1h..8760h）
   --max-sans <1..8>             单次签发最大 SAN 数（默认 8）
-  --trust-system-ca             将部署 CA 安装到 Linux 系统信任（默认不安装；非交互模式需 sudo -n 或 root）
-  --no-trust-system-ca          不安装系统信任（显式关闭）
+  --trust-system-ca             显式将部署 CA 安装到 Linux 系统信任（不再询问确认；非交互需 root 或 sudo -n）
+  --no-trust-system-ca          不安装系统信任（显式跳过检查与安装）
+  默认系统信任行为: 先检查部署 CA 是否已受系统信任（已信任不提示不安装）；未信任时交互确认（默认是），
+  非交互模式尝试安装（仅 root 或 sudo -n，不等待密码）；拒绝/失败/无权限时警告并给出
+  手工命令，继续完成安装，不误报已安装。支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine。
   --no-build                    不构建/重建镜像；源码包复用对应版本标签的已有镜像（离线镜像包固定加载包内镜像）
   --force-certs                 强制重签中心证书（CA 不变；用于精确收缩旧 SAN）
   --health-timeout <秒>         健康检查等待时间（默认 300；1..3600）
@@ -465,7 +468,7 @@ usage_full() {
   CENTER_INSTALL_ALLOWED_CIDRS            允许签发的网段 CIDR（空串表示显式留空）
   CENTER_INSTALL_CERT_TTL                 连接器证书有效期（默认 720h）
   CENTER_INSTALL_MAX_SANS                 最大 SAN 数（默认 8）
-  CENTER_INSTALL_TRUST_CA=1|0             是否安装系统信任
+  CENTER_INSTALL_TRUST_CA=1|0             是否安装系统信任（1 显式安装；0 显式跳过；未设置=默认自动检查/尝试）
   CENTER_INSTALL_FORCE_CERTS=1|0          是否强制重签中心证书
   CENTER_INSTALL_HEALTH_TIMEOUT           健康检查等待秒数（默认 300）
 
@@ -620,7 +623,7 @@ SET_ALLOWED_CIDRS_ENV=0
 [ "${CENTER_INSTALL_ALLOWED_CIDRS+x}" = "x" ] && SET_ALLOWED_CIDRS_ENV=1
 CERT_TTL_RAW="${CENTER_INSTALL_CERT_TTL:-$DEFAULT_CERT_TTL}"
 MAX_SANS_RAW="${CENTER_INSTALL_MAX_SANS:-$DEFAULT_MAX_SANS}"
-TRUST_CA_RAW="${CENTER_INSTALL_TRUST_CA:-0}"
+TRUST_CA_RAW="${CENTER_INSTALL_TRUST_CA:-}"
 BUILD_RAW="$DEFAULT_BUILD"
 FORCE_CERTS_RAW="${CENTER_INSTALL_FORCE_CERTS:-0}"
 HEALTH_TIMEOUT_RAW="${CENTER_INSTALL_HEALTH_TIMEOUT:-$DEFAULT_HEALTH_TIMEOUT}"
@@ -693,7 +696,7 @@ load_existing_state() {
   EX_INSTALLED_AT=""
   EX_TLS_MODE=""; EX_PROJECT_NAME=""; EX_NETWORK_NAME=""; EX_CENTER_PORT=""; EX_ACCESS_HOST=""; EX_ACCESS_HOST_KIND=""
   EX_WEB_ORIGIN=""; EX_ISSUANCE=""; EX_ALLOWED_DOMAINS=""; EX_ALLOWED_CIDRS=""; EX_CERT_TTL=""; EX_MAX_SANS=""
-  EX_CA_FINGERPRINT=""; EX_CA_TRUST_INSTALLED="0"; EX_CA_TRUST_FILE=""; EX_SOURCE_VERSION=""
+  EX_CA_FINGERPRINT=""; EX_CA_TRUST_STORE=""; EX_CA_TRUST_STATE=""; EX_SOURCE_VERSION=""
   EX_ADMIN_USERNAME=""; EX_ADMIN_PASSWORD=""; EX_JWT_SECRET=""; EX_DB_PASSWORD=""
   if [ -f "$TARGET/install.env" ] || [ -f "$TARGET/center.env" ]; then
     if [ ! -f "$TARGET/install.env" ] || [ ! -f "$TARGET/center.env" ]; then
@@ -716,8 +719,8 @@ load_existing_state() {
     EX_CERT_TTL="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_TTL)"
     EX_MAX_SANS="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_MAX_SANS)"
     EX_CA_FINGERPRINT="$(env_file_get "$TARGET/install.env" CA_FINGERPRINT)"
-    EX_CA_TRUST_INSTALLED="$(env_file_get "$TARGET/install.env" CA_TRUST_INSTALLED)"
-    EX_CA_TRUST_FILE="$(env_file_get "$TARGET/install.env" CA_TRUST_FILE)"
+    EX_CA_TRUST_STORE="$(env_file_get "$TARGET/install.env" CA_TRUST_STORE)"
+    EX_CA_TRUST_STATE="$(env_file_get "$TARGET/install.env" CA_TRUST_STATE)"
     EX_INSTALLED_AT="$(env_file_get "$TARGET/install.env" INSTALLED_AT)"
     EX_SOURCE_VERSION="$(env_file_get "$TARGET/install.env" SOURCE_VERSION)"
     EX_ADMIN_USERNAME="$(env_file_get "$TARGET/center.env" ADMIN_USERNAME)"
@@ -1174,7 +1177,6 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
   if [ "$OFFLINE_IMAGES" != "1" ]; then
     prompt_yesno "是否构建/重建镜像（首次或升级建议是）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
   fi
-  prompt_yesno "是否将部署 CA 安装到 Linux 系统信任（需要 root/sudo）" "$([ "$EFFECTIVE_TRUST_CA" = "1" ] && printf 1 || printf 0)" EFFECTIVE_TRUST_CA
   if [ "$HAD_EXISTING" -eq 1 ] && [ "$EFFECTIVE_TLS_MODE" = "self-signed" ]; then
     printf '提示：已有安装将保留部署 CA 与随机密钥；如更改访问主机/端口，中心证书将按新 SAN 重签（CA 不变）。\n' >&2
   fi
@@ -1196,7 +1198,12 @@ validate_admin_user "$EFFECTIVE_ADMIN_USER"
 validate_health_timeout "$EFFECTIVE_HEALTH_TIMEOUT"
 validate_ttl "$EFFECTIVE_CERT_TTL"
 validate_max_sans "$EFFECTIVE_MAX_SANS"
-EFFECTIVE_TRUST_CA="$(validate_bool CENTER_INSTALL_TRUST_CA "$EFFECTIVE_TRUST_CA")"
+case "${EFFECTIVE_TRUST_CA:-}" in
+  ''|auto) EFFECTIVE_TRUST_MODE="auto" ;;
+  1|true|TRUE|yes|YES|on) EFFECTIVE_TRUST_MODE="yes" ;;
+  0|false|FALSE|no|NO|off) EFFECTIVE_TRUST_MODE="no" ;;
+  *) die "CENTER_INSTALL_TRUST_CA 只能是 1 或 0（当前: $EFFECTIVE_TRUST_CA）" ;;
+esac
 EFFECTIVE_BUILD="$(validate_bool 镜像构建开关 "$EFFECTIVE_BUILD")"
 if [ "$EFFECTIVE_BUILD" = "1" ]; then
   IMAGE_SOURCE="build"
@@ -1757,8 +1764,9 @@ write_center_env() {
 }
 
 INSTALLED_AT_VALUE="${EX_INSTALLED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-TRUST_STATE="${EX_CA_TRUST_INSTALLED:-0}"
-TRUST_FILE_STATE="${EX_CA_TRUST_FILE:-}"
+TRUST_STORE_STATE="${EX_CA_TRUST_STORE:-}"
+TRUST_INFO_STATE="${EX_CA_TRUST_STATE:-}"
+TRUST_SUMMARY=""
 write_install_state() {
   local now
   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -1784,8 +1792,8 @@ write_install_state() {
     printf 'CONNECTOR_CERT_TTL=%s\n' "$(env_quote "$CERT_TTL")"
     printf 'CONNECTOR_CERT_MAX_SANS=%s\n' "$(env_quote "$MAX_SANS")"
     printf 'CA_FINGERPRINT=%s\n' "$(env_quote "${CA_FINGERPRINT:-${EX_CA_FINGERPRINT:-}}")"
-    printf 'CA_TRUST_INSTALLED=%s\n' "$(env_quote "$TRUST_STATE")"
-    printf 'CA_TRUST_FILE=%s\n' "$(env_quote "$TRUST_FILE_STATE")"
+    printf 'CA_TRUST_STATE=%s\n' "$(env_quote "$TRUST_INFO_STATE")"
+    printf 'CA_TRUST_STORE=%s\n' "$(env_quote "$TRUST_STORE_STATE")"
     printf 'IMAGE_SOURCE=%s\n' "$(env_quote "$IMAGE_SOURCE")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
@@ -1880,8 +1888,8 @@ CENTER_POSTGRES_DATA_DIR="${CENTER_POSTGRES_DATA_DIR:-$DATA_DIR/postgres}"
 TLS_MODE="$(env_file_get "$STATE_FILE" TLS_MODE)"
 ISSUANCE_ENABLED="$(env_file_get "$STATE_FILE" ISSUANCE_ENABLED)"
 CA_FINGERPRINT="$(env_file_get "$STATE_FILE" CA_FINGERPRINT)"
-CA_TRUST_INSTALLED="$(env_file_get "$STATE_FILE" CA_TRUST_INSTALLED)"
-CA_TRUST_FILE="$(env_file_get "$STATE_FILE" CA_TRUST_FILE)"
+CA_TRUST_STORE="$(env_file_get "$STATE_FILE" CA_TRUST_STORE)"
+CA_TRUST_STATE="$(env_file_get "$STATE_FILE" CA_TRUST_STATE)"
 SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
 IMAGE_SOURCE="$(env_file_get "$STATE_FILE" IMAGE_SOURCE)"
 ADMIN_USERNAME="$(env_file_get "$ENV_FILE" ADMIN_USERNAME)"
@@ -1980,10 +1988,16 @@ print_info() {
   printf '  CA 指纹    %s（DER SHA-256 小写 hex）\n' "$CA_FINGERPRINT"
   printf '  公开 CA    %s\n' "$PUBLIC_CA_URL"
   printf '  证书签发   %s\n' "$([ "$ISSUANCE_ENABLED" = "1" ] && printf '已启用（CA 私钥只读挂载于 /certs/deploy-ca.key）' || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')"
-  if [ "$CA_TRUST_INSTALLED" = "1" ] && [ -n "$CA_TRUST_FILE" ]; then
-    printf '  系统信任   已安装: %s\n' "$CA_TRUST_FILE"
+  if [ "$CA_TRUST_STATE" = "installed" ] && [ -n "$CA_TRUST_STORE" ]; then
+    printf '  系统信任   已安装: %s\n' "$CA_TRUST_STORE"
+  elif [ "$CA_TRUST_STATE" = "trusted" ]; then
+    printf '  系统信任   已受信任（%s）\n' "${CA_TRUST_STORE:-系统信任库}"
+  elif [ "$CA_TRUST_STATE" = "skipped" ]; then
+    printf '  系统信任   已跳过（未检查系统信任；已通过 --no-trust-system-ca 跳过；可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
+  elif [ "$CA_TRUST_STATE" = "missing" ]; then
+    printf '  系统信任   未检查（系统信任模式或无本地 CA 文件，跳过自动检查与安装）\n'
   else
-    printf '  系统信任   未由安装器安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
+    printf '  系统信任   未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
   fi
   printf '  管理员账号 %s\n' "${ADMIN_USERNAME:-admin}"
   printf '  初始密码   不在此打印；位置：%s/admin-initial-password（容器内 /data，0600）\n' "$CENTER_DATA_DIR"
@@ -2025,7 +2039,7 @@ feedstock 中心部署管理入口（读取 $INSTALL_DIR 下的 install.env / ce
     默认重建镜像并保留数据目录、部署 CA、随机密钥与初始密码文件。
   - center 证书以单文件 bind mount 挂载，up/安装会重建 center 容器以加载最新证书（数据目录保留）。
   - down 默认保留数据目录 $DATA_DIR；down --volumes 才会删除数据库与 /data（不可恢复）。
-  - 系统信任未安装时，可手动导入 $CA_CERT_FILE，或重跑安装器加 --trust-system-ca。
+  - 系统信任未就绪时，可手动导入 $CA_CERT_FILE，或重跑安装器加 --trust-system-ca。
   - 连接器 setup 应核对 CA 指纹 $CA_FINGERPRINT（或使用 $CA_CERT_FILE）；不要仅凭下载成功就信任。
   - 完整文档：$APP_DIR/docs/center-install.md
 EOF
@@ -2195,60 +2209,254 @@ CENTER_SH_EOF
 write_center_script
 
 # ---------------------------------------------------------------------------
-# 4. 可选：将部署 CA 安装到 Linux 系统信任
+# 4. 系统信任：检查已信任 -> 确认/安装 -> 复检（拒绝/失败不阻塞中心安装）
 # ---------------------------------------------------------------------------
-trust_file_mode=""
-install_system_trust() {
-  local ca_file="$1" project="$2" name dest_dir update_cmd
-  name="${project}-deploy-ca.crt"
-  if [ -d /usr/local/share/ca-certificates ] && command -v update-ca-certificates >/dev/null 2>&1; then
-    dest_dir="/usr/local/share/ca-certificates"; update_cmd="update-ca-certificates"
-  elif [ -d /etc/pki/ca-trust/source/anchors ] && command -v update-ca-trust >/dev/null 2>&1; then
-    dest_dir="/etc/pki/ca-trust/source/anchors"; update_cmd="update-ca-trust extract"
-  elif [ -d /etc/ca-certificates/trust-source/anchors ] && command -v trust >/dev/null 2>&1; then
-    dest_dir="/etc/ca-certificates/trust-source/anchors"; update_cmd="trust extract-compat"
-  elif [ -d /etc/pki/trust/anchors ] && command -v update-ca-certificates >/dev/null 2>&1; then
-    dest_dir="/etc/pki/trust/anchors"; update_cmd="update-ca-certificates"
-  else
-    die "未识别本机 Linux 发行版的系统信任目录/更新命令；请手动将 $ca_file 导入系统与浏览器信任（见 docs/center-install.md），或省略 --trust-system-ca"
+# 测试接缝（生产不设置）：CONNECTOR_CA_TRUST_ROOT 以临时根模拟系统路径；
+# CONNECTOR_CA_TRUST_EUID 覆盖有效 UID，用于验证 root/普通用户分支。
+# --- center trust test seam begin（tests/connector/test-center-ca-trust.sh 提取并 source 本段做隔离单测）---
+CT_ROOT=""; CT_PLATFORM=""; CT_LABEL=""; CT_BUNDLE=""; CT_ANCHOR_DIR=""; CT_ANCHOR=""; CT_UPDATE_CMD=""
+CT_STATUS=""; CT_DETAIL=""; CT_STORE=""; CT_MANUAL=""
+CT_INSTALL_RESULT=""; CT_INSTALL_MSG=""
+TRUST_ACTION=""; TRUST_SUMMARY=""; TRUST_INFO_STATE=""
+
+center_trust_root() {
+  local r="${CONNECTOR_CA_TRUST_ROOT:-}"
+  while [ -n "$r" ] && [ "${r%/}" != "$r" ]; do r="${r%/}"; done
+  printf '%s' "$r"
+}
+center_trust_uid() {
+  printf '%s' "${CONNECTOR_CA_TRUST_EUID:-${EUID:-$(id -u 2>/dev/null || printf '0')}}"
+}
+center_trust_first_cert() {
+  local file="${1:-}"
+  [ -f "$file" ] && [ -r "$file" ] || return 0
+  awk '{ gsub(/\r$/, "") } /^-----BEGIN CERTIFICATE-----$/ { f = 1 } f { print } f && /^-----END CERTIFICATE-----$/ { exit }' "$file" 2>/dev/null || true
+}
+center_trust_norm_pem() { tr -d ' \t\r\n' 2>/dev/null || true; }
+
+# 识别发行版并设置 bundle/锚目录/更新命令/手工命令。
+center_trust_detect() {
+  local ca_file="${1:-}" root os_id="" os_like="" marker="" candidate="" id_norm=""
+  root="$(center_trust_root)"
+  CT_ROOT="$root"
+  CT_PLATFORM="unknown"; CT_LABEL=""; CT_BUNDLE=""; CT_ANCHOR_DIR=""; CT_ANCHOR=""; CT_UPDATE_CMD=""; CT_STORE=""; CT_MANUAL=""
+  if [ -f "$root/etc/os-release" ]; then
+    os_id="$(sed -n 's/^ID=//p' "$root/etc/os-release" 2>/dev/null | head -n1 | tr -d '"' | tr -d "'" | tr -d ' ')"
+    os_like="$(sed -n 's/^ID_LIKE=//p' "$root/etc/os-release" 2>/dev/null | head -n1 | tr -d '"' | tr -d "'" | tr -d ' ')"
   fi
-  local prefix=()
-  if [ "${EUID:-$(id -u)}" -ne 0 ]; then
-    if ! command -v sudo >/dev/null 2>&1; then
-      die "安装系统信任需要 root 或 sudo；当前用户无权限。请以 root 运行或手动导入 $ca_file"
+  if [ -f "$root/etc/alpine-release" ]; then marker="alpine"
+  elif [ -f "$root/etc/debian_version" ]; then marker="debian"
+  elif [ -f "$root/etc/redhat-release" ]; then marker="rhel"
+  elif [ -f "$root/etc/arch-release" ]; then marker="arch"
+  elif [ -f "$root/etc/SuSE-release" ]; then marker="suse"
+  fi
+  id_norm="${os_id} ${os_like}"
+  case "$id_norm" in
+    *debian*|*ubuntu*|*linuxmint*|*raspbian*|*kali*|*pop_os*|*pop\!_os*) CT_PLATFORM="debian" ;;
+    *alpine*) CT_PLATFORM="alpine" ;;
+    *rhel*|*fedora*|*centos*|*rocky*|*almalinux*|*amzn*|*ol\ *) CT_PLATFORM="rhel" ;;
+    *suse*|*sles*|*opensuse*) CT_PLATFORM="suse" ;;
+    *arch*|*manjaro*|*endeavouros*) CT_PLATFORM="arch" ;;
+    *)
+      case "$marker" in debian|alpine|rhel|suse|arch) CT_PLATFORM="$marker" ;; esac
+      ;;
+  esac
+  if [ "$CT_PLATFORM" = "unknown" ]; then
+    if [ -d "$root/etc/ca-certificates/trust-source/anchors" ] && command -v trust >/dev/null 2>&1; then CT_PLATFORM="arch"
+    elif [ -d "$root/etc/pki/trust/anchors" ] && command -v update-ca-certificates >/dev/null 2>&1; then CT_PLATFORM="suse"
+    elif [ -d "$root/etc/pki/ca-trust/source/anchors" ] && command -v update-ca-trust >/dev/null 2>&1; then CT_PLATFORM="rhel"
+    elif [ -d "$root/usr/local/share/ca-certificates" ] && command -v update-ca-certificates >/dev/null 2>&1; then
+      if [ -f "$root/etc/alpine-release" ]; then CT_PLATFORM="alpine"; else CT_PLATFORM="debian"; fi
     fi
-    if [ "$NON_INTERACTIVE" -eq 1 ]; then
-      sudo -n true 2>/dev/null || die "非交互模式下 sudo 需要免密；请以 root 运行、配置 sudoers，或省略 --trust-system-ca 后手动导入 $ca_file"
-      prefix=(sudo -n)
-    else
-      prefix=(sudo)
+  fi
+  case "$CT_PLATFORM" in
+    debian)
+      CT_LABEL="Debian/Ubuntu"; CT_ANCHOR_DIR="$root/usr/local/share/ca-certificates"; CT_UPDATE_CMD="update-ca-certificates"
+      for candidate in /etc/ssl/certs/ca-certificates.crt; do if [ -r "$root$candidate" ]; then CT_BUNDLE="$root$candidate"; break; fi; done ;;
+    alpine)
+      CT_LABEL="Alpine"; CT_ANCHOR_DIR="$root/usr/local/share/ca-certificates"; CT_UPDATE_CMD="update-ca-certificates"
+      for candidate in /etc/ssl/cert.pem /etc/ssl/certs/ca-certificates.crt; do if [ -r "$root$candidate" ]; then CT_BUNDLE="$root$candidate"; break; fi; done ;;
+    rhel)
+      CT_LABEL="RHEL/Fedora"; CT_ANCHOR_DIR="$root/etc/pki/ca-trust/source/anchors"; CT_UPDATE_CMD="update-ca-trust extract"
+      for candidate in /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/pki/tls/certs/ca-bundle.crt; do if [ -r "$root$candidate" ]; then CT_BUNDLE="$root$candidate"; break; fi; done ;;
+    suse)
+      CT_LABEL="SUSE"; CT_ANCHOR_DIR="$root/etc/pki/trust/anchors"; CT_UPDATE_CMD="update-ca-certificates"
+      for candidate in /etc/ssl/ca-bundle.pem /var/lib/ca-certificates/ca-bundle.pem; do if [ -r "$root$candidate" ]; then CT_BUNDLE="$root$candidate"; break; fi; done ;;
+    arch)
+      CT_LABEL="Arch"; CT_ANCHOR_DIR="$root/etc/ca-certificates/trust-source/anchors"; CT_UPDATE_CMD="trust extract-compat"
+      for candidate in /etc/ca-certificates/extracted/tls-ca-bundle.pem /etc/ssl/certs/ca-certificates.crt; do if [ -r "$root$candidate" ]; then CT_BUNDLE="$root$candidate"; break; fi; done ;;
+    *)
+      CT_PLATFORM="unknown"; CT_LABEL="未知 Linux 发行版" ;;
+  esac
+  if [ -n "$CT_ANCHOR_DIR" ]; then
+    CT_ANCHOR="$CT_ANCHOR_DIR/${EFFECTIVE_PROJECT}-deploy-ca.crt"
+    CT_STORE="$CT_ANCHOR"
+    if [ -n "$ca_file" ] && [ -n "$CT_UPDATE_CMD" ]; then
+      CT_MANUAL="sudo install -m 0644 \"$ca_file\" \"$CT_ANCHOR\" && sudo $CT_UPDATE_CMD"
     fi
   fi
-  local dest="$dest_dir/$name"
-  log "安装部署 CA 到系统信任: $dest"
-  "${prefix[@]}" install -m 0644 "$ca_file" "$dest" || die "复制 CA 到系统信任目录失败: $dest（请检查权限）"
-  # 更新系统信任库（命令按发行版不同；拆分执行）。
-  if ! "${prefix[@]}" bash -c "$update_cmd" >/dev/null 2>&1; then
-    die "更新系统信任库失败（$update_cmd）；已复制证书到 $dest，请手动执行该命令并检查系统信任配置"
-  fi
-  TRUST_STATE="1"
-  TRUST_FILE_STATE="$dest"
-  ok "已安装系统信任: $dest（浏览器可能需重启/单独导入 NSS 信任）"
+  return 0
 }
 
-if [ "$EFFECTIVE_TRUST_CA" = "1" ]; then
-  install_system_trust "$CA_CERT_FILE" "$EFFECTIVE_PROJECT"
-else
-  if [ "$TRUST_STATE" = "1" ] && [ -n "$TRUST_FILE_STATE" ] && [ -f "$TRUST_FILE_STATE" ] && cmp -s "$TRUST_FILE_STATE" "$CA_CERT_FILE"; then
-    : # 之前安装的信任文件与当前 CA 一致，保留已安装状态。
-  else
-    if [ "$TRUST_STATE" = "1" ]; then
-      warn "检测到系统信任文件缺失或与当前部署 CA 不一致；如需更新请重跑安装器并加 --trust-system-ca"
-    fi
-    TRUST_STATE="0"
-    TRUST_FILE_STATE=""
+# 检查 CA 是否已受系统信任：0=已信任；1=未信任/无法确认；2=CA 缺失/无效。
+center_trust_check() {
+  local ca_file="${1:-}" first="" tmp="" rc=1
+  CT_STATUS="untrusted"; CT_DETAIL=""; CT_BUNDLE=""; CT_ANCHOR=""; CT_ANCHOR_DIR=""; CT_UPDATE_CMD=""; CT_STORE=""; CT_MANUAL=""
+  if [ -z "$ca_file" ] || [ ! -f "$ca_file" ] || [ ! -r "$ca_file" ] || [ ! -s "$ca_file" ]; then
+    CT_PLATFORM="unknown"; CT_STATUS="ca_missing"; CT_DETAIL="CA 文件缺失或不可读"; CT_MANUAL=""; return 2
   fi
-fi
+  first="$(center_trust_first_cert "$ca_file")"
+  if [ -z "$first" ]; then
+    center_trust_detect "$ca_file"
+    CT_STATUS="ca_missing"; CT_DETAIL="CA 文件无效（未找到 CERTIFICATE 证书块）"; CT_MANUAL=""; return 2
+  fi
+  center_trust_detect "$ca_file"
+  if [ "$CT_PLATFORM" = "unknown" ]; then
+    CT_DETAIL="未识别的 Linux 发行版，无法自动检查系统信任"; return 1
+  fi
+  if [ -n "$CT_BUNDLE" ] && [ -r "$CT_BUNDLE" ] && command -v openssl >/dev/null 2>&1; then
+    tmp="$(mktemp "$TMP_WORK/trust-cert.XXXXXX" 2>/dev/null || true)"
+    if [ -n "$tmp" ]; then
+      printf '%s\n' "$first" >"$tmp" 2>/dev/null || true
+      if openssl verify -CAfile "$CT_BUNDLE" -no-CApath -no-CAstore "$tmp" >/dev/null 2>&1; then
+        CT_STATUS="trusted"; CT_DETAIL="CA 首张证书已在系统 CA bundle 中"; rc=0
+      else
+        CT_STATUS="untrusted"; CT_DETAIL="CA 首张证书不在系统 CA bundle 中"; rc=1
+      fi
+      rm -f -- "$tmp" 2>/dev/null || true
+      return "$rc"
+    fi
+  fi
+  if [ -n "$CT_ANCHOR" ] && [ -f "$CT_ANCHOR" ]; then
+    local a b
+    a="$(center_trust_first_cert "$ca_file" | center_trust_norm_pem)"
+    b="$(center_trust_first_cert "$CT_ANCHOR" | center_trust_norm_pem)"
+    if [ -n "$a" ] && [ "$a" = "$b" ]; then
+      CT_STATUS="trusted"; CT_DETAIL="系统 CA bundle/openssl 不可用；已安装锚文件内容与 CA 首张证书一致"; return 0
+    fi
+  fi
+  CT_STATUS="untrusted"; CT_DETAIL="无法确认系统信任（缺少 openssl 或可读的系统 CA bundle，且未找到匹配的锚文件）"; return 1
+}
+
+# 安装并复检：$1 CA 文件；$2 是否允许交互 sudo 输入密码（1=交互 sudo；0=仅 sudo -n/root）。
+center_trust_install() {
+  local ca_file="${1:-}" allow_password="${2:-0}" uid="" tmp=""
+  local -a prefix=() update_words=()
+  CT_INSTALL_RESULT="failed"; CT_INSTALL_MSG=""
+  if center_trust_check "$ca_file"; then
+    CT_INSTALL_RESULT="installed"; CT_INSTALL_MSG="部署 CA 已受系统信任，无需安装"; return 0
+  fi
+  if [ "$CT_STATUS" = "ca_missing" ]; then CT_INSTALL_MSG="CA 文件不可用：$CT_DETAIL"; return 1; fi
+  if [ "$CT_PLATFORM" = "unknown" ]; then CT_INSTALL_MSG="未识别的 Linux 发行版，无法自动安装系统信任"; return 1; fi
+  if [ ! -d "$CT_ANCHOR_DIR" ]; then CT_INSTALL_MSG="系统信任锚目录不存在：$CT_ANCHOR_DIR"; return 1; fi
+  read -r -a update_words <<<"$CT_UPDATE_CMD"
+  if [ "${#update_words[@]}" -eq 0 ] || ! command -v "${update_words[0]}" >/dev/null 2>&1; then
+    CT_INSTALL_MSG="缺少系统信任更新命令：${update_words[0]:-未知}"; return 1
+  fi
+  uid="$(center_trust_uid)"
+  if [ "$uid" != "0" ]; then
+    if ! command -v sudo >/dev/null 2>&1; then
+      CT_INSTALL_MSG="安装系统信任需要 root 或 sudo（当前用户无权限）"; return 1
+    fi
+    if [ "$allow_password" = "1" ]; then prefix=(sudo); else prefix=(sudo -n); fi
+  fi
+  log "安装部署 CA 到系统信任: $CT_ANCHOR"
+  if ! "${prefix[@]}" install -m 0644 -- "$ca_file" "$CT_ANCHOR" >/dev/null 2>&1; then
+    if [ "$uid" != "0" ] && [ "$allow_password" != "1" ]; then
+      CT_INSTALL_MSG="需要 root 或免密 sudo 权限（当前用户无权限，且未提供密码），未安装"
+    else
+      CT_INSTALL_MSG="复制 CA 到系统信任锚文件失败：$CT_ANCHOR（请检查权限）"
+    fi
+    return 1
+  fi
+  if ! "${prefix[@]}" "${update_words[@]}" >/dev/null 2>&1; then
+    CT_INSTALL_MSG="更新系统信任库失败（$CT_UPDATE_CMD）；锚文件已写入 $CT_ANCHOR，但系统 bundle 未更新"
+    return 1
+  fi
+  if center_trust_check "$ca_file" && [ "$CT_STATUS" = "trusted" ]; then
+    CT_INSTALL_RESULT="installed"; CT_INSTALL_MSG="部署 CA 已安装到系统受信任根证书存储（$CT_STORE）"; return 0
+  fi
+  CT_INSTALL_MSG="安装后复检仍未在系统信任中找到该 CA"; return 1
+}
+
+# 宿主信任流程：检查已信任 -> 交互确认（默认是）/非交互尝试 -> 安装 -> 复检。
+# 结果写入 TRUST_ACTION/TRUST_SUMMARY/TRUST_INFO_STATE/TRUST_STORE_STATE 与 CT_MANUAL。
+# CA_TRUST_STATE 取值与连接器 helper 一致：trusted|installed|skipped|missing|declined|not_installed。
+center_trust_handle() {
+  local ca_file="${1:-}" ans="" install=1 declined_reason="已选择不安装" store=""
+  TRUST_STORE_STATE=""; TRUST_ACTION=""; TRUST_SUMMARY=""; TRUST_INFO_STATE=""; CT_MANUAL=""; CT_STORE=""
+  if [ -z "$ca_file" ] || [ ! -f "$ca_file" ] || [ ! -r "$ca_file" ] || [ ! -s "$ca_file" ]; then
+    TRUST_ACTION="missing"; TRUST_INFO_STATE="missing"
+    TRUST_SUMMARY="未安装（系统信任模式或无本地 CA 文件，跳过自动检查与安装）"
+    return 0
+  fi
+  if [ "$EFFECTIVE_TRUST_MODE" = "no" ]; then
+    # 真正跳过系统信任检查：不调用 center_trust_check（不读 openssl/bundle、不查询证书存储），
+    # 仅识别目标给出跳过说明与手工命令；不得误报已信任。
+    center_trust_detect "$ca_file"
+    TRUST_ACTION="skipped"; TRUST_INFO_STATE="skipped"; TRUST_STORE_STATE="${CT_STORE:-}"
+    TRUST_SUMMARY="已跳过（未检查系统信任；已通过 --no-trust-system-ca 跳过检查与安装；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
+    return 0
+  fi
+  if center_trust_check "$ca_file"; then
+    TRUST_ACTION="already_trusted"; TRUST_INFO_STATE="trusted"
+    if [ -n "$CT_ANCHOR" ] && [ -f "$CT_ANCHOR" ]; then store="$CT_ANCHOR"; else store="系统信任库"; fi
+    TRUST_STORE_STATE="$store"
+    CT_MANUAL=""
+    TRUST_SUMMARY="已信任（无需安装；${store}）"
+    return 0
+  fi
+  if [ "$CT_STATUS" = "ca_missing" ]; then
+    TRUST_ACTION="missing"; TRUST_INFO_STATE="missing"
+    TRUST_SUMMARY="未安装（本地 CA 文件不可用：${CT_DETAIL}）"
+    return 0
+  fi
+  if [ "$EFFECTIVE_TRUST_MODE" = "auto" ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
+    printf '系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/sudo）[Y/n]: ' >&2
+    if IFS= read -r ans; then
+      case "$ans" in ''|y|Y|yes|YES|Yes|是) ;; *) install=0 ;; esac
+    else
+      # EOF 或读取失败不能按默认“是”安装；取消并如实报告。
+      install=0
+      declined_reason="未读取到确认输入（EOF 或读取失败），已取消安装"
+    fi
+  fi
+  store="${CT_STORE:-${CT_ANCHOR:-}}"
+  TRUST_STORE_STATE="$store"
+  if [ "$install" -ne 1 ]; then
+    TRUST_ACTION="declined"; TRUST_INFO_STATE="declined"
+    TRUST_SUMMARY="未安装（${declined_reason}；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
+    return 0
+  fi
+  local allow_password=0
+  [ "$NON_INTERACTIVE" -eq 0 ] && allow_password=1
+  if center_trust_install "$ca_file" "$allow_password"; then
+    TRUST_STORE_STATE="$CT_STORE"; TRUST_ACTION="installed"; TRUST_INFO_STATE="installed"
+    CT_MANUAL=""
+    TRUST_SUMMARY="已安装: $CT_STORE（浏览器可能需重启或单独导入 NSS 信任）"
+  else
+    TRUST_ACTION="failed"; TRUST_INFO_STATE="not_installed"
+    TRUST_SUMMARY="未安装（${CT_INSTALL_MSG}）"
+  fi
+  return 0
+}
+
+# --- center trust test seam end ---
+center_trust_handle "$CA_CERT_FILE"
+case "$TRUST_ACTION" in
+  already_trusted)
+    ok "系统信任: $TRUST_SUMMARY"
+    CT_MANUAL=""
+    ;;
+  installed)
+    ok "系统信任: $TRUST_SUMMARY"
+    CT_MANUAL=""
+    ;;
+  *)
+    warn "系统信任: $TRUST_SUMMARY"
+    if [ -n "$CT_MANUAL" ]; then warn "手工命令: $CT_MANUAL"; fi
+    ;;
+esac
 write_install_state
 
 # ---------------------------------------------------------------------------
@@ -2492,7 +2700,7 @@ TLS 模式:       $EFFECTIVE_TLS_MODE
 部署 CA 指纹:   $CA_FINGERPRINT（DER SHA-256 小写 hex）
 公开 CA 下载:   $WEB_ORIGIN/api/v1/ca
 连接器签发:     $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf '已启用（CA 私钥只读挂载；允许域名: %s；允许 CIDR: %s）' "${ALLOWED_DOMAINS:-（空）}" "${ALLOWED_CIDRS:-（空）}" || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')
-系统信任:       $([ "$TRUST_STATE" = "1" ] && printf '已安装: %s' "$TRUST_FILE_STATE" || printf '未由安装器安装') 
+系统信任:       ${TRUST_SUMMARY:-未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）}
 管理员账号:     $ADMIN_USERNAME
 初始密码:       不在此文件与安装输出中打印；容器内 /data/admin-initial-password（${CENTER_DATA_DIR}/admin-initial-password，0600）
                 读取方式: $ADMIN_PW_READ_HINT（显式调用）或 center.sh info 中的 docker compose 命令
@@ -2521,7 +2729,8 @@ feedstock 中心安装完成：
              ${TARGET}/center.sh read-password
              （或 docker compose -p ${EFFECTIVE_PROJECT} --env-file ${TARGET}/center.env -f ${APP_DIR}/docker/compose.yaml -f ${APP_DIR}/docker/compose.host-data.yaml $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf -- '-f %s' "${APP_DIR}/docker/compose.connector-ca.yaml" || printf -- '-f %s' "${GENERATED_CA_ONLY}") exec center cat /data/admin-initial-password）
   证书签发   $([ "$EFFECTIVE_ISSUANCE" = "1" ] && printf '已启用（CA 私钥只读挂载；允许域名: %s；允许 CIDR: %s）' "${ALLOWED_DOMAINS:-（空）}" "${ALLOWED_CIDRS:-（空）}" || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')
-  系统信任   $([ "$TRUST_STATE" = "1" ] && printf '已安装: %s' "$TRUST_FILE_STATE" || printf '未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）')
+  系统信任   ${TRUST_SUMMARY:-未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）}
+  手工命令   ${CT_MANUAL:-无}
   连接器提示 运行连接器 setup 时核对 CA 指纹 ${CA_FINGERPRINT}（或直接使用 ${CA_CERT_FILE}）；不要仅凭下载成功就信任
   管理命令   ${TARGET}/center.sh status | up | down [--volumes] | logs | info | ca | read-password | --help
   安装信息   ${TARGET}/install-info.txt

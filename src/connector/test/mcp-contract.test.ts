@@ -72,6 +72,8 @@ test('initialize matches spec/mcp/server.json and points downloads to the host C
     );
     assert.match(doc.result.instructions, /PAT/);
     assert.match(doc.result.instructions, /本地|loopback/i);
+    assert.match(doc.result.instructions, /HTTP 回环/);
+    assert.match(doc.result.instructions, /ca trust/);
     assert.equal(doc.result.instructions.includes('feedstock_download_file'), false);
     assert.equal(README.includes('feedstock_download_file'), false, 'README should not name the removed download tool');
   });
@@ -106,6 +108,18 @@ test('spec/mcp machine-readable files, examples and README are internally consis
   assert.equal(server.initialize_result.protocolVersion, server.default_protocol_version);
   assert.equal(server.endpoint.path, MCP_PATH);
   assert.equal(server.endpoint.method, 'POST');
+  assert.equal(server.endpoint.scheme, 'http');
+  assert.equal(server.endpoint.bind_host, '127.0.0.1');
+  assert.equal(server.endpoint.port_field, 'mcp_listen_port');
+  assert.equal(server.endpoint.default_port, 'listen_port + 1');
+  assert.equal(server.endpoint.tls, false);
+  assert.equal(server.endpoint.ca_required, false);
+  assert.deepEqual(server.endpoint.host_header_allowlist, [
+    '127.0.0.1:<mcp_listen_port>',
+    'localhost:<mcp_listen_port>',
+    '[::1]:<mcp_listen_port>',
+  ]);
+  assert.deepEqual(server.endpoint.https_connector_port, { path: '/mcp', served: false });
   assert.equal(server.endpoint.loopback_only, true);
   assert.equal(server.endpoint.origin, 'forbidden');
   assert.equal(server.endpoint.stateless, true);
@@ -128,6 +142,7 @@ test('spec/mcp machine-readable files, examples and README are internally consis
   assert.equal(JSON.stringify(errors).includes('download'), false);
   assert.equal(JSON.stringify(errors).includes('mcp.connector_'), false);
   assert.equal(errors.endpoint_errors.non_loopback.code, 'access.denied');
+  assert.equal(errors.endpoint_errors.host_not_allowed.code, 'access.denied');
   assert.equal(errors.endpoint_errors.origin_present.code, 'access.denied');
   assert.equal(errors.endpoint_errors.method_not_post.status, 405);
   assert.equal(errors.endpoint_errors.method_not_post.allow, 'POST');
@@ -154,6 +169,11 @@ test('spec/mcp machine-readable files, examples and README are internally consis
   // README mirrors the endpoint, auth, versions and CLI download guidance.
   for (const needle of [
     'POST /mcp',
+    'Host',
+    'HTTP 回环',
+    '127.0.0.1',
+    'mcp_listen_port',
+    'ca trust',
     'access.denied',
     'auth.login_required',
     'auth.token_invalid',

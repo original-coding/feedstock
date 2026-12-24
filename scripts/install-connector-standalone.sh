@@ -3,18 +3,21 @@
 #
 # 解压发布包后运行本脚本（包内顶层 install-connector.sh）：
 #   - 首次安装创建 <安装目录>/{app,data,connector.sh,install.env}，运行连接器 setup 配置中心地址/
-#     CA/账户或 PAT/证书，并启动后台连接器服务（pid 与日志位于安装目录内）。
+#     CA/账户或 PAT/证书，并启动后台连接器服务（HTTPS 端口 + 独立的本地 MCP HTTP 回环端口；pid 与日志位于安装目录内）。
 #   - 同目录重跑用于升级：保留 data/ 与已有连接器身份/PAT/证书，只替换 app/ 并重启服务；
 #     缺少 data/connector.json 或使用 --reconfigure 时重新运行 setup。
 #   - 同时安装全局 CLI `feedstock-connector` 并更新当前实例指针；后续启停、查看日志、卸载均通过
 #     全局 CLI 或 <安装目录>/connector.sh 完成。
+#   - 部署 CA 系统信任由安装器在宿主侧处理：先检查是否已信任（已信任不提示不安装）；未信任时交互确认
+#     （默认是），非交互尝试安装（仅 root 或 sudo -n）；拒绝/失败/无权限时给出中文手工命令并继续完成安装。
+#     安装器调用 setup 时传 --no-install-system-ca，由宿主统一处理，避免重复提示。
 #   - 不打印密码、PAT、连接器凭据或私钥；setup 的交互/非交互参数通过 `--` 透传。
 #
 # 用法：
 #   bash install-connector.sh [安装选项] [-- <setup 参数...>]
 #   bash install-connector.sh --help
 #
-# 默认交互式：依次确认安装目录、端口与首次安装/升级方式；setup 继续交互询问中心地址、CA、账户/PAT 等。
+# 默认交互式：依次确认安装目录、连接器 HTTPS 端口、MCP HTTP 回环端口与首次安装/升级方式；setup 继续交互询问中心地址、CA、账户/PAT 等。
 # 自动化请加 --non-interactive，并通过 `--` 传入 setup 所需参数：
 #   bash install-connector.sh --non-interactive \
 #     --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 \
@@ -23,6 +26,9 @@
 # 安装选项：
 #   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector）
 #   --port <端口>           连接器 HTTPS 监听端口（默认 9044；升级时默认沿用已有端口）
+#   --mcp-port <端口>       本地 MCP HTTP 回环端口（默认连接器端口 + 1，仅绑定 127.0.0.1；升级时默认沿用已有端口）
+#   --trust-system-ca       显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 sudo -n）
+#   --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；可稍后运行 feedstock-connector ca trust）
 #   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
 #   --non-interactive       非交互模式；setup 也以非交互运行（补默认 --public-fetch-url 与 --non-interactive）
 #   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin）
@@ -31,8 +37,11 @@
 #   -h, --help              显示本帮助
 #
 # 环境变量：
-#   CONNECTOR_INSTALL_DIR / CONNECTOR_INSTALL_PORT / CONNECTOR_INSTALL_NON_INTERACTIVE=1 /
-#   CONNECTOR_INSTALL_CLI_DIR / CONNECTOR_INSTALL_FORCE_CLI=1
+#   CONNECTOR_INSTALL_DIR / CONNECTOR_INSTALL_PORT / CONNECTOR_MCP_PORT /
+#   CONNECTOR_INSTALL_NON_INTERACTIVE=1 / CONNECTOR_INSTALL_CLI_DIR / CONNECTOR_INSTALL_FORCE_CLI=1 /
+#   CONNECTOR_INSTALL_TRUST_CA=1|0（显式安装/跳过宿主系统信任；未设置=默认自动检查/尝试）
+# 说明：`--` 后的 --install-system-ca / --no-install-system-ca 会映射为宿主系统信任请求并剥离，
+#       不会传入 setup（避免重复提示）。
 #
 # 完整文档见发布包内 docs/connector.md、docs/connector-setup.md。
 set -euo pipefail
@@ -40,6 +49,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
 SOURCE_ROOT="$SCRIPT_DIR"
 DEFAULT_PORT=9044
+
+[ -f "$SCRIPT_DIR/connector-ca-trust.sh" ] || { printf '错误：发布包缺少 CA 系统信任辅助库 connector-ca-trust.sh\n' >&2; exit 1; }
+# shellcheck source=scripts/connector-ca-trust.sh
+. "$SCRIPT_DIR/connector-ca-trust.sh"
 
 # 运行期变量（由参数/环境解析后赋值）。
 TARGET=""
@@ -56,8 +69,11 @@ RECONFIGURE=0
 NON_INTERACTIVE=0
 FORCE_CLI=0
 SET_PORT=0
+SET_MCP_PORT=0
 SET_INSTALL_DIR=0
 SET_CLI_DIR=0
+CLI_TRUST_CA=""; SET_TRUST_CA=0; SEEN_TRUST_YES=0; SEEN_TRUST_NO=0
+MAPPED_TRUST_CA=""; EFFECTIVE_TRUST_MODE="auto"
 STAGE_APP=""
 OLD_APP=""
 SETUP_ARGS=()
@@ -87,6 +103,10 @@ feedstock 连接器独立包安装器（Linux；内置 Node 运行时；无需 D
 安装选项:
   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector；环境变量 CONNECTOR_INSTALL_DIR）
   --port <端口>           连接器 HTTPS 监听端口（默认 9044；环境变量 CONNECTOR_INSTALL_PORT；升级默认沿用已有端口）
+  --mcp-port <端口>       本地 MCP HTTP 回环端口（默认连接器端口 + 1，仅绑定 127.0.0.1；环境变量
+                          CONNECTOR_MCP_PORT；不得与连接器端口相同；升级默认沿用已有端口）
+  --trust-system-ca       显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 sudo -n）
+  --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；环境变量 CONNECTOR_INSTALL_TRUST_CA=0）
   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
   --non-interactive       非交互模式（环境变量 CONNECTOR_INSTALL_NON_INTERACTIVE=1）；setup 也以非交互运行，
                           未指定时自动补 --public-fetch-url https://localhost:<端口>/v1/files/content
@@ -101,8 +121,16 @@ setup 参数（放在 `--` 之后，原样透传）:
   --ca-fingerprint <sha256>     部署 CA 指纹（或 --ca-file <PEM>）
   --pat-file <文件>             已有 PAT 文件（或 --username 与 --password-file 登录创建/复用）
   --public-fetch-url <url>      对外取数地址（非交互默认 https://localhost:<端口>/v1/files/content）
-  --install-system-ca           尽力把部署 CA 安装到系统信任库（权限不足时 setup 会提示）
-  以下参数由安装器管理，放在 `--` 之后会被拒绝：--install-dir、--config、--secrets-dir、--storage-dir、--listen-port。
+  --install-system-ca           映射为宿主系统信任请求并从透传参数中剥离（等价于 --trust-system-ca）
+  --no-install-system-ca        映射为跳过宿主系统信任并从透传参数中剥离（等价于 --no-trust-system-ca）
+  以下参数由安装器管理，放在 `--` 之后会被拒绝：--install-dir、--config、--secrets-dir、--storage-dir、--listen-port、--mcp-port。
+
+系统信任（默认行为）:
+  - 先检查部署 CA 是否已受系统信任；已信任不提示不安装。未信任时交互确认（默认是），非交互尝试安装
+    （仅 root 或 sudo -n，不等待密码）；拒绝/失败/无权限时给出中文手工命令并继续完成安装，不误报已安装。
+  - 支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine；锚文件 feedstock-connector-ca.crt；不修改浏览器 NSS。
+  - 安装器调用 setup 时统一传 --no-install-system-ca，由安装器在宿主侧处理；升级/无 setup 仍检查（CA 文件存在时）。
+  - 系统信任模式（无本地 CA 文件）跳过并明确提示；可稍后运行 feedstock-connector ca trust。
 
 安装布局:
   <安装目录>/
@@ -110,7 +138,7 @@ setup 参数（放在 `--` 之后，原样透传）:
     data/             connector.json、secrets/（PAT、CA、TLS 证书与私钥）、storage/
     connector.sh      实例控制入口（status/info/start/stop/restart/logs/setup/ingest/uninstall）
     install.env       安装状态（INSTALL_FORMAT=1、INSTALL_KIND=standalone、INSTALL_DIR、DATA_DIR、
-                      CONNECTOR_PORT、SOURCE_VERSION、SOURCE_COMMIT、GLOBAL_CLI_PATH 等）
+                      CONNECTOR_PORT、MCP_PORT、SOURCE_VERSION、SOURCE_COMMIT、GLOBAL_CLI_PATH 等）
   ~/.config/feedstock-connector/current  当前实例指针（或 $XDG_CONFIG_HOME 下的同名路径）
   <cli-dir>/feedstock-connector          全局 CLI（任意目录可用；安装/升级自动更新当前实例指针）
 
@@ -119,7 +147,7 @@ setup 参数（放在 `--` 之后，原样透传）:
   - 升级：对原安装目录重跑本脚本；data/ 保留并复用已有配置，只替换 app/ 并重启服务；
     未显式传 --cli-dir 时沿用 install.env 中记录的全局 CLI 位置；
     缺少 data/connector.json 或指定 --reconfigure 时重新运行 setup（保留 data/，默认沿用已有配置）。
-  - 变更监听端口需要同时使用 --reconfigure 重新运行 setup。
+  - 变更连接器 HTTPS 端口或 MCP 端口需要同时使用 --reconfigure 重新运行 setup。
   - 不注册 systemd；后台进程 pid 位于 <安装目录>/.run/connector.pid，日志位于 <安装目录>/logs/。
 
 全局 CLI 与卸载:
@@ -136,7 +164,7 @@ setup 参数（放在 `--` 之后，原样透传）:
 
 常用示例:
   # 首次安装（交互式确认，setup 交互询问）
-  bash install-connector.sh --install-dir "$HOME/.local/share/feedstock-connector" --port 9044
+  bash install-connector.sh --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 --mcp-port 9045
 
   # 首次安装（自动化；非交互 setup 需通过 `--` 提供中心/CA/账户或 PAT 参数）
   bash install-connector.sh --non-interactive \
@@ -147,7 +175,7 @@ setup 参数（放在 `--` 之后，原样透传）:
   bash install-connector.sh --non-interactive --install-dir "$HOME/.local/share/feedstock-connector"
 
   # 升级并重新运行 setup（可修改证书/CA/PAT/连接器/端口；保留 data/）
-  bash install-connector.sh --non-interactive --reconfigure --port 9045 \
+  bash install-connector.sh --non-interactive --reconfigure --port 9045 --mcp-port 9046 \
     --install-dir "$HOME/.local/share/feedstock-connector"
 
   # 安装后检查状态、查看日志与卸载
@@ -238,8 +266,9 @@ env_file_get() {
 parse_args() {
   local env_install="${CONNECTOR_INSTALL_DIR:-}"
   local env_port="${CONNECTOR_INSTALL_PORT:-}"
+  local env_mcp_port="${CONNECTOR_MCP_PORT:-}"
   local env_cli="${CONNECTOR_INSTALL_CLI_DIR:-}"
-  local cli_install="" cli_port="" cli_cli=""
+  local cli_install="" cli_port="" cli_mcp_port="" cli_cli=""
   [ "${CONNECTOR_INSTALL_NON_INTERACTIVE:-0}" = "1" ] && NON_INTERACTIVE=1
   [ "${CONNECTOR_INSTALL_FORCE_CLI:-0}" = "1" ] && FORCE_CLI=1
 
@@ -255,6 +284,13 @@ parse_args() {
         cli_port="$2"; SET_PORT=1; shift 2 ;;
       --port=*)
         cli_port="${1#--port=}"; SET_PORT=1; shift ;;
+      --mcp-port)
+        [ "$#" -ge 2 ] || usage_error "--mcp-port 需要端口" "示例：bash install-connector.sh --mcp-port 9045"
+        cli_mcp_port="$2"; SET_MCP_PORT=1; shift 2 ;;
+      --mcp-port=*)
+        cli_mcp_port="${1#--mcp-port=}"; SET_MCP_PORT=1; shift ;;
+      --trust-system-ca) CLI_TRUST_CA="yes"; SET_TRUST_CA=1; SEEN_TRUST_YES=1; shift ;;
+      --no-trust-system-ca) CLI_TRUST_CA="no"; SET_TRUST_CA=1; SEEN_TRUST_NO=1; shift ;;
       --reconfigure) RECONFIGURE=1; shift ;;
       --non-interactive) NON_INTERACTIVE=1; shift ;;
       --cli-dir)
@@ -278,6 +314,10 @@ parse_args() {
     [ -n "$cli_port" ] || usage_error "--port 不能为空" "示例：bash install-connector.sh --port $DEFAULT_PORT"
     env_port="$cli_port"
   fi
+  if [ "$SET_MCP_PORT" -eq 1 ]; then
+    [ -n "$cli_mcp_port" ] || usage_error "--mcp-port 不能为空" "示例：bash install-connector.sh --mcp-port 9045"
+    env_mcp_port="$cli_mcp_port"
+  fi
   if [ "$SET_CLI_DIR" -eq 1 ]; then
     [ -n "$cli_cli" ] || usage_error "--cli-dir 不能为空" "示例：bash install-connector.sh --cli-dir \"\$HOME/.local/bin\""
     env_cli="$cli_cli"
@@ -289,9 +329,13 @@ parse_args() {
   fi
   RAW_INSTALL_DIR="$env_install"
   RAW_PORT="${env_port:-$DEFAULT_PORT}"
+  RAW_MCP_PORT="$env_mcp_port"
   RAW_CLI_DIR="$env_cli"
   if [ "$SET_PORT" -eq 1 ] || [ -n "${CONNECTOR_INSTALL_PORT:-}" ]; then
     validate_port "$RAW_PORT" || usage_error "端口非法: $RAW_PORT" "请使用 --port 指定 1..65535 的整数端口（默认 $DEFAULT_PORT）。"
+  fi
+  if [ "$SET_MCP_PORT" -eq 1 ] || [ -n "${CONNECTOR_MCP_PORT:-}" ]; then
+    validate_port "$RAW_MCP_PORT" || usage_error "MCP 端口非法: $RAW_MCP_PORT" "请使用 --mcp-port 指定 1..65535 的整数端口（默认连接器端口 + 1）。"
   fi
 }
 
@@ -303,16 +347,67 @@ validate_port() {
 }
 
 # 由实例控制入口管理的 setup 参数必须被拒绝，避免配置/数据目录与安装布局脱节。
+# --install-system-ca/--no-install-system-ca 映射为宿主侧系统信任请求并从透传参数中剥离。
 validate_setup_args() {
   local arg
+  local -a filtered=()
   for arg in ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}; do
     case "$arg" in
-      --install-dir|--install-dir=*|--config|--config=*|--secrets-dir|--secrets-dir=*|--storage-dir|--storage-dir=*|--listen-port|--listen-port=*)
-        usage_error "setup 参数 ${arg%%=*} 由安装器管理（数据目录固定为 <安装目录>/data，监听端口由 --port 指定）" \
-          "请去掉该参数后重试：bash install-connector.sh --install-dir <目录> --port <端口> -- <其他 setup 参数...>"
+      --install-dir|--install-dir=*|--config|--config=*|--secrets-dir|--secrets-dir=*|--storage-dir|--storage-dir=*|--listen-port|--listen-port=*|--mcp-port|--mcp-port=*)
+        usage_error "setup 参数 ${arg%%=*} 由安装器管理（数据目录固定为 <安装目录>/data，连接器端口由 --port 指定，MCP 端口由 --mcp-port 指定）" \
+          "请去掉该参数后重试：bash install-connector.sh --install-dir <目录> --port <端口> --mcp-port <端口> -- <其他 setup 参数...>"
+        ;;
+      --install-system-ca)
+        if [ "$MAPPED_TRUST_CA" = "no" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个，或改用安装器选项 --trust-system-ca/--no-trust-system-ca。"
+        fi
+        MAPPED_TRUST_CA="yes"
+        continue
+        ;;
+      --no-install-system-ca)
+        if [ "$MAPPED_TRUST_CA" = "yes" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个，或改用安装器选项 --trust-system-ca/--no-trust-system-ca。"
+        fi
+        MAPPED_TRUST_CA="no"
+        continue
+        ;;
+      --install-system-ca=*|--no-install-system-ca=*)
+        usage_error "setup 参数 ${arg%%=*} 不接受赋值形式: $arg" "请直接使用 --install-system-ca 或 --no-install-system-ca，且放在 -- 之后。"
+        ;;
+      *)
+        filtered+=("$arg")
         ;;
     esac
   done
+  SETUP_ARGS=(${filtered[@]+"${filtered[@]}"})
+}
+
+normalize_trust_mode() {
+  case "${1:-}" in
+    ''|auto) printf 'auto' ;;
+    1|true|TRUE|yes|YES|on) printf 'yes' ;;
+    0|false|FALSE|no|NO|off) printf 'no' ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_effective_trust_mode() {
+  if [ "$SEEN_TRUST_YES" -eq 1 ] && [ "$SEEN_TRUST_NO" -eq 1 ]; then
+    usage_error "--trust-system-ca 与 --no-trust-system-ca 不能同时使用" "请只保留其中一个。"
+  fi
+  local env_mode="auto"
+  if [ -n "${CONNECTOR_INSTALL_TRUST_CA:-}" ]; then
+    env_mode="$(normalize_trust_mode "$CONNECTOR_INSTALL_TRUST_CA")" || usage_error "CONNECTOR_INSTALL_TRUST_CA 非法: $CONNECTOR_INSTALL_TRUST_CA" "请使用 1 或 0，或不设置该环境变量（默认自动检查/尝试）。"
+  fi
+  if [ "$SET_TRUST_CA" -eq 1 ]; then
+    EFFECTIVE_TRUST_MODE="$CLI_TRUST_CA"
+  elif [ -n "${CONNECTOR_INSTALL_TRUST_CA:-}" ]; then
+    EFFECTIVE_TRUST_MODE="$env_mode"
+  elif [ -n "$MAPPED_TRUST_CA" ]; then
+    EFFECTIVE_TRUST_MODE="$MAPPED_TRUST_CA"
+  else
+    EFFECTIVE_TRUST_MODE="auto"
+  fi
 }
 
 setup_arg_present() {
@@ -331,7 +426,7 @@ setup_arg_present() {
 
 require_source_package() {
   local missing=() path
-  for path in BUILD-INFO.json connector-control.sh connector-cli.sh connector-cli-install.sh \
+  for path in BUILD-INFO.json connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh \
     feedstock-connector-download feedstock-connector-ingest \
     dist/cli.js dist/server.js dist/instance.js runtime/bin/node bin/feedstock-connector; do
     if [ ! -f "$SOURCE_ROOT/$path" ] && [ ! -x "$SOURCE_ROOT/$path" ]; then
@@ -463,6 +558,7 @@ load_existing_state() {
     fi
     HAD_EXISTING=1
     EX_PORT="$(env_file_get "$STATE_FILE" CONNECTOR_PORT)"
+    EX_MCP_PORT="$(env_file_get "$STATE_FILE" MCP_PORT)"
     EX_CLI_PATH="$(env_file_get "$STATE_FILE" GLOBAL_CLI_PATH)"
     EX_INSTALLED_AT="$(env_file_get "$STATE_FILE" INSTALLED_AT)"
   fi
@@ -476,7 +572,7 @@ load_existing_state() {
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       base="$(basename "$entry")"
       case "$base" in
-        app|data|logs|.run|skills|.app.new.*|.app.old.*|.tmp-install.*|.skills.new.*|.skills.old.*) ;;
+        app|data|logs|.run|skills|.app.new.*|.app.old.*|.tmp-install.*|.skills.new.*|.skills.old.*|connector-ca-trust.sh) ;;
         *) usage_error "目标目录非空且不是已有 standalone 安装: $TARGET（发现 $base）" "请改用空目录，或清理现有文件后重试。" ;;
       esac
     done
@@ -492,6 +588,85 @@ compute_effective_port() {
   [ "$SET_PORT" -eq 1 ] && EFFECTIVE_PORT="$RAW_PORT"
   [ -n "$EFFECTIVE_PORT" ] || EFFECTIVE_PORT="$DEFAULT_PORT"
   validate_port "$EFFECTIVE_PORT" || usage_error "端口非法: $EFFECTIVE_PORT" "请使用 --port 指定 1..65535 的整数端口（默认 $DEFAULT_PORT）。"
+}
+
+# 端口占用预检（/dev/tcp 连接探测；不支持的 Bash 环境下静默跳过，由 setup/启动再校验）。
+port_in_use() { # host port
+  local host="$1" port="$2"
+  case "$host" in
+    0.0.0.0|::|''|localhost|::1) host="127.0.0.1" ;;
+  esac
+  (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null || return 1
+  exec 3>&- 3<&-
+  return 0
+}
+
+derive_existing_mcp_port() { # sets EXISTING_MCP_PORT (empty when not derivable)
+  EXISTING_MCP_PORT=""
+  [ "$HAD_EXISTING" -eq 1 ] || return 0
+  local candidate=""
+  if [ -f "$DATA_DIR/connector.json" ]; then
+    candidate="$(sed -n 's/.*"mcp_listen_port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/connector.json" 2>/dev/null | head -n1)"
+    if [ -n "$candidate" ] && { ! validate_port "$candidate" || [ "$candidate" = "$EX_PORT" ]; }; then
+      candidate=""
+    fi
+  fi
+  if [ -z "$candidate" ] && [ -n "$EX_MCP_PORT" ] && validate_port "$EX_MCP_PORT" && [ "$EX_MCP_PORT" != "$EX_PORT" ]; then
+    candidate="$EX_MCP_PORT"
+  fi
+  if [ -z "$candidate" ]; then
+    local base="${EX_PORT:-$DEFAULT_PORT}"
+    if validate_port "$base" && [ "$base" -lt 65535 ]; then
+      candidate=$((base + 1))
+    fi
+  fi
+  EXISTING_MCP_PORT="$candidate"
+}
+
+compute_effective_mcp_port() {
+  local candidate="" cfg_mcp=""
+  derive_existing_mcp_port
+  if [ "$SET_MCP_PORT" -eq 1 ]; then
+    candidate="$RAW_MCP_PORT"
+  elif [ -n "${CONNECTOR_MCP_PORT:-}" ]; then
+    candidate="${CONNECTOR_MCP_PORT}"
+  elif [ "$HAD_EXISTING" -eq 1 ]; then
+    candidate="$EXISTING_MCP_PORT"
+  elif [ -f "$DATA_DIR/connector.json" ]; then
+    # 从保留的 data/ 重装（install.env 已随卸载移除但 connector.json 仍在）：沿用已保存的 MCP 端口，
+    # 避免静默回落到 listen_port + 1。显式 --mcp-port / CONNECTOR_MCP_PORT 优先。
+    cfg_mcp="$(sed -n 's/.*"mcp_listen_port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/connector.json" 2>/dev/null | head -n1)"
+    if [ -n "$cfg_mcp" ] && validate_port "$cfg_mcp" && [ "$cfg_mcp" != "$EFFECTIVE_PORT" ]; then
+      candidate="$cfg_mcp"
+    fi
+  fi
+  if [ -z "$candidate" ]; then
+    if [ "$EFFECTIVE_PORT" -lt 65535 ]; then
+      candidate=$((EFFECTIVE_PORT + 1))
+    else
+      usage_error "无法推导 MCP 端口：listen_port=${EFFECTIVE_PORT} 时 listen_port + 1 超出 1..65535" "请使用 --mcp-port 指定 1..65535 且不同于连接器端口的 MCP 端口。"
+    fi
+  fi
+  if [ "$candidate" = "$EFFECTIVE_PORT" ] && [ "$SET_MCP_PORT" -eq 0 ] && [ -z "${CONNECTOR_MCP_PORT:-}" ] && [ "$EFFECTIVE_PORT" -lt 65535 ]; then
+    # 已保存的 MCP 端口与新连接器端口冲突且未显式指定时，按 listen_port + 1 推导。
+    candidate=$((EFFECTIVE_PORT + 1))
+  fi
+  validate_port "$candidate" || usage_error "MCP 端口非法: $candidate" "请使用 --mcp-port 指定 1..65535 的整数端口（默认连接器端口 + 1）。"
+  if [ "$candidate" = "$EFFECTIVE_PORT" ]; then
+    usage_error "MCP 端口不能与连接器端口相同: $candidate" "请使用 --mcp-port 指定不同端口（默认连接器端口 + 1）。"
+  fi
+  EFFECTIVE_MCP_PORT="$candidate"
+}
+
+preflight_listen_ports() {
+  # 仅首次安装预检：升级/重新配置由 setup 在停服后预检两端口，或启动失败时明确报错。
+  [ "$HAD_EXISTING" -eq 1 ] && return 0
+  if port_in_use 127.0.0.1 "$EFFECTIVE_PORT"; then
+    usage_error "连接器端口 $EFFECTIVE_PORT 已被占用" "请停止占用该端口的进程，或使用 --port 选择其他端口。"
+  fi
+  if port_in_use 127.0.0.1 "$EFFECTIVE_MCP_PORT"; then
+    usage_error "MCP 端口 $EFFECTIVE_MCP_PORT 已被占用" "请停止占用该端口的进程，或使用 --mcp-port 选择其他端口。"
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -516,6 +691,34 @@ prompt_interactive() {
     EFFECTIVE_PORT="$ans"
   fi
 
+  compute_effective_mcp_port
+  local mcp_default="$EFFECTIVE_MCP_PORT" candidate=""
+  while :; do
+    printf '本地 MCP HTTP 回环端口 [%s]: ' "$mcp_default" >&2
+    IFS= read -r ans || die "读取输入失败" "请在交互式终端中运行，或追加 --non-interactive 与所需参数。"
+    candidate="${ans:-$mcp_default}"
+    if ! validate_port "$candidate"; then
+      printf 'MCP 端口非法：%s（需要 1..65535 的整数），请重试。\n' "$candidate" >&2
+      continue
+    fi
+    if [ "$candidate" = "$EFFECTIVE_PORT" ]; then
+      printf 'MCP 端口不能与连接器端口相同（%s），请重试。\n' "$EFFECTIVE_PORT" >&2
+      continue
+    fi
+    if [ "$HAD_EXISTING" -eq 1 ] && [ "$candidate" = "$mcp_default" ]; then
+      # 升级/重配置时该端口由本实例的旧服务占用，停服后即释放；沿用已保存/默认端口直接确认，
+      # 不把自身占用误判为冲突。其他进程占用仍由停服后的 setup 预检或启动报错兜底。
+      EFFECTIVE_MCP_PORT="$candidate"
+      break
+    fi
+    if port_in_use 127.0.0.1 "$candidate"; then
+      printf 'MCP 端口 %s 已被占用，请重试或先停止占用进程。\n' "$candidate" >&2
+      continue
+    fi
+    EFFECTIVE_MCP_PORT="$candidate"
+    break
+  done
+
   if [ "$HAD_EXISTING" -eq 1 ]; then
     if [ "$RECONFIGURE" -eq 1 ]; then
       printf '已有安装将停服后重新运行 setup（--reconfigure）；数据目录保留。\n' >&2
@@ -537,6 +740,7 @@ prompt_interactive() {
     printf '\n将首次安装 feedstock 连接器：\n' >&2
     printf '  安装目录  %s\n' "$TARGET" >&2
     printf '  监听端口  %s\n' "$EFFECTIVE_PORT" >&2
+    printf '  MCP 端口  %s（HTTP 回环，仅 127.0.0.1）\n' "$EFFECTIVE_MCP_PORT" >&2
     printf '  首次安装会运行 setup；setup 将询问中心地址、CA 指纹/文件、数据源账户/PAT 与对外取数地址。\n' >&2
     printf '确认开始？[Y/n]: ' >&2
     IFS= read -r ans || die "读取输入失败" "请在交互式终端中运行，或追加 --non-interactive 与所需参数。"
@@ -596,9 +800,13 @@ install_global_cli() {
 
 write_connector_script() {
   local tmp="$TARGET/connector.sh.tmp.$$"
+  local helper_tmp="$TARGET/connector-ca-trust.sh.tmp.$$"
   cp "$SOURCE_ROOT/connector-control.sh" "$tmp" || die "复制实例控制入口失败: $tmp" "请检查安装目录权限后重试。"
   chmod 0755 "$tmp" || { rm -f "$tmp"; die "设置实例控制入口权限失败: $tmp" "请检查安装目录权限后重试。"; }
   mv -f "$tmp" "$TARGET/connector.sh" || { rm -f "$tmp"; die "写入实例控制入口失败: $TARGET/connector.sh" "请检查安装目录权限后重试。"; }
+  cp "$SOURCE_ROOT/connector-ca-trust.sh" "$helper_tmp" || { rm -f "$helper_tmp"; die "复制 CA 系统信任辅助库失败: $helper_tmp" "请检查安装目录权限后重试。"; }
+  chmod 0755 "$helper_tmp" || { rm -f "$helper_tmp"; die "设置 CA 系统信任辅助库权限失败: $helper_tmp" "请检查安装目录权限后重试。"; }
+  mv -f "$helper_tmp" "$TARGET/connector-ca-trust.sh" || { rm -f "$helper_tmp"; die "写入 CA 系统信任辅助库失败: $TARGET/connector-ca-trust.sh" "请检查安装目录权限后重试。"; }
 }
 
 write_install_state() {
@@ -614,6 +822,7 @@ write_install_state() {
     printf 'DATA_DIR=%s\n' "$(env_quote "$DATA_DIR")"
     printf 'CONNECTOR_DATA_DIR=%s\n' "$(env_quote "$DATA_DIR")"
     printf 'CONNECTOR_PORT=%s\n' "$(env_quote "$EFFECTIVE_PORT")"
+    printf 'MCP_PORT=%s\n' "$(env_quote "$EFFECTIVE_MCP_PORT")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$installed_at")"
@@ -720,13 +929,15 @@ cleanup_stage() {
 # ---------------------------------------------------------------------------
 
 run_setup() {
-  local -a args=(setup --install-dir "$DATA_DIR" --listen-port "$EFFECTIVE_PORT")
+  local -a args=(setup --install-dir "$DATA_DIR" --listen-port "$EFFECTIVE_PORT" --mcp-port "$EFFECTIVE_MCP_PORT")
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--public-fetch-url'; then
     args+=(--public-fetch-url "https://localhost:${EFFECTIVE_PORT}/v1/files/content")
   fi
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--non-interactive'; then
     args+=(--non-interactive)
   fi
+  # 宿主系统信任由安装器统一处理，setup 不再检查/提示/安装。
+  args+=(--no-install-system-ca)
   args+=(${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
   local node="$TARGET/app/runtime/bin/node" cli="$TARGET/app/dist/cli.js"
   [ -x "$node" ] || die "缺少连接器 Node 运行时: $node" "请重新解压完整发布包后重试。"
@@ -742,6 +953,25 @@ start_service() {
   fi
 }
 
+handle_host_system_trust() {
+  local ca_file="$DATA_DIR/secrets/ca.crt" interactive=0 status_state=""
+  [ "$NON_INTERACTIVE" -eq 0 ] && interactive=1
+  ca_trust_apply_host "$ca_file" "$EFFECTIVE_TRUST_MODE" "$interactive"
+  case "$CA_TRUST_ACTION" in
+    already_trusted|installed)
+      ok "系统信任: $CA_TRUST_SUMMARY"
+      ;;
+    *)
+      warn "系统信任: $CA_TRUST_SUMMARY"
+      if [ -n "${CA_TRUST_MANUAL_COMMAND:-}" ]; then warn "手工命令: $CA_TRUST_MANUAL_COMMAND"; fi
+      ;;
+  esac
+  status_state="$(ca_trust_action_state "$CA_TRUST_ACTION")"
+  ca_trust_update_install_env "$STATE_FILE" "$status_state" "${CA_TRUST_STORE:-}" \
+    || warn "未能把系统信任状态写入 install.env"
+  return 0
+}
+
 print_summary() {
   local label="$1" kept_note="$2"
   printf '\nfeedstock 连接器%s：\n' "$label" >&2
@@ -749,6 +979,7 @@ print_summary() {
   printf '  数据目录   %s%s\n' "$DATA_DIR" "$kept_note" >&2
   printf '  版本       %s\n' "$SOURCE_VERSION" >&2
   printf '  监听端口   %s\n' "$EFFECTIVE_PORT" >&2
+  printf '  MCP 地址   http://127.0.0.1:%s/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）\n' "$EFFECTIVE_MCP_PORT" >&2
   printf '  全局 CLI   %s\n' "$CLI_PATH" >&2
   printf '  控制入口   %s/connector.sh\n' "$TARGET" >&2
   printf '下一步：\n' >&2
@@ -764,6 +995,7 @@ print_summary() {
 main() {
   parse_args "$@"
   validate_setup_args
+  resolve_effective_trust_mode
   require_source_package
   detect_source_version
   resolve_install_dir "$RAW_INSTALL_DIR"
@@ -782,6 +1014,7 @@ main() {
   fi
 
   compute_effective_port
+  compute_effective_mcp_port
   if [ "$NON_INTERACTIVE" -eq 0 ]; then
     prompt_interactive
   fi
@@ -794,6 +1027,16 @@ main() {
     usage_error "变更监听端口需要同时重新运行 setup：请追加 --reconfigure" \
       "示例：bash install-connector.sh --reconfigure --port $EFFECTIVE_PORT --install-dir \"$TARGET\"（data/ 会保留）"
   fi
+
+  local mcp_changed=0
+  if [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EXISTING_MCP_PORT" ] && [ "$EFFECTIVE_MCP_PORT" != "$EXISTING_MCP_PORT" ]; then
+    mcp_changed=1
+  fi
+  if [ "$HAD_EXISTING" -eq 1 ] && [ "$mcp_changed" -eq 1 ] && [ "$RECONFIGURE" -eq 0 ]; then
+    usage_error "变更 MCP 端口需要同时重新运行 setup：请追加 --reconfigure" \
+      "示例：bash install-connector.sh --reconfigure --mcp-port $EFFECTIVE_MCP_PORT --install-dir \"$TARGET\"（data/ 会保留）"
+  fi
+  preflight_listen_ports
 
   NEED_SETUP=0
   if [ "$HAD_EXISTING" -eq 0 ] || [ "$RECONFIGURE" -eq 1 ]; then
@@ -865,6 +1108,8 @@ main() {
   log "启动连接器后台服务..."
   start_service
   ok "连接器服务已启动"
+
+  handle_host_system_trust
 
   if [ "$HAD_EXISTING" -eq 0 ]; then
     print_summary "安装完成" ""

@@ -9,7 +9,7 @@
 #     与连接器源码构建镜像；
 #   - 产出 feedstock-connector 镜像（标签 feedstock-connector:<version>），docker save 到 images/；
 #   - 最终包含安装/运行所需文件：一级目录 install-connector.sh、connector-control.sh、
-#     connector-cli.sh、connector-cli-install.sh、feedstock-connector-download、feedstock-connector-ingest、
+#     connector-cli.sh、connector-cli-install.sh、connector-ca-trust.sh、feedstock-connector-download、feedstock-connector-ingest、
 #     docker/connector-compose.yaml、安装文档、
 #     RELEASE-INFO、images/manifest.env 与 images/connector.tar；
 #     不含连接器源码、config.example.json、README/AGENTS、SKILL 或镜像构建文件；
@@ -125,10 +125,10 @@ docker save -o "$PKG/images/connector.tar" "$IMAGE_REF" || die "docker save 连�
 # 安装器、实例控制入口模板与全局 CLI 模板/安装辅助放在包顶层（与 install-connector.sh 同级）。
 git -C "$ROOT" archive --format=tar "$COMMIT" -- \
   scripts/install-connector.sh scripts/connector-control.sh \
-  scripts/connector-cli.sh scripts/connector-cli-install.sh \
+  scripts/connector-cli.sh scripts/connector-cli-install.sh scripts/connector-ca-trust.sh \
   docker/connector-compose.yaml \
   docs/connector.md docs/connector-setup.md docs/center-install.md | tar -xf - -C "$PKG" || die "复制连接器安装文件失败"
-for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
   [ -f "$PKG/scripts/$f" ] || die "提交 ${VERSION} 缺少 scripts/$f"
   mv "$PKG/scripts/$f" "$PKG/$f"
   chmod 0755 "$PKG/$f"
@@ -138,6 +138,7 @@ rmdir "$PKG/scripts" 2>/dev/null || true
 [ -f "$PKG/connector-control.sh" ] || die "发布包缺少 connector-control.sh"
 [ -f "$PKG/connector-cli.sh" ] || die "发布包缺少 connector-cli.sh"
 [ -f "$PKG/connector-cli-install.sh" ] || die "发布包缺少 connector-cli-install.sh"
+[ -f "$PKG/connector-ca-trust.sh" ] || die "发布包缺少 connector-ca-trust.sh"
 [ -f "$PKG/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
 
 # 从同一 commit 构建 agent CLI 到包顶层（安装器与全局 CLI 使用；与镜像同源）。
@@ -188,10 +189,10 @@ VERIFY="$WORK/verify"
 mkdir -p "$VERIFY"
 tar -xzf "$ARCHIVE" -C "$VERIFY" || die "连接器容器发布包解压失败"
 VTOP="$VERIFY/feedstock-connector-${VERSION}"
-for s in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+for s in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
   bash -n "$VTOP/$s" || die "发布包内 $s 语法错误"
 done
-for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh \
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh \
   feedstock-connector-download feedstock-connector-ingest \
   docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"

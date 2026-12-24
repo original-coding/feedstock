@@ -12,7 +12,7 @@ Windows 连接器以普通用户桌面上的后台应用交付，并与其他安
 - 安装后以托盘应用后台运行，不需要保留终端窗口，也不需要管理员权限；
 - 安装器生成实例控制入口 `<InstallDir>\connector.cmd`/`connector.ps1`，并把全局 CLI `feedstock-connector` 安装到用户 PATH 目录；全局 CLI 与容器/独立包共用命令面（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`）；
 - 配置、PAT、TLS 证书、CA 与原文存储在安装目录的 `data\` 下，升级时保留；
-- `setup`、`ingest`、`serve`、`download` 与 `mcp config` 仍复用现有 CLI 与配置格式；连接器 HTTPS 服务同时提供本地 MCP（`/mcp`，仅 loopback、连接器 PAT、三工具），中心、连接器协议和业务规则不变；
+- `setup`、`ingest`、`serve`、`download` 与 `mcp config` 仍复用现有 CLI 与配置格式；连接器同进程提供独立本地 MCP（HTTP 回环端口 `127.0.0.1:<mcp_listen_port>`，默认 `9046`，仅 loopback、Host 白名单、连接器 PAT、三工具、无需 CA），中心、连接器协议和业务规则不变；
 - 不要求安装 Node/npm，包内自带官方 Node 运行时；不注册 Windows Service，开机自启动为可选项；
 - 连接器包不含 `skills\`；Agent 数据治理 SKILL 独立打包交付，连接器操作只通过 agent 接入/下载工具进行。下载由 `feedstock-connector-download` 完成（统一入口 `feedstock-connector download` 委托），本地 MCP 配置由 `feedstock-connector mcp config` 离线输出。
 
@@ -93,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 1. 检查包根 `BUILD-INFO.json` 与所需模板（含全局 CLI 模板 marker/占位符校验），解析安装目录；校验安装目录/`install.env`/指针不是重解析点，已有安装须 `INSTALL_FORMAT=1` 且 `INSTALL_KIND` 为空或 `windows`，非空且非已有安装时仅允许 `current`、卸载后保留的 `data` 与临时残留。
 2. 先完成全局 CLI 目标目录与冲突判定（含交互确认），避免装到一半才发现冲突；此时尚未改动安装目录。
 3. 从 `logs\tray.pid`、`logs\connector.pid` 与进程命令行停止已有托盘/连接器；只将运行时所需文件复制到临时 `app` 目录并原子替换 `<InstallDir>\app`；清理 `<InstallDir>\skills`、`data\skills` 与 `.skills.*` 残留，**不触碰 `data\`**。复制失败时恢复原 `app`。
-4. 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本；若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\runtime\node.exe app\dist\cli.js setup --install-dir <InstallDir>\data`（支持 `-SetupArgs` 透传）；否则保留已有配置与连接器身份。端口默认 `9045`，升级沿用旧 `CONNECTOR_PORT` 或已有 `connector.json` 的 `listen_port`。
+4. 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本；若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\runtime\node.exe app\dist\cli.js setup --install-dir <InstallDir>\data`（支持 `-SetupArgs` 透传）；否则保留已有配置与连接器身份。HTTPS 端口默认 `9045`、MCP 回环端口默认 `9046`；升级沿用旧 `CONNECTOR_PORT`/已有 `connector.json` 的 `listen_port` 与 `MCP_PORT`/`mcp_listen_port`，也可用 `-McpPort` 指定 MCP 端口。
 5. 创建当前用户开始菜单快捷方式（托盘与卸载入口；参数带 `-InstallDir "<InstallDir>"`）；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector`（`DisplayName`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`QuietUninstallString` 追加 `-Yes`、`NoModify`、`NoRepair`）。
 6. 安装全局 CLI、按需追加 HKCU `Path`、写入当前实例指针；写 `install.env`（UTF-8 BOM + CRLF）与 `install-info.txt`。
 7. 默认不启动托盘；用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 自行启动；`-Start` 安装后立即启动。

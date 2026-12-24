@@ -1,12 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import net from 'node:net';
 import { join } from 'node:path';
 import { makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { getFreePort } from './helpers/stack';
 import { createExternalLeaf } from './helpers/setup-certs';
-import { caFingerprintOf, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
+import { caFingerprintOf, makeFakeTrustRoot, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
 import { loadConfig } from '../src/config';
 
 let certDir: string;
@@ -45,10 +46,12 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       const port = await getFreePort('127.0.0.1');
       const out = await runSetupWithIo(['--install-dir', dir], {
         interactive: true,
+        env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
         answers: {
           '中心 URL': center.url,
           '监听地址': '127.0.0.1',
           '监听端口': String(port),
+          'MCP HTTP 回环端口': '',
           '对外取数地址': '',
           '本机 API 地址': '',
           '存储目录': '',
@@ -69,8 +72,8 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       });
       assert.equal(out.code, 0, out.stderr);
       assert.equal(out.stderr, '');
-      assert.equal(out.prompts.length >= 18, true, `expected at least 18 prompts, got ${out.prompts.length}`);
-      for (const fragment of ['中心 URL', '监听端口', '对外取数地址', 'CA 信任来源', 'CA SHA-256 指纹', '安装到系统信任', '密码（不回显）', '新密码', '再次输入新密码']) {
+      assert.equal(out.prompts.length >= 19, true, `expected at least 19 prompts, got ${out.prompts.length}`);
+      for (const fragment of ['中心 URL', '监听端口', 'MCP HTTP 回环端口', '对外取数地址', 'CA 信任来源', 'CA SHA-256 指纹', '安装到系统信任', '密码（不回显）', '新密码', '再次输入新密码']) {
         assert.equal(
           out.prompts.some((question) => question.includes(fragment)),
           true,
@@ -93,6 +96,7 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       const rawConfig = JSON.parse(readFileSync(join(dir, 'connector.json'), 'utf8'));
       assert.equal(rawConfig.listen_host, '127.0.0.1');
       assert.equal(rawConfig.listen_port, port);
+      assert.equal(rawConfig.mcp_listen_port, port + 1, 'interactive default MCP port is connector port + 1');
       assert.equal(rawConfig.public_fetch_url, `https://127.0.0.1:${port}/v1/files/content`);
       assert.equal(rawConfig.local_api_url, `https://127.0.0.1:${port}`);
       assert.equal(rawConfig.storage_dir, join(dir, 'storage'));
@@ -161,7 +165,9 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+            'MCP HTTP 回环端口': '',
             'CA SHA-256 指纹': 'yes',
             '安装到系统信任': 'n',
             'TLS 证书来源': '2',
@@ -191,6 +197,7 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
       const config = loadConfig(join(dir, 'connector.json'));
       assert.equal(config.connector_id, connector.connector_id);
       assert.equal(config.credential, connector.credential);
+      assert.equal(config.mcp_listen_port, port + 1);
       assert.equal(readFileSync(join(dir, 'secrets', 'pat.txt'), 'utf8').trim(), patToken);
       assert.equal(readFileSync(join(dir, 'secrets', 'tls.crt'), 'utf8').trim(), leaf.certPem.trim());
       assert.match(out.stdout, /已有证书/);
@@ -216,6 +223,7 @@ test('interactive flow: declining the CA fingerprint confirmation aborts before 
           '中心 URL': center.url,
           '监听地址': '127.0.0.1',
           '监听端口': String(port),
+          'MCP HTTP 回环端口': '',
           '对外取数地址': '',
           '本机 API 地址': '',
           '存储目录': '',
@@ -276,7 +284,9 @@ test('interactive flow: a weak new password is rejected and re-prompted before t
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+            'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
             '密码（不回显）': 'AlicePassw0rd!',
             'TLS 证书来源': '',
@@ -343,7 +353,9 @@ test('interactive flow: choosing an existing PAT file skips login and PAT creati
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+            'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
             'TLS 证书来源': '',
             '连接器身份': '',
@@ -363,6 +375,89 @@ test('interactive flow: choosing an existing PAT file skips login and PAT creati
       assert.equal(outputOf(out).includes(patToken), false);
     });
   } finally {
+    await center.stop();
+  }
+});
+
+
+test('interactive flow: MCP port defaults to listen_port + 1, rejects conflicts/busy ports and re-prompts', async () => {
+  const center = await startFakeCenter(certs);
+  const blocker = net.createServer();
+  try {
+    const patToken = center.mintPat('alice', 'interactive-mcp-port');
+    await withDir(async (dir) => {
+      const port = await getFreePort('127.0.0.1');
+      let blockedPort = await getFreePort('127.0.0.1');
+      while (blockedPort === port || blockedPort === port + 1) blockedPort = await getFreePort('127.0.0.1');
+      let chosenPort = await getFreePort('127.0.0.1');
+      while (chosenPort === port || chosenPort === blockedPort || chosenPort === port + 1) {
+        chosenPort = await getFreePort('127.0.0.1');
+      }
+      await new Promise<void>((resolvePromise, reject) => {
+        blocker.once('error', reject);
+        blocker.listen(blockedPort, '127.0.0.1', () => resolvePromise());
+      });
+      const patFile = writeSecretFile(dir, 'input.pat', `${patToken}\n`);
+      let mcpAttempts = 0;
+      const out = await runSetupWithIo(
+        [
+          '--install-dir',
+          dir,
+          '--center-url',
+          center.url,
+          '--listen-host',
+          '127.0.0.1',
+          '--listen-port',
+          String(port),
+          '--public-fetch-url',
+          `https://127.0.0.1:${port}/v1/files/content`,
+          '--local-api-url',
+          `https://127.0.0.1:${port}`,
+          '--storage-dir',
+          join(dir, 'storage'),
+          '--allowed-origins',
+          center.url,
+          '--software-version',
+          '0.1.0',
+          '--heartbeat-interval-ms',
+          '15000',
+          '--ca-file',
+          certs.caCert,
+          '--pat-file',
+          patFile,
+        ],
+        {
+          interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
+          answers: {
+            'MCP HTTP 回环端口': (question) => {
+              mcpAttempts += 1;
+              assert.ok(question.includes(`[${port + 1}]`), `default MCP port should be listen_port + 1 in ${question}`);
+              if (mcpAttempts === 1) return String(port);
+              if (mcpAttempts === 2) return String(blockedPort);
+              return String(chosenPort);
+            },
+            'CA SHA-256 指纹': 'yes',
+            '安装到系统信任': 'n',
+            'TLS 证书来源': '',
+            '连接器身份': '',
+          },
+        },
+      );
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(out.stderr, '');
+      assert.equal(mcpAttempts, 3);
+      assert.match(out.stdout, /MCP 端口不能与连接器监听端口相同/);
+      assert.match(out.stdout, /MCP HTTP 回环端口 \d+（127\.0\.0\.1）已被占用/);
+      const rawConfig = JSON.parse(readFileSync(join(dir, 'connector.json'), 'utf8'));
+      assert.equal(rawConfig.listen_port, port);
+      assert.equal(rawConfig.mcp_listen_port, chosenPort);
+      assert.equal(loadConfig(join(dir, 'connector.json')).mcp_listen_port, chosenPort);
+      assert.equal(center.requestsFor('/api/v1/connectors/create').length, 1);
+      assert.equal(outputOf(out).includes(patToken), false);
+    });
+  } finally {
+    await new Promise<void>((resolvePromise) => blocker.close(() => resolvePromise()));
     await center.stop();
   }
 });

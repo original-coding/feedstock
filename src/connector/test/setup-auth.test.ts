@@ -374,6 +374,7 @@ test('environment fallbacks: center URL, CA fingerprint, PAT and username can co
       const out = await runSetupWithIo(
         [
           '--non-interactive',
+          '--no-install-system-ca',
           '--install-dir',
           dir,
           '--listen-host',
@@ -476,6 +477,7 @@ test('login via --password-stdin reads a single-line password without echoing it
       const out = await runSetupWithIo(
         [
           '--non-interactive',
+          '--no-install-system-ca',
           '--install-dir',
           dir,
           '--center-url',

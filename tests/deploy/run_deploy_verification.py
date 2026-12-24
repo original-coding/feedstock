@@ -9,15 +9,20 @@
      调用全局 CLI 验证帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）。
   3. 经全局 CLI ingest L1 夹具（含宿主绝对 local_disk_path）→ 中心检索/详情 → fetch-ticket →
      直连连接器下载并校验 SHA-256。
-  4. 连接器内嵌本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、
-     无下载工具、instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、
-     三工具真实中心调用（搜索/详情/访问申请与溯源、错误映射、日志无 q/purpose/tags/原文）。
-  5. 全局 CLI `mcp config`（`--json` 字段/URL/PAT/CA/指纹/data_dir/download_command/mcpServers/instructions；
-     `--client` 可直接粘贴的完整 JSON，且用其 url/headers 实际调用 `/mcp`；--home 多实例、离线、
-     PAT 缺失/未 setup）与 `download`（真实取数、六字段、字节/SHA-256、
-     --force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）；PAT 缺失/轮换对 `/mcp` 即时生效。
-  6. 第二实例（bob 所有）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请 L2 原文，申请 pending
-     与审计/待办可见；同目录重跑独立安装器升级保留 data/ 与连接器身份、清理旧 skills、服务与 MCP 恢复。
+  4. 连接器内嵌本地 MCP 实栈：明文 HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list
+     （与 spec/mcp 精确一致、三工具、无下载工具、instructions 指引 CLI 下载与 `ca trust`）、无/错 PAT 401、
+     Origin/方法/媒体类型/协议版本拒绝、Host 白名单（允许/缺失/其他/重复）、仅回环监听、旧 HTTPS `/mcp` 404、
+     MCP 端口不提供 `/v1/*`/`/health`；三工具真实中心调用（搜索/详情/访问申请与溯源、错误映射、
+     日志无 q/purpose/tags/原文）；MCP 端口占用启动失败与恢复。
+  5. 全局 CLI `mcp config`（HTTP 回环 URL；`--json` 9 字段与 CA 字段保留；`--client` 可直接粘贴的完整
+     JSON，且用其 url/headers 实际调用 `/mcp`；--home 多实例、离线、旧配置缺 `mcp_listen_port` 时按
+     `listen_port + 1` 推导、非法 MCP 端口退出 2、PAT 缺失/未 setup）、`download`（真实取数、六字段、
+     字节/SHA-256、--force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）、`ca download`/`ca trust`
+     （实例 CA/中心获取、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1 与手工命令、
+     只落文件不改系统信任；fake root 与 fake sudo 隔离，不触碰宿主信任）；PAT 缺失/轮换对 `/mcp` 即时生效。
+  6. 第二实例（bob 所有，显式不同 MCP 端口）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请
+     L2 原文，申请 pending 与审计/待办可见；同目录重跑独立安装器升级保留 data/、连接器身份与默认 MCP
+     端口、清理旧 skills、服务与 MCP 恢复；`--trust-system-ca` 在 fake root/fake sudo 下失败不误报。
   7. 卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理。
   8. 同目录重跑中心安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
@@ -81,7 +86,7 @@ STATUS_JSON_FIELDS = [
 ]
 INFO_JSON_FIELDS = [
     "install_format", "install_kind", "install_dir", "config_path",
-    "pat_file", "center_url", "control_entry", "source_version",
+    "pat_file", "center_url", "control_entry", "source_version", "mcp_url",
 ]
 # `feedstock-connector download --json` 固定字段（按序）。
 DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
@@ -159,6 +164,8 @@ class DeployCtx:
         self.project = args.project
         self.center_port = args.center_port
         self.connector_port = args.connector_port
+        # 独立包 A 使用默认 MCP 端口 = listen_port + 1；B 安装时显式指定不同端口。
+        self.connector_mcp_port = args.connector_port + 1
         self.access_host = args.access_host
         self.web_origin = f"https://{self.access_host}:{self.center_port}"
         self.center_package = Path(args.center_package).resolve()
@@ -239,6 +246,7 @@ class DeployCtx:
         self.bob_user_id = ""
         self.bob_pat = ""
         self.b_port = 0
+        self.b_mcp_port = 0
         self.bob_project_id = ""
         self.bob_project_name = ""
         self.bob_file_id = ""
@@ -269,6 +277,7 @@ class DeployCtx:
         self.mcp_report: dict = {}
         self.download_report: dict = {}
         self.mcp_config_report: dict = {}
+        self.ca_cli_report: dict = {}
 
     # -- 秘密与脱敏 ---------------------------------------------------------
     def add_secret(self, cat: str, value: str | None) -> None:
@@ -311,6 +320,10 @@ class DeployCtx:
                 cfg.mkdir(parents=True, exist_ok=True)
                 env["DOCKER_CONFIG"] = str(cfg)
         for k in ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROFILES"):
+            env.pop(k, None)
+        # 宿主信任/端口相关变量不继承外部环境；需要时由测试显式注入 fake root/fake sudo。
+        for k in ("CONNECTOR_CA_TRUST_ROOT", "CONNECTOR_CA_TRUST_EUID", "CONNECTOR_INSTALL_TRUST_CA",
+                  "CENTER_INSTALL_TRUST_CA", "CONNECTOR_MCP_PORT"):
             env.pop(k, None)
         # 验收用中心离线阈值：compose 以 shell 环境覆盖 env 文件中的默认值。
         env["CONNECTOR_OFFLINE_AFTER"] = CONNECTOR_OFFLINE_AFTER
@@ -540,6 +553,8 @@ def preflight(ctx: DeployCtx) -> None:
             must(p.is_file() and p.stat().st_size > 0, f"缺少产物: {mask_path(p)}")
         must(H.port_is_free(ctx.center_port), f"中心端口 {ctx.center_port} 已被占用；请使用 --center-port 指定空闲端口")
         must(H.port_is_free(ctx.connector_port), f"连接器端口 {ctx.connector_port} 已被占用；请使用 --connector-port 指定空闲端口")
+        must(H.port_is_free(ctx.connector_mcp_port),
+             f"默认 MCP 端口 {ctx.connector_mcp_port}（连接器端口 + 1）已被占用；请先释放该端口")
         stale = ctx.stale_resources()
         must(not stale, f"检测到 {ctx.project} 残留资源（{', '.join(stale)}）；请先清理或加 --reset-stale")
 
@@ -572,7 +587,8 @@ def preflight(ctx: DeployCtx) -> None:
         ltops = [p for p in ldst.iterdir() if p.is_dir()]
         must(len(ltops) == 1, "Linux 连接器包顶层目录不唯一")
         ctx.connector_pkg_dir = ltops[0]
-        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh"):
+        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
+                     "connector-ca-trust.sh"):
             must((ctx.connector_pkg_dir / name).is_file(), f"Linux 连接器包缺少顶层 {name}")
         must(os.access(ctx.connector_pkg_dir / "install-connector.sh", os.X_OK), "Linux 连接器包 install-connector.sh 不可执行")
         for name in ("skills", "scripts", "src", "tests", "test"):
@@ -668,14 +684,18 @@ def preflight(ctx: DeployCtx) -> None:
 # ---------------------------------------------------------------------------
 # 阶段 1：中心安装 + 布局/证书/密码/签发开启
 # ---------------------------------------------------------------------------
-def run_installer(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 1500) -> subprocess.CompletedProcess:
+def run_installer(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 1500,
+                  env_overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     cmd = ["bash", str(ctx.center_script), "--non-interactive", *args]
-    return ctx.run(label, cmd, cwd=ctx.center_pkg_dir, timeout=timeout)
+    env = ctx.docker_env()
+    if env_overrides:
+        env.update(env_overrides)
+    return ctx.run(label, cmd, cwd=ctx.center_pkg_dir, timeout=timeout, env=env)
 
 
 def install_base_args(ctx: DeployCtx, install_dir: Path, *, issuance: str, tls_mode: str = "self-signed",
                       build: bool = True, extra: list[str] | None = None,
-                      port: int | None = None) -> list[str]:
+                      port: int | None = None, trust: str = "no") -> list[str]:
     args = [
         "--install-dir", str(install_dir),
         "--host", ctx.access_host,
@@ -689,6 +709,10 @@ def install_base_args(ctx: DeployCtx, install_dir: Path, *, issuance: str, tls_m
     ]
     if not build:
         args.append("--no-build")
+    if trust == "no":
+        args.append("--no-trust-system-ca")
+    elif trust == "yes":
+        args.append("--trust-system-ca")
     if extra:
         args.extend(extra)
     return args
@@ -872,6 +896,11 @@ def phase_install(ctx: DeployCtx) -> None:
         )
         if proc.returncode != 0:
             raise FatalError(f"安装失败: {ctx.fail_tail('install-main', proc, 40)}")
+        iout = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        expect("系统信任" in iout and "跳过" in iout, "中心安装输出应说明系统信任已跳过（--no-trust-system-ca）")
+        expect("--no-trust-system-ca" in iout, "中心安装输出应说明跳过原因 --no-trust-system-ca")
+        expect("手工命令" in iout or "ca trust" in iout, "中心安装输出应给出手工信任命令提示")
+        ctx.scan_text_secrets("install-main", iout)
         expect(ctx.install_dir.is_dir(), "安装目录未创建")
         expect((ctx.install_dir / "center.sh").is_file(), "缺少 center.sh 管理入口")
         expect((ctx.install_dir / "app" / "docker" / "compose.connector-ca.yaml").is_file(), "缺少启用签发的 Compose 覆盖文件")
@@ -883,7 +912,11 @@ def phase_install(ctx: DeployCtx) -> None:
         assert_state_identity(ctx, state, "主安装")
         expect_eq(state.get("TLS_MODE"), "self-signed", "主安装 TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "1", "主安装 ISSUANCE_ENABLED")
-        expect_eq(state.get("CA_TRUST_INSTALLED"), "0", "主安装不应自动写系统信任")
+        expect_eq(state.get("CA_TRUST_STATE"), "skipped", "主安装 install.env CA_TRUST_STATE")
+        expect("deploy-ca.crt" in state.get("CA_TRUST_STORE", ""), "主安装跳过时 CA_TRUST_STORE 记录目标锚文件")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "主安装 install.env 不应再写旧信任字段")
+        info_txt = (ctx.install_dir / "install-info.txt").read_text(encoding="utf-8", errors="replace")
+        expect("系统信任" in info_txt and "跳过" in info_txt, "install-info.txt 应说明系统信任已跳过")
         assert_cert_layout(ctx, "主安装")
         ca_key = ctx.install_dir / "app" / "tmp" / "certs" / "ca.key"
         expect(ca_key.is_file(), "启用签发时缺少 ca.key")
@@ -1055,8 +1088,13 @@ def run_wrapper(ctx: DeployCtx, label: str, args: list[str], *, timeout: float =
 
 def install_connector(ctx: DeployCtx, label: str, install_dir: Path, *, port: int,
                       cli_dir: Path | None, setup_args: list[str] | None = None,
-                      timeout: float = 300) -> subprocess.CompletedProcess:
-    """调用包顶层 install-connector.sh 非交互安装/升级到隔离安装目录。"""
+                      timeout: float = 300, mcp_port: int | None = None, trust: str = "no",
+                      env_overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """调用包顶层 install-connector.sh 非交互安装/升级到隔离安装目录。
+
+    trust: "no" 传 `--no-trust-system-ca`；"yes" 传 `--trust-system-ca`；"none" 不传（默认自动检查，
+    用于 fake root 已信任场景）。`env_overrides` 可注入 `CONNECTOR_CA_TRUST_ROOT` 等测试接缝。
+    """
     must(ctx.connector_pkg_dir is not None, "连接器包未解压")
     args = [
         "bash", str(ctx.connector_pkg_dir / "install-connector.sh"),
@@ -1064,11 +1102,17 @@ def install_connector(ctx: DeployCtx, label: str, install_dir: Path, *, port: in
         "--install-dir", str(install_dir),
         "--port", str(port),
     ]
+    if mcp_port is not None:
+        args += ["--mcp-port", str(mcp_port)]
+    if trust == "no":
+        args += ["--no-trust-system-ca"]
+    elif trust == "yes":
+        args += ["--trust-system-ca"]
     if cli_dir is not None:
         args += ["--cli-dir", str(cli_dir)]
     if setup_args:
         args += ["--", *setup_args]
-    return ctx.run_connector(label, args, cwd=ctx.connector_pkg_dir, timeout=timeout)
+    return ctx.run_connector(label, args, cwd=ctx.connector_pkg_dir, timeout=timeout, overrides=env_overrides)
 
 
 def setup_args_for_instance(ctx: DeployCtx, *, pat_file: Path | None = None,
@@ -1099,6 +1143,22 @@ def free_port_near(start: int) -> int:
         if H.port_is_free(port):
             return port
     raise FatalError("未找到空闲端口")
+
+
+def fake_trust_root(ctx: DeployCtx, name: str, ca_path: Path | str, *, trusted: bool) -> Path:
+    return H.make_fake_trust_root(ctx.work / "trust-roots" / name, ca_path, trusted=trusted)
+
+
+def trust_env(ctx: DeployCtx, root: Path, *, euid: str | None = None,
+              fake_sudo_bin: Path | None = None, **extra: str) -> dict[str, str]:
+    """构造 fake root / fake sudo 环境，避免自动化验证触碰宿主系统信任。"""
+    env = {"CONNECTOR_CA_TRUST_ROOT": str(root)}
+    if euid is not None:
+        env["CONNECTOR_CA_TRUST_EUID"] = str(euid)
+    if fake_sudo_bin is not None:
+        env["PATH"] = f"{fake_sudo_bin}:{ctx.connector_env()['PATH']}"
+    env.update(extra)
+    return env
 
 
 def parse_json_stdout(proc: subprocess.CompletedProcess, label: str) -> dict:
@@ -1161,17 +1221,18 @@ def mint_pat_via_oauth(ctx: DeployCtx, *, username: str, password: str, name: st
     return pat
 
 
-def connector_mcp_probe(ctx: DeployCtx, *, which: str = "a", lan_url: bool = False) -> M.McpProbe:
-    """构造已安装连接器的 `/mcp` 客户端（A：alice 实例；B：bob 实例）。"""
+def connector_mcp_probe(ctx: DeployCtx, *, which: str = "a", https_old: bool = False) -> M.McpProbe:
+    """构造已安装连接器的 MCP 客户端（A：alice 实例；B：bob 实例；默认 HTTP 回环，无需 CA）。
+
+    https_old=True 时返回 HTTPS 连接器端口上的 `/mcp` 客户端，仅用于断言旧端点已移除（404）。
+    """
     if which == "b":
-        port, pat, ca = ctx.b_port, ctx.bob_pat, ctx.connector_ca_b
+        port, mcp_port, pat, ca = ctx.b_port, ctx.b_mcp_port, ctx.bob_pat, ctx.connector_ca_b
     else:
-        port, pat, ca = ctx.connector_port, ctx.alice_pat, ctx.connector_ca
-    if lan_url:
-        ip = M.lan_ipv4()
-        must(ip is not None, "本机无可用非 loopback IPv4，无法验证非 loopback 拒绝")
-        return M.McpProbe(f"https://{ip}:{port}/mcp", pat, None, label=f"{which}-lan")
-    return M.McpProbe(f"https://127.0.0.1:{port}/mcp", pat, ca, label=which)
+        port, mcp_port, pat, ca = ctx.connector_port, ctx.connector_mcp_port, ctx.alice_pat, ctx.connector_ca
+    if https_old:
+        return M.McpProbe(f"https://127.0.0.1:{port}/mcp", pat, ca, label=f"{which}-https-old")
+    return M.McpProbe(f"http://127.0.0.1:{mcp_port}/mcp", pat, None, label=which)
 
 
 def captured_text(ctx: DeployCtx, label: str) -> str:
@@ -1267,7 +1328,8 @@ def assert_status_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: s
 def assert_info_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str = "standalone",
                      version: str = "", overrides: dict[str, str] | None = None,
                      prefix: list[str] | None = None,
-                     expect_exit: int = 0) -> tuple[subprocess.CompletedProcess, dict]:
+                     expect_exit: int = 0,
+                     mcp_port: int | None = None) -> tuple[subprocess.CompletedProcess, dict]:
     proc = connector_cli(ctx, label, [*(prefix or []), "info", "--json"], overrides=overrides)
     expect_eq(proc.returncode, expect_exit, f"{label} 退出码")
     expect_eq((proc.stderr or "").strip(), "", f"{label} stderr 应为空（stdout 仅 JSON）")
@@ -1282,17 +1344,20 @@ def assert_info_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str
     expect_eq(data.get("center_url"), ctx.web_origin, f"{label} center_url")
     if version:
         expect_eq(data.get("source_version"), version, f"{label} source_version")
+    want_mcp_port = ctx.connector_mcp_port if mcp_port is None else mcp_port
+    expect_eq(data.get("mcp_url"), f"http://127.0.0.1:{want_mcp_port}/mcp", f"{label} mcp_url")
     ctx.scan_text_secrets(label, (proc.stdout or "") + (proc.stderr or ""))
     return proc, data
 
 
 def wait_connector_state(ctx: DeployCtx, *, install_dir: Path, want_state: str, want_online,
                          timeout: float = 45, overrides: dict[str, str] | None = None) -> dict:
-    """轮询 status --json 直到进程/在线状态满足期望（轮询不写入扫描目标）。"""
+    """轮询指定安装目录的 status --json，直到进程/在线状态满足期望（不依赖当前指针；不写入扫描目标）。"""
     deadline = time.time() + timeout
     last = "未开始"
     while time.time() < deadline:
-        proc = connector_cli(ctx, "connector:status-poll", ["status", "--json"], scan=False, overrides=overrides)
+        proc = connector_cli(ctx, "connector:status-poll", ["--home", str(install_dir), "status", "--json"],
+                             scan=False, overrides=overrides)
         if proc.returncode == 0:
             try:
                 data = json.loads((proc.stdout or "").strip())
@@ -1355,6 +1420,9 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect(not any(old in f for f in rel_paths), f"连接器 Linux 包不应包含旧独立 MCP 资产 {old}")
         for embedded in ("dist/mcp.js", "dist/mcp-tools.js", "dist/download.js", "dist/server.js", "dist/cli.js"):
             expect(embedded in rel_paths, f"连接器 Linux 包应包含内嵌 MCP/下载运行时 {embedded}")
+        for top in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
+                    "connector-ca-trust.sh"):
+            expect(top in rel_paths, f"连接器 Linux 包顶层应包含 {top}（顶层 5 文件）")
         win_names = ctx.windows_info["names"]
         expect(not any("feedstock-mcp" in n.lower() for n in win_names), "Windows 包不应包含旧独立 MCP 文件")
         wroot = ctx.windows_info["root"]
@@ -1363,20 +1431,23 @@ def phase_connector(ctx: DeployCtx) -> None:
         with zipfile.ZipFile(ctx.connector_windows) as zf:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
             win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
-        for token in ("Invoke-Download", "Invoke-McpConfig", "--client", "mcpServers",
-                      "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"):
+        for token in ("Invoke-Download", "Invoke-McpConfig", "Invoke-Ca", "--client", "mcpServers",
+                      "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>",
+                      "mcp_listen_port", "ca download", "ca trust", "CurrentUser\\Root", "LocalMachine\\Root",
+                      "certutil.exe"):
             expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")
         expect("mcp_servers" not in win_connector_ps1 and "mcp_servers" not in win_cli_ps1,
                "Windows 模板不应再输出 mcp_servers")
         expect("feedstock_download_file" not in win_connector_ps1, "Windows connector.ps1 不应包含旧下载工具")
         expect("feedstock-mcp" not in win_connector_ps1 and "feedstock-mcp" not in win_cli_ps1,
                "Windows 模板不应引用旧独立 MCP")
-        for token in ("'download'", "'mcp'"):
+        for token in ("'download'", "'mcp'", "'ca'", "ca download", "ca trust"):
             expect(token in win_cli_ps1, f"Windows 全局 CLI 模板缺少 {token} 命令映射")
         ih = ctx.run_connector("connector:installer-help", ["bash", str(pkg / "install-connector.sh"), "--help"], cwd=pkg)
         expect_eq(ih.returncode, 0, "install-connector.sh --help 退出码")
         ihelp = (ih.stdout or "") + (ih.stderr or "")
-        for token in ("--install-dir", "--cli-dir", "--force-cli", "--non-interactive", "feedstock-connector", "uninstall", "--reconfigure"):
+        for token in ("--install-dir", "--cli-dir", "--force-cli", "--non-interactive", "feedstock-connector", "uninstall",
+                      "--reconfigure", "--mcp-port", "--trust-system-ca", "--no-trust-system-ca"):
             expect(token in ihelp, f"install-connector.sh --help 缺少 {token}")
         expect("skills" not in ihelp and "技能" not in ihelp, "install-connector.sh --help 不应提及技能目录")
         ctx.scan_text_secrets("connector:installer-help", ihelp)
@@ -1389,7 +1460,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect((vp.stdout + vp.stderr).strip() != "", "连接器包 --version 输出为空")
         sh = run_wrapper(ctx, "connector:setup-help", ["setup", "--help"])
         expect_eq(sh.returncode, 0, "连接器 setup --help 退出码")
-        for token in ("--non-interactive", "--ca-fingerprint", "--new-password-file", "--pat-file"):
+        for token in ("--non-interactive", "--ca-fingerprint", "--new-password-file", "--pat-file", "--mcp-port",
+                      "--install-system-ca", "--no-install-system-ca"):
             expect(token in (sh.stdout + sh.stderr), f"连接器 setup --help 缺少 {token}")
         ctx.capture("connector:package-info", json.dumps({
             "linux_build": ctx.connector_build.get("commit"),
@@ -1397,11 +1469,12 @@ def phase_connector(ctx: DeployCtx) -> None:
             "linux_files": sum(1 for p in pkg.rglob("*") if p.is_file()),
             "windows": {k: v for k, v in ctx.windows_info.items() if k != "names"},
             "windows_manual_acceptance": [
-                "Windows 原生安装/升级/托盘启停与 -Start/-AutoStart/-NoAutoStart",
+                "Windows 原生安装/升级/托盘启停与 -Start/-AutoStart/-NoAutoStart、-McpPort/MCP_PORT",
                 "全局 CLI 目标选择（WindowsApps/用户 PATH）、HKCU Path 更新、-CliDir/-ForceCli 冲突交互",
                 "当前实例指针 ACL（icacls）与重解析点校验",
                 "卸载确认/-Yes/-PurgeData、PATH/CLI/指针/快捷方式/注册表归属清理与自删除",
-                "Windows 证书存储/系统信任与 PowerShell 5.1 中文输出",
+                "Windows 本地 HTTP /mcp、mcp config、download、ca download/ca trust 与 CurrentUser/LocalMachine 根/certutil（-TrustSystemCa/-NoTrustSystemCa）",
+                "PowerShell 5.1 中文输出与系统信任交互",
             ],
         }, ensure_ascii=False, indent=2))
         print(f"  Linux 包: {mask_path(ctx.connector_linux)}（{H.sha256_file(ctx.connector_linux)[:12]}…）", flush=True)
@@ -1417,7 +1490,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             ctx,
             "connector:setup-wrong-fingerprint",
             [
-                "setup", "--non-interactive",
+                "setup", "--non-interactive", "--no-install-system-ca",
                 "--install-dir", str(neg_dir),
                 "--center-url", ctx.web_origin,
                 "--ca-fingerprint", wrong_fp,
@@ -1462,6 +1535,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("Setup 完成" in out, "安装输出未显示 Setup 完成")
         expect("connector.json" in out, "安装输出未给出 connector.json 位置")
         expect("pat.txt" in out, "安装输出未给出 PAT 文件位置")
+        expect("系统信任" in out and "跳过" in out, "安装输出应说明系统信任已跳过（--no-trust-system-ca）")
+        expect("--no-trust-system-ca" in out, "安装输出应说明跳过原因 --no-trust-system-ca")
+        expect("ca trust" in out, "跳过系统信任时应提示可运行 feedstock-connector ca trust")
+        expect(f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp" in out, "安装输出应显示 MCP HTTP 地址")
         for rel, want_mode in (
             ("app/dist/server.js", None),
             ("app/dist/cli.js", None),
@@ -1486,6 +1563,11 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(state.get("DATA_DIR"), str(ctx.connector_data), "install.env DATA_DIR")
         expect_eq(state.get("CONNECTOR_DATA_DIR"), str(ctx.connector_data), "install.env CONNECTOR_DATA_DIR")
         expect_eq(state.get("CONNECTOR_PORT"), str(ctx.connector_port), "install.env CONNECTOR_PORT")
+        expect_eq(state.get("MCP_PORT"), str(ctx.connector_mcp_port), "install.env MCP_PORT 默认应为连接器端口 + 1")
+        expect_eq(state.get("CA_TRUST_STATE"), "skipped", "install.env CA_TRUST_STATE（--no-trust-system-ca）")
+        store_skip = state.get("CA_TRUST_STORE", "")
+        expect(store_skip == "" or store_skip.endswith("feedstock-connector-ca.crt"),
+               "跳过时 CA_TRUST_STORE 应为空或锚文件路径（不应记录已安装）")
         expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_VERSION")
         expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
@@ -1512,7 +1594,8 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect_eq(p.returncode, 0, f"feedstock-connector {' '.join(cli_args)} 退出码")
         hp = connector_cli(ctx, "connector:cli-help", ["--help"])
         hout = (hp.stdout or "") + (hp.stderr or "")
-        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例"):
+        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例",
+                      "ca download", "ca trust"):
             expect(token in hout, f"全局 CLI 帮助缺少 {token}")
         vp = connector_cli(ctx, "connector:cli-version", ["--version"])
         expect_eq(vp.returncode, 0, "全局 CLI --version 退出码")
@@ -1526,6 +1609,8 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect("下一步" in bout or "feedstock-connector" in bout, "非法命令提示应给出下一步或命令")
             ctx.scan_text_secrets("connector:cli-bad", bout)
         # setup 产物、权限与秘密边界
+        expect((ctx.connector_install / "connector-ca-trust.sh").is_file(),
+               "安装目录缺少 CA 系统信任辅助库 connector-ca-trust.sh")
         for path, want in (
             (ctx.connector_config, 0o600),
             (ctx.connector_secrets, 0o700),
@@ -1555,6 +1640,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(cfg.get("ca_cert_file"), str(ctx.connector_ca), "connector.json ca_cert_file")
         expect_eq(cfg.get("listen_host"), "127.0.0.1", "connector.json listen_host")
         expect_eq(cfg.get("listen_port"), ctx.connector_port, "connector.json listen_port")
+        expect_eq(cfg.get("mcp_listen_port"), ctx.connector_mcp_port,
+                  "connector.json mcp_listen_port 默认应为 listen_port + 1")
         expect_eq(cfg.get("public_fetch_url"), f"https://localhost:{ctx.connector_port}/v1/files/content",
                   "connector.json public_fetch_url")
         expect_eq(cfg.get("local_api_url"), f"https://127.0.0.1:{ctx.connector_port}", "connector.json local_api_url")
@@ -1668,6 +1755,37 @@ def phase_connector(ctx: DeployCtx) -> None:
             os.chmod(ctx.connector_pat, pat_mode)
         expect_eq(ctx.connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
 
+    with ctx.suite.case("2.4b", "MCP 端口被占用：启动失败并明确报错（不降级/不自动换端口）、HTTPS 不残留监听；释放后恢复"):
+        sp = connector_cli(ctx, "connector:conflict-stop", ["stop"], timeout=120)
+        expect_eq(sp.returncode, 0, "端口冲突测试前 stop 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
+        busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        busy.bind(("127.0.0.1", ctx.connector_mcp_port))
+        busy.listen(1)
+        try:
+            ap = connector_cli(ctx, "connector:conflict-start", ["start"], timeout=120)
+            expect(ap.returncode != 0, f"MCP 端口被占用时 start 应失败，实际 rc={ap.returncode}")
+            aout = (ap.stdout or "") + "\n" + (ap.stderr or "")
+            ctx.scan_text_secrets("connector:conflict-start", aout)
+            for token in ("local MCP HTTP", f"127.0.0.1:{ctx.connector_mcp_port}", "no automatic fallback"):
+                expect(token in aout, f"MCP 端口冲突启动失败诊断缺少 {token!r}")
+            expect("EADDRINUSE" in aout or "address already in use" in aout.lower(),
+                   "MCP 端口冲突启动失败诊断应包含端口占用原因")
+            expect(not ctx.connector_pid_path.exists(), "MCP 端口冲突启动失败后不应保留 pid 文件")
+            expect(H.port_is_free(ctx.connector_port), "MCP 端口冲突启动失败后 HTTPS 端口不应残留监听")
+            expect(not H.port_is_free(ctx.connector_mcp_port), "测试夹具应仍占用 MCP 端口")
+        finally:
+            busy.close()
+        ap2 = connector_cli(ctx, "connector:conflict-restart", ["start"], timeout=120)
+        expect_eq(ap2.returncode, 0, "释放 MCP 端口后 start 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        probe_after = connector_mcp_probe(ctx, which="a")
+        M.expect_mcp_initialize(probe_after, ctx.mcp_spec, label="端口冲突恢复后", req_id=27)
+        ctx.mcp_report["port_conflict_start_failure"] = {
+            "failed_cleanly": True, "https_listener_closed": True, "recovered": True,
+        }
+
     with ctx.suite.case("2.5", "全局 CLI ingest（宿主绝对 local_disk_path）：created；检索、详情、ticket 与直连下载"):
         fixture_dir = ctx.work / "fixtures" / "ingest"
         fixture_dir.mkdir(parents=True, exist_ok=True)
@@ -1775,19 +1893,43 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("filename*" in (hdr.get("content-disposition") or "").lower(), "下载 Content-Disposition 应含 filename*")
         expect_eq(hdr.get("access-control-allow-origin"), ctx.web_origin, "下载 CORS ACAO")
 
-    with ctx.suite.case("2.7", "本地 MCP 端点：loopback /mcp 的 initialize/tools/list 与 spec 精确一致、认证/Origin/方法/媒体类型/协议版本拒绝、无下载工具"):
+    with ctx.suite.case("2.7", "本地 MCP 端点（HTTP 回环）：initialize/tools/list 与 spec 一致、Host 白名单、认证/Origin/方法/媒体类型/协议版本拒绝、旧 HTTPS /mcp 404、MCP 端口不提供其他接口、仅回环监听"):
         probe_a = connector_mcp_probe(ctx, which="a")
         mcp_summary = M.expect_mcp_endpoint_contract(
             probe_a, ctx.mcp_spec, label="A",
             expected_version=ctx.connector_build.get("version", ""),
             forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.ticket],
         )
+        # Host 白名单（合法/缺失/其他/重复）、MCP 端口仅 POST /mcp、旧 HTTPS /mcp 已移除、仅回环监听。
+        M.expect_mcp_host_allowlist(ctx.connector_mcp_port, ctx.alice_pat, ctx.mcp_spec, label="A")
+        M.expect_mcp_local_surface(ctx.connector_mcp_port, ctx.alice_pat, ctx.mcp_spec, label="A")
+        M.expect_mcp_https_endpoint_gone(
+            ctx.connector_port, ctx.connector_ca, ctx.alice_pat, ctx.mcp_spec, label="A"
+        )
+        lan_ip = M.lan_ipv4()
+        M.expect_mcp_loopback_only(ctx.connector_mcp_port, lan_ip, label="A")
+        http_probe = M.McpProbe(f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp", ctx.alice_pat, None, label="A-http")
+        r_http = http_probe.request(payload={"jsonrpc": "2.0", "id": 19, "method": "ping"})
+        M.expect_mcp_jsonrpc(r_http, label="A HTTP ping", expect_id=19)
+        # 客户端无需 CA：使用 --client 输出直接调用（在 2.13 详细断言）；此处确认 http:// URL 无 TLS。
+        expect(probe_a.url.startswith("http://127.0.0.1:"), "MCP 客户端 URL 应为 HTTP 回环")
         ctx.mcp_report = {
-            "endpoint": f"https://127.0.0.1:{ctx.connector_port}/mcp",
+            "endpoint": f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp",
+            "mcp_port": ctx.connector_mcp_port,
+            "https_endpoint": "removed (404 resource.not_found)",
             "server": mcp_summary.get("server"),
             "tools": mcp_summary.get("tools"),
             "download_tool_present": False,
             "instructions_has_download": True,
+            "instructions_has_ca_trust_hint": True,
+            "host_allowlist": {
+                "allowed": [f"127.0.0.1:{ctx.connector_mcp_port}", f"localhost:{ctx.connector_mcp_port}",
+                            f"LOCALHOST:{ctx.connector_mcp_port}", f"[::1]:{ctx.connector_mcp_port}"],
+                "rejected": ["missing", "evil.example", "other-port", "no-port", "duplicate"],
+            },
+            "mcp_port_other_paths_404": ["/health", "/v1/projects/ingest", "/v1/files/content", "/", "/mcp/", "/MCP"],
+            "loopback_only": {"ss_listen": f"127.0.0.1:{ctx.connector_mcp_port}",
+                              "lan_tcp_connect": "refused" if lan_ip else "not-tested"},
             "auth_rejections": ["missing", "non-bearer", "wrong-pat"],
             "origin_rejected": True,
             "methods_405_allow_post": ["GET", "DELETE", "OPTIONS"],
@@ -1795,7 +1937,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             "protocol_version_errors": ["400 -32602 (missing/unsupported)"],
             "unknown_download_tool": "200 -32602",
             "invalid_args_before_center": "mcp.invalid_arguments",
-            "non_loopback": "standalone listen_host=127.0.0.1；非 loopback 403 在离线容器实栈覆盖，单测覆盖分类",
+            "ca_required": False,
         }
         ctx.capture("mcp:endpoint-summary", json.dumps(ctx.mcp_report, ensure_ascii=False, indent=2))
 
@@ -2137,18 +2279,32 @@ def phase_connector(ctx: DeployCtx) -> None:
         before = path_marker(ctx.connector_install, upgrade_rels)
         installed_at = H.env_get(ctx.connector_install / "install.env", "INSTALLED_AT")
         pid_before = int(ctx.connector_pid_path.read_text(encoding="utf-8").strip())
+        # 升级未传 --mcp-port：应保留已保存的默认 MCP 端口；显式 --trust-system-ca 在 fake root /
+        # fake sudo / fake UID 下失败，验证警告+手工命令且不误报已安装、继续完成升级。
+        untrusted_root = fake_trust_root(ctx, "connector-untrusted", ctx.connector_ca, trusted=False)
+        fake_bin = ctx.work / "fake-bin"
+        H.make_fake_sudo(fake_bin)
+        upgrade_env = trust_env(ctx, untrusted_root, euid="1000", fake_sudo_bin=fake_bin)
         proc = install_connector(ctx, "connector:upgrade", ctx.connector_install,
-                                 port=ctx.connector_port, cli_dir=None, setup_args=None, timeout=300)
+                                 port=ctx.connector_port, cli_dir=None, setup_args=None, timeout=300,
+                                 trust="yes", env_overrides=upgrade_env)
         if proc.returncode != 0:
             raise FatalError(f"独立包升级失败: {ctx.fail_tail('connector:upgrade', proc, 40)}")
         uout = (proc.stdout or "") + "\n" + (proc.stderr or "")
         ctx.scan_text_secrets("connector:upgrade", uout)
         expect("升级" in uout, "升级输出未说明升级结果")
+        expect("系统信任: 未安装" in uout, "升级 --trust-system-ca 失败应如实输出未安装")
+        expect("系统信任: 已安装" not in uout, "升级 --trust-system-ca 失败不得误报已安装")
+        expect("手工命令:" in uout and "sudo install" in uout, "升级信任失败应给出手工命令")
+        expect(not (untrusted_root / "usr" / "local" / "share" / "ca-certificates" / "feedstock-connector-ca.crt").exists(),
+               "fake root 下不应写入信任锚文件（fake sudo 应失败）")
         expect_eq(path_marker(ctx.connector_install, upgrade_rels), before, "升级后 data/ 与存储应保留")
         expect(not (ctx.connector_install / "skills").exists(), "升级后旧 skills/ 应清理")
         expect(not (ctx.connector_install / "data" / "skills").exists(), "升级后 data/skills 应清理")
         state = H.load_env_file(ctx.connector_install / "install.env")
         expect_eq(state.get("INSTALLED_AT"), installed_at, "升级应保留 INSTALLED_AT")
+        expect_eq(state.get("MCP_PORT"), str(ctx.connector_mcp_port), "升级未传 --mcp-port 应保留默认 MCP 端口")
+        expect_eq(state.get("CA_TRUST_STATE"), "not_installed", "升级 --trust-system-ca 失败 CA_TRUST_STATE 不应误报")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "升级未显式 --cli-dir 时应保留全局 CLI 位置")
         expect(ctx.cli_path.is_file() and os.access(ctx.cli_path, os.X_OK), "升级后全局 CLI 应仍在原位置且可执行")
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install),
@@ -2159,6 +2315,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         cfg = json.loads(ctx.connector_config.read_text(encoding="utf-8"))
         expect_eq(cfg.get("connector_id"), ctx.connector_id, "升级后 connector_id 应保留")
         expect_eq(cfg.get("credential"), ctx.connector_credential, "升级后连接器凭据应保留")
+        expect_eq(cfg.get("mcp_listen_port"), ctx.connector_mcp_port, "升级后 connector.json mcp_listen_port 应保留")
+        expect_eq(cfg.get("listen_port"), ctx.connector_port, "升级后 listen_port 应保留")
         sr = ctx.alice_pat_client.call("POST", "/search", query={"q": ctx.project_name, "search_mode": "keyword"})
         expect_status(sr, 200, label="升级后检索")
         card = next((it for it in ((sr.data or {}).get("items") or []) if it.get("project_id") == ctx.project_id), None)
@@ -2181,20 +2339,37 @@ def phase_connector(ctx: DeployCtx) -> None:
         capture_instance_logs(ctx, "a-upgrade", ctx.connector_install)
         ctx.capture("connector:install.env", (ctx.connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
 
-    with ctx.suite.case("2.12", "第二实例（bob）与实例选择：--home > 环境变量 > 当前指针；bob L2 项目经 MCP 申请为 pending 并留审计/待办"):
-        b_port = free_port_near(ctx.connector_port + 1)
-        must(b_port != ctx.connector_port and H.port_is_free(b_port), "第二实例端口不可用")
+    with ctx.suite.case("2.12", "第二实例（bob，显式不同 MCP 端口）与实例选择：--home > 环境变量 > 当前指针；bob L2 项目经 MCP 申请为 pending 并留审计/待办"):
+        used_ports = {ctx.center_port, ctx.connector_port, ctx.connector_mcp_port}
+        b_port = ctx.connector_port + 2
+        while b_port in used_ports or not H.port_is_free(b_port):
+            b_port += 1
+        used_ports.add(b_port)
+        used_ports.add(b_port + 1)
+        b_mcp_port = b_port + 2
+        while b_mcp_port in used_ports or b_mcp_port == ctx.connector_mcp_port or not H.port_is_free(b_mcp_port):
+            b_mcp_port += 1
+        used_ports.add(b_mcp_port)
+        must(b_port != ctx.connector_port and b_mcp_port != ctx.connector_mcp_port, "第二实例端口/ MCP 端口不可用")
         ctx.b_port = b_port
+        ctx.b_mcp_port = b_mcp_port
+        # 第二实例显式 --mcp-port（与默认 listen_port + 1 不同）覆盖自定义端口；默认自动检查系统信任，
+        # 用 fake root 已信任路径验证“已信任不提示且不安装”，不触碰宿主信任。
+        trusted_root_b = fake_trust_root(ctx, "connector-b-trusted", ctx.connector_ca, trusted=True)
         proc = install_connector(
             ctx, "connector:install-b", ctx.connector_install_b,
             port=b_port, cli_dir=ctx.connector_cli_dir,
             setup_args=setup_args_for_instance(ctx, pat_file=ctx.bob_pat_file, port=b_port),
-            timeout=300,
+            timeout=300, mcp_port=ctx.b_mcp_port, trust="none",
+            env_overrides=trust_env(ctx, trusted_root_b),
         )
         if proc.returncode != 0:
             raise FatalError(f"第二实例安装失败: {ctx.fail_tail('connector:install-b', proc, 40)}")
         bout = (proc.stdout or "") + "\n" + (proc.stderr or "")
         ctx.scan_text_secrets("connector:install-b", bout)
+        expect("系统信任" in bout and "已信任" in bout, "第二实例（fake root 已信任）安装输出应报告已信任")
+        expect("（无需安装" in bout or "无需安装" in bout, "已信任时不应提示/执行安装")
+        expect(f"http://127.0.0.1:{ctx.b_mcp_port}/mcp" in bout, "第二实例安装输出应显示自定义 MCP 地址")
         wait_connector_state(ctx, install_dir=ctx.connector_install_b, want_state="running", want_online=True, timeout=45)
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
                   "第二实例安装后当前指针应指向 B")
@@ -2203,10 +2378,26 @@ def phase_connector(ctx: DeployCtx) -> None:
         state_b = H.load_env_file(ctx.connector_install_b / "install.env")
         expect_eq(state_b.get("INSTALL_KIND"), "standalone", "第二实例 INSTALL_KIND")
         expect_eq(state_b.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "第二实例应复用同一全局 CLI")
+        expect_eq(state_b.get("MCP_PORT"), str(ctx.b_mcp_port), "第二实例 install.env 应记录显式 MCP 端口")
+        expect_eq(state_b.get("CA_TRUST_STATE"), "trusted", "第二实例（fake root 已信任）CA_TRUST_STATE")
         cfg_b = json.loads((ctx.connector_install_b / "data" / "connector.json").read_text(encoding="utf-8"))
+        expect_eq(cfg_b.get("mcp_listen_port"), ctx.b_mcp_port, "第二实例 connector.json mcp_listen_port")
+        expect_eq(cfg_b.get("listen_port"), b_port, "第二实例 connector.json listen_port")
         bob_connector_id = cfg_b.get("connector_id") or ""
         expect(bool(bob_connector_id) and bob_connector_id != ctx.connector_id, "第二实例应使用独立连接器")
         expect_eq(ctx.connector_pat_b.read_text(encoding="utf-8").strip(), ctx.bob_pat, "第二实例应使用 bob 的 PAT")
+        # 两实例 MCP 端口独立：B 用 bob PAT 在自定义端口可用；旧 HTTPS /mcp 在 B 端口 404；A 仍可用。
+        probe_b_http = connector_mcp_probe(ctx, which="b")
+        M.expect_mcp_initialize(probe_b_http, ctx.mcp_spec, label="B HTTP", req_id=1)
+        M.expect_mcp_https_endpoint_gone(ctx.b_port, ctx.connector_ca_b, ctx.bob_pat, ctx.mcp_spec, label="B")
+        M.expect_mcp_initialize(connector_mcp_probe(ctx, which="a"), ctx.mcp_spec, label="A（B 运行中）", req_id=27)
+        expect(ctx.b_mcp_port != b_port + 1,
+               "第二实例 MCP 端口应为显式自定义端口（与默认 listen_port + 1 不同）")
+        ctx.mcp_report["two_instances"] = {
+            "a": {"https_port": ctx.connector_port, "mcp_port": ctx.connector_mcp_port, "mcp_host": "127.0.0.1"},
+            "b": {"https_port": ctx.b_port, "mcp_port": ctx.b_mcp_port, "mcp_host": "127.0.0.1"},
+            "independent": True,
+        }
         r_detail_b = ctx.admin_client.call("POST", "/connectors/detail", query={"connector_id": bob_connector_id})
         expect_status(r_detail_b, 200, label="管理员查询 B 连接器详情")
         expect_eq((((r_detail_b.data or {}).get("owner") or {}).get("user_id")), ctx.bob_user_id, "B 连接器 owner 应为 bob")
@@ -2384,29 +2575,29 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "use 后指针文件权限")
         expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "use 后指针目录权限")
 
-    with ctx.suite.case("2.13", "全局 CLI mcp config：--client 可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home 多实例、离线、未 setup"):
+    with ctx.suite.case("2.13", "全局 CLI mcp config：--client（HTTP 回环 URL、无 CA/type）可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA 保留、--home 多实例、离线、旧配置缺 mcp_listen_port 推导、非法端口、未 setup"):
         a_json_proc = mcp_config_json(ctx, "config:a-json", extra_args=["--home", str(ctx.connector_install)])
         a_data = parse_mcp_config_output(ctx, "config:a-json", a_json_proc)
         M.assert_mcp_config_data(
-            a_data, label="config:a-json", port=ctx.connector_port, pat=ctx.alice_pat,
+            a_data, label="config:a-json", mcp_port=ctx.connector_mcp_port, pat=ctx.alice_pat,
             data_dir=ctx.connector_data, ca_file=ctx.connector_ca, install_kind="standalone",
         )
         b_json_proc = mcp_config_json(ctx, "config:b-json", extra_args=["--home", str(ctx.connector_install_b)])
         b_data = parse_mcp_config_output(ctx, "config:b-json", b_json_proc)
         M.assert_mcp_config_data(
-            b_data, label="config:b-json", port=ctx.b_port, pat=ctx.bob_pat,
+            b_data, label="config:b-json", mcp_port=ctx.b_mcp_port, pat=ctx.bob_pat,
             data_dir=ctx.connector_data_b, ca_file=ctx.connector_ca_b, install_kind="standalone",
         )
         # 当前指针 = B：无 --home 选 B；--home A / 环境变量 A 选 A，不改指针。
         ptr_proc = mcp_config_json(ctx, "config:pointer-json")
         ptr_data = parse_mcp_config_output(ctx, "config:pointer-json", ptr_proc)
-        expect_eq(ptr_data.get("url"), f"https://127.0.0.1:{ctx.b_port}/mcp", "指针默认选择 B 的 mcp url")
+        expect_eq(ptr_data.get("url"), f"http://127.0.0.1:{ctx.b_mcp_port}/mcp", "指针默认选择 B 的 mcp url")
         expect_eq((ptr_data.get("headers") or {}).get("Authorization"), f"Bearer {ctx.bob_pat}", "指针默认选择 B 的 PAT")
         env_proc = mcp_config_json(
             ctx, "config:env-a-json", overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)}
         )
         env_data = parse_mcp_config_output(ctx, "config:env-a-json", env_proc)
-        expect_eq(env_data.get("url"), f"https://127.0.0.1:{ctx.connector_port}/mcp", "环境变量选择 A 的 mcp url")
+        expect_eq(env_data.get("url"), f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp", "环境变量选择 A 的 mcp url")
         expect_eq((env_data.get("headers") or {}).get("Authorization"), f"Bearer {ctx.alice_pat}", "环境变量选择 A 的 PAT")
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
                   "mcp config --home/环境变量不应修改当前指针")
@@ -2415,10 +2606,13 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(human_proc.returncode, 0, "mcp config 人读退出码")
         expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
         htext = human_proc.stdout or ""
-        for token in (f"https://127.0.0.1:{ctx.connector_port}/mcp", ctx.alice_pat, "敏感", "勿写入日志",
+        for token in (f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp", "MCP 端口:",
+                      f"{ctx.connector_mcp_port}（仅 127.0.0.1", "Host 白名单", "明文 HTTP 回环，无需 CA",
+                      ctx.alice_pat, "敏感", "勿写入日志",
                       str(ctx.connector_ca), str(ctx.connector_data), M.MCP_DOWNLOAD_COMMAND,
-                      "mcpServers", "mcp config --client", "仅同主机"):
+                      "mcpServers", "mcp config --client", "仅同主机", "ca trust"):
             expect(token in htext, f"mcp config 人读输出缺少 {token!r}")
+        expect("https://127.0.0.1" not in htext, "mcp config 人读输出不应再出现 HTTPS MCP URL")
         for forbidden in (ctx.connector_credential, "PRIVATE KEY", ctx.ticket, ctx.bob_pat, ctx.raw_marker):
             expect(forbidden not in htext, "mcp config 人读输出不应包含连接器凭据/私钥/ticket/bob PAT/原文")
         expect('"type"' not in htext, "mcp config 人读示例不应含 type 字段")
@@ -2427,7 +2621,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         a_client_proc = mcp_config_client(ctx, "config:a-client", extra_args=["--home", str(ctx.connector_install)])
         a_client = parse_mcp_client_output(ctx, "config:a-client", a_client_proc)
         a_entry = M.assert_mcp_client_config_data(
-            a_client, label="config:a-client", port=ctx.connector_port, pat=ctx.alice_pat,
+            a_client, label="config:a-client", mcp_port=ctx.connector_mcp_port, pat=ctx.alice_pat,
         )
         expect_eq(a_entry, (a_data.get("mcpServers") or {}).get("feedstock_mcp"),
                   "mcp config --client 的 feedstock_mcp 应与 --json mcpServers 条目一致")
@@ -2436,17 +2630,17 @@ def phase_connector(ctx: DeployCtx) -> None:
         b_client_proc = mcp_config_client(ctx, "config:b-client", extra_args=["--home", str(ctx.connector_install_b)])
         b_client = parse_mcp_client_output(ctx, "config:b-client", b_client_proc)
         M.assert_mcp_client_config_data(
-            b_client, label="config:b-client", port=ctx.b_port, pat=ctx.bob_pat,
+            b_client, label="config:b-client", mcp_port=ctx.b_mcp_port, pat=ctx.bob_pat,
         )
         env_client_proc = mcp_config_client(
             ctx, "config:env-a-client", overrides={"FEEDSTOCK_CONNECTOR_HOME": str(ctx.connector_install)}
         )
         env_client = parse_mcp_client_output(ctx, "config:env-a-client", env_client_proc)
         M.assert_mcp_client_config_data(
-            env_client, label="config:env-a-client", port=ctx.connector_port, pat=ctx.alice_pat,
+            env_client, label="config:env-a-client", mcp_port=ctx.connector_mcp_port, pat=ctx.alice_pat,
         )
         # 直接使用 --client 输出的 url/headers（不再拼 PAT）调用 /mcp，验证整段可直接粘贴使用。
-        client_probe = M.McpProbe.from_client_config(a_client, ctx.connector_ca, label="client-config")
+        client_probe = M.McpProbe.from_client_config(a_client, label="client-config")  # HTTP 回环，无需 CA
         client_forbidden = [ctx.alice_pat, ctx.connector_credential, ctx.raw_marker]
         M.expect_mcp_initialize(
             client_probe, ctx.mcp_spec, label="按 --client 配置", req_id=50, forbidden=client_forbidden,
@@ -2472,6 +2666,9 @@ def phase_connector(ctx: DeployCtx) -> None:
             "json_fields": list(a_data.keys()),
             "url_standalone_a": a_data.get("url"),
             "url_standalone_b": b_data.get("url"),
+            "mcp_ports": {"a": ctx.connector_mcp_port, "b": ctx.b_mcp_port},
+            "legacy_config_default_port_derivation": "listen_port + 1",
+            "invalid_mcp_port_exit_2": True,
             "ca_fingerprint_matches": a_data.get("ca_fingerprint") == H.cert_fingerprint(ctx.connector_ca),
             "download_command": a_data.get("download_command"),
             "client_fields": list(a_client.keys()),
@@ -2487,7 +2684,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         off_proc = mcp_config_json(ctx, "config:offline-a-json", extra_args=["--home", str(ctx.connector_install)])
         off_data = parse_mcp_config_output(ctx, "config:offline-a-json", off_proc)
         M.assert_mcp_config_data(
-            off_data, label="config:offline-a-json", port=ctx.connector_port, pat=ctx.alice_pat,
+            off_data, label="config:offline-a-json", mcp_port=ctx.connector_mcp_port, pat=ctx.alice_pat,
             data_dir=ctx.connector_data, ca_file=ctx.connector_ca, install_kind="standalone",
         )
         start_a = connector_cli(ctx, "connector:config-start", ["--home", str(ctx.connector_install), "start"], timeout=120)
@@ -2542,6 +2739,281 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("fspat_" not in uc_err, "未 setup --client 错误不应包含 PAT 字面量")
         ctx.scan_text_secrets("config:not-setup-client", uc_err)
 
+        # 旧配置（connector.json 缺 mcp_listen_port）：按 listen_port + 1 推导；非法/冲突/无法推导退出 2 且 stdout 空。
+        legacy_dir = ctx.work / "mcp-config-legacy"
+        legacy_data = legacy_dir / "data"
+        (legacy_data / "secrets").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ctx.connector_install / "connector.sh", legacy_dir / "connector.sh")
+        os.chmod(legacy_dir / "connector.sh", 0o755)
+        shutil.copy2(ctx.connector_pat, legacy_data / "secrets" / "pat.txt")
+        shutil.copy2(ctx.connector_ca, legacy_data / "secrets" / "ca.crt")
+        legacy_cfg = json.loads(ctx.connector_config.read_text(encoding="utf-8"))
+        legacy_cfg.pop("mcp_listen_port", None)
+        legacy_cfg["listen_port"] = 9998
+        legacy_cfg["ca_cert_file"] = str(legacy_data / "secrets" / "ca.crt")
+        legacy_cfg["storage_dir"] = str(legacy_data / "storage")
+        (legacy_data / "connector.json").write_text(
+            json.dumps(legacy_cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (legacy_dir / "install.env").write_text(
+            "INSTALL_FORMAT=1\nINSTALL_KIND=standalone\n"
+            f"INSTALL_DIR={legacy_dir}\nDATA_DIR={legacy_data}\nCONNECTOR_DATA_DIR={legacy_data}\n"
+            "CONNECTOR_PORT=9998\nMCP_PORT=9999\n",
+            encoding="utf-8",
+        )
+        legacy_proc = mcp_config_json(ctx, "config:legacy-default-mcp", extra_args=["--home", str(legacy_dir)])
+        legacy_json = parse_mcp_config_output(ctx, "config:legacy-default-mcp", legacy_proc)
+        expect_eq(legacy_json.get("url"), "http://127.0.0.1:9999/mcp",
+                  "缺 mcp_listen_port 时应按 listen_port + 1 推导 MCP URL")
+        M.assert_mcp_config_data(
+            legacy_json, label="config:legacy-default-mcp", mcp_port=9999, pat=ctx.alice_pat,
+            data_dir=legacy_data, ca_file=legacy_data / "secrets" / "ca.crt", install_kind="standalone",
+        )
+        for case_name, mutate in (
+            ("invalid", lambda c: c.__setitem__("mcp_listen_port", "abc")),
+            ("equal-listen", lambda c: c.__setitem__("mcp_listen_port", 9998)),
+            ("out-of-range", lambda c: c.__setitem__("mcp_listen_port", 70000)),
+            ("listen-65535", lambda c: (c.pop("mcp_listen_port", None), c.__setitem__("listen_port", 65535))),
+        ):
+            bad_cfg = json.loads(json.dumps(legacy_cfg))
+            mutate(bad_cfg)
+            (legacy_data / "connector.json").write_text(
+                json.dumps(bad_cfg, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            bad_proc = mcp_config_json(ctx, f"config:legacy-{case_name}", extra_args=["--home", str(legacy_dir)])
+            expect_eq(bad_proc.returncode, 2, f"mcp config 非法 MCP 端口（{case_name}）退出码")
+            expect_eq((bad_proc.stdout or "").strip(), "", f"mcp config 非法 MCP 端口（{case_name}）stdout 应为空")
+            berr = bad_proc.stderr or ""
+            expect("mcp_listen_port" in berr or "MCP 端口" in berr,
+                   f"非法 MCP 端口（{case_name}）错误应说明 mcp_listen_port/MCP 端口")
+            ctx.scan_text_secrets(f"config:legacy-{case_name}", berr)
+
+    with ctx.suite.case("2.13b", "全局 CLI ca download/ca trust 实栈：本地 CA/中心获取、默认/--out/--force/--json、只落文件不改系统信任；非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令/--home/未配置实例；连接器停止时可用"):
+        ca_dir = ctx.work / "ca-cli"
+        ca_cwd = ca_dir / "cwd-default"
+        ca_cwd.mkdir(parents=True, exist_ok=True)
+        trusted_root = fake_trust_root(ctx, "ca-trusted", ctx.connector_ca, trusted=True)
+        untrusted_root = fake_trust_root(ctx, "ca-untrusted", ctx.connector_ca, trusted=False)
+        fake_bin = ca_dir / "fake-bin"
+        H.make_fake_sudo(fake_bin)
+        env_untrusted = trust_env(ctx, untrusted_root, euid="1000", fake_sudo_bin=fake_bin)
+        env_trusted = trust_env(ctx, trusted_root, euid="1000")
+        fake_anchor = untrusted_root / "usr" / "local" / "share" / "ca-certificates" / "feedstock-connector-ca.crt"
+        trusted_anchor = trusted_root / "usr" / "local" / "share" / "ca-certificates" / "feedstock-connector-ca.crt"
+        ca_bytes = ctx.connector_ca.read_bytes()
+        ca_fp = H.cert_fingerprint(ctx.connector_ca)
+        env_before = (ctx.connector_install / "install.env").read_bytes()
+
+        # 停止 A：ca download/ca trust 不要求连接器运行（中心仍可达；B 仍在运行）。
+        stop_a = connector_cli(ctx, "ca:stop-a", ["--home", str(ctx.connector_install), "stop"], timeout=120)
+        expect_eq(stop_a.returncode, 0, "ca 测试前 stop A 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
+
+        # ca download：默认写当前目录 feedstock-deployment-ca.crt；只落文件，不改系统信任/实例 CA/install.env。
+        dl_default = connector_cli(ctx, "ca:download-default", ["--home", str(ctx.connector_install), "ca", "download"],
+                                   cwd=ca_cwd)
+        expect_eq(dl_default.returncode, 0, "ca download 默认退出码")
+        default_file = ca_cwd / "feedstock-deployment-ca.crt"
+        expect(default_file.is_file(), "ca download 默认应写当前目录 feedstock-deployment-ca.crt")
+        expect_eq(default_file.read_bytes(), ca_bytes, "ca download 默认文件内容应与实例 CA 一致")
+        expect_eq(H.mode_of(default_file), 0o644, "ca download 目标文件权限")
+        dout = (dl_default.stdout or "") + "\n" + (dl_default.stderr or "")
+        ctx.scan_text_secrets("ca:download-default", dout)
+        for token in ("已导出部署 CA 到", str(default_file), "SHA-256", ca_fp, "来源", "实例 CA",
+                      "未修改系统信任", "feedstock-connector ca trust"):
+            expect(token in dout, f"ca download 人读输出缺少 {token!r}")
+        expect(not fake_anchor.exists(), "ca download 不应写入系统信任锚文件")
+        expect_eq((ctx.connector_install / "install.env").read_bytes(), env_before, "ca download 不应修改 install.env")
+        expect_eq(ctx.connector_ca.read_bytes(), ca_bytes, "ca download 不应修改实例 CA")
+
+        # 已存在未 --force：退出 1、保留旧目标、提示 --force。
+        stale = b"stale-ca-target-should-not-be-overwritten\n"
+        default_file.write_bytes(stale)
+        dl_exists = connector_cli(ctx, "ca:download-exists", ["--home", str(ctx.connector_install), "ca", "download"],
+                                  cwd=ca_cwd)
+        expect_eq(dl_exists.returncode, 1, "ca download 目标已存在退出码")
+        expect_eq((dl_exists.stdout or "").strip(), "", "ca download 目标已存在时 stdout 应为空")
+        ex_err = dl_exists.stderr or ""
+        expect("目标文件已存在" in ex_err and "--force" in ex_err, "ca download 已存在诊断应说明目标已存在与 --force")
+        expect_eq(default_file.read_bytes(), stale, "ca download 未 --force 不应覆盖旧目标")
+        ctx.scan_text_secrets("ca:download-exists", ex_err)
+
+        # --force --json：四字段/顺序、绝对路径、指纹、来源 instance、字节数；覆盖旧目标。
+        dl_force = connector_cli(
+            ctx, "ca:download-force-json",
+            ["--home", str(ctx.connector_install), "ca", "download", "--force", "--json"], cwd=ca_cwd,
+        )
+        expect_eq(dl_force.returncode, 0, "ca download --force --json 退出码")
+        expect_eq((dl_force.stderr or "").strip(), "", "ca download --force --json stderr 应为空")
+        fdata = parse_json_stdout(dl_force, "ca download --force --json")
+        H.assert_ca_download_json(fdata, label="ca download --force --json", ca_file=default_file,
+                                  sha256=ca_fp, source="instance", bytes_=len(ca_bytes))
+        expect_eq(default_file.read_bytes(), ca_bytes, "ca download --force 应恢复正确 CA 内容")
+        ctx.scan_text_secrets("ca:download-force-json", dl_force.stdout or "")
+
+        # --out 精确路径、父目录自动创建。
+        out_nested = ca_dir / "nested" / "certs" / "deploy-ca.crt"
+        expect(not out_nested.parent.exists(), "ca download 前 --out 父目录不应存在")
+        dl_out = connector_cli(
+            ctx, "ca:download-out-json",
+            ["--home", str(ctx.connector_install), "ca", "download", "--out", str(out_nested), "--json"],
+            cwd=ctx.connector_cwd,
+        )
+        expect_eq(dl_out.returncode, 0, "ca download --out 退出码")
+        odata = parse_json_stdout(dl_out, "ca download --out --json")
+        H.assert_ca_download_json(odata, label="ca download --out --json", ca_file=out_nested,
+                                  sha256=ca_fp, source="instance", bytes_=len(ca_bytes))
+        expect_eq(out_nested.read_bytes(), ca_bytes, "ca download --out 内容应与实例 CA 一致")
+        expect_eq(H.mode_of(out_nested), 0o644, "ca download --out 文件权限")
+        ctx.scan_text_secrets("ca:download-out-json", dl_out.stdout or "")
+
+        # 拒绝覆盖实例 secrets/ca.crt。
+        dl_self = connector_cli(
+            ctx, "ca:download-instance-ca",
+            ["--home", str(ctx.connector_install), "ca", "download", "--out", str(ctx.connector_ca), "--json"],
+            cwd=ctx.connector_cwd,
+        )
+        expect_eq(dl_self.returncode, 1, "ca download 覆盖实例 CA 应退出 1")
+        expect("不会覆盖实例 CA" in (dl_self.stderr or ""), "ca download 覆盖实例 CA 诊断应说明拒绝覆盖")
+        expect_eq(ctx.connector_ca.read_bytes(), ca_bytes, "ca download 拒绝覆盖后实例 CA 应保持不变")
+        ctx.scan_text_secrets("ca:download-instance-ca", (dl_self.stdout or "") + (dl_self.stderr or ""))
+
+        # 中心获取：本地 CA 缺失时从 GET /api/v1/ca 获取并用实例 CA 校验 TLS；不重建实例 CA。
+        center_target = ca_dir / "from-center.crt"
+        tls_ca_copy = ca_dir / "instance-ca-for-tls.crt"
+        tls_ca_copy.write_bytes(ca_bytes)
+        cfg_bytes_before = ctx.connector_config.read_bytes()
+        cfg_mode = H.mode_of(ctx.connector_config)
+        cfg_live = json.loads(cfg_bytes_before.decode("utf-8"))
+        cfg_live["ca_cert_file"] = str(tls_ca_copy)
+        local_ca_backup = ca_dir / "local-ca-backup.crt"
+        os.replace(ctx.connector_ca, local_ca_backup)
+        try:
+            ctx.connector_config.write_text(json.dumps(cfg_live, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(ctx.connector_config, cfg_mode)
+            dl_center = connector_cli(
+                ctx, "ca:download-from-center",
+                ["--home", str(ctx.connector_install), "ca", "download", "--out", str(center_target), "--json"],
+                cwd=ctx.connector_cwd,
+            )
+            expect_eq(dl_center.returncode, 0, "ca download 本地 CA 缺失时应从中心获取成功")
+            cdata = parse_json_stdout(dl_center, "ca download 中心获取 --json")
+            H.assert_ca_download_json(cdata, label="ca download 中心获取", ca_file=center_target,
+                                      sha256=ca_fp, source="center", bytes_=len(ca_bytes))
+            expect_eq(center_target.read_bytes(), ca_bytes, "中心获取的 CA 内容应与部署 CA 一致")
+            expect(not ctx.connector_ca.exists(), "ca download 中心获取不应重建实例 secrets/ca.crt")
+            ctx.scan_text_secrets("ca:download-from-center", (dl_center.stdout or "") + (dl_center.stderr or ""))
+        finally:
+            ctx.connector_config.write_bytes(cfg_bytes_before)
+            os.chmod(ctx.connector_config, cfg_mode)
+            os.replace(local_ca_backup, ctx.connector_ca)
+
+        # ca trust 非 TTY 且未 --yes：退出 2、不等待输入、不修改系统信任，提示加 --yes/手工命令。
+        t_notty = connector_cli(
+            ctx, "ca:trust-notty-json",
+            ["--home", str(ctx.connector_install), "ca", "trust", "--json"], overrides=env_untrusted, timeout=60,
+        )
+        expect_eq(t_notty.returncode, 2, "ca trust 非 TTY 未 --yes 应退出 2")
+        expect_eq((t_notty.stderr or "").strip(), "", "ca trust 非 TTY --json stderr 应为空")
+        tdata = parse_json_stdout(t_notty, "ca trust 非 TTY --json")
+        H.assert_ca_trust_json(tdata, label="ca trust 非 TTY", ca_file=ctx.connector_ca, ca_fingerprint=ca_fp,
+                               trusted=False, action="failed", manual_required=True, message_contains=("--yes", "终端"))
+        expect(not fake_anchor.exists(), "ca trust 非 TTY 不应写入系统信任锚文件")
+        ctx.scan_text_secrets("ca:trust-notty-json", t_notty.stdout or "")
+
+        # ca trust --yes：非 root 且 fake sudo 失败 → 退出 1、如实失败、给出手工命令、不误报、不写 fake root。
+        t_yes = connector_cli(
+            ctx, "ca:trust-yes-fail-json",
+            ["--home", str(ctx.connector_install), "ca", "trust", "--yes", "--json"], overrides=env_untrusted, timeout=60,
+        )
+        expect_eq(t_yes.returncode, 1, "ca trust --yes 无权限/安装失败应退出 1")
+        expect_eq((t_yes.stderr or "").strip(), "", "ca trust --yes --json stderr 应为空")
+        ydata = parse_json_stdout(t_yes, "ca trust --yes 失败 --json")
+        H.assert_ca_trust_json(ydata, label="ca trust --yes 失败", ca_file=ctx.connector_ca, ca_fingerprint=ca_fp,
+                               trusted=False, action="failed", manual_required=True,
+                               message_contains=("未安装",))
+        expect("sudo install" in (ydata.get("manual_command") or ""), "ca trust 失败手工命令应包含 sudo install")
+        expect(str(fake_anchor) in (ydata.get("manual_command") or ""), "手工命令应指向 fake root 锚文件")
+        expect(not fake_anchor.exists(), "ca trust --yes 失败不得写入 fake root 锚文件")
+        expect_eq(H.env_get(ctx.connector_install / "install.env", "CA_TRUST_STATE"), "not_installed",
+                  "ca trust 失败后 install.env CA_TRUST_STATE 应为 not_installed")
+        ctx.scan_text_secrets("ca:trust-yes-fail-json", t_yes.stdout or "")
+
+        # fake root 已信任：ca trust --json / 人读均成功 already_trusted，不提示不修改；不要求连接器运行。
+        t_trusted = connector_cli(
+            ctx, "ca:trust-already-json",
+            ["--home", str(ctx.connector_install), "ca", "trust", "--json"], overrides=env_trusted, timeout=60,
+        )
+        expect_eq(t_trusted.returncode, 0, "ca trust 已信任 --json 退出码")
+        expect_eq((t_trusted.stderr or "").strip(), "", "ca trust 已信任 --json stderr 应为空")
+        adata = parse_json_stdout(t_trusted, "ca trust 已信任 --json")
+        H.assert_ca_trust_json(adata, label="ca trust 已信任", ca_file=ctx.connector_ca, ca_fingerprint=ca_fp,
+                               trusted=True, action="already_trusted", store=str(trusted_anchor))
+        expect("已受系统信任" in (adata.get("message") or ""), "ca trust 已信任 message 应说明无需安装")
+        expect_eq(H.env_get(ctx.connector_install / "install.env", "CA_TRUST_STATE"), "trusted",
+                  "ca trust 已信任后 install.env CA_TRUST_STATE 应为 trusted")
+        expect(not fake_anchor.exists(), "已信任时不需写 fake root 锚文件")
+        ctx.scan_text_secrets("ca:trust-already-json", t_trusted.stdout or "")
+
+        t_human = connector_cli(
+            ctx, "ca:trust-already-human",
+            ["--home", str(ctx.connector_install), "ca", "trust"], overrides=env_trusted, timeout=60,
+        )
+        expect_eq(t_human.returncode, 0, "ca trust 已信任人读退出码")
+        thout = (t_human.stdout or "") + (t_human.stderr or "")
+        expect("已受系统信任" in thout and "无需安装" in thout, "ca trust 已信任人读输出应说明已信任/无需安装")
+        expect("是否将部署 CA" not in thout, "已信任时不应再询问确认")
+        ctx.scan_text_secrets("ca:trust-already-human", thout)
+
+        # 未配置实例：ca download / ca trust --home 未安装目录均退出 2、stdout 为空、提示安装。
+        ca_empty = ca_dir / "empty-instance"
+        ca_empty.mkdir(parents=True, exist_ok=True)
+        for label, cli_args in (
+            ("ca:download-not-installed", ["--home", str(ca_empty), "ca", "download", "--json"]),
+            ("ca:trust-not-installed", ["--home", str(ca_empty), "ca", "trust", "--json"]),
+        ):
+            bad = connector_cli(ctx, label, cli_args, timeout=60)
+            expect_eq(bad.returncode, 2, f"{label} 未配置实例退出码")
+            expect_eq((bad.stdout or "").strip(), "", f"{label} 未配置实例 stdout 应为空")
+            berr = bad.stderr or ""
+            expect("install.env" in berr or "安装" in berr, f"{label} 未配置实例错误应说明缺少安装/install.env")
+            expect("fspat_" not in berr, f"{label} 未配置实例错误不应包含 PAT 字面量")
+            ctx.scan_text_secrets(label, berr)
+
+        # ca 帮助 / 子命令校验；不提供 ca status。
+        for label, cli_args in (
+            ("ca:help", ["ca", "--help"]),
+            ("ca:help-cmd", ["help", "ca"]),
+            ("ca:download-help", ["ca", "download", "--help"]),
+            ("ca:trust-help", ["ca", "trust", "--help"]),
+        ):
+            hp = connector_cli(ctx, label, cli_args, timeout=60)
+            expect_eq(hp.returncode, 0, f"{label} 退出码")
+            htext = (hp.stdout or "") + (hp.stderr or "")
+            for token in ("ca download", "ca trust", "--out", "--force", "--yes", "退出码"):
+                expect(token in htext, f"{label} 帮助缺少 {token!r}")
+        ca_status = connector_cli(ctx, "ca:status-unknown", ["ca", "status"], timeout=60)
+        expect_eq(ca_status.returncode, 2, "ca status 未提供应退出 2")
+        expect("未知子命令" in (ca_status.stderr or ""), "ca status 应提示未知子命令")
+        ctx.scan_text_secrets("ca:status-unknown", (ca_status.stdout or "") + (ca_status.stderr or ""))
+
+        # 恢复 A 运行，继续后续卸载场景。
+        start_a = connector_cli(ctx, "ca:start-a", ["--home", str(ctx.connector_install), "start"], timeout=120)
+        expect_eq(start_a.returncode, 0, "ca 测试后 start A 退出码")
+        wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
+        M.expect_mcp_initialize(connector_mcp_probe(ctx, which="a"), ctx.mcp_spec, label="ca 测试后 A", req_id=27)
+        ctx.ca_cli_report = {
+            "download_json_fields": H.CA_DOWNLOAD_JSON_FIELDS,
+            "trust_json_fields": H.CA_TRUST_JSON_FIELDS,
+            "download": {"default_cwd": True, "out_nested": True, "force": True,
+                         "exists_fails": True, "source_instance": True, "source_center": True,
+                         "refuses_instance_ca": True, "only_writes_file": True},
+            "trust": {"non_tty_exit_2": True, "yes_failure_exit_1_manual": True,
+                      "fake_root_already_trusted": True, "connector_stopped_ok": True,
+                      "home_selection": True, "unconfigured_exit_2": True},
+            "system_trust_untouched": True,
+        }
+
     with ctx.suite.case("2.14", "卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理"):
         # 当前指针 = B。
         p = connector_cli(ctx, "connector:uninstall-no-yes", ["--home", str(ctx.connector_install), "uninstall"])
@@ -2572,6 +3044,8 @@ def phase_connector(ctx: DeployCtx) -> None:
                   "指针指向 B 时卸载 A 不应删除当前指针")
         assert_status_json(ctx, "connector:status-b-after-a-uninstall", install_dir=ctx.connector_install_b,
                            process_state="running", online=True)
+        expect(H.port_is_free(ctx.connector_mcp_port), "卸载 A 后 A 的 MCP 端口应释放")
+        expect(H.port_is_free(ctx.connector_port), "卸载 A 后 A 的 HTTPS 端口应释放")
         # 卸载 B（--purge-data --yes，指针指向自身）：删除数据/CLI/指针
         p = connector_cli(ctx, "connector:uninstall-b", ["--home", str(ctx.connector_install_b), "uninstall", "--purge-data", "--yes"], timeout=120)
         expect_eq(p.returncode, 0, "卸载 B 退出码")
@@ -2582,6 +3056,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(not ctx.cli_path.exists(), "卸载 B（指针指向自身）应移除全局 CLI")
         expect(not ctx.connector_pointer.exists(), "卸载 B（指针指向自身）应移除当前指针")
         expect((ctx.connector_install / "data" / "connector.json").is_file(), "卸载 B 不应删除其他实例保留的数据")
+        expect(H.port_is_free(ctx.b_mcp_port), "卸载 B 后 B 的自定义 MCP 端口应释放")
+        expect(H.port_is_free(ctx.b_port), "卸载 B 后 B 的 HTTPS 端口应释放")
 
 
 # ---------------------------------------------------------------------------
@@ -2596,16 +3072,24 @@ def phase_rerun(ctx: DeployCtx) -> None:
         # 基线确认（重跑前）
         expect_eq(host_data_marker(ctx.install_dir), ctx.data_before, "重跑前数据目录标记")
         before_sha = H.sha256_file(ca_path)
+        trusted_root = fake_trust_root(ctx, "center-trusted", ca_path, trusted=True)
         proc = run_installer(
             ctx,
             "install-rerun-off",
-            install_base_args(ctx, ctx.install_dir, issuance="off", build=False),
+            install_base_args(ctx, ctx.install_dir, issuance="off", build=False, trust="none"),
             timeout=900,
+            env_overrides=trust_env(ctx, trusted_root),
         )
         if proc.returncode != 0:
             raise FatalError(f"同目录重跑（禁用签发）失败: {ctx.fail_tail('install-rerun-off', proc, 40)}")
+        rout = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        expect("系统信任" in rout and "已信任" in rout, "重跑输出应报告系统信任已信任（fake root 检测）")
+        ctx.scan_text_secrets("install-rerun-off", rout)
         state = H.load_env_file(ctx.install_dir / "install.env")
         assert_state_identity(ctx, state, "重跑禁用签发")
+        expect_eq(state.get("CA_TRUST_STATE"), "trusted", "重跑（fake root 已信任）CA_TRUST_STATE")
+        expect_eq(state.get("CA_TRUST_STORE"), "系统信任库", "重跑（fake root 已信任）CA_TRUST_STORE")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "重跑 install.env 不应再写旧信任字段")
         expect_eq(state.get("TLS_MODE"), "self-signed", "重跑后 TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "0", "重跑后 ISSUANCE_ENABLED")
         expect_eq(state.get("CA_FINGERPRINT"), ca_fp, "重跑后 CA 指纹应不变")
@@ -2709,13 +3193,20 @@ def phase_org(ctx: DeployCtx) -> None:
             ctx,
             "install-org-ca",
             install_base_args(ctx, ctx.install_dir, issuance="off", tls_mode="org-ca", build=False,
-                              extra=["--ca-cert", str(org_crt), "--ca-key", str(org_key)]),
+                              trust="env", extra=["--ca-cert", str(org_crt), "--ca-key", str(org_key)]),
             timeout=900,
+            env_overrides={"CENTER_INSTALL_TRUST_CA": "0"},
         )
         if proc.returncode != 0:
             raise FatalError(f"组织 CA 安装/切换失败: {ctx.fail_tail('install-org-ca', proc, 40)}")
+        oout = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        expect("系统信任" in oout and "跳过" in oout, "组织 CA 切换（CENTER_INSTALL_TRUST_CA=0）应报告系统信任跳过")
+        ctx.scan_text_secrets("install-org-ca", oout)
         state = H.load_env_file(ctx.install_dir / "install.env")
         assert_state_identity(ctx, state, "org-ca")
+        expect_eq(state.get("CA_TRUST_STATE"), "skipped", "org-ca（CENTER_INSTALL_TRUST_CA=0）CA_TRUST_STATE")
+        expect("deploy-ca.crt" in state.get("CA_TRUST_STORE", ""), "org-ca（CENTER_INSTALL_TRUST_CA=0）CA_TRUST_STORE")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "org-ca install.env 不应再写旧信任字段")
         expect_eq(state.get("TLS_MODE"), "org-ca", "org-ca TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "0", "org-ca ISSUANCE_ENABLED")
         expect_eq(state.get("CA_FINGERPRINT"), org_fp, "org-ca CA_FINGERPRINT")
@@ -2907,7 +3398,8 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
         )},
         "connector_install_state": {k: v for k, v in ctx.connector_state.items() if k in (
             "INSTALL_FORMAT", "INSTALL_KIND", "INSTALL_DIR", "DATA_DIR", "CONNECTOR_DATA_DIR",
-            "CONNECTOR_PORT", "SOURCE_VERSION", "SOURCE_COMMIT", "INSTALLED_AT", "GLOBAL_CLI_PATH",
+            "CONNECTOR_PORT", "MCP_PORT", "CA_TRUST_STATE", "CA_TRUST_STORE", "SOURCE_VERSION", "SOURCE_COMMIT",
+            "INSTALLED_AT", "GLOBAL_CLI_PATH",
         )},
         "connector_observed": {
             "install_kind": ctx.connector_state.get("INSTALL_KIND", ""),
@@ -2920,12 +3412,13 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
         "mcp": ctx.mcp_report,
         "mcp_config": ctx.mcp_config_report,
         "download_cli": ctx.download_report,
+        "ca_cli": ctx.ca_cli_report,
         "uncovered_manual_items": [
-            "Windows 原生安装/升级/托盘/全局 CLI PATH 与冲突交互/指针 ACL/卸载归属清理、Windows 本地 /mcp/mcp config/download（仅静态结构检查）",
-            "系统信任安装成功路径（需要 root 或免密 sudo）",
+            "Windows 原生安装/升级/托盘/全局 CLI PATH 与冲突交互/指针 ACL/卸载归属清理、Windows 本地 HTTP /mcp、mcp config/download、ca download/ca trust 与证书存储（仅静态结构/模板检查）",
+            "Linux 真实 root 或免密 sudo 写入系统信任的成功路径（自动化用 fake root 覆盖已信任/失败/跳过分支与 fake sudo 失败，不写宿主信任）",
             "真实业务语料检索验收（L5）",
             "人工验收环境 tmp/acceptance/feedstock-demo 不随本验证自动更新",
-            "非 loopback 403 在本独立包实栈未构造（listen_host=127.0.0.1）；由离线容器实栈与连接器单测覆盖",
+            "MCP 非 loopback 请求：独立包 MCP 端口仅绑定 127.0.0.1，通过 ss 监听地址与非 loopback TCP 连接拒绝验证；容器/单测补充",
         ],
         "scan": ctx.scan_result,
         "cases": ctx.suite.cases,
@@ -2955,8 +3448,12 @@ def summary(ctx: DeployCtx) -> None:
     if ctx.mcp_report:
         tools = ",".join(ctx.mcp_report.get("tools") or [])
         print(f"本地 MCP: endpoint={ctx.mcp_report.get('endpoint')} tools=[{tools}] "
+              f"https_endpoint={ctx.mcp_report.get('https_endpoint', 'n/a')} "
               f"l2_request_access={(ctx.mcp_report.get('l2_request_access') or {}).get('state', 'n/a')} "
               f"logs_no_sensitive={ctx.mcp_report.get('logs_no_sensitive', 'n/a')}", flush=True)
+    if ctx.ca_cli_report:
+        print(f"CLI ca: download={ctx.ca_cli_report.get('download')} "
+              f"trust={ctx.ca_cli_report.get('trust')}", flush=True)
     if ctx.download_report:
         print(f"CLI download: bytes={ctx.download_report.get('bytes')} sha256={ctx.download_report.get('sha256')}", flush=True)
     if ctx.mcp_config_report:

@@ -509,6 +509,7 @@ test('info --json: installation metadata, no center query, no secrets; human out
           'center_url',
           'control_entry',
           'source_version',
+          'mcp_url',
         ]);
         assert.equal(json.install_format, 1);
         assert.equal(json.install_kind, 'standalone');
@@ -518,13 +519,14 @@ test('info --json: installation metadata, no center query, no secrets; human out
         assert.equal(json.center_url, center.url);
         assert.equal(json.control_entry, fixture.controlEntry);
         assert.equal(json.source_version, '9.9.9');
+        assert.equal(json.mcp_url, 'http://127.0.0.1:19045/mcp');
         assert.equal(center.requests.length, 0, 'info must not contact the center');
         assertNoSecrets(result.stdout, [pat, credential]);
 
         const human = await runInProcess(['info', '--install-dir', fixture.root]);
         assert.equal(human.code, 0, human.stderr);
         assert.equal(human.stderr, '');
-        for (const expected of ['feedstock 连接器安装信息', '安装类型', '安装目录', '配置文件', 'PAT 文件', '中心地址', '控制入口', '版本', '9.9.9', 'feedstock-connector status']) {
+        for (const expected of ['feedstock 连接器安装信息', '安装类型', '安装目录', '配置文件', 'PAT 文件', '中心地址', '控制入口', 'MCP 地址', 'http://127.0.0.1:19045/mcp', '版本', '9.9.9', 'feedstock-connector status']) {
           assert.equal(human.stdout.includes(expected), true, `info human output missing ${expected}`);
         }
         assertNoSecrets(human.stdout + human.stderr, [pat, credential]);

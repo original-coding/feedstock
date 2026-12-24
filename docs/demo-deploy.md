@@ -4,8 +4,8 @@
 
 本文说明如何用**一个脚本** `scripts/demo.sh` 把 feedstock 演示环境一键部署到独立目录，并长期运行；同时开发工作区可以继续迭代 `main`、运行 `dev-up.sh` / `e2e.sh` / 开发内置 `demo-up.sh`，互不影响。
 
-> 只需要本地临时演示/验收时，仍可直接使用开发工作区里的 `bash scripts/demo-up.sh`（8443/9443,9444，见 [demo.md](demo.md)）。
-> 长期演示请用本文的独立部署（默认 **8543/9543,9544**，与开发端口隔离）。
+> 只需要本地临时演示/验收时，仍可直接使用开发工作区里的 `bash scripts/demo-up.sh`（8443/9443,9444，本地 MCP HTTP 回环 9445/9446，见 [demo.md](demo.md)）。
+> 长期演示请用本文的独立部署（默认 **8543/9543,9544**，本地 MCP HTTP 回环 **9545/9546**，与开发端口隔离）。
 
 ## 1. 一个脚本：`--help` 与命令行参数
 
@@ -59,7 +59,8 @@ cd tmp/acceptance/feedstock-demo
 | `--dir <目录>` | `tmp/acceptance` | 部署父目录（默认项目 `tmp/acceptance`）；实际环境目录为 `<父目录>/<project-name>`；也可作为 `deploy` 的位置参数 |
 | `--ref <git-ref>` | `main` | 部署的提交；只取已提交内容 |
 | `--center-port <port>` | `8543` | 演示中心 HTTPS 端口（**禁止开发默认 8443**，脚本拒绝） |
-| `--connector-ports <a,b>` | `9543,9544` | 两个连接器端口（**禁止开发默认 9443/9444**，脚本拒绝） |
+| `--connector-ports <a,b>` | `9543,9544` | 两个连接器 HTTPS 端口（**禁止开发默认 9443/9444**，脚本拒绝） |
+| `--connector-mcp-ports <a,b>` | `9545,9546` | 两个连接器本地 MCP HTTP 回环端口；须互不相同且不同于中心/HTTPS 端口（**禁止开发默认 9445/9446**，脚本拒绝）；两个连接器显式分配，避免默认 `listen_port + 1` 与第二个连接器 HTTPS 端口冲突 |
 | `--project-name <name>` | `feedstock-demo` | Compose 项目/网络/连接器前缀/镜像前缀；**禁止开发保留的 `feedstock`** |
 | `--no-build` | 关 | 复用已有镜像（同一提交已构建过时更快） |
 | `--force` | 关 | 允许写入非空且非既有演示部署的目录（谨慎） |
@@ -67,7 +68,7 @@ cd tmp/acceptance/feedstock-demo
 蓝绿/零中断切换示例：
 
 ```bash
-bash scripts/demo.sh deploy --dir tmp/acceptance --project-name feedstock-demo-b --center-port 8643 --connector-ports 9643,9644
+bash scripts/demo.sh deploy --dir tmp/acceptance --project-name feedstock-demo-b --center-port 8643 --connector-ports 9643,9644 --connector-mcp-ports 9645,9646
 # 新环境目录为 tmp/acceptance/feedstock-demo-b；验证无误后，停掉旧目录
 tmp/acceptance/feedstock-demo/demo.sh down --volumes --purge
 ```
@@ -80,7 +81,7 @@ tmp/acceptance/feedstock-demo/demo.sh down --volumes --purge
 | --- | --- | --- | --- |
 | 代码来源 | 开发工作区（可随时改动） | 开发工作区 | `<target>/app` 提交快照（默认 `main`） |
 | Compose 项目 / 网络 | `feedstock` / `feedstock` | `feedstock` / `feedstock` | `feedstock-demo` / `feedstock-demo`（可用 `--project-name` 改） |
-| 宿主机端口 | 8443 / 9443,9444 | 8443 / 9443,9444 | **8543 / 9543,9544** |
+| 宿主机端口 | 8443 / 9443,9444（MCP 9445,9446） | 8443 / 9443,9444（MCP 9445,9446） | **8543 / 9543,9544（MCP 9545,9546）** |
 | 镜像 | `feedstock-center:local`、`feedstock-embedding:local` | 同开发栈 | `feedstock-demo-center:<sha>`、`feedstock-demo-embedding:<sha>` |
 | 数据卷 | `feedstock_pgdata`、`feedstock_center-data` | 同开发栈 | `feedstock-demo_pgdata`、`feedstock-demo_center-data` |
 | 连接器 | 本机 node 进程（E2E 临时，非容器） | 容器 `feedstock-dev-demo-connector-zhangwei/wangqiang` | 容器 `feedstock-demo-connector-zhangwei/wangqiang` |
@@ -90,7 +91,7 @@ tmp/acceptance/feedstock-demo/demo.sh down --volumes --purge
 因此：
 
 - 开发里重新构建 `feedstock-center:local`、跑 `e2e.sh`（会重置 `feedstock` 项目的卷）、`dev-down --volumes`、切分支/改代码，**都不会触碰**独立演示的容器、镜像、卷、网络、端口和快照。
-- 独立演示与开发栈可以**同时运行**：开发用 8443/9443,9444，演示用 8543/9543,9544。
+- 独立演示与开发栈可以**同时运行**：开发用 8443/9443,9444 与 MCP 9445,9446，演示用 8543/9543,9544 与 MCP 9545,9546。
 - Windows 上已安装的固定测试 CA 对两者都有效，**不需要重新安装**；只是访问地址/端口不同（`https://localhost:8543/`）。
 - 目标目录可直接整体保留/搬移（同机）；不要放进开发仓库里（脚本会拒绝）。
 
@@ -164,26 +165,26 @@ bash scripts/demo.sh deploy --dir tmp/acceptance
 ## 7. 与开发环境同时运行
 
 ```bash
-# 开发：默认端口 8443/9443,9444，Compose 项目 feedstock
+# 开发：默认端口 8443/9443,9444（MCP 9445,9446），Compose 项目 feedstock
 cd <仓库根目录>
-bash scripts/demo-up.sh          # 开发内置演示（8443/9443,9444，连接器 feedstock-dev-demo-connector-*）
+bash scripts/demo-up.sh          # 开发内置演示（8443/9443,9444，MCP 9445,9446；连接器 feedstock-dev-demo-connector-*）
 bash scripts/e2e.sh              # 全量验收（重置 feedstock 项目数据；不影响独立演示）
 bash scripts/dev-up.sh           # 开发栈
 bash scripts/dev-down.sh --volumes
 
-# 独立演示：8543/9543,9544，Compose 项目 feedstock-demo，始终独立运行
+# 独立演示：8543/9543,9544（MCP 9545,9546），Compose 项目 feedstock-demo，始终独立运行
 tmp/acceptance/feedstock-demo/demo.sh status
 ```
 
 - 开发内置演示与开发栈**不能同时**使用同一组端口/Compose 项目（原有设计）；独立演示不受此限制。
-- 若开发需要临时改端口，可 `CENTER_PORT=... bash scripts/dev-up.sh`，但 E2E 默认使用 8443/9443,9444，独立演示已避开这些端口。
+- 若开发需要临时改端口，可 `CENTER_PORT=... bash scripts/dev-up.sh`（或 `DEMO_CONNECTOR_PORTS`/`DEMO_CONNECTOR_MCP_PORTS`），但 E2E 默认使用 8443/9443,9444（MCP 9445,9446），独立演示已避开这些端口。
 
 ## 8. 故障排查
 
 | 现象 | 排查/处理 |
 | --- | --- |
 | 目标目录非空报错 | 确认是否已有演示部署（有 `deploy.env` 会原地更新）；否则换空目录或 `--force` |
-| 端口被占用 | `demo.sh deploy` 会检查 `8543/9543,9544`；被占用时换 `--center-port/--connector-ports`，或停止占用者（开发栈默认 8443/9443,9444） |
+| 端口被占用 | `demo.sh deploy` 会检查 `8543/9543,9544` 与 MCP `9545,9546`；被占用时换 `--center-port/--connector-ports/--connector-mcp-ports`，或停止占用者（开发栈默认 8443/9443,9444 与 MCP 9445,9446） |
 | 中心不健康 | `./demo.sh status`、`./demo.sh logs --service center --lines 100`；确认 Docker/WSL 正常、目标目录仍在；`./demo.sh up` 重置 |
 | 连接器离线/下载失败 | `docker ps \| grep feedstock-demo-connector`；`./demo.sh logs --service connector-zhangwei --lines 100`；`./demo.sh windows` 确认端口/CA；`./demo.sh up` 重置 |
 | Chrome 证书错误/下载 network.error | 完全重启浏览器；`./demo.sh windows`；确认访问的是 `https://localhost:8543/`（不是 8443，也不是 WSL IP） |

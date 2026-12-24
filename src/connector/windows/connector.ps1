@@ -71,6 +71,53 @@ function Read-InstallEnv {
   return $map
 }
 
+function Update-InstallEnvTrust {
+  param([string]$State, [string]$Store)
+  if (-not (Test-Path -LiteralPath $script:StateFile)) { return }
+  $lines = @()
+  try {
+    $lines = @(Get-Content -LiteralPath $script:StateFile -Encoding UTF8 -ErrorAction Stop)
+  } catch {
+    return
+  }
+  $quote = {
+    param([string]$v)
+    if ($v -match '[\s"''$]') {
+      return '"' + ($v.Replace('\', '\\').Replace('"', '\"').Replace('$', '$$')) + '"'
+    }
+    return $v
+  }
+  $out = New-Object System.Collections.Generic.List[string]
+  $foundState = $false
+  $foundStore = $false
+  foreach ($line in $lines) {
+    $text = [string]$line
+    if ($text.StartsWith('CA_TRUST_STATE=')) {
+      $out.Add('CA_TRUST_STATE=' + (& $quote $State))
+      $foundState = $true
+      continue
+    }
+    if ($text.StartsWith('CA_TRUST_STORE=')) {
+      if (-not [string]::IsNullOrEmpty($Store)) {
+        $out.Add('CA_TRUST_STORE=' + (& $quote $Store))
+        $foundStore = $true
+      }
+      continue
+    }
+    $out.Add($text)
+  }
+  if (-not $foundState) { $out.Add('CA_TRUST_STATE=' + (& $quote $State)) }
+  if (-not $foundStore -and -not [string]::IsNullOrEmpty($Store)) { $out.Add('CA_TRUST_STORE=' + (& $quote $Store)) }
+  $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+  $tmp = $script:StateFile + '.tmp.' + [Guid]::NewGuid().ToString('N')
+  try {
+    [System.IO.File]::WriteAllText($tmp, (($out -join "`r`n") + "`r`n"), $utf8Bom)
+    Move-Item -LiteralPath $tmp -Destination $script:StateFile -Force
+  } catch {
+    try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+  }
+}
+
 function Get-StateValue {
   param([string]$Key, [string]$Default = '')
   if ($script:State.ContainsKey($Key)) {
@@ -674,7 +721,28 @@ function Invoke-McpConfig {
     if ([int]::TryParse([string]$envPort, [ref]$candidate) -and $candidate -ge 1 -and $candidate -le 65535) { $port = $candidate }
   }
   if ($port -eq 0) { $port = 9044 }
-  $url = "https://127.0.0.1:$port/mcp"
+  # 本地 MCP 走独立的 HTTP 回环端口：connector.json 的 mcp_listen_port > listen_port + 1。
+  $mcpPort = 0
+  if ($null -ne $cfg.mcp_listen_port) {
+    $mcpText = ([string]$cfg.mcp_listen_port).Trim()
+    if ($mcpText.Length -gt 0) {
+      $mcpCandidate = 0
+      if (-not [int]::TryParse($mcpText, [ref]$mcpCandidate) -or $mcpCandidate -lt 1 -or $mcpCandidate -gt 65535) {
+        Fail-Usage "连接器配置无效：mcp_listen_port 必须是 1..65535 的整数：$mcpText" '请修改 data\connector.json 后重试，或重新运行 feedstock-connector setup。'
+      }
+      if ($mcpCandidate -eq $port) {
+        Fail-Usage "连接器配置无效：mcp_listen_port 不能与 listen_port 相同（$port）" '请修改 data\connector.json 后重试，或重新运行 feedstock-connector setup。'
+      }
+      $mcpPort = $mcpCandidate
+    }
+  }
+  if ($mcpPort -eq 0) {
+    if ($port -ge 65535) {
+      Fail-Usage '连接器配置无效：listen_port=65535 时必须显式设置 mcp_listen_port' '请修改 data\connector.json 后重试，或重新运行 feedstock-connector setup。'
+    }
+    $mcpPort = $port + 1
+  }
+  $url = "http://127.0.0.1:$mcpPort/mcp"
 
   $caFile = $null
   $caFp = $null
@@ -717,14 +785,7 @@ function Invoke-McpConfig {
 
   $dataDir = $script:DataDir
   $downloadCommand = 'feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>'
-  $instructions = '本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；仅同主机本地使用。'
-  $loopbackHosts = @('0.0.0.0', '::', '127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1')
-  $listenHost = ''
-  if ($null -ne $cfg.listen_host) { $listenHost = ([string]$cfg.listen_host).Trim() }
-  if ($listenHost.Length -gt 0 -and -not ($loopbackHosts -contains $listenHost)) {
-    $instructions = "$instructions；注意：listen_host=$listenHost 未覆盖 loopback，本地 MCP 不可用。"
-    [Console]::Error.WriteLine("注意：connector.json 的 listen_host=$listenHost 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。")
-  }
+  $instructions = '本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。'
   $serverEntry = [ordered]@{
     url = $url
     headers = [ordered]@{ Authorization = "Bearer $pat" }
@@ -755,7 +816,8 @@ function Invoke-McpConfig {
 
   [Console]::Out.WriteLine('feedstock 本地 MCP 配置（仅同主机本地使用）')
   [Console]::Out.WriteLine("  MCP 地址:      $url")
-  [Console]::Out.WriteLine('  传输方式:      streamable-http（仅 loopback 本机可访问）')
+  [Console]::Out.WriteLine("  MCP 端口:      $mcpPort（仅 127.0.0.1；Host 白名单 127.0.0.1/localhost/[::1]:$mcpPort）")
+  [Console]::Out.WriteLine('  传输方式:      streamable-http（明文 HTTP 回环，无需 CA）')
   [Console]::Out.WriteLine("  Authorization: Bearer $pat")
   [Console]::Out.WriteLine('  PAT（敏感）:   上述 Authorization 含数据源账户 PAT 明文；请勿写入日志或提交仓库。')
   if ($null -ne $caFile) { [Console]::Out.WriteLine("  CA 文件:       $caFile") } else { [Console]::Out.WriteLine('  CA 文件:       系统信任（未配置文件型 CA，或 CA 文件不存在）') }
@@ -767,8 +829,464 @@ function Invoke-McpConfig {
   [Console]::Out.WriteLine(($example | ConvertTo-Json -Depth 8))
   [Console]::Out.WriteLine('  提示: 运行 feedstock-connector mcp config --client 可直接输出上述纯 JSON（stdout 无其他内容）。')
   [Console]::Out.WriteLine("  说明:          $instructions")
+  [Console]::Out.WriteLine('  提示: MCP 走明文 HTTP 回环，无需 CA；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust。')
   [Console]::Out.WriteLine('  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。')
   exit 0
+}
+
+# ---------------------------------------------------------------------------
+# ca download / ca trust（宿主侧获取/导出/信任部署 CA；不要求连接器运行）
+# ---------------------------------------------------------------------------
+
+function Get-FirstPemCertificate {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try {
+    $rawText = [System.IO.File]::ReadAllText($Path)
+    $pemBegin = '-----BEGIN ' + 'CERTIFICATE-----'
+    $pemEnd = '-----END ' + 'CERTIFICATE-----'
+    $match = [regex]::Match($rawText, [regex]::Escape($pemBegin) + '\s*([A-Za-z0-9+/=\r\n]+?)\s*' + [regex]::Escape($pemEnd))
+    if (-not $match.Success) { return $null }
+    $b64 = ($match.Groups[1].Value -replace '\s', '')
+    $bytes = [Convert]::FromBase64String($b64)
+    return (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,$bytes))
+  } catch {
+    return $null
+  }
+}
+
+function Get-CaSha256Hex {
+  param([System.Security.Cryptography.X509Certificates.X509Certificate2]$Cert)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = $sha.ComputeHash($Cert.RawData)
+    return (($hash | ForEach-Object { $_.ToString('x2') }) -join '')
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+function Test-IsTrustAdministrator {
+  try {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+  } catch {
+    return $false
+  }
+}
+
+function Test-WindowsCertInStore {
+  param([string]$Thumbprint, [string]$Location)
+  $store = $null
+  try {
+    $loc = [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    if ($Location -eq 'LocalMachine') { $loc = [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine }
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', $loc)
+    $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+    foreach ($cert in $store.Certificates) {
+      if ($null -ne $cert.Thumbprint -and $cert.Thumbprint.ToUpperInvariant() -eq $Thumbprint) { return $true }
+    }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    if ($null -ne $store) { try { $store.Close() } catch {} }
+  }
+}
+
+function Get-WindowsSystemTrustState {
+  param([string]$CaFile)
+  $elevated = Test-IsTrustAdministrator
+  $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $result = @{ Trusted = $false; Store = ''; Manual = $manual; Detail = '' }
+  $cert = Get-FirstPemCertificate -Path $CaFile
+  if ($null -eq $cert) {
+    $result.Detail = 'CA 文件无效（无法解析证书）'
+    return $result
+  }
+  $thumb = $cert.Thumbprint.ToUpperInvariant()
+  if (Test-WindowsCertInStore -Thumbprint $thumb -Location 'CurrentUser') {
+    $result.Trusted = $true
+    $result.Store = 'CurrentUser\Root'
+    return $result
+  }
+  if (Test-WindowsCertInStore -Thumbprint $thumb -Location 'LocalMachine') {
+    $result.Trusted = $true
+    $result.Store = 'LocalMachine\Root'
+    return $result
+  }
+  $result.Detail = '部署 CA 不在 CurrentUser\Root 或 LocalMachine\Root 中'
+  return $result
+}
+
+function Install-WindowsSystemTrust {
+  param([string]$CaFile)
+  $elevated = Test-IsTrustAdministrator
+  $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $certutilArgs = if ($elevated) { @('-addstore', 'Root', $CaFile) } else { @('-user', '-addstore', 'Root', $CaFile) }
+  $rc = 1
+  try {
+    & certutil.exe @certutilArgs 2>&1 | Out-Null
+    $rc = $LASTEXITCODE
+    if ($null -eq $rc) { $rc = 1 }
+  } catch {
+    $rc = 1
+  }
+  if ($rc -ne 0) {
+    return @{ Installed = $false; Store = ''; Message = ('安装到 Windows 受信任根证书存储失败（certutil 退出码 ' + $rc + '）；未安装'); Manual = $manual }
+  }
+  $after = Get-WindowsSystemTrustState -CaFile $CaFile
+  if ($after.Trusted) {
+    return @{ Installed = $true; Store = $after.Store; Message = ('部署 CA 已安装到 Windows 受信任根证书存储（' + $after.Store + '）'); Manual = '' }
+  }
+  return @{ Installed = $false; Store = ''; Message = '安装后复检未在 Windows 受信任根证书存储中找到该 CA；未安装'; Manual = $manual }
+}
+
+function Get-InstanceCa {
+  param([switch]$PersistCenter)
+  $cfgPath = Join-Path $script:DataDir 'connector.json'
+  if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+    Fail-Usage "连接器尚未完成 setup（缺少配置文件：$cfgPath）" '请先完成配置：feedstock-connector setup'
+  }
+  $localCa = Join-Path $script:DataDir 'secrets\ca.crt'
+  if (Test-Path -LiteralPath $localCa -PathType Leaf) {
+    $rawBytes = [System.IO.File]::ReadAllBytes($localCa)
+    if ($rawBytes.Length -eq 0) {
+      Fail-Usage "本地 CA 文件为空：$localCa" '请重新运行 feedstock-connector setup 或放入有效的部署 CA。'
+    }
+    $localText = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+    if ($localText.IndexOf('PRIVATE KEY', [System.StringComparison]::Ordinal) -ge 0) {
+      Fail-Usage "本地 CA 文件包含私钥标记；拒绝处理：$localCa" '请只放入部署 CA 证书（PEM）；私钥不应位于 ca.crt。'
+    }
+    $cert = Get-FirstPemCertificate -Path $localCa
+    if ($null -eq $cert) {
+      Fail-Usage "本地 CA 文件无效（无法解析部署 CA 证书）：$localCa" '请重新运行 feedstock-connector setup 或放入有效的部署 CA。'
+    }
+    return @{ Source = 'instance'; File = $localCa; Fingerprint = (Get-CaSha256Hex -Cert $cert); Bytes = [long]$rawBytes.Length }
+  }
+
+  if (-not (Test-Path -LiteralPath $script:NodeExe -PathType Leaf)) {
+    Fail-Usage "缺少连接器 Node 运行时：$($script:NodeExe)；无法从中心获取部署 CA" "请重新运行连接器安装器恢复运行时，或把部署 CA 放到 $localCa 后重试。"
+  }
+  $cfg = $null
+  try {
+    $cfg = Get-Content -LiteralPath $cfgPath -Raw -ErrorAction Stop | ConvertFrom-Json
+  } catch {
+    Fail-Usage "连接器配置无法解析：$cfgPath" '请重新运行 feedstock-connector setup。'
+  }
+  $center = ''
+  if ($null -ne $cfg.center_url) { $center = ([string]$cfg.center_url).Trim() }
+  if ([string]::IsNullOrEmpty($center) -or (-not $center.StartsWith('https://', [System.StringComparison]::OrdinalIgnoreCase))) {
+    Fail-Usage "本地 CA 文件缺失（$localCa），且实例未配置有效的 HTTPS 中心地址（connector.json center_url）" "请重新运行 feedstock-connector setup，或把部署 CA 放到 $localCa 后重试。"
+  }
+  $center = $center.TrimEnd('/')
+  $caTls = ''
+  if ($null -ne $cfg.ca_cert_file -and -not [string]::IsNullOrWhiteSpace([string]$cfg.ca_cert_file)) {
+    $candidate = [string]$cfg.ca_cert_file
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $caTls = $candidate }
+  }
+  $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ('feedstock-ca-' + [Guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+  $script:CaTmpDir = $tmpDir
+  $bodyPath = Join-Path $tmpDir 'ca.crt'
+  $headersPath = Join-Path $tmpDir 'headers.txt'
+  $jsPath = Join-Path $tmpDir 'fetch-ca.cjs'
+  $fetchScript = @'
+'use strict';
+const https = require('node:https');
+const fs = require('node:fs');
+const [url, bodyPath, headersPath, caPath] = process.argv.slice(2);
+const options = { timeout: 20000 };
+if (caPath) {
+  try { options.ca = fs.readFileSync(caPath); } catch { process.exit(1); }
+}
+const req = https.get(url, options, (res) => {
+  const chunks = [];
+  res.on('data', (chunk) => chunks.push(chunk));
+  res.on('end', () => {
+    if (res.statusCode !== 200) process.exit(2);
+    try {
+      fs.writeFileSync(bodyPath, Buffer.concat(chunks));
+      const raw = res.headers['x-feedstock-ca-sha256'];
+      const fp = Array.isArray(raw) ? (raw[0] || '') : (raw || '');
+      fs.writeFileSync(headersPath, 'X-Feedstock-CA-SHA256: ' + fp + '\n');
+    } catch { process.exit(1); }
+    process.exit(0);
+  });
+});
+req.on('timeout', () => { req.destroy(); process.exit(1); });
+req.on('error', () => process.exit(1));
+'@
+  [System.IO.File]::WriteAllText($jsPath, $fetchScript, (New-Object System.Text.UTF8Encoding($false)))
+  $fetchArgs = @($jsPath, ($center + '/api/v1/ca'), $bodyPath, $headersPath, $caTls)
+  $rc = 1
+  try {
+    & $script:NodeExe @fetchArgs 2>$null | Out-Null
+    $rc = $LASTEXITCODE
+  } catch {
+    $rc = 1
+  }
+  if ($null -eq $rc) { $rc = 1 }
+  if ($rc -ne 0 -or -not (Test-Path -LiteralPath $bodyPath -PathType Leaf)) {
+    Fail-Usage "从中心获取部署 CA 失败：$center/api/v1/ca（TLS 校验或网络不可达）" '请确认中心可达且本机信任其 TLS（实例 CA 或系统信任）；也可先把部署 CA 放到 <data>\secrets\ca.crt 后重试。'
+  }
+  $headerText = ''
+  try { $headerText = [System.IO.File]::ReadAllText($headersPath) } catch { $headerText = '' }
+  $headerMatch = [regex]::Match($headerText, '(?im)^X-Feedstock-CA-SHA256:\s*([0-9a-fA-F]{64})\s*$')
+  if (-not $headerMatch.Success) {
+    Fail-Usage '中心 CA 响应缺少或包含无效的 X-Feedstock-CA-SHA256 指纹响应头；拒绝信任' '请确认中心版本包含部署 CA 接口（GET /api/v1/ca）后重试。'
+  }
+  $hdr = $headerMatch.Groups[1].Value.ToLowerInvariant()
+  $bodyBytes = [System.IO.File]::ReadAllBytes($bodyPath)
+  if ($bodyBytes.Length -eq 0) {
+    Fail-Usage '中心返回的部署 CA 为空；拒绝信任' '请确认中心部署 CA 配置后重试。'
+  }
+  $bodyText = [System.Text.Encoding]::UTF8.GetString($bodyBytes)
+  if ($bodyText.IndexOf('PRIVATE KEY', [System.StringComparison]::Ordinal) -ge 0) {
+    Fail-Usage '中心返回内容包含私钥标记；拒绝信任' '请检查中心部署 CA 配置；不要返回私钥。'
+  }
+  $bodyCert = Get-FirstPemCertificate -Path $bodyPath
+  if ($null -eq $bodyCert) {
+    Fail-Usage '中心返回的部署 CA 无效（无法解析证书）；拒绝信任' '请确认中心部署 CA 配置后重试。'
+  }
+  $fp = Get-CaSha256Hex -Cert $bodyCert
+  if ($fp -ne $hdr) {
+    Fail-Usage "中心 CA 响应头中的指纹与响应体证书独立计算结果不一致；拒绝信任（期望 $hdr，实际 $fp）" '请确认中心与响应未被篡改，或改从本地 CA 文件获取。'
+  }
+  if ($PersistCenter) {
+    # ca trust 从中心获取的 CA 保存到 <data>\deployment-ca.crt（稳定路径，不覆盖 secrets\ca.crt），
+    # 使失败/拒绝/EOF 时的手工命令与 JSON ca_file 在进程退出后仍可用。
+    $stable = Join-Path $script:DataDir 'deployment-ca.crt'
+    if (Test-Path -LiteralPath $stable -PathType Container) {
+      Fail-Usage "稳定 CA 路径是目录，无法保存：$stable" '请移除该目录后重试。'
+    }
+    $stableTmp = Join-Path $script:DataDir ('.deployment-ca.' + [Guid]::NewGuid().ToString('N'))
+    try {
+      [System.IO.File]::WriteAllBytes($stableTmp, $bodyBytes)
+      Move-Item -LiteralPath $stableTmp -Destination $stable -Force -ErrorAction Stop
+    } catch {
+      try { Remove-Item -LiteralPath $stableTmp -Force -ErrorAction SilentlyContinue } catch {}
+      Fail-Usage "无法保存稳定 CA 副本：$stable" '请检查数据目录权限与磁盘空间后重试。'
+    }
+    return @{ Source = 'center'; File = $stable; Fingerprint = $fp; Bytes = [long]$bodyBytes.Length; Center = $center }
+  }
+  return @{ Source = 'center'; File = $bodyPath; Fingerprint = $fp; Bytes = [long]$bodyBytes.Length; Center = $center }
+}
+
+function Write-CaTrustResult {
+  param(
+    [bool]$Json,
+    [string]$CaFile,
+    [string]$Fingerprint,
+    [string]$Platform,
+    [bool]$Trusted,
+    [string]$Action,
+    [string]$Store,
+    [string]$ManualCommand,
+    [string]$Message
+  )
+  $manualValue = $null
+  if (-not [string]::IsNullOrEmpty($ManualCommand)) { $manualValue = $ManualCommand }
+  $envState = 'not_installed'
+  if ($Action -eq 'already_trusted') { $envState = 'trusted' }
+  elseif ($Action -eq 'installed') { $envState = 'installed' }
+  Update-InstallEnvTrust -State $envState -Store $Store
+  if ($Json) {
+    $doc = [ordered]@{
+      ca_file = $CaFile
+      ca_fingerprint = $Fingerprint
+      platform = $Platform
+      trusted = $Trusted
+      action = $Action
+      store = $Store
+      manual_command = $manualValue
+      message = $Message
+    }
+    [Console]::Out.WriteLine(($doc | ConvertTo-Json -Compress))
+    return
+  }
+  if ($Action -eq 'already_trusted') {
+    [Console]::Out.WriteLine("部署 CA 已受系统信任（$Store），无需安装。")
+  } elseif ($Action -eq 'installed') {
+    [Console]::Out.WriteLine("部署 CA 已安装到系统受信任根证书存储（$Store）。")
+  } else {
+    [Console]::Error.WriteLine("错误：$Message")
+    if (-not [string]::IsNullOrEmpty($ManualCommand)) { [Console]::Error.WriteLine("手工命令: $ManualCommand") }
+  }
+}
+
+function Invoke-CaDownload {
+  param([string[]]$Arguments, [bool]$Json)
+  $out = ''
+  $sawOut = $false
+  $force = $false
+  $index = 0
+  while ($index -lt $Arguments.Count) {
+    $arg = [string]$Arguments[$index]
+    if ($arg -eq '--out') {
+      if ($index + 1 -ge $Arguments.Count) { Fail-Usage 'ca download --out 需要一个文件路径' '示例：feedstock-connector ca download --out .\feedstock-deployment-ca.crt' }
+      $v = [string]$Arguments[$index + 1]
+      if ([string]::IsNullOrEmpty($v) -or $v.StartsWith('--')) { Fail-Usage 'ca download --out 需要一个文件路径' '示例：feedstock-connector ca download --out .\feedstock-deployment-ca.crt' }
+      $out = $v; $sawOut = $true; $index += 2
+    } elseif ($arg -like '--out=*') {
+      $out = $arg.Substring('--out='.Length)
+      if ([string]::IsNullOrEmpty($out)) { Fail-Usage 'ca download --out 必须是非空文件路径' '示例：feedstock-connector ca download --out .\feedstock-deployment-ca.crt' }
+      $sawOut = $true; $index += 1
+    } elseif ($arg -eq '--force') {
+      $force = $true; $index += 1
+    } else {
+      Fail-Usage "ca download 未知参数：$arg" '运行 feedstock-connector ca --help 查看用法。'
+    }
+  }
+  if ($sawOut) {
+    if ($out.IndexOfAny([char[]]@([char]0, [char]10, [char]13)) -ge 0) { Fail-Usage 'ca download --out 包含不允许的控制字符' '请改用不含控制字符的文件路径后重试。' }
+    if ($out.EndsWith('\') -or $out.EndsWith('/')) { Fail-Usage "ca download --out 必须是文件路径（不能是目录或以分隔符结尾）：$out" '请将 --out 改为具体文件路径后重试。' }
+    $leaf = Split-Path -Leaf $out
+    if ([string]::IsNullOrEmpty($leaf) -or $leaf -eq '.' -or $leaf -eq '..') { Fail-Usage "ca download --out 必须是文件路径（不能是目录）：$out" '请将 --out 改为具体文件路径后重试。' }
+    $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($out)
+  } else {
+    $target = Join-Path (Get-Location).Path 'feedstock-deployment-ca.crt'
+  }
+  $target = [System.IO.Path]::GetFullPath($target)
+
+  $ca = Get-InstanceCa
+  if ($ca.Source -eq 'instance' -and [string]::Equals([System.IO.Path]::GetFullPath($ca.File), $target, [System.StringComparison]::OrdinalIgnoreCase)) {
+    Fail-Runtime "目标文件与实例 CA 文件相同：$target" '请改用其他 --out 路径；ca download 不会覆盖实例 CA。'
+  }
+  if (Test-Path -LiteralPath $target -PathType Container) {
+    Fail-Runtime "目标路径是目录，无法保存 CA：$target" '请将 --out 改为具体文件路径后重试。'
+  }
+  if (-not $force -and (Test-Path -LiteralPath $target)) {
+    Fail-Runtime "目标文件已存在：$target" '如需覆盖请加 --force 后重试：feedstock-connector ca download --out <路径> --force'
+  }
+  $dir = Split-Path -Parent $target
+  if (-not [string]::IsNullOrEmpty($dir) -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+  }
+  if (Test-Path -LiteralPath $target -PathType Container) {
+    Fail-Runtime "目标路径是目录，无法保存 CA：$target" '请将 --out 改为具体文件路径后重试。'
+  }
+  if (-not $force -and (Test-Path -LiteralPath $target)) {
+    Fail-Runtime "目标文件已存在：$target" '如需覆盖请加 --force 后重试：feedstock-connector ca download --out <路径> --force'
+  }
+  $tmp = Join-Path $dir ('.feedstock-ca.' + [Guid]::NewGuid().ToString('N'))
+  try {
+    [System.IO.File]::Copy($ca.File, $tmp, $true)
+    if ($force -and (Test-Path -LiteralPath $target)) {
+      # 仅删除目标本身（若为符号链接则删除链接，不写穿链接指向的文件）。
+      [System.IO.File]::Delete($target)
+    }
+    [System.IO.File]::Move($tmp, $target)
+  } catch {
+    try { if (Test-Path -LiteralPath $tmp) { [System.IO.File]::Delete($tmp) } } catch {}
+    Fail-Runtime "无法写入目标文件：$target" '请检查目标目录权限与磁盘空间后重试。'
+  }
+
+  if ($Json) {
+    $doc = [ordered]@{
+      ca_file = $target
+      sha256 = $ca.Fingerprint
+      source = $ca.Source
+      bytes = [long]$ca.Bytes
+    }
+    [Console]::Out.WriteLine(($doc | ConvertTo-Json -Compress))
+    return
+  }
+  [Console]::Out.WriteLine("已导出部署 CA 到：$target")
+  [Console]::Out.WriteLine("  SHA-256: $($ca.Fingerprint)")
+  if ($ca.Source -eq 'instance') {
+    [Console]::Out.WriteLine("  来源:    实例 CA 文件（$($ca.File)）")
+  } else {
+    [Console]::Out.WriteLine("  来源:    中心 $(($ca.Center).TrimEnd('/'))/api/v1/ca")
+  }
+  [Console]::Out.WriteLine("  大小:    $($ca.Bytes) 字节")
+  [Console]::Out.WriteLine('  说明:    仅写入本机文件；未修改系统信任与实例 CA。')
+  [Console]::Out.WriteLine('下一步: 安装到系统受信任根证书存储：feedstock-connector ca trust')
+}
+
+function Invoke-CaTrust {
+  param([string[]]$Arguments, [bool]$Json)
+  $yes = $false
+  $index = 0
+  while ($index -lt $Arguments.Count) {
+    $arg = [string]$Arguments[$index]
+    if ($arg -eq '--yes') { $yes = $true; $index += 1 }
+    else { Fail-Usage "ca trust 未知参数：$arg" '运行 feedstock-connector ca --help 查看用法。' }
+  }
+  $ca = Get-InstanceCa -PersistCenter
+  $caFile = $ca.File
+  $platform = 'windows'
+  $elevated = Test-IsAdministrator
+  $targetStore = if ($elevated) { 'LocalMachine\Root' } else { 'CurrentUser\Root' }
+  $check = Get-WindowsSystemTrustState -CaFile $caFile
+  if ($check.Trusted) {
+    Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $true -Action 'already_trusted' -Store $check.Store -ManualCommand '' -Message '部署 CA 已受系统信任，无需安装'
+    exit 0
+  }
+  $manual = $check.Manual
+  $store = $check.Store
+  if ([string]::IsNullOrEmpty($store)) { $store = $targetStore }
+  $interactive = $true
+  try { $interactive = -not [Console]::IsInputRedirected } catch { $interactive = $false }
+  if (-not $yes) {
+    if (-not $interactive) {
+      $message = '部署 CA 尚未受系统信任；标准输入不是终端，无法交互确认。请加 --yes 非交互安装，或手动执行手工命令'
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message $message
+      exit 2
+    }
+    $readFailed = $false
+    $answer = ''
+    try {
+      $answer = [string](Read-Host '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]')
+    } catch {
+      $readFailed = $true
+    }
+    if ($readFailed) {
+      # EOF/读取失败不能按默认“是”安装；取消并如实报告。
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message '已取消（未读取到确认输入，EOF 或读取失败）；未安装；部署 CA 仍未受系统信任'
+      exit 1
+    }
+    $answerText = $answer.Trim().ToLowerInvariant()
+    if ($answerText -eq 'n' -or $answerText -eq 'no' -or $answerText -eq '否') {
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message '已取消，未安装；部署 CA 仍未受系统信任'
+      exit 1
+    }
+  }
+  $install = Install-WindowsSystemTrust -CaFile $caFile
+  if ($install.Installed) {
+    Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $true -Action 'installed' -Store $install.Store -ManualCommand '' -Message $install.Message
+    exit 0
+  }
+  $failedManual = $manual
+  if (-not [string]::IsNullOrEmpty($install.Manual)) { $failedManual = $install.Manual }
+  $failedStore = $store
+  if (-not [string]::IsNullOrEmpty($install.Store)) { $failedStore = $install.Store }
+  Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $failedStore -ManualCommand $failedManual -Message $install.Message
+  exit 1
+}
+
+function Invoke-Ca {
+  param([string[]]$Arguments, [bool]$Json)
+  if ($Arguments.Count -eq 0) { Fail-Usage 'ca 需要子命令 download 或 trust' '运行 feedstock-connector ca --help 查看用法。' }
+  $sub = [string]$Arguments[0]
+  $rest = @()
+  if ($Arguments.Count -gt 1) { $rest = @($Arguments[1..($Arguments.Count - 1)]) }
+  $script:CaTmpDir = ''
+  try {
+    if ($sub -eq 'download') {
+      Invoke-CaDownload -Arguments $rest -Json $Json
+    } elseif ($sub -eq 'trust') {
+      Invoke-CaTrust -Arguments $rest -Json $Json
+    } else {
+      Fail-Usage "ca 未知子命令：$sub" '运行 feedstock-connector ca --help 查看用法。'
+    }
+  } finally {
+    if (-not [string]::IsNullOrEmpty($script:CaTmpDir)) {
+      try { if (Test-Path -LiteralPath $script:CaTmpDir) { Remove-Item -LiteralPath $script:CaTmpDir -Recurse -Force -ErrorAction SilentlyContinue } } catch {}
+      $script:CaTmpDir = ''
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -861,7 +1379,7 @@ function Show-Help {
 
 全局参数（由 feedstock-connector 全局 CLI 提供）:
   --home <安装目录>   临时选择其他实例（不修改当前实例指针）
-  --json              status/info/download/mcp config 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
+  --json              status/info/download/mcp config/ca 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
   --help, -h          显示帮助；每个子命令都支持 <命令> --help
   --version           显示当前安装版本
 
@@ -876,7 +1394,10 @@ function Show-Help {
   ingest --request <文件|-> [选项]  提交本机接入请求
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                     下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--client|--json]      输出本地 MCP 配置（--client 可直接粘贴到本机客户端；离线可用）
+  mcp config [--client|--json]      输出本地 MCP 配置（HTTP 回环 URL；--client 可直接粘贴到本机客户端；离线可用）
+  ca download [--out <文件>] [--force] [--json]
+                                    导出部署 CA 到本机文件（默认当前目录 feedstock-deployment-ca.crt）
+  ca trust [--yes] [--json]         检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -890,13 +1411,17 @@ function Show-Help {
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
   feedstock-connector mcp config --client
   feedstock-connector mcp config --json
+  feedstock-connector ca download --out .\feedstock-deployment-ca.crt
+  feedstock-connector ca trust
+  feedstock-connector ca trust --yes --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
   feedstock-connector uninstall --purge-data --yes
 
 说明:
   - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
-  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
+  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1；含敏感 PAT，按设计输出，勿写入日志或仓库）。
+  - ca download/trust 在宿主侧执行（不要求连接器运行）：优先实例 data\secrets\ca.crt，缺失时从中心获取；ca trust 已信任不提示，未信任交互确认（默认是）或 --yes。
   - start 启动托盘应用（复用现有托盘/pid 进程管理，不新增 Windows Service）；stop 同时停止托盘与连接器。
   - 卸载委托 uninstall-connector-windows.ps1；移除 app\、日志、connector.cmd/connector.ps1、install.env、
     install-info.txt、旧 skills\、快捷方式、卸载注册项、全局 CLI（仅本项目生成）与当前指针（仅指向本实例）。
@@ -938,9 +1463,9 @@ function Show-CommandHelp {
   feedstock-connector info [--json]
   <InstallDir>\connector.cmd info [--json]
 
-显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口与版本。
+显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口、本地 MCP 地址与版本。
   --json      输出 JSON（stdout 仅 JSON），字段：install_format、install_kind、install_dir、
-              config_path、pat_file、center_url、control_entry、source_version。
+              config_path、pat_file、center_url、control_entry、source_version、mcp_url。
   --help, -h  显示本帮助
 
 退出码:
@@ -1021,7 +1546,7 @@ function Show-CommandHelp {
 说明:
   - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
   - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
 
 示例:
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
@@ -1031,97 +1556,93 @@ function Show-CommandHelp {
       return
     }
     'mcp' {
-      $__help11 = @'
-用法:
-  feedstock-connector mcp config [--client | --json]
-  <InstallDir>\connector.cmd mcp config [--client | --json]
+      $__help10 = @'
+用法: feedstock-connector mcp config [--client | --json]
+<InstallDir>\connector.cmd mcp config [--client | --json]
 
-输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
-数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+输出本地 MCP 配置：连接器内建本地 MCP 端点的 HTTP 回环 URL、Authorization（数据源账户 PAT）、
+CA 文件/指纹（供 CLI/HTTPS 调用与手动 CA 信任，不用于 MCP）、数据目录、下载命令、mcpServers 片段与使用说明。
+MCP 仅同主机本地使用：明文 HTTP、只监听 127.0.0.1，不需要部署 CA；旧 HTTPS /mcp 已移除。
 
 选项:
   --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
-                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；与 --json 互斥
+                    服务 feedstock_mcp 仅含 url（http://127.0.0.1:<mcp_port>/mcp）与 headers（默认不输出
+                    type、无 CA 字段）；与 --json 互斥
   --json            以 JSON 输出完整诊断字段（stdout 仅 JSON）：transport、url、headers、ca_file、
                     ca_fingerprint、data_dir、download_command、mcpServers、instructions；
                     用于诊断/自动化，不保证整段可直接粘贴
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
   --help, -h        显示本帮助
 
 说明:
-  - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
-  - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
-  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
-  - 如客户端要求显式声明传输类型，可按其文档补 "type": "http"；字段名/结构不同时按客户端文档映射。
-  - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+  - 不要求连接器、托盘或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
+  - MCP 端口取自 connector.json 的 mcp_listen_port；未配置时按 listen_port + 1 推导（Windows 默认 9046）。
+    MCP 端口只绑定 127.0.0.1，不受 listen_host 影响；mcp_listen_port 不得与 listen_port 相同。
+  - 客户端请求 Host 必须为 127.0.0.1:<mcp_port>、localhost:<mcp_port> 或 [::1]:<mcp_port>
+    （大小写不敏感、端口精确）；缺失或其他 Host 返回 403 access.denied。
+  - PAT 缺失、不可读或为空时退出 2 并提示先完成 setup；PAT 过期/撤销无法离线判断，工具调用时由中心校验。
+  - 输出（--client、--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
+  - CA 字段（--json 的 ca_file、ca_fingerprint）保留供 CLI HTTPS 与手动 CA 信任（feedstock-connector
+    ca trust）；MCP 走 HTTP 回环，无需 CA。
+  - 下载不在 MCP 中提供；请在本机运行 feedstock-connector download（见 download_command）。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
 
 示例:
   feedstock-connector mcp config --client
   feedstock-connector mcp config
   feedstock-connector mcp config --json
+  feedstock-connector --home "D:\feedstock-connector" mcp config --client
 '@
-      [Console]::Out.WriteLine($__help11)
+      [Console]::Out.WriteLine($__help10)
       return
     }
-    'logs' {
-      $__help7 = @'
-用法:
-  feedstock-connector logs [--lines <N>] [-f]
+    'ca' {
+      $__help10 = @'
+用法: feedstock-connector ca download [--out <文件>] [--force] [--json]
+      feedstock-connector ca trust [--yes] [--json]
+      <InstallDir>\connector.cmd ca download [--out <文件>] [--force] [--json]
+      <InstallDir>\connector.cmd ca trust [--yes] [--json]
 
-查看当前连接器日志（读取 logs\connector.out.log 与 logs\connector.err.log）。
-  --lines <N>   显示最后 N 行（默认 100）
-  -f, --follow  持续跟随新日志
-  --help, -h    显示本帮助
+获取/导出/信任部署 CA（宿主侧执行；不要求连接器运行；要求实例已完成 setup）。
+CA 来源：优先实例 data\secrets\ca.crt；本地缺失时从实例配置中心 GET /api/v1/ca 获取，并用实例 CA
+或系统信任校验 TLS；校验 X-Feedstock-CA-SHA256 指纹响应头与证书 SHA-256 一致后才使用。
+ca trust 从中心获取时保存稳定副本到 data\deployment-ca.crt（不覆盖 secrets\ca.crt），失败/拒绝/EOF 的
+手工命令与 JSON ca_file 指向该持久路径，进程退出后仍可使用。
+不提供 ca status；不修改实例 CA 或连接器配置；不打印 PAT、凭据、私钥或证书内容。
 
-示例:
-  feedstock-connector logs --lines 100
-  feedstock-connector logs --lines 50 -f
-'@
-      [Console]::Out.WriteLine($__help7)
-      return
-    }
-    'setup' {
-      if ((Test-Path -LiteralPath $script:NodeExe) -and (Test-Path -LiteralPath $script:CliJs)) {
-        & $script:NodeExe $script:CliJs 'setup' '--help'
-        $code = $LASTEXITCODE
-        if ($null -eq $code) { $code = 0 }
-        exit $code
-      }
-      [Console]::Out.WriteLine((Get-SetupHelpText))
-      return
-    }
-    'ingest' {
-      $__help8 = @'
-feedstock-connector ingest — 通过当前连接器提交数据接入请求
+ca download:
+  --out <文件>   精确目标路径；默认当前目录 feedstock-deployment-ca.crt；父目录自动创建
+  --force        目标已存在时覆盖（不写穿符号链接）
+  --json         输出 JSON（stdout 仅 JSON）：ca_file、sha256、source（instance|center）、bytes
+  只写本机文件，不修改系统信任与实例 CA。
 
-用法:
-  feedstock-connector ingest --request <请求 JSON 文件|-> [--pat-file <路径>] [--pat <PAT>]
-
-说明:
-  - 使用本实例的 data\connector.json 与 data\secrets\pat.txt；无需也不能覆盖 --config。
-  - --request - 从 stdin 读取请求 JSON。
-
-参数:
-  --request <文件|->   接入请求 JSON（必填）
-  --pat-file <路径>    PAT 文件（默认 <InstallDir>\data\secrets\pat.txt）
-  --pat <PAT>          直接在命令行传 PAT（不推荐；会出现在进程参数中）
-  --help, -h           显示本帮助
+ca trust:
+  先检查系统是否已信任（CurrentUser\Root / LocalMachine\Root，SHA-1 指纹）；已信任输出 already_trusted
+  并退出 0（不提示、不修改）。
+  未信任时交互确认（默认是，空回车=是）；EOF/读取失败按取消处理（退出 1，不安装）；--yes 跳过确认；
+  标准输入非 TTY 且未传 --yes 时不等待输入，退出 2。
+  普通用户使用 certutil -user -addstore Root 安装到当前用户根（不弹 UAC）；管理员使用
+  certutil -addstore Root 安装到本机根；安装后复检；失败/拒绝给出手工命令。
+  结果写入 install.env 的 CA_TRUST_STATE（trusted|installed|not_installed）与 CA_TRUST_STORE。
+  --yes          非交互安装（跳过确认）
+  --json         输出 JSON（stdout 仅 JSON）：ca_file、ca_fingerprint、platform（windows）、trusted（布尔）、
+                 action（already_trusted|installed|failed）、store、manual_command（失败时为命令，否则 null）、message。
 
 退出码:
-  0 成功（stdout 输出接入结果 JSON）
-  1 请求/网络/中心错误
-  2 用法、PAT 或配置错误
+  0 导出成功 / 已受信任 / 安装并复检成功
+  1 导出目标已存在（未加 --force）、目标不可写，或安装/复检失败（含交互拒绝）
+  2 用法错误、实例未配置、CA 不可用（本地与中心均不可用）、非 TTY 未加 --yes
 
 示例:
-  feedstock-connector ingest --request request.json
-  feedstock-connector ingest --request - < request.json
+  feedstock-connector ca download
+  feedstock-connector ca download --out .\certs\deployment-ca.crt --force --json
+  feedstock-connector ca trust
+  feedstock-connector ca trust --yes --json
+  feedstock-connector --home "D:\feedstock-connector" ca trust --yes
 
-下一步:
-  未完成配置：feedstock-connector setup
-  查看日志：  feedstock-connector logs --lines 100
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
 '@
-      [Console]::Out.WriteLine($__help8)
+      [Console]::Out.WriteLine($__help10)
       return
     }
     'uninstall' {
@@ -1203,7 +1724,7 @@ try {
     if ($Rest.Count -eq 0) { Show-Help; exit 0 }
     $topic = [string]$Rest[0]
     if ($topic -eq 'help' -or $topic -eq '--help' -or $topic -eq '-h') { Show-Help; exit 0 }
-    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall')) {
+    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'ca', 'logs', 'uninstall')) {
       Show-CommandHelp -Topic $topic
       exit 0
     }
@@ -1219,19 +1740,19 @@ try {
   if ($cmd -eq 'help') {
     if ($CmdArgs.Count -eq 0 -or $CmdArgs[0] -eq '--help' -or $CmdArgs[0] -eq '-h') { Show-Help; exit 0 }
     $topic = [string]$CmdArgs[0]
-    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall', 'help')) {
+    if ($topic -in @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'ca', 'logs', 'uninstall', 'help')) {
       Show-CommandHelp -Topic $topic
       exit 0
     }
     Fail-Usage "未知帮助主题：$topic" '运行 feedstock-connector help 查看用法。'
   }
 
-  $known = @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'logs', 'uninstall')
+  $known = @('status', 'info', 'start', 'stop', 'restart', 'setup', 'ingest', 'download', 'mcp', 'ca', 'logs', 'uninstall')
   if ($known -notcontains $cmd) {
     Fail-Usage "未知命令：$cmd" '运行 feedstock-connector help 查看用法。'
   }
-  if ($GlobalJson -and $cmd -notin @('status', 'info', 'download', 'mcp')) {
-    Fail-Usage '--json 仅支持 status、info、download 与 mcp config' '请去掉 --json，或改用 feedstock-connector status --json。'
+  if ($GlobalJson -and $cmd -notin @('status', 'info', 'download', 'mcp', 'ca')) {
+    Fail-Usage '--json 仅支持 status、info、download、mcp config 与 ca' '请去掉 --json，或改用 feedstock-connector status --json / ca trust --json。'
   }
   if (($cmd -eq 'status' -or $cmd -eq 'info') -and $CmdArgs.Count -gt 0) {
     Fail-Usage "$cmd 未知参数：$($CmdArgs[0])" "运行 feedstock-connector $cmd --help 查看用法。"
@@ -1275,6 +1796,9 @@ try {
     }
     'mcp' {
       Invoke-McpConfig -Arguments $CmdArgs -Json $GlobalJson
+    }
+    'ca' {
+      Invoke-Ca -Arguments $CmdArgs -Json $GlobalJson
     }
     'logs' {
       Invoke-Logs -Arguments $CmdArgs

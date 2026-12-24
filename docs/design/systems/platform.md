@@ -19,7 +19,7 @@
 - 只考虑 Docker Compose 部署：中心、embedding 服务和 PostgreSQL 由 Compose 编排；连接器在数据源机器上以 Linux 容器/独立包或 Windows 安装包（内置官方 Node LTS 或连接器镜像，不要求单文件）交付。三种形态统一提供实例控制入口与全局 CLI `feedstock-connector`，安装/升级保留 `data/`，卸载默认保留数据。不引入 Kubernetes、高可用或裸机编排。
 - 中心 Linux 部署提供交互式安装器 `scripts/install-center.sh` 与发布包 `scripts/package-center.sh`：生成独立目录/Compose 项目/网络/数据卷、部署 CA 或组织 CA、证书、`0600` 环境文件与初始密码文件，并支持重跑保留数据卷；不默认使用仓库固定测试 CA、不灌演示数据、不调用 E2E 重置。
 - 证书信任支持自签部署 CA（快速部署默认，启用签发时中心自动为连接器签发短期 TLS 证书）与组织 CA（可选人工/外部签发）；中心通过 `GET /api/v1/ca` 提供公开 CA 证书，连接器 `setup` 必须核对 CA 指纹后才信任；不提供 CRL/OCSP。
-- 连接器提供终端 `setup`（交互/非交互，可在终端完成数据源账户登录、PAT/连接器创建或复用、CA 信任与证书申请）、包内 `serve`/`ingest`，以及安装后的全局 CLI `feedstock-connector` 与实例控制入口（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`）；同一 HTTPS 服务内嵌本地 MCP（`POST /mcp`，仅 loopback、连接器 PAT），下载由 CLI `download` 完成；安装器支持 `--cli-dir`/`--force-cli`（Windows `-CliDir`/`-ForceCli`）、`--reconfigure`、卸载保留数据；不实现 systemd/Windows Service 注册。
+- 连接器提供终端 `setup`（交互/非交互，可在终端完成数据源账户登录、PAT/连接器创建或复用、CA 信任与证书申请）、包内 `serve`/`ingest`，以及安装后的全局 CLI `feedstock-connector` 与实例控制入口（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`）；同进程内嵌本地 MCP（独立 HTTP 回环端口 `POST /mcp`，仅 loopback、Host 白名单、连接器 PAT、无需 CA），下载由 CLI `download` 完成；安装器支持 `--cli-dir`/`--force-cli`（Windows `-CliDir`/`-ForceCli`）、`--reconfigure`、卸载保留数据；不实现 systemd/Windows Service 注册。
 - 验收由本地脚本驱动，命令必须能在一台 Linux 机器上重复执行；Linux 为中心与连接器的自动化验证平台，Windows 连接器实机按人工清单验收，macOS 不在交付范围；不把 GitHub-hosted runner 或 CI 设为门槛。
 - 中心通过 HTTPS 入口访问；连接器证书与中心证书由同一部署 CA 或组织 CA 签发，调用方本机信任该 CA。TLS 终止、反向代理等具体实现由平台工作流按本地环境确定，不改变协议语义。
 - 数据库迁移作为部署步骤执行；验收环境中的 PostgreSQL 可单独重启和检查。
@@ -36,7 +36,7 @@
 | 干净部署 | 从干净 checkout 按文档启动 Compose；或从发布包运行中心安装器（独立目录/项目/端口）；中心、embedding 和数据库健康；迁移完成；admin 首次登录改密 |
 | TLS 与部署 CA | 通过 HTTPS 访问中心；中心证书 SAN 与访问主机一致；CA 指纹与 `/api/v1/ca` 响应头/响应体一致；数据库、内部服务端口不对外暴露 |
 | 连接器证书签发 | 启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；组织 CA 切换可用；SAN 越界/中心身份/保留名被拒绝并写审计 |
-| 连接器安装 | 在数据源机器运行对应安装器（Linux 容器/独立包或 Windows 安装包），首次执行 `setup` 后由全局 CLI `feedstock-connector status/start/download/mcp config` 与 agent 工具 `feedstock-connector-download`/`feedstock-connector-ingest` 驱动；中心 15 秒内显示 online；`ingest` 与 ticket 取数、本地 `/mcp` 三工具、`mcp config` 与 `download` 可用；升级保留 `data/`；卸载默认保留数据；停止后无残留进程；Windows 实机按人工清单验收 |
+| 连接器安装 | 在数据源机器运行对应安装器（Linux 容器/独立包或 Windows 安装包），首次执行 `setup` 后由全局 CLI `feedstock-connector status/start/download/mcp config` 与 agent 工具 `feedstock-connector-download`/`feedstock-connector-ingest` 驱动；中心 15 秒内显示 online；`ingest` 与 ticket 取数、本地 HTTP `/mcp` 三工具、`mcp config` 与 `download` 可用；升级保留 `data/`；卸载默认保留数据；停止后无残留进程；Windows 实机按人工清单验收 |
 | 跨设备取数 | 从另一台设备/测试调用方通过 HTTPS 和 ticket 取数；连接器离线时失败；真实多机/NAT 验收待完成。同主机本地 MCP 仅接受 loopback，非本机访问被拒绝 |
 | 平台验证 | Linux 上本地脚本完整跑通（含 `tests/deploy` 安装器验证、`tests/connector` 全局 CLI/控制入口/安装器/SKILL 包测试、`src/connector/test/mcp*.test.ts`/`download.test.ts` 与部署 MCP/下载实栈门禁）；Windows 连接器实机人工验收；macOS 不在交付范围 |
 | 日志与密钥 | 搜索安装器/setup/serve/ingest/download/mcp config/本地 MCP 输出与日志，确认没有原文、PAT（`mcp config` 按设计输出 PAT 除外）、连接器凭据、ticket、初始 admin 密码、私钥或未脱敏个人信息 |

@@ -219,6 +219,8 @@ type containerPath struct {
 	kind     string
 }
 
+const ingestTempWriteHint = "该临时目录写入属于接入流程允许行为；请允许运行账户或调用方沙箱写入该目录后重试，仍失败请交由运维处理。"
+
 func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(), *Failure) {
 	var root map[string]any
 	if err := json.Unmarshal(requestBody, &root); err != nil || root == nil {
@@ -266,21 +268,21 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 	rootDir := filepath.Join(inst.DataDir, ".ingest-tmp")
 	if info, err := os.Lstat(rootDir); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, "请交由运维处理。")
+			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, ingestTempWriteHint)
 		}
 		if err := os.Chmod(rootDir, 0o700); err != nil {
-			return nil, nil, operationFailure("无法设置接入任务临时目录权限："+rootDir, "请交由运维处理。")
+			return nil, nil, operationFailure("无法设置接入任务临时目录权限："+rootDir, ingestTempWriteHint)
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(rootDir, 0o700); err != nil {
-			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, "请交由运维处理。")
+			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, ingestTempWriteHint)
 		}
 	} else {
 		return nil, nil, operationFailure("无法访问接入任务临时目录："+rootDir, "请交由运维处理。")
 	}
 	taskDir, err := os.MkdirTemp(rootDir, "task.")
 	if err != nil {
-		return nil, nil, operationFailure("无法创建接入任务临时目录", "请交由运维处理。")
+		return nil, nil, operationFailure("无法创建接入任务临时目录", ingestTempWriteHint)
 	}
 	cleanup := func() { _ = os.RemoveAll(taskDir) }
 	cleanupOnError := true
@@ -290,11 +292,11 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 		}
 	}()
 	if err := os.Chmod(taskDir, 0o700); err != nil {
-		return nil, nil, operationFailure("无法设置接入任务临时目录权限："+taskDir, "请交由运维处理。")
+		return nil, nil, operationFailure("无法设置接入任务临时目录权限："+taskDir, ingestTempWriteHint)
 	}
 	pidFile := filepath.Join(taskDir, ".owner-pid")
 	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
-		return nil, nil, operationFailure("无法写入接入任务临时目录持有进程标记", "请交由运维处理。")
+		return nil, nil, operationFailure("无法写入接入任务临时目录持有进程标记", ingestTempWriteHint)
 	}
 	needChown, ownerUID, ownerGID := containerTaskOwnership(inst)
 	if needChown {

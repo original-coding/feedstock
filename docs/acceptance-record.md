@@ -32,7 +32,7 @@
 | 文档检查 | `bash scripts/check-docs.sh` | 0 / <1s | OK（79 个 Markdown、794 条相对链接；README 87/120 行，AGENTS 102/180 行） |
 | 差异检查 | `git -c core.whitespace=cr-at-eol diff --check` | 0 / — | 通过 |
 
-最终 HEAD 复跑（验收记录/题单文字提交，不改变包输入、测试行为或业务规则）：复用 `tmp/center-package/feedstock-center-7f20540a9.tar.gz`（`87d46de1…`）与最终连接器包执行 `bash scripts/e2e-installers.sh --no-build` 通过；`bash scripts/check-docs.sh` OK、`cd src/connector && npm test` 273/273、`npm run typecheck` 通过、`git -c core.whitespace=cr-at-eol diff --check` 通过。
+最终 HEAD 复跑（验收记录/题单文字提交 `fdb2daf`，不改变包输入、测试行为或业务规则）：`bash scripts/e2e-installers.sh` 通过（8 个连接器脚本全部通过；29/29 用例，验证 75.3s；最终连接器包 Linux `d0be6211…` / Windows `cd4c96d5…` 与现场构建的中心发布包 `c1092816…`；敏感扫描 167 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；9143/9644/9645 空闲）；`bash scripts/check-docs.sh` OK、`cd src/connector && npm test` 274/274、`npm run typecheck` 通过、`git -c core.whitespace=cr-at-eol diff --check` 通过。
 
 `e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与自定义 MCP 端口、旧 `skills/` 清理、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复与 MCP 端口沿用）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 

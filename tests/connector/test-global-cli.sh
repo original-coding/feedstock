@@ -193,7 +193,7 @@ copy_template() {
   chmod 0755 "$dest"
 }
 
-CMD_LIST=(status info setup start stop restart ingest download mcp logs use uninstall help)
+CMD_LIST=(status info setup start stop restart ingest download mcp ca logs use uninstall help)
 
 reset_env
 CLI_DIR="$TMP/cli"
@@ -971,6 +971,80 @@ run_cli "$T_WORK" "$CLI_UNREPLACED" mcp config --bogus
 assert_rc "mcp config --bogus 退出 2" 2
 assert_contains "mcp config --bogus 提示" "$ERR" "未知参数"
 
+# ca download / ca trust：帮助、参数校验、--json 白名单与转发（宿主侧命令由实例控制入口执行）。
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca --help
+assert_rc "ca --help 退出 0" 0
+assert_contains "ca 帮助含用法" "$OUT" "用法: feedstock-connector ca"
+assert_contains "ca 帮助含 download" "$OUT" "ca download"
+assert_contains "ca 帮助含 trust" "$OUT" "ca trust"
+assert_contains "ca 帮助含 --force" "$OUT" "--force"
+assert_contains "ca 帮助含 --yes" "$OUT" "--yes"
+assert_contains "ca 帮助含 --json" "$OUT" "--json"
+assert_contains "ca 帮助含 --home" "$OUT" "--home"
+assert_contains "ca 帮助含示例" "$OUT" "示例:"
+assert_contains "ca 帮助含退出码" "$OUT" "退出码:"
+assert_contains "ca 帮助含 JSON 字段" "$OUT" "manual_command"
+assert_contains "ca 帮助说明不提供 ca status" "$OUT" "不提供 ca status"
+
+run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" ca download --out "$TMP/exported ca.crt" --force --json
+assert_rc "ca download 转发退出 0" 0
+assert_contains "ca download 选中 --home 实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "ca 转发命令" "$OUT" "CONTROL_ARG[0]=<ca>"
+assert_contains "ca download 转发子命令" "$OUT" "CONTROL_ARG[1]=<download>"
+assert_contains "ca download 转发 --out" "$OUT" "CONTROL_ARG[2]=<--out>"
+assert_contains "ca download 保留含空格目标路径" "$OUT" "CONTROL_ARG[3]=<$TMP/exported ca.crt>"
+assert_contains "ca download 转发 --force" "$OUT" "CONTROL_ARG[4]=<--force>"
+assert_contains "ca download 转发 --json" "$OUT" "CONTROL_ARG[5]=<--json>"
+assert_not_contains "ca download 不转发 --home" "$OUT" "<--home>"
+
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca trust --yes --home "$A_INST"
+assert_rc "ca trust 后置 --home 转发退出 0" 0
+assert_contains "ca trust 后置 --home 选中实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "ca trust 转发子命令" "$OUT" "CONTROL_ARG[1]=<trust>"
+assert_contains "ca trust 转发 --yes" "$OUT" "CONTROL_ARG[2]=<--yes>"
+assert_not_contains "ca trust 无 --json 不追加 --json" "$OUT" "<--json>"
+assert_not_contains "ca trust 不转发 --home" "$OUT" "<--home>"
+
+run_cli "$T_WORK" "$CLI_UNREPLACED" --json ca trust --yes
+assert_rc "全局 --json ca trust 转发退出 0" 0
+assert_contains "ca trust 全局 --json 转发" "$OUT" "CONTROL_ARG[3]=<--json>"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca download --json --home "$A_INST"
+assert_rc "ca download 命令后 --json 转发退出 0" 0
+assert_contains "ca download 命令后 --json 选中实例" "$OUT" "CONTROL_INSTALL=alpha"
+assert_contains "ca download 命令后 --json 转发" "$OUT" "CONTROL_ARG[2]=<--json>"
+
+# 校验：缺少/未知子命令、未知参数、缺少 --out 值、位置参数均退出 2，不触达实例控制入口。
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca
+assert_rc "ca 缺少子命令退出 2" 2
+assert_contains "ca 缺少子命令提示" "$ERR" "download"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca status
+assert_rc "ca status 未提供退出 2" 2
+assert_contains "ca status 提示未知子命令" "$ERR" "未知子命令"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca download --bogus
+assert_rc "ca download 未知参数退出 2" 2
+assert_contains "ca download 未知参数提示" "$ERR" "未知参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca download --out
+assert_rc "ca download --out 缺值退出 2" 2
+assert_contains "ca download --out 缺值提示" "$ERR" "--out"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca download --out ./dir/
+assert_rc "ca download --out 以 / 结尾退出 2" 2
+assert_contains "ca download --out 目录提示" "$ERR" "文件路径"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca trust --bogus
+assert_rc "ca trust 未知参数退出 2" 2
+assert_contains "ca trust 未知参数提示" "$ERR" "未知参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca trust --yes extra
+assert_rc "ca trust 位置参数退出 2" 2
+assert_contains "ca trust 位置参数提示" "$ERR" "位置参数"
+run_cli "$T_WORK" "$CLI_UNREPLACED" ca --json
+assert_rc "ca --json 缺少子命令退出 2" 2
+assert_not_contains "ca 参数错误不触达实例控制入口" "$OUT" "CONTROL_ARG"
+
+# 未选择/非法实例时 ca 与既有命令一样退出 2。
+run_cli "$T_WORK" env -u FEEDSTOCK_CONNECTOR_HOME HOME="$TMP/empty-home" XDG_CONFIG_HOME="$TMP/empty-home/.config" "$CLI_UNREPLACED" ca download
+assert_rc "无有效实例时 ca download 退出 2" 2
+run_cli "$T_WORK" env -u FEEDSTOCK_CONNECTOR_HOME HOME="$TMP/empty-home" XDG_CONFIG_HOME="$TMP/empty-home/.config" "$CLI_UNREPLACED" ca trust --yes
+assert_rc "无有效实例时 ca trust 退出 2" 2
+
 # 参数校验：未知参数/缺必填/非法 UUID/非法子命令退出 2，且不触达实例控制入口。
 run_cli "$T_WORK" "$CLI_UNREPLACED" download --bogus x
 assert_rc "download 未知参数退出 2" 2
@@ -1612,8 +1686,8 @@ assert_contains ".ps1 未知命令退出 2" "$WIN_PS1_TEXT" "未知命令: \$cmd
 assert_contains ".ps1 未知参数退出 2" "$WIN_PS1_TEXT" "未知参数: \$a"
 assert_contains ".ps1 help 参数过多退出 2" "$WIN_PS1_TEXT" "help 参数过多"
 assert_contains ".ps1 命令不接受多余参数" "$WIN_PS1_TEXT" "不接受参数"
-assert_contains ".ps1 --json 白名单含 download/mcp config" "$WIN_PS1_TEXT" "--json 仅适用于 status、info、download 与 mcp config 命令"
-assert_contains ".ps1 拒绝 --json 用于 start" "$WIN_PS1_TEXT" "'--json 仅适用于 status、info、download 与 mcp config 命令'"
+assert_contains ".ps1 --json 白名单含 download/mcp config/ca" "$WIN_PS1_TEXT" "--json 仅适用于 status、info、download、mcp config 与 ca 命令"
+assert_contains ".ps1 拒绝 --json 用于 start" "$WIN_PS1_TEXT" "'--json 仅适用于 status、info、download、mcp config 与 ca 命令'"
 assert_contains ".ps1 帮助含 --client 可直接粘贴" "$WIN_PS1_TEXT" "可直接粘贴"
 assert_contains ".ps1 拒绝 --client 与 --json 同时使用" "$WIN_PS1_TEXT" "mcp config 不能同时使用 --client 与 --json"
 assert_contains ".ps1 Test-McpArgs 允许 --client" "$WIN_PS1_TEXT" "\$McpArgs[1] -ne '--client'"
@@ -1641,8 +1715,8 @@ assert_contains ".ps1 mcp 帮助提示 ca trust" "$WIN_PS1_TEXT" "ca trust"
 assert_not_contains ".ps1 mcp 帮助不再要求 listen_host 覆盖 loopback" "$WIN_PS1_TEXT" "listen_host 必须覆盖 loopback"
 assert_contains ".ps1 含 Test-DownloadArgs" "$WIN_PS1_TEXT" "function Test-DownloadArgs"
 assert_contains ".ps1 含 Test-McpArgs" "$WIN_PS1_TEXT" "function Test-McpArgs"
-assert_contains ".ps1 download/mcp 加入 KnownCommands" "$WIN_PS1_TEXT" "'ingest', 'download', 'mcp', 'logs'"
-assert_contains ".ps1 download 转发 --json" "$WIN_PS1_TEXT" '($cmd -eq '"'"'download'"'"' -or $cmd -eq '"'"'mcp'"'"')'
+assert_contains ".ps1 download/mcp/ca 加入 KnownCommands" "$WIN_PS1_TEXT" "'ingest', 'download', 'mcp', 'ca', 'logs'"
+assert_contains ".ps1 download/ca 转发 --json" "$WIN_PS1_TEXT" '($cmd -eq '"'"'download'"'"' -or $cmd -eq '"'"'mcp'"'"' -or $cmd -eq '"'"'ca'"'"')'
 assert_contains ".ps1 download 转发到实例控制入口" "$WIN_PS1_TEXT" '$forward += $cmd'
 assert_contains ".ps1 --home 解析覆盖（命令前/后）" "$WIN_PS1_TEXT" "Resolve-Instance -Quiet \$false -HomeOpt \$optHome -HomeSet \$optHomeSet"
 assert_contains ".ps1 -- 之后参数原样透传" "$WIN_PS1_TEXT" '$literal = $true'

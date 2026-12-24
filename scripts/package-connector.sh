@@ -124,7 +124,7 @@ TOP="$(find "$UNPACK_DIR" -mindepth 1 -maxdepth 1 -type d | head -n1 || true)"
 [ -n "$TOP" ] || TOP="$UNPACK_DIR"
 
 # 独立包顶层必须带安装器、实例控制入口与全局 CLI 模板（Linux 包；Windows 包不带）。
-for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
   [ -f "$TOP/$f" ] || die "解压后的 Linux 包缺少顶层 $f"
 done
 [ -x "$TOP/install-connector.sh" ] || die "解压后的 Linux 包 install-connector.sh 不可执行"
@@ -133,6 +133,8 @@ echo "$INSTALLER_HELP_OUT" | grep -q -- '--install-dir' || die "install-connecto
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--cli-dir' || die "install-connector.sh --help 未列出 --cli-dir"
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--force-cli' || die "install-connector.sh --help 未列出 --force-cli"
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--mcp-port' || die "install-connector.sh --help 未列出 --mcp-port"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--trust-system-ca' || die "install-connector.sh --help 未列出 --trust-system-ca"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--no-trust-system-ca' || die "install-connector.sh --help 未列出 --no-trust-system-ca"
 echo "$INSTALLER_HELP_OUT" | grep -q -- 'feedstock-connector' || die "install-connector.sh --help 未说明全局 CLI"
 echo "$INSTALLER_HELP_OUT" | grep -q -- 'uninstall' || die "install-connector.sh --help 未说明卸载"
 if echo "$INSTALLER_HELP_OUT" | grep -qE 'skills|技能'; then die "install-connector.sh --help 不应出现技能目录"; fi

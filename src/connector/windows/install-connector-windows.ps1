@@ -5,6 +5,10 @@
 # 安装实例控制入口 <InstallDir>\connector.cmd 与全局 CLI feedstock-connector.cmd（优先当前用户
 # PATH 中可写目录，优先 %LOCALAPPDATA%\Microsoft\WindowsApps；否则回退 <InstallDir>\bin 并追加
 # HKCU Path），更新当前实例指针 %LOCALAPPDATA%\feedstock-connector\current，并按需执行 setup。
+# 部署 CA 系统信任默认处理：先检查 CurrentUser\Root/LocalMachine\Root（SHA-1 指纹）；已信任不提示；
+# 未信任交互确认（默认是）或非交互尝试（普通用户 certutil -user 进当前用户根，管理员进本机根；不弹 UAC）；
+# 失败/拒绝给出手工命令并继续完成安装。安装器调用 setup 时传 --no-install-system-ca，由宿主统一处理。
+# 可用 -TrustSystemCa / -NoTrustSystemCa（或 CONNECTOR_INSTALL_TRUST_CA=1|0）显式安装/跳过。
 # 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。
 # 本脚本不安装 Agent SKILL；升级时会清理旧 <InstallDir>\skills 与 <InstallDir>\data\skills。
 [CmdletBinding()]
@@ -17,6 +21,8 @@ param(
   [switch]$NoAutoStart,
   [switch]$Start,
   [switch]$Reconfigure,
+  [switch]$TrustSystemCa,
+  [switch]$NoTrustSystemCa,
   [string[]]$SetupArgs = @()
 )
 
@@ -43,6 +49,169 @@ function Read-Confirm {
   if ($null -eq $answer) { return $false }
   $text = ([string]$answer).Trim().ToLowerInvariant()
   return ($text -eq 'y' -or $text -eq 'yes' -or $text -eq '是')
+}
+
+function Test-IsAdministrator {
+  try {
+    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object System.Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+  } catch {
+    return $false
+  }
+}
+
+function Get-FirstPemCertificate {
+  param([string]$Path)
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+  try {
+    $text = [System.IO.File]::ReadAllText($Path)
+    $pemBegin = '-----BEGIN ' + 'CERTIFICATE-----'
+    $pemEnd = '-----END ' + 'CERTIFICATE-----'
+    $match = [regex]::Match($text, [regex]::Escape($pemBegin) + '\s*([A-Za-z0-9+/=\r\n]+?)\s*' + [regex]::Escape($pemEnd))
+    if (-not $match.Success) { return $null }
+    $b64 = ($match.Groups[1].Value -replace '\s', '')
+    $bytes = [Convert]::FromBase64String($b64)
+    return (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList (,$bytes))
+  } catch {
+    return $null
+  }
+}
+
+function Test-CertificateInStore {
+  param([string]$Thumbprint, [string]$Location)
+  $store = $null
+  try {
+    $loc = [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser
+    if ($Location -eq 'LocalMachine') { $loc = [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine }
+    $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', $loc)
+    $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+    foreach ($cert in $store.Certificates) {
+      if ($null -ne $cert.Thumbprint -and $cert.Thumbprint.ToUpperInvariant() -eq $Thumbprint) { return $true }
+    }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    if ($null -ne $store) { try { $store.Close() } catch {} }
+  }
+}
+
+function Get-WindowsSystemTrustState {
+  param([string]$CaFile)
+  $elevated = Test-IsAdministrator
+  $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $result = @{ Trusted = $false; Store = ''; Manual = $manual; Detail = '' }
+  if (-not (Test-Path -LiteralPath $CaFile -PathType Leaf)) {
+    $result.Detail = 'CA 文件缺失'
+    return $result
+  }
+  $cert = Get-FirstPemCertificate -Path $CaFile
+  if ($null -eq $cert) {
+    $result.Detail = 'CA 文件无效（无法解析证书）'
+    return $result
+  }
+  $thumb = $cert.Thumbprint.ToUpperInvariant()
+  if (Test-CertificateInStore -Thumbprint $thumb -Location 'CurrentUser') {
+    $result.Trusted = $true
+    $result.Store = 'CurrentUser\Root'
+    return $result
+  }
+  if (Test-CertificateInStore -Thumbprint $thumb -Location 'LocalMachine') {
+    $result.Trusted = $true
+    $result.Store = 'LocalMachine\Root'
+    return $result
+  }
+  $result.Detail = '部署 CA 不在 CurrentUser\Root 或 LocalMachine\Root 中'
+  return $result
+}
+
+function Install-WindowsSystemTrust {
+  param([string]$CaFile)
+  $elevated = Test-IsAdministrator
+  $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $certutilArgs = if ($elevated) { @('-addstore', 'Root', $CaFile) } else { @('-user', '-addstore', 'Root', $CaFile) }
+  $rc = 1
+  try {
+    & certutil.exe @certutilArgs 2>&1 | Out-Null
+    $rc = $LASTEXITCODE
+    if ($null -eq $rc) { $rc = 1 }
+  } catch {
+    $rc = 1
+  }
+  if ($rc -ne 0) {
+    return @{ Installed = $false; Store = ''; Message = ('安装到 Windows 受信任根证书存储失败（certutil 退出码 ' + $rc + '）；未安装'); Manual = $manual }
+  }
+  $after = Get-WindowsSystemTrustState -CaFile $CaFile
+  if ($after.Trusted) {
+    return @{ Installed = $true; Store = $after.Store; Message = ('部署 CA 已安装到 Windows 受信任根证书存储（' + $after.Store + '）'); Manual = '' }
+  }
+  return @{ Installed = $false; Store = ''; Message = '安装后复检未在 Windows 受信任根证书存储中找到该 CA；未安装'; Manual = $manual }
+}
+
+function Invoke-HostSystemTrust {
+  param([string]$CaFile, [string]$Mode)
+  $elevated = Test-IsAdministrator
+  $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $state = @{
+    Action = ''; State = 'not_installed'; Store = ''; Summary = ''; Manual = ''; Installed = '0'
+  }
+  if (-not (Test-Path -LiteralPath $CaFile -PathType Leaf)) {
+    $state.Action = 'missing'
+    $state.State = 'missing'
+    $state.Summary = '未安装（系统信任模式或无本地 CA 文件，跳过自动检查与安装）'
+    return $state
+  }
+  if ($Mode -eq 'no') {
+    $state.Action = 'skipped'
+    $state.State = 'skipped'
+    $state.Summary = '未安装（已通过 -NoTrustSystemCa / --no-trust-system-ca 跳过自动检查与安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
+    $state.Manual = $manual
+    return $state
+  }
+  $check = Get-WindowsSystemTrustState -CaFile $CaFile
+  if ([string]::IsNullOrEmpty($check.Manual)) { $check.Manual = $manual }
+  if ($check.Trusted) {
+    $state.Action = 'already_trusted'
+    $state.State = 'trusted'
+    $state.Store = $check.Store
+    $state.Summary = '已信任（无需安装；' + $check.Store + '）'
+    $state.Installed = '1'
+    return $state
+  }
+  $state.Manual = $check.Manual
+  $doInstall = $true
+  if ($Mode -eq 'auto' -and (Test-Interactive)) {
+    $answer = ''
+    try {
+      $answer = [string](Read-Host '系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是） [Y/n]')
+    } catch {
+      $answer = ''
+    }
+    $answerText = $answer.Trim().ToLowerInvariant()
+    if ($answerText -eq 'n' -or $answerText -eq 'no' -or $answerText -eq '否') { $doInstall = $false }
+  }
+  if (-not $doInstall) {
+    $state.Action = 'declined'
+    $state.State = 'declined'
+    $state.Summary = '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
+    return $state
+  }
+  $install = Install-WindowsSystemTrust -CaFile $CaFile
+  if ($install.Installed) {
+    $state.Action = 'installed'
+    $state.State = 'installed'
+    $state.Store = $install.Store
+    $state.Summary = '已安装（' + $install.Store + '）'
+    $state.Manual = ''
+    $state.Installed = '1'
+  } else {
+    $state.Action = 'failed'
+    $state.State = 'not_installed'
+    $state.Summary = '未安装（' + $install.Message + '）'
+    if (-not [string]::IsNullOrEmpty($install.Manual)) { $state.Manual = $install.Manual }
+  }
+  return $state
 }
 
 function Get-ItemIfExists {
@@ -793,12 +962,54 @@ try {
     Copy-FileAtomic -Source (Join-Path $PackageDir $name) -Destination (Join-Path $InstallDir $name)
   }
 
-  # 连接器 HTTPS 端口与本地 MCP HTTP 回环端口：-McpPort / CONNECTOR_MCP_PORT > 已有配置 > 连接器端口 + 1。
+  # `--` 后的 --install-system-ca/--no-install-system-ca 映射为宿主系统信任请求并剥离。
+  $mappedTrust = ''
+  $filteredSetupArgs = @()
   foreach ($arg in $SetupArgs) {
     if ($arg -eq '--mcp-port' -or $arg -like '--mcp-port=*') {
       throw 'setup 参数 --mcp-port 由安装器管理：请使用 -McpPort <端口> 指定 MCP 端口。'
     }
+    if ($arg -eq '--install-system-ca') {
+      if ($mappedTrust -eq 'no') { throw '--install-system-ca 与 --no-install-system-ca 不能同时使用。' }
+      $mappedTrust = 'yes'
+      continue
+    }
+    if ($arg -eq '--no-install-system-ca') {
+      if ($mappedTrust -eq 'yes') { throw '--install-system-ca 与 --no-install-system-ca 不能同时使用。' }
+      $mappedTrust = 'no'
+      continue
+    }
+    if ($arg -like '--install-system-ca=*' -or $arg -like '--no-install-system-ca=*') {
+      throw "setup 参数 $arg 不接受赋值形式；请使用 --install-system-ca 或 --no-install-system-ca。"
+    }
+    $filteredSetupArgs += $arg
   }
+  $SetupArgs = $filteredSetupArgs
+
+  if ($TrustSystemCa -and $NoTrustSystemCa) {
+    throw '-TrustSystemCa 与 -NoTrustSystemCa 不能同时使用。'
+  }
+  $trustMode = 'auto'
+  $envTrust = [string]$env:CONNECTOR_INSTALL_TRUST_CA
+  if (-not [string]::IsNullOrWhiteSpace($envTrust)) {
+    switch ($envTrust.Trim().ToLowerInvariant()) {
+      '1' { $trustMode = 'yes' }
+      'true' { $trustMode = 'yes' }
+      'yes' { $trustMode = 'yes' }
+      'on' { $trustMode = 'yes' }
+      '0' { $trustMode = 'no' }
+      'false' { $trustMode = 'no' }
+      'no' { $trustMode = 'no' }
+      'off' { $trustMode = 'no' }
+      'auto' { $trustMode = 'auto' }
+      default { throw "CONNECTOR_INSTALL_TRUST_CA 非法：$envTrust（需为 1 或 0；未设置=自动）" }
+    }
+  }
+  if ($mappedTrust.Length -gt 0) { $trustMode = $mappedTrust }
+  if ($TrustSystemCa) { $trustMode = 'yes' }
+  if ($NoTrustSystemCa) { $trustMode = 'no' }
+
+  # 连接器 HTTPS 端口与本地 MCP HTTP 回环端口：-McpPort / CONNECTOR_MCP_PORT > 已有配置 > 连接器端口 + 1。
   $port = $DefaultPort
   $oldPort = Get-EnvValue -Map $oldEnv -Key 'CONNECTOR_PORT'
   if ($oldPort -match '^\d+$' -and [int]$oldPort -ge 1 -and [int]$oldPort -le 65535) { $port = [string][int]$oldPort }
@@ -877,13 +1088,23 @@ try {
   if ($needSetup) {
     $node = Join-Path $AppDir 'runtime\node.exe'
     $cli = Join-Path $AppDir 'dist\cli.js'
-    $setup = @($cli, 'setup', '--install-dir', $DataDir, '--mcp-port', $effectiveMcpPort) + $SetupArgs
+    $setup = @($cli, 'setup', '--install-dir', $DataDir, '--mcp-port', $effectiveMcpPort, '--no-install-system-ca') + $SetupArgs
     & $node @setup
     $setupExit = $LASTEXITCODE
     if ($null -eq $setupExit) { $setupExit = 1 }
     if ($setupExit -ne 0) {
       throw "连接器 setup 失败（退出码 $setupExit）。请根据上方提示修正后重新运行安装器。"
     }
+  }
+
+  # 宿主侧系统信任：检查 CurrentUser\Root / LocalMachine\Root；未信任时交互确认（默认是）或非交互尝试。
+  $caFile = Join-Path $DataDir 'secrets\ca.crt'
+  $trust = Invoke-HostSystemTrust -CaFile $caFile -Mode $trustMode
+  if ($trust.Action -eq 'already_trusted' -or $trust.Action -eq 'installed') {
+    Write-Host ('系统信任: ' + $trust.Summary)
+  } else {
+    Write-Host ('提示：系统信任: ' + $trust.Summary) -ForegroundColor Yellow
+    if (-not [string]::IsNullOrEmpty($trust.Manual)) { Write-Host ('手工命令: ' + $trust.Manual) }
   }
 
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -963,7 +1184,10 @@ try {
     "GLOBAL_CLI_PATH=$cliCmdPath",
     "GLOBAL_CLI_HELPER=$cliHelperPath",
     "CLI_DIR=$resolvedCliDir",
-    "PATH_ENTRY_ADDED=$pathAddedFlag"
+    "PATH_ENTRY_ADDED=$pathAddedFlag",
+    "CA_TRUST_STATE=$($trust.State)",
+    "CA_TRUST_INSTALLED=$($trust.Installed)",
+    "CA_TRUST_FILE=$($trust.Store)"
   )
   $utf8Bom = New-Object System.Text.UTF8Encoding($true)
   [System.IO.File]::WriteAllText($envFile, (($stateLines -join "`r`n") + "`r`n"), $utf8Bom)
@@ -976,6 +1200,8 @@ try {
     "数据目录:     $DataDir",
     "实例控制入口: $ControlCmd",
     "MCP 地址:     http://127.0.0.1:$effectiveMcpPort/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）",
+    "系统信任:     $($trust.Summary)",
+    "手工命令:     $(if ([string]::IsNullOrEmpty($trust.Manual)) { '无' } else { $trust.Manual })",
     "全局 CLI:     $cliCmdPath",
     "当前实例指针: $pointerDisplay",
     "托盘程序:     $TrayScript",
@@ -1000,6 +1226,8 @@ try {
   Write-Host "  安装目录:     $InstallDir"
   Write-Host "  数据目录:     $DataDir"
   Write-Host "  MCP 地址:     http://127.0.0.1:$effectiveMcpPort/mcp（HTTP 回环，仅 127.0.0.1）"
+  Write-Host "  系统信任:     $($trust.Summary)"
+  if (-not [string]::IsNullOrEmpty($trust.Manual)) { Write-Host "  手工命令:     $($trust.Manual)" }
   Write-Host "  实例控制入口: $ControlCmd"
   Write-Host "  全局 CLI:     $cliCmdPath"
   if ($pathError.Length -gt 0) {

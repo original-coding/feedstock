@@ -82,6 +82,7 @@ export const LINUX_INSTALLER_FILES = [
   'connector-control.sh',
   'connector-cli.sh',
   'connector-cli-install.sh',
+  'connector-ca-trust.sh',
 ];
 
 const LINUX_INSTALLER_SOURCES = new Map([
@@ -89,6 +90,7 @@ const LINUX_INSTALLER_SOURCES = new Map([
   ['connector-control.sh', 'scripts/connector-control.sh'],
   ['connector-cli.sh', 'scripts/connector-cli.sh'],
   ['connector-cli-install.sh', 'scripts/connector-cli-install.sh'],
+  ['connector-ca-trust.sh', 'scripts/connector-ca-trust.sh'],
 ]);
 // ---------------------------------------------------------------------------
 // Pure helpers (exported for tests and for scripts/verify-package.ts)

@@ -19,6 +19,7 @@ PKG_SCRIPT="$ROOT/scripts/package-connector-container.sh"
 CONTROL_TEMPLATE="$ROOT/scripts/connector-control.sh"
 CLI_TEMPLATE="$ROOT/scripts/connector-cli.sh"
 CLI_HELPER="$ROOT/scripts/connector-cli-install.sh"
+CA_HELPER="$ROOT/scripts/connector-ca-trust.sh"
 COMPOSE_TEMPLATE="$ROOT/docker/connector-compose.yaml"
 
 NODE_BIN="$(command -v node || true)"
@@ -28,7 +29,7 @@ if [ -z "$PYTHON_BIN" ]; then echo "python3 is required for tests/connector/test
 for c in openssl tar sha256sum stat id awk sed grep; do
   command -v "$c" >/dev/null 2>&1 || { echo "missing required command: $c" >&2; exit 1; }
 done
-for f in "$INSTALLER" "$PKG_SCRIPT" "$CONTROL_TEMPLATE" "$CLI_TEMPLATE" "$CLI_HELPER" "$COMPOSE_TEMPLATE"; do
+for f in "$INSTALLER" "$PKG_SCRIPT" "$CONTROL_TEMPLATE" "$CLI_TEMPLATE" "$CLI_HELPER" "$CA_HELPER" "$COMPOSE_TEMPLATE"; do
   [ -f "$f" ] || { echo "missing required file: $f" >&2; exit 1; }
 done
 
@@ -116,6 +117,10 @@ run_with_env() {
       FAKE_DOCKER_DOWNLOAD_SHA="${FAKE_DOCKER_DOWNLOAD_SHA:-}" \
       FAKE_DOCKER_DOWNLOAD_EXIT="${FAKE_DOCKER_DOWNLOAD_EXIT:-0}" \
       FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD="${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}" \
+      CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-}" \
+      CONNECTOR_CA_TRUST_EUID="${RUN_TRUST_EUID:-}" \
+      TRUST_STUB_LOG="${RUN_TRUST_STUB_LOG:-}" \
+      TRUST_STUB_FAIL_FLAG="${RUN_TRUST_FAIL_FLAG:-}" \
       PKG_VERSION="$PKG_VERSION" \
       "$@" ) >"$out" 2>"$err"
   RC=$?
@@ -513,6 +518,7 @@ make_fake_package() {
   cp "$CONTROL_TEMPLATE" "$pkg/connector-control.sh"
   cp "$CLI_TEMPLATE" "$pkg/connector-cli.sh"
   cp "$CLI_HELPER" "$pkg/connector-cli-install.sh"
+  cp "$CA_HELPER" "$pkg/connector-ca-trust.sh"
   cp "$COMPOSE_TEMPLATE" "$pkg/docker/connector-compose.yaml"
   printf 'fake connector image tar\n' >"$pkg/images/connector.tar"
   cat >"$pkg/RELEASE-INFO" <<EOF
@@ -546,9 +552,10 @@ assert_bash_syntax "package-connector-container.sh 语法正确" "$PKG_SCRIPT"
 assert_bash_syntax "connector-control.sh 语法正确" "$CONTROL_TEMPLATE"
 assert_bash_syntax "connector-cli.sh 语法正确" "$CLI_TEMPLATE"
 assert_bash_syntax "connector-cli-install.sh 语法正确" "$CLI_HELPER"
+assert_bash_syntax "connector-ca-trust.sh 语法正确" "$CA_HELPER"
 
 PKG_TEXT="$(cat "$PKG_SCRIPT")"
-for f in connector-control.sh connector-cli.sh connector-cli-install.sh; do
+for f in connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
   assert_contains "容器打包脚本纳入 $f" "$PKG_TEXT" "$f"
 done
 assert_not_contains "容器打包脚本未把旧技能列入内容描述" "$(printf '%s\n' "$PKG_TEXT" | grep -E "printf 'contents:" || true)" "skills"
@@ -571,6 +578,9 @@ assert_contains "帮助包含卸载" "$HELP_TEXT" "uninstall"
 assert_contains "帮助包含升级/重新配置说明" "$HELP_TEXT" "--reconfigure"
 assert_contains "帮助包含 --mcp-port" "$HELP_TEXT" "--mcp-port"
 assert_contains "帮助说明 MCP 端口默认" "$HELP_TEXT" "连接器端口 + 1"
+assert_contains "帮助包含 --trust-system-ca" "$HELP_TEXT" "--trust-system-ca"
+assert_contains "帮助包含 --no-trust-system-ca" "$HELP_TEXT" "--no-trust-system-ca"
+assert_contains "帮助说明系统信任默认行为" "$HELP_TEXT" "已信任不提示"
 assert_not_contains "帮助不再提及技能目录" "$HELP_TEXT" "skills"
 assert_not_contains "帮助不再提及旧 up/down 命令面" "$HELP_TEXT" "down --volumes"
 
@@ -601,7 +611,7 @@ printf 'pre-existing data\n' >"$INSTALL_A/data/keep.txt"
 run_with_env bash "$PKG/install-connector.sh" --non-interactive \
   --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --cli-dir "$CLI_A"
 assert_rc "首次安装退出 0" 0
-assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --mcp-port $MCP_A --public-fetch-url https://localhost:$PORT_A/v1/files/content --non-interactive"
+assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --mcp-port $MCP_A --public-fetch-url https://localhost:$PORT_A/v1/files/content --non-interactive --no-install-system-ca"
 assert_no_secrets "首次安装输出" "$OUT$ERR"
 assert_contains "首次安装提示全局 CLI 已安装" "$OUT$ERR" "全局 CLI 已安装"
 assert_contains "安装输出显示全局 CLI 路径" "$OUT$ERR" "$CLI_A/feedstock-connector"
@@ -930,6 +940,160 @@ assert_nonzero_rc "同目录切换安装形态被拒绝"
 assert_contains "切换拒绝提示安装形态" "$ERR" "形态"
 assert_file "切换被拒绝时未改动目标文件" "$INSTALL_SWITCH/keep.txt"
 assert_eq "切换被拒绝时未加载镜像" "" "$(grep -F 'load -i' "$DOCKER_LOG" || true)"
+
+# ---------------------------------------------------------------------------
+# 3.5 宿主系统信任（默认检查/确认/安装；失败不阻塞；--no/--trust 与 `--` 映射）
+# ---------------------------------------------------------------------------
+section "宿主系统信任与 --trust-system-ca/--no-trust-system-ca"
+
+TRUST_DIR="$TMP/trust"; mkdir -p "$TRUST_DIR"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TRUST_DIR/ca.key" -out "$TRUST_DIR/ca.crt" \
+  -days 2 -subj '/CN=Container Installer Trust CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TRUST_DIR/other.key" -out "$TRUST_DIR/other.crt" \
+  -days 2 -subj '/CN=Other Trust CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+TRUST_CA="$TRUST_DIR/ca.crt"; TRUST_OTHER="$TRUST_DIR/other.crt"
+make_trust_root() { # root which
+  local root="$1" which="$2"
+  rm -rf "$root"
+  mkdir -p "$root/etc/ssl/certs" "$root/usr/local/share/ca-certificates"
+  printf 'ID=ubuntu\n' >"$root/etc/os-release"
+  if [ "$which" = ca ]; then cp "$TRUST_CA" "$root/etc/ssl/certs/ca-certificates.crt"; else cp "$TRUST_OTHER" "$root/etc/ssl/certs/ca-certificates.crt"; fi
+}
+TRUST_STUB="$TRUST_DIR/bin"; mkdir -p "$TRUST_STUB"
+cat >"$TRUST_STUB/sudo" <<'SUDO_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${TRUST_STUB_LOG:?}"
+while [ "${1:-}" = "-n" ]; do shift; done
+if [ -n "${TRUST_STUB_FAIL_FLAG:-}" ] && [ -f "$TRUST_STUB_FAIL_FLAG" ]; then echo "sudo: a password is required" >&2; exit 1; fi
+exec "$@"
+SUDO_EOF
+cat >"$TRUST_STUB/install" <<'INSTALL_EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in -m) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+done
+cp -f -- "$1" "$2"
+INSTALL_EOF
+cat >"$TRUST_STUB/update-ca-certificates" <<'UPDATE_EOF'
+#!/usr/bin/env bash
+root="${CONNECTOR_CA_TRUST_ROOT:-}"
+[ -n "$root" ] || exit 0
+anchor="$root/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+bundle="$root/etc/ssl/certs/ca-certificates.crt"
+[ -f "$anchor" ] || exit 1
+cat "$anchor" >>"$bundle"
+UPDATE_EOF
+chmod 0755 "$TRUST_STUB/sudo" "$TRUST_STUB/install" "$TRUST_STUB/update-ca-certificates"
+TRUST_SUDO_LOG="$TRUST_DIR/sudo.log"; : >"$TRUST_SUDO_LOG"
+TRUST_FAIL_FLAG="$TRUST_DIR/sudo-fail"
+
+INSTALL_TRUST="$TMP/install-trust"
+CLI_TRUST="$TMP/cli-trust"
+PROJECT_TRUST="fc-install-trust"
+PORT_TRUST=19060
+TRUST_HOME="$TMP/home-trust"; mkdir -p "$TRUST_HOME"
+TRUST_XDG="$TRUST_HOME/.config"
+: >"$DOCKER_LOG"
+: >"$TRUST_SUDO_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" run_with_env bash "$PKG/install-connector.sh" --non-interactive \
+  --install-dir "$INSTALL_TRUST" --project-name "$PROJECT_TRUST" --port "$PORT_TRUST" --cli-dir "$CLI_TRUST"
+TRUST_SETUP_BASE="$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+assert_rc "无本地 CA 时首次安装仍退出 0" 0
+assert_contains "无本地 CA 时明确跳过系统信任安装" "$OUT$ERR" "系统信任"
+assert_contains "无本地 CA 时提示系统信任模式/无本地 CA 文件" "$OUT$ERR" "跳过"
+assert_eq "无本地 CA 时 install.env 记录 CA_TRUST_STATE=missing" "missing" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_eq "无本地 CA 时不执行 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_no_secrets "无本地 CA 安装输出" "$OUT$ERR"
+
+# 写入有效本地 CA，供升级/重新配置的宿主信任流程使用。
+cp "$TRUST_CA" "$INSTALL_TRUST/data/secrets/ca.crt"
+
+# --no-trust-system-ca：跳过检查与安装，给出跳过说明与手工命令。
+TRUST_ROOT_SKIP="$TRUST_DIR/root-skip"; make_trust_root "$TRUST_ROOT_SKIP" other
+: >"$DOCKER_LOG"; : >"$TRUST_SUDO_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_SKIP" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST" --no-trust-system-ca
+assert_rc "--no-trust-system-ca 升级退出 0" 0
+assert_contains "--no-trust-system-ca 输出跳过说明" "$OUT$ERR" "跳过"
+assert_contains "--no-trust-system-ca 给出手工命令" "$OUT$ERR" "手工命令: sudo install -m 0644"
+assert_eq "--no-trust-system-ca 不调用 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_eq "--no-trust-system-ca 记录 CA_TRUST_STATE=skipped" "skipped" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_no_file "--no-trust-system-ca 不写锚文件" "$TRUST_ROOT_SKIP/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_eq "--no-trust-system-ca 不重跑 setup" "$TRUST_SETUP_BASE" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+
+# --trust-system-ca：宿主侧交互 sudo/复检（非交互使用 sudo -n）；安装后复检通过。
+TRUST_ROOT_OK="$TRUST_DIR/root-ok"; make_trust_root "$TRUST_ROOT_OK" other
+: >"$DOCKER_LOG"; : >"$TRUST_SUDO_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_OK" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST" --trust-system-ca
+assert_rc "--trust-system-ca 升级退出 0" 0
+assert_contains "--trust-system-ca 输出已安装" "$OUT$ERR" "系统信任"
+assert_contains "--trust-system-ca 输出安装成功" "$OUT$ERR" "已安装"
+assert_file "--trust-system-ca 写入宿主锚文件" "$TRUST_ROOT_OK/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_eq "--trust-system-ca 锚文件内容与 CA 一致" "$(cat "$TRUST_CA")" "$(cat "$TRUST_ROOT_OK/usr/local/share/ca-certificates/feedstock-connector-ca.crt")"
+assert_contains "--trust-system-ca 非交互使用 sudo -n" "$(cat "$TRUST_SUDO_LOG")" "-n install -m 0644"
+assert_eq "--trust-system-ca 记录 CA_TRUST_STATE=installed" "installed" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_contains "--trust-system-ca 记录 CA_TRUST_STORE" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STORE)" "feedstock-connector-ca.crt"
+assert_eq "--trust-system-ca 不重跑 setup" "$TRUST_SETUP_BASE" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+assert_no_secrets "--trust-system-ca 安装输出" "$OUT$ERR"
+
+# 已信任：不提示/不安装/不调用 sudo，摘要报告已信任。
+: >"$DOCKER_LOG"; : >"$TRUST_SUDO_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_OK" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST"
+assert_rc "已信任后升级退出 0" 0
+assert_contains "已信任后输出已信任" "$OUT$ERR" "已信任"
+assert_eq "已信任后不执行 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_eq "已信任后记录 CA_TRUST_STATE=trusted" "trusted" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_eq "已信任后不重跑 setup" "$TRUST_SETUP_BASE" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+
+# sudo -n 失败：警告+手工命令并继续完成升级（退出 0），不误报已安装。
+TRUST_ROOT_FAIL="$TRUST_DIR/root-fail"; make_trust_root "$TRUST_ROOT_FAIL" other
+: >"$TRUST_SUDO_LOG"; : >"$TRUST_FAIL_FLAG"
+: >"$DOCKER_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_FAIL" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_TRUST_FAIL_FLAG="$TRUST_FAIL_FLAG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST" --trust-system-ca
+assert_rc "sudo -n 失败时升级仍退出 0" 0
+assert_contains "sudo -n 失败时如实提示未安装" "$OUT$ERR" "未安装"
+assert_contains "sudo -n 失败时给出手工命令" "$OUT$ERR" "手工命令: sudo install -m 0644"
+assert_contains "sudo -n 失败时输出原因" "$OUT$ERR" "需要 root 或免密 sudo"
+assert_eq "sudo -n 失败时记录 CA_TRUST_STATE=not_installed" "not_installed" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_no_file "sudo -n 失败时不写锚文件" "$TRUST_ROOT_FAIL/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_no_secrets "sudo -n 失败输出" "$OUT$ERR"
+rm -f "$TRUST_FAIL_FLAG"
+
+# `--` 后的 --install-system-ca 映射为宿主信任并剥离；--reconfigure 内部 setup 收到 --no-install-system-ca。
+TRUST_ROOT_MAP="$TRUST_DIR/root-map"; make_trust_root "$TRUST_ROOT_MAP" other
+: >"$DOCKER_LOG"; : >"$TRUST_SUDO_LOG"
+: >"$DOCKER_STATE/setup-count"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_MAP" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST" --reconfigure -- --install-system-ca
+assert_rc "-- 后 --install-system-ca 映射宿主信任并退出 0" 0
+assert_eq "-- 后 --install-system-ca 触发一次 setup" "1" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+assert_not_contains "_--install-system-ca 不传入容器" "$(cat "$DOCKER_LOG")" "--install-system-ca"
+assert_contains "容器 setup 收到 --no-install-system-ca" "$(cat "$DOCKER_LOG")" "--no-install-system-ca"
+assert_file "-- 后映射的宿主信任写入锚文件" "$TRUST_ROOT_MAP/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_contains "-- 后映射使用 sudo -n 安装" "$(cat "$TRUST_SUDO_LOG")" "-n install -m 0644"
+assert_eq "-- 后映射记录 CA_TRUST_STATE=installed" "installed" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_no_secrets "-- 后映射输出" "$OUT$ERR"
+
+# 环境变量 CONNECTOR_INSTALL_TRUST_CA=0 与 --no-trust-system-ca 等效。
+TRUST_ROOT_ENV="$TRUST_DIR/root-env"; make_trust_root "$TRUST_ROOT_ENV" other
+: >"$DOCKER_LOG"; : >"$TRUST_SUDO_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" RUN_TRUST_ROOT="$TRUST_ROOT_ENV" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$STUB_BIN:$BASE_PATH" \
+  run_with_env env CONNECTOR_INSTALL_TRUST_CA=0 bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST"
+assert_rc "CONNECTOR_INSTALL_TRUST_CA=0 升级退出 0" 0
+assert_eq "CONNECTOR_INSTALL_TRUST_CA=0 跳过安装" "skipped" "$(env_get "$INSTALL_TRUST/install.env" CA_TRUST_STATE)"
+assert_eq "CONNECTOR_INSTALL_TRUST_CA=0 不调用 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_no_file "CONNECTOR_INSTALL_TRUST_CA=0 不写锚文件" "$TRUST_ROOT_ENV/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+
+# 互斥选项被拒绝。
+: >"$DOCKER_LOG"
+RUN_HOME="$TRUST_HOME" RUN_XDG="$TRUST_XDG" run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_TRUST" --trust-system-ca --no-trust-system-ca
+assert_nonzero_rc "--trust-system-ca 与 --no-trust-system-ca 互斥"
+assert_contains "互斥参数提示" "$ERR" "不能同时使用"
+assert_not_contains "互斥参数不加载镜像/不运行容器" "$(cat "$DOCKER_LOG")" "load -i"
+assert_not_contains "互斥参数不运行 setup 容器" "$(cat "$DOCKER_LOG")" "run --rm"
 
 # ---------------------------------------------------------------------------
 # 4. 全局 CLI 冲突：非交互拒绝、--force-cli、--cli-dir 含空格

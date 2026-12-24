@@ -8,6 +8,9 @@
 #     缺少 data/connector.json 或使用 --reconfigure 时重新运行 setup。
 #   - 同时安装全局 CLI `feedstock-connector` 并更新当前实例指针；后续启停、查看日志、卸载均通过
 #     全局 CLI 或 <安装目录>/connector.sh 完成。
+#   - 部署 CA 系统信任由安装器在宿主侧处理：先检查是否已信任（已信任不提示不安装）；未信任时交互确认
+#     （默认是），非交互尝试安装（仅 root 或 sudo -n）；拒绝/失败/无权限时给出中文手工命令并继续完成安装。
+#     安装器调用 setup 时传 --no-install-system-ca，由宿主统一处理，避免重复提示。
 #   - 不打印密码、PAT、连接器凭据或私钥；setup 的交互/非交互参数通过 `--` 透传。
 #
 # 用法：
@@ -24,6 +27,8 @@
 #   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector）
 #   --port <端口>           连接器 HTTPS 监听端口（默认 9044；升级时默认沿用已有端口）
 #   --mcp-port <端口>       本地 MCP HTTP 回环端口（默认连接器端口 + 1，仅绑定 127.0.0.1；升级时默认沿用已有端口）
+#   --trust-system-ca       显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 sudo -n）
+#   --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；可稍后运行 feedstock-connector ca trust）
 #   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
 #   --non-interactive       非交互模式；setup 也以非交互运行（补默认 --public-fetch-url 与 --non-interactive）
 #   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin）
@@ -33,7 +38,10 @@
 #
 # 环境变量：
 #   CONNECTOR_INSTALL_DIR / CONNECTOR_INSTALL_PORT / CONNECTOR_MCP_PORT /
-#   CONNECTOR_INSTALL_NON_INTERACTIVE=1 / CONNECTOR_INSTALL_CLI_DIR / CONNECTOR_INSTALL_FORCE_CLI=1
+#   CONNECTOR_INSTALL_NON_INTERACTIVE=1 / CONNECTOR_INSTALL_CLI_DIR / CONNECTOR_INSTALL_FORCE_CLI=1 /
+#   CONNECTOR_INSTALL_TRUST_CA=1|0（显式安装/跳过宿主系统信任；未设置=默认自动检查/尝试）
+# 说明：`--` 后的 --install-system-ca / --no-install-system-ca 会映射为宿主系统信任请求并剥离，
+#       不会传入 setup（避免重复提示）。
 #
 # 完整文档见发布包内 docs/connector.md、docs/connector-setup.md。
 set -euo pipefail
@@ -41,6 +49,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
 SOURCE_ROOT="$SCRIPT_DIR"
 DEFAULT_PORT=9044
+
+[ -f "$SCRIPT_DIR/connector-ca-trust.sh" ] || { printf '错误：发布包缺少 CA 系统信任辅助库 connector-ca-trust.sh\n' >&2; exit 1; }
+# shellcheck source=scripts/connector-ca-trust.sh
+. "$SCRIPT_DIR/connector-ca-trust.sh"
 
 # 运行期变量（由参数/环境解析后赋值）。
 TARGET=""
@@ -60,6 +72,8 @@ SET_PORT=0
 SET_MCP_PORT=0
 SET_INSTALL_DIR=0
 SET_CLI_DIR=0
+CLI_TRUST_CA=""; SET_TRUST_CA=0; SEEN_TRUST_YES=0; SEEN_TRUST_NO=0
+MAPPED_TRUST_CA=""; EFFECTIVE_TRUST_MODE="auto"
 STAGE_APP=""
 OLD_APP=""
 SETUP_ARGS=()
@@ -91,6 +105,8 @@ feedstock 连接器独立包安装器（Linux；内置 Node 运行时；无需 D
   --port <端口>           连接器 HTTPS 监听端口（默认 9044；环境变量 CONNECTOR_INSTALL_PORT；升级默认沿用已有端口）
   --mcp-port <端口>       本地 MCP HTTP 回环端口（默认连接器端口 + 1，仅绑定 127.0.0.1；环境变量
                           CONNECTOR_MCP_PORT；不得与连接器端口相同；升级默认沿用已有端口）
+  --trust-system-ca       显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 sudo -n）
+  --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；环境变量 CONNECTOR_INSTALL_TRUST_CA=0）
   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
   --non-interactive       非交互模式（环境变量 CONNECTOR_INSTALL_NON_INTERACTIVE=1）；setup 也以非交互运行，
                           未指定时自动补 --public-fetch-url https://localhost:<端口>/v1/files/content
@@ -105,8 +121,16 @@ setup 参数（放在 `--` 之后，原样透传）:
   --ca-fingerprint <sha256>     部署 CA 指纹（或 --ca-file <PEM>）
   --pat-file <文件>             已有 PAT 文件（或 --username 与 --password-file 登录创建/复用）
   --public-fetch-url <url>      对外取数地址（非交互默认 https://localhost:<端口>/v1/files/content）
-  --install-system-ca           尽力把部署 CA 安装到系统信任库（权限不足时 setup 会提示）
+  --install-system-ca           映射为宿主系统信任请求并从透传参数中剥离（等价于 --trust-system-ca）
+  --no-install-system-ca        映射为跳过宿主系统信任并从透传参数中剥离（等价于 --no-trust-system-ca）
   以下参数由安装器管理，放在 `--` 之后会被拒绝：--install-dir、--config、--secrets-dir、--storage-dir、--listen-port、--mcp-port。
+
+系统信任（默认行为）:
+  - 先检查部署 CA 是否已受系统信任；已信任不提示不安装。未信任时交互确认（默认是），非交互尝试安装
+    （仅 root 或 sudo -n，不等待密码）；拒绝/失败/无权限时给出中文手工命令并继续完成安装，不误报已安装。
+  - 支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine；锚文件 feedstock-connector-ca.crt；不修改浏览器 NSS。
+  - 安装器调用 setup 时统一传 --no-install-system-ca，由安装器在宿主侧处理；升级/无 setup 仍检查（CA 文件存在时）。
+  - 系统信任模式（无本地 CA 文件）跳过并明确提示；可稍后运行 feedstock-connector ca trust。
 
 安装布局:
   <安装目录>/
@@ -265,6 +289,8 @@ parse_args() {
         cli_mcp_port="$2"; SET_MCP_PORT=1; shift 2 ;;
       --mcp-port=*)
         cli_mcp_port="${1#--mcp-port=}"; SET_MCP_PORT=1; shift ;;
+      --trust-system-ca) CLI_TRUST_CA="yes"; SET_TRUST_CA=1; SEEN_TRUST_YES=1; shift ;;
+      --no-trust-system-ca) CLI_TRUST_CA="no"; SET_TRUST_CA=1; SEEN_TRUST_NO=1; shift ;;
       --reconfigure) RECONFIGURE=1; shift ;;
       --non-interactive) NON_INTERACTIVE=1; shift ;;
       --cli-dir)
@@ -321,16 +347,67 @@ validate_port() {
 }
 
 # 由实例控制入口管理的 setup 参数必须被拒绝，避免配置/数据目录与安装布局脱节。
+# --install-system-ca/--no-install-system-ca 映射为宿主侧系统信任请求并从透传参数中剥离。
 validate_setup_args() {
   local arg
+  local -a filtered=()
   for arg in ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}; do
     case "$arg" in
       --install-dir|--install-dir=*|--config|--config=*|--secrets-dir|--secrets-dir=*|--storage-dir|--storage-dir=*|--listen-port|--listen-port=*|--mcp-port|--mcp-port=*)
         usage_error "setup 参数 ${arg%%=*} 由安装器管理（数据目录固定为 <安装目录>/data，连接器端口由 --port 指定，MCP 端口由 --mcp-port 指定）" \
           "请去掉该参数后重试：bash install-connector.sh --install-dir <目录> --port <端口> --mcp-port <端口> -- <其他 setup 参数...>"
         ;;
+      --install-system-ca)
+        if [ "$MAPPED_TRUST_CA" = "no" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个，或改用安装器选项 --trust-system-ca/--no-trust-system-ca。"
+        fi
+        MAPPED_TRUST_CA="yes"
+        continue
+        ;;
+      --no-install-system-ca)
+        if [ "$MAPPED_TRUST_CA" = "yes" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个，或改用安装器选项 --trust-system-ca/--no-trust-system-ca。"
+        fi
+        MAPPED_TRUST_CA="no"
+        continue
+        ;;
+      --install-system-ca=*|--no-install-system-ca=*)
+        usage_error "setup 参数 ${arg%%=*} 不接受赋值形式: $arg" "请直接使用 --install-system-ca 或 --no-install-system-ca，且放在 -- 之后。"
+        ;;
+      *)
+        filtered+=("$arg")
+        ;;
     esac
   done
+  SETUP_ARGS=(${filtered[@]+"${filtered[@]}"})
+}
+
+normalize_trust_mode() {
+  case "${1:-}" in
+    ''|auto) printf 'auto' ;;
+    1|true|TRUE|yes|YES|on) printf 'yes' ;;
+    0|false|FALSE|no|NO|off) printf 'no' ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_effective_trust_mode() {
+  if [ "$SEEN_TRUST_YES" -eq 1 ] && [ "$SEEN_TRUST_NO" -eq 1 ]; then
+    usage_error "--trust-system-ca 与 --no-trust-system-ca 不能同时使用" "请只保留其中一个。"
+  fi
+  local env_mode="auto"
+  if [ -n "${CONNECTOR_INSTALL_TRUST_CA:-}" ]; then
+    env_mode="$(normalize_trust_mode "$CONNECTOR_INSTALL_TRUST_CA")" || usage_error "CONNECTOR_INSTALL_TRUST_CA 非法: $CONNECTOR_INSTALL_TRUST_CA" "请使用 1 或 0，或不设置该环境变量（默认自动检查/尝试）。"
+  fi
+  if [ "$SET_TRUST_CA" -eq 1 ]; then
+    EFFECTIVE_TRUST_MODE="$CLI_TRUST_CA"
+  elif [ -n "${CONNECTOR_INSTALL_TRUST_CA:-}" ]; then
+    EFFECTIVE_TRUST_MODE="$env_mode"
+  elif [ -n "$MAPPED_TRUST_CA" ]; then
+    EFFECTIVE_TRUST_MODE="$MAPPED_TRUST_CA"
+  else
+    EFFECTIVE_TRUST_MODE="auto"
+  fi
 }
 
 setup_arg_present() {
@@ -349,7 +426,7 @@ setup_arg_present() {
 
 require_source_package() {
   local missing=() path
-  for path in BUILD-INFO.json connector-control.sh connector-cli.sh connector-cli-install.sh \
+  for path in BUILD-INFO.json connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh \
     dist/cli.js dist/server.js dist/instance.js runtime/bin/node bin/feedstock-connector; do
     if [ ! -f "$SOURCE_ROOT/$path" ] && [ ! -x "$SOURCE_ROOT/$path" ]; then
       missing+=("$path")
@@ -494,7 +571,7 @@ load_existing_state() {
       [ -e "$entry" ] || [ -L "$entry" ] || continue
       base="$(basename "$entry")"
       case "$base" in
-        app|data|logs|.run|skills|.app.new.*|.app.old.*|.tmp-install.*|.skills.new.*|.skills.old.*) ;;
+        app|data|logs|.run|skills|.app.new.*|.app.old.*|.tmp-install.*|.skills.new.*|.skills.old.*|connector-ca-trust.sh) ;;
         *) usage_error "目标目录非空且不是已有 standalone 安装: $TARGET（发现 $base）" "请改用空目录，或清理现有文件后重试。" ;;
       esac
     done
@@ -709,9 +786,13 @@ install_global_cli() {
 
 write_connector_script() {
   local tmp="$TARGET/connector.sh.tmp.$$"
+  local helper_tmp="$TARGET/connector-ca-trust.sh.tmp.$$"
   cp "$SOURCE_ROOT/connector-control.sh" "$tmp" || die "复制实例控制入口失败: $tmp" "请检查安装目录权限后重试。"
   chmod 0755 "$tmp" || { rm -f "$tmp"; die "设置实例控制入口权限失败: $tmp" "请检查安装目录权限后重试。"; }
   mv -f "$tmp" "$TARGET/connector.sh" || { rm -f "$tmp"; die "写入实例控制入口失败: $TARGET/connector.sh" "请检查安装目录权限后重试。"; }
+  cp "$SOURCE_ROOT/connector-ca-trust.sh" "$helper_tmp" || { rm -f "$helper_tmp"; die "复制 CA 系统信任辅助库失败: $helper_tmp" "请检查安装目录权限后重试。"; }
+  chmod 0755 "$helper_tmp" || { rm -f "$helper_tmp"; die "设置 CA 系统信任辅助库权限失败: $helper_tmp" "请检查安装目录权限后重试。"; }
+  mv -f "$helper_tmp" "$TARGET/connector-ca-trust.sh" || { rm -f "$helper_tmp"; die "写入 CA 系统信任辅助库失败: $TARGET/connector-ca-trust.sh" "请检查安装目录权限后重试。"; }
 }
 
 write_install_state() {
@@ -841,6 +922,8 @@ run_setup() {
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--non-interactive'; then
     args+=(--non-interactive)
   fi
+  # 宿主系统信任由安装器统一处理，setup 不再检查/提示/安装。
+  args+=(--no-install-system-ca)
   args+=(${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
   local node="$TARGET/app/runtime/bin/node" cli="$TARGET/app/dist/cli.js"
   [ -x "$node" ] || die "缺少连接器 Node 运行时: $node" "请重新解压完整发布包后重试。"
@@ -854,6 +937,25 @@ start_service() {
     printf '下一步：查看日志：%s logs --lines 100（日志目录 %s/logs/）；修复后运行 feedstock-connector start。\n' "$TARGET/connector.sh" "$TARGET" >&2
     exit 1
   fi
+}
+
+handle_host_system_trust() {
+  local ca_file="$DATA_DIR/secrets/ca.crt" interactive=0 status_state=""
+  [ "$NON_INTERACTIVE" -eq 0 ] && interactive=1
+  ca_trust_apply_host "$ca_file" "$EFFECTIVE_TRUST_MODE" "$interactive"
+  case "$CA_TRUST_ACTION" in
+    already_trusted|installed)
+      ok "系统信任: $CA_TRUST_SUMMARY"
+      ;;
+    *)
+      warn "系统信任: $CA_TRUST_SUMMARY"
+      if [ -n "${CA_TRUST_MANUAL_COMMAND:-}" ]; then warn "手工命令: $CA_TRUST_MANUAL_COMMAND"; fi
+      ;;
+  esac
+  status_state="$(ca_trust_action_state "$CA_TRUST_ACTION")"
+  ca_trust_update_install_env "$STATE_FILE" "$status_state" "${CA_TRUST_STORE:-}" \
+    || warn "未能把系统信任状态写入 install.env"
+  return 0
 }
 
 print_summary() {
@@ -879,6 +981,7 @@ print_summary() {
 main() {
   parse_args "$@"
   validate_setup_args
+  resolve_effective_trust_mode
   require_source_package
   detect_source_version
   resolve_install_dir "$RAW_INSTALL_DIR"
@@ -991,6 +1094,8 @@ main() {
   log "启动连接器后台服务..."
   start_service
   ok "连接器服务已启动"
+
+  handle_host_system_trust
 
   if [ "$HAD_EXISTING" -eq 0 ]; then
     print_summary "安装完成" ""

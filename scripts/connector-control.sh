@@ -5,7 +5,7 @@
 # install.env、connector.env 与 data/，不依赖仓库路径；全局 CLI `feedstock-connector` 选择实例后
 # 调用本入口。Windows 对应入口为 <InstallDir>\connector.cmd（connector.ps1）。
 #
-# 公共命令：status / info / start / stop / restart / logs / setup / ingest / download / mcp / uninstall / help。
+# 公共命令：status / info / start / stop / restart / logs / setup / ingest / download / mcp / ca / uninstall / help。
 # 容器 ingest：宿主机解析请求中 files[].local_disk_path，把需转换的宿主普通可读文件复制到
 # <data>/.ingest-tmp/<任务ID>/，生成请求临时副本把对应路径改写为 /data/.ingest-tmp/<任务ID>/...；
 # 相对路径按当前工作目录解析，/data 或 /data/... 保持原样；不挂载宿主源文件。随后经一次性容器
@@ -16,6 +16,8 @@
 # 目标目录；成功/失败/中断清理任务临时目录，start/setup 清理陈旧 .download-tmp 残留。
 # mcp config：离线读取 install.env、connector.json、PAT 与 CA（容器形态不启动 Docker/容器），输出本地
 # MCP 通用配置；输出含敏感 PAT（按设计），其他命令不打印 PAT、连接器凭据、私钥或证书内容。
+# ca download/trust：在宿主侧使用 <安装目录>/connector-ca-trust.sh 获取/导出/信任部署 CA（容器与独立包均
+# 在宿主侧执行，不进入容器、不要求连接器运行）；只写本机文件或宿主系统信任，不恢复 Web CA 页面。
 # 本脚本不打印 PAT、连接器凭据、私钥或证书内容；--json 模式下 stdout 只有 JSON。
 
 set -uo pipefail
@@ -38,6 +40,11 @@ CLI_JS="$APP_DIR/dist/cli.js"
 SERVER_JS="$APP_DIR/dist/server.js"
 COMPOSE_FILE="$APP_DIR/docker/connector-compose.yaml"
 DOCKER_CONFIG_DIR="$INSTALL_DIR/.docker-config"
+CA_TRUST_HELPER="$INSTALL_DIR/connector-ca-trust.sh"
+if [ -f "$CA_TRUST_HELPER" ]; then
+  # shellcheck source=scripts/connector-ca-trust.sh
+  . "$CA_TRUST_HELPER"
+fi
 
 STATE_LOADED=0
 INSTALL_FORMAT_VALUE=""
@@ -76,6 +83,13 @@ DOWNLOAD_TASK_DIR=""
 DOWNLOAD_HOST_TMP=""
 # .download-tmp 任务目录的陈旧清理策略与 .ingest-tmp 一致（1 小时、存活持有进程保护）。
 DOWNLOAD_STALE_SECONDS=3600
+# ca download/trust 临时目录（中心获取的 CA/响应头；退出时清理）。
+CA_TMP_DIR=""
+CA_TMP_FILE=""
+CA_SOURCE=""
+CA_FILE_PATH=""
+CA_FINGERPRINT=""
+CA_BYTES=""
 
 cleanup_ingest_tmp() {
   if [ -n "${INGEST_TASK_DIR:-}" ] && [ -d "$INGEST_TASK_DIR" ]; then
@@ -97,9 +111,20 @@ cleanup_download_tmp() {
   return 0
 }
 
+cleanup_ca_tmp() {
+  if [ -n "${CA_TMP_FILE:-}" ]; then
+    rm -f -- "$CA_TMP_FILE" 2>/dev/null || true
+  fi
+  if [ -n "${CA_TMP_DIR:-}" ] && [ -d "$CA_TMP_DIR" ]; then
+    rm -rf -- "$CA_TMP_DIR" 2>/dev/null || true
+  fi
+  return 0
+}
+
 cleanup_task_temps() {
   cleanup_ingest_tmp
   cleanup_download_tmp
+  cleanup_ca_tmp
   return 0
 }
 trap cleanup_task_temps EXIT
@@ -959,6 +984,7 @@ setup_help() {
 cmd_setup() {
   local -a forwarded=()
   local arg
+  SETUP_HOST_TRUST=""
   for arg in "$@"; do
     case "$arg" in
       --install-dir|--install-dir=*|--config|--config=*|--secrets-dir|--secrets-dir=*|--storage-dir|--storage-dir=*|--listen-port|--listen-port=*)
@@ -966,8 +992,19 @@ cmd_setup() {
           "请去掉该参数后重试：feedstock-connector setup"
         ;;
     esac
-    if [ "$INSTALL_KIND" = "container" ] && [ "$arg" = "--install-system-ca" ]; then
-      warn "容器内不支持安装系统信任；请使用 --ca-fingerprint/--ca-file，并在调用方/浏览器另行信任 CA"
+    if [ "$INSTALL_KIND" = "container" ] && { [ "$arg" = "--install-system-ca" ] || [ "$arg" = "--no-install-system-ca" ]; }; then
+      # 容器内无法安装宿主系统信任：映射为宿主侧处理并从容器 setup 参数中剥离。
+      if [ "$arg" = "--install-system-ca" ]; then
+        if [ "$SETUP_HOST_TRUST" = "no" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个。"
+        fi
+        SETUP_HOST_TRUST="yes"
+      else
+        if [ "$SETUP_HOST_TRUST" = "yes" ]; then
+          usage_error "--install-system-ca 与 --no-install-system-ca 不能同时使用" "请只保留其中一个。"
+        fi
+        SETUP_HOST_TRUST="no"
+      fi
       continue
     fi
     forwarded+=("$arg")
@@ -998,6 +1035,29 @@ cmd_setup() {
   else
     cmd_setup_standalone ${forwarded[@]+"${forwarded[@]}"}
   fi
+}
+
+# 宿主侧系统信任（容器 setup 与安装器共用逻辑）：检查 -> 确认/尝试 -> 安装 -> 复检；失败不阻塞。
+# $1 auto|yes|no；$2 是否交互（0/1）。
+handle_host_system_trust() {
+  local mode="${1:-auto}" interactive="${2:-0}" ca_file="$CONNECTOR_DATA_DIR/secrets/ca.crt" state=""
+  if ! declare -F ca_trust_apply_host >/dev/null 2>&1; then
+    warn "缺少 CA 系统信任辅助库（$CA_TRUST_HELPER）；跳过系统信任检查/安装"
+    return 0
+  fi
+  ca_trust_apply_host "$ca_file" "$mode" "$interactive"
+  case "$CA_TRUST_ACTION" in
+    already_trusted|installed)
+      printf '系统信任: %s\n' "$CA_TRUST_SUMMARY"
+      ;;
+    *)
+      printf '提示：系统信任: %s\n' "$CA_TRUST_SUMMARY" >&2
+      if [ -n "${CA_TRUST_MANUAL_COMMAND:-}" ]; then printf '手工命令: %s\n' "$CA_TRUST_MANUAL_COMMAND" >&2; fi
+      ;;
+  esac
+  state="$(ca_trust_action_state "$CA_TRUST_ACTION")"
+  ca_trust_update_install_env "$STATE_FILE" "$state" "${CA_TRUST_STORE:-}" 2>/dev/null || true
+  return 0
 }
 
 cmd_setup_standalone() {
@@ -1043,6 +1103,8 @@ cmd_setup_container() {
   if [ $# -gt 0 ]; then
     setup_args+=("$@")
   fi
+  # 宿主系统信任由本入口处理，容器内 setup 不再检查/提示/安装。
+  setup_args+=(--no-install-system-ca)
   docker_raw "${dargs[@]}" "$CONNECTOR_IMAGE" "${setup_args[@]}"
   local rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -1051,6 +1113,9 @@ cmd_setup_container() {
   fi
   sync_state_mcp_port
   cmd_start_container "$DEFAULT_CONTAINER_TIMEOUT" || return $?
+  local interactive=0
+  [ "$non_interactive" -eq 0 ] && interactive=1
+  handle_host_system_trust "${SETUP_HOST_TRUST:-auto}" "$interactive"
   printf '连接器已重新配置并重启。\n'
   return 0
 }
@@ -1880,6 +1945,399 @@ cmd_mcp() { # json_flag args...
 }
 
 # ---------------------------------------------------------------------------
+# ca：宿主侧获取/导出/信任部署 CA（不要求连接器运行；容器与独立包均在宿主执行）
+# ---------------------------------------------------------------------------
+
+ca_require_config() {
+  local cfg="$CONNECTOR_DATA_DIR/connector.json"
+  if [ ! -f "$cfg" ]; then
+    usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
+  fi
+}
+
+# 从中心 GET /api/v1/ca 获取 CA：优先 curl；独立包宿主无 curl 时回退运行时 Node。
+#   $1 中心基地址（无末尾 /）；$2 TLS 校验用 CA 文件（空=系统信任）；$3 输出 body；$4 输出 headers。
+# 返回 0 成功；1 网络/TLS/HTTP 失败；2 缺少可用 HTTPS 客户端。
+ca_fetch_center_ca() {
+  local center="$1" ca_tls="$2" body="$3" headers="$4"
+  if command -v curl >/dev/null 2>&1; then
+    local -a cargs=(-fsS --max-time 20 --connect-timeout 5 -D "$headers" -o "$body")
+    [ -n "$ca_tls" ] && cargs+=(--cacert "$ca_tls")
+    cargs+=("$center/api/v1/ca")
+    if curl "${cargs[@]}" >/dev/null 2>&1; then return 0; fi
+    return 1
+  fi
+  if [ -n "${NODE:-}" ] && [ -x "$NODE" ]; then
+    local script="$CA_TMP_DIR/fetch-ca.cjs"
+    cat >"$script" <<'JS'
+'use strict';
+const https = require('node:https');
+const fs = require('node:fs');
+const [url, bodyPath, headersPath, caPath] = process.argv.slice(2);
+const options = { timeout: 20000 };
+if (caPath) {
+  try { options.ca = fs.readFileSync(caPath); } catch { process.exit(1); }
+}
+const req = https.get(url, options, (res) => {
+  const chunks = [];
+  res.on('data', (chunk) => chunks.push(chunk));
+  res.on('end', () => {
+    if (res.statusCode !== 200) process.exit(2);
+    try {
+      fs.writeFileSync(bodyPath, Buffer.concat(chunks));
+      const raw = res.headers['x-feedstock-ca-sha256'];
+      const fp = Array.isArray(raw) ? (raw[0] || '') : (raw || '');
+      fs.writeFileSync(headersPath, `X-Feedstock-CA-SHA256: ${fp}\n`);
+    } catch { process.exit(1); }
+    process.exit(0);
+  });
+});
+req.on('timeout', () => { req.destroy(); process.exit(1); });
+req.on('error', () => process.exit(1));
+JS
+    if "$NODE" "$script" "$center/api/v1/ca" "$body" "$headers" "$ca_tls" >/dev/null 2>&1; then return 0; fi
+    return 1
+  fi
+  return 2
+}
+
+# 获取部署 CA 并校验：本地 <data>/secrets/ca.crt 优先；缺失时从实例中心获取并校验 TLS + 指纹响应头。
+# 成功后设置 CA_SOURCE（instance|center）、CA_FILE_PATH、CA_FINGERPRINT、CA_BYTES。
+ca_acquire() {
+  local cfg="$CONNECTOR_DATA_DIR/connector.json" local_ca="$CONNECTOR_DATA_DIR/secrets/ca.crt"
+  local fp="" center="" ca_cfg="" ca_tls="" host_ca="" hdr="" body="" headers="" frc=0
+
+  CA_SOURCE=""; CA_FILE_PATH=""; CA_FINGERPRINT=""; CA_BYTES=""
+  ca_require_config
+
+  if [ -e "$local_ca" ] || [ -L "$local_ca" ]; then
+    if [ ! -f "$local_ca" ] || [ ! -r "$local_ca" ] || [ ! -s "$local_ca" ]; then
+      usage_error "本地 CA 文件不可读或为空：$local_ca" "请检查 data/secrets/ca.crt，或重新运行 feedstock-connector setup。"
+    fi
+    if grep -q 'PRIVATE KEY' "$local_ca" 2>/dev/null; then
+      usage_error "本地 CA 文件包含私钥标记；拒绝处理：$local_ca" "请只放入部署 CA 证书（PEM）；私钥不应位于 ca.crt。"
+    fi
+    fp="$(mcp_config_ca_fingerprint "$local_ca" 2>/dev/null || true)"
+    case "$fp" in
+      ''|*[!0-9a-f]*) usage_error "本地 CA 文件无效（无法解析部署 CA 证书）：$local_ca" "请重新运行 feedstock-connector setup 或放入有效的部署 CA。" ;;
+    esac
+    if [ "${#fp}" -ne 64 ]; then
+      usage_error "本地 CA 文件无效（证书指纹异常）：$local_ca" "请重新运行 feedstock-connector setup 或放入有效的部署 CA。"
+    fi
+    CA_SOURCE="instance"; CA_FILE_PATH="$local_ca"; CA_FINGERPRINT="$fp"
+    CA_BYTES="$(stat -Lc '%s' -- "$local_ca" 2>/dev/null || true)"
+    case "$CA_BYTES" in ''|*[!0-9]*) CA_BYTES=0 ;; esac
+    return 0
+  fi
+
+  center="$(config_center_url "$cfg")"
+  if [ -z "$center" ]; then
+    usage_error "本地 CA 文件缺失（$local_ca），且实例未配置有效的 HTTPS 中心地址（connector.json center_url）" "请重新运行 feedstock-connector setup，或把部署 CA 放到 $local_ca 后重试。"
+  fi
+  center="${center%/}"
+  ca_cfg="$(mcp_config_json_string "$cfg" ca_cert_file)"
+  if [ -n "$ca_cfg" ]; then
+    host_ca="$(mcp_config_host_path "$ca_cfg")"
+    if [ -f "$host_ca" ] && [ -r "$host_ca" ]; then ca_tls="$host_ca"; fi
+  fi
+  CA_TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-ca.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$CA_TMP_DIR" ] || [ ! -d "$CA_TMP_DIR" ]; then
+    usage_error "无法创建临时目录（TMPDIR=${TMPDIR:-/tmp}）" "请检查临时目录权限与磁盘空间后重试。"
+  fi
+  body="$CA_TMP_DIR/ca.crt"
+  headers="$CA_TMP_DIR/headers.txt"
+  ca_fetch_center_ca "$center" "$ca_tls" "$body" "$headers"
+  frc=$?
+  if [ "$frc" -eq 2 ]; then
+    usage_error "缺少可用的 HTTPS 客户端（需要 curl，或独立包运行时 Node）" "请安装 curl 后重试。"
+  elif [ "$frc" -ne 0 ]; then
+    usage_error "从中心获取部署 CA 失败：$center/api/v1/ca（TLS 校验或网络不可达）" "请确认中心可达且本机信任其 TLS（实例 CA 或系统信任）；也可先把部署 CA 放到 $local_ca 后重试。"
+  fi
+  hdr="$(sed -n 's/^[Xx]-[Ff]eedstock-[Cc][Aa]-[Ss][Hh][Aa]256:[[:space:]]*//p' "$headers" 2>/dev/null | tr -d '\r' | tr -d '[:space:]' | head -n1)"
+  hdr="$(printf '%s' "$hdr" | tr 'A-F' 'a-f')"
+  case "$hdr" in
+    ''|*[!0-9a-f]*) usage_error "中心 CA 响应缺少或包含无效的 X-Feedstock-CA-SHA256 指纹响应头；拒绝信任" "请确认中心版本包含部署 CA 接口（GET /api/v1/ca）后重试。" ;;
+  esac
+  if [ "${#hdr}" -ne 64 ]; then
+    usage_error "中心 CA 响应中的 X-Feedstock-CA-SHA256 指纹格式无效；拒绝信任" "请确认中心版本与部署 CA 配置后重试。"
+  fi
+  if [ ! -s "$body" ]; then
+    usage_error "中心返回的部署 CA 为空；拒绝信任" "请确认中心部署 CA 配置后重试。"
+  fi
+  if grep -q 'PRIVATE KEY' "$body" 2>/dev/null; then
+    usage_error "中心返回内容包含私钥标记；拒绝信任" "请检查中心部署 CA 配置；不要返回私钥。"
+  fi
+  fp="$(mcp_config_ca_fingerprint "$body" 2>/dev/null || true)"
+  case "$fp" in
+    ''|*[!0-9a-f]*) usage_error "中心返回的部署 CA 无效（无法解析证书）；拒绝信任" "请确认中心部署 CA 配置后重试。" ;;
+  esac
+  if [ "${#fp}" -ne 64 ]; then
+    usage_error "中心返回的部署 CA 无效（证书指纹异常）；拒绝信任" "请确认中心部署 CA 配置后重试。"
+  fi
+  if [ "$fp" != "$hdr" ]; then
+    usage_error "中心 CA 响应头中的指纹与响应体证书独立计算结果不一致；拒绝信任（期望 $hdr，实际 $fp）" "请确认中心与响应未被篡改，或改从本地 CA 文件获取。"
+  fi
+  CA_SOURCE="center"; CA_FILE_PATH="$body"; CA_FINGERPRINT="$fp"
+  CA_BYTES="$(stat -c '%s' -- "$body" 2>/dev/null || true)"
+  case "$CA_BYTES" in ''|*[!0-9]*) CA_BYTES=0 ;; esac
+  return 0
+}
+
+ca_download_target_check() { # target force
+  local target="$1" force="$2"
+  if [ -d "$target" ] && [ ! -L "$target" ]; then
+    die "目标路径是目录，无法保存 CA：$target" "请将 --out 改为具体文件路径后重试。"
+  fi
+  if [ -e "$target" ] || [ -L "$target" ]; then
+    if [ "$force" -ne 1 ]; then
+      die "目标文件已存在：$target" "如需覆盖请加 --force 后重试：feedstock-connector ca download --out <路径> --force"
+    fi
+  fi
+}
+
+ca_emit_trust_result() { # json_flag ca_file fp platform trusted action store manual message
+  local json_flag="$1" ca_file="$2" fp="$3" platform="$4" trusted="$5" action="$6" store="$7" manual="$8" message="$9"
+  local manual_json="null" state=""
+  if [ -n "${STATE_FILE:-}" ] && [ -f "$STATE_FILE" ] && declare -F ca_trust_update_install_env >/dev/null 2>&1; then
+    case "$action" in
+      already_trusted) state="trusted" ;;
+      installed) state="installed" ;;
+      *) state="not_installed" ;;
+    esac
+    ca_trust_update_install_env "$STATE_FILE" "$state" "$store" 2>/dev/null || true
+  fi
+  if [ -n "$manual" ]; then manual_json="\"$(json_escape "$manual")\""; fi
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{"ca_file":"%s","ca_fingerprint":"%s","platform":"%s","trusted":%s,"action":"%s","store":"%s","manual_command":%s,"message":"%s"}\n' \
+      "$(json_escape "$ca_file")" "$(json_escape "$fp")" "$(json_escape "$platform")" "$trusted" "$action" \
+      "$(json_escape "$store")" "$manual_json" "$(json_escape "$message")"
+    return 0
+  fi
+  case "$action" in
+    already_trusted)
+      printf '部署 CA 已受系统信任（%s），无需安装。\n' "${store:-系统信任库}"
+      ;;
+    installed)
+      printf '部署 CA 已安装到系统受信任根证书存储（%s）。\n' "${store:-系统信任库}"
+      ;;
+    *)
+      printf '错误：%s\n' "$message" >&2
+      if [ -n "$manual" ]; then printf '手工命令: %s\n' "$manual" >&2; fi
+      ;;
+  esac
+  return 0
+}
+
+cmd_ca_download() { # json_flag args...
+  local json_flag="$1"; shift
+  local out="" saw_out=0 force=0 cwd="" target="" dir="" tmp="" src="" center=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --out)
+        if [ -z "${2:-}" ] || [ "${2#--}" != "$2" ]; then
+          usage_error "ca download --out 需要一个文件路径" "示例：feedstock-connector ca download --out ./feedstock-deployment-ca.crt"
+        fi
+        out="$2"; saw_out=1; shift 2 ;;
+      --out=*)
+        out="${1#--out=}"
+        [ -n "$out" ] || usage_error "ca download --out 必须是非空文件路径" "示例：feedstock-connector ca download --out ./feedstock-deployment-ca.crt"
+        saw_out=1; shift ;;
+      --force) force=1; shift ;;
+      --help|-h) print_help_ca; return 0 ;;
+      *) usage_error "ca download 未知参数：$1" "运行 feedstock-connector ca --help 查看用法。" ;;
+    esac
+  done
+  if [ "$saw_out" -eq 1 ]; then
+    case "$out" in
+      *[[:cntrl:]]*) usage_error "ca download --out 包含不允许的控制字符" "请改用不含控制字符的文件路径后重试。" ;;
+      */|*'\\') usage_error "ca download --out 必须是文件路径（不能是目录或以分隔符结尾）：$out" "请将 --out 改为具体文件路径后重试。" ;;
+    esac
+    local base="${out##*/}"
+    case "$base" in
+      ''|.|..) usage_error "ca download --out 必须是文件路径（不能是目录）：$out" "请将 --out 改为具体文件路径后重试。" ;;
+    esac
+    target="$(download_resolve_target "$out" 2>/dev/null || true)" || target=""
+    if [ -z "$target" ]; then
+      usage_error "无法解析 --out 路径：$out" "请检查目标路径后重试。"
+    fi
+  else
+    cwd="$(pwd -P 2>/dev/null || pwd)"
+    target="${cwd%/}/feedstock-deployment-ca.crt"
+  fi
+
+  ca_acquire
+  src="$CA_FILE_PATH"
+  if [ "$CA_SOURCE" = "instance" ] && [ "$target" = "$src" ]; then
+    die "目标文件与实例 CA 文件相同：$target" "请改用其他 --out 路径；ca download 不会覆盖实例 CA。"
+  fi
+  ca_download_target_check "$target" "$force"
+  dir="$(dirname -- "$target")"
+  mkdir -p -- "$dir" || die "无法创建目标目录：$dir" "请检查目标路径与权限后重试。"
+  ca_download_target_check "$target" "$force"
+  tmp="$(mktemp "$dir/.feedstock-ca.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$tmp" ]; then
+    die "无法在目标目录创建临时文件：$dir" "请检查目标目录权限与磁盘空间后重试。"
+  fi
+  CA_TMP_FILE="$tmp"
+  if ! cp -- "$src" "$tmp"; then
+    die "复制 CA 到目标目录失败" "请检查目标目录权限与磁盘空间后重试。"
+  fi
+  chmod 0644 -- "$tmp" 2>/dev/null || true
+  ca_download_target_check "$target" "$force"
+  if ! mv -fT -- "$tmp" "$target"; then
+    die "无法写入目标文件：$target" "请检查目标目录权限与磁盘空间后重试。"
+  fi
+  CA_TMP_FILE=""
+
+  if [ "$json_flag" -eq 1 ]; then
+    printf '{"ca_file":"%s","sha256":"%s","source":"%s","bytes":%s}\n' \
+      "$(json_escape "$target")" "$CA_FINGERPRINT" "$CA_SOURCE" "$CA_BYTES"
+    return 0
+  fi
+  printf '已导出部署 CA 到：%s\n' "$target"
+  printf '  SHA-256: %s\n' "$CA_FINGERPRINT"
+  if [ "$CA_SOURCE" = "instance" ]; then
+    printf '  来源:    实例 CA 文件（%s）\n' "$src"
+  else
+    center="$(config_center_url "$CONNECTOR_DATA_DIR/connector.json")"
+    printf '  来源:    中心 %s/api/v1/ca\n' "${center%/}"
+  fi
+  printf '  大小:    %s 字节\n' "$CA_BYTES"
+  printf '  说明:    仅写入本机文件；未修改系统信任与实例 CA。\n'
+  printf '下一步: 安装到系统受信任根证书存储：feedstock-connector ca trust\n'
+  return 0
+}
+
+cmd_ca_trust() { # json_flag args...
+  local json_flag="$1"; shift
+  local yes=0 ca_file="" fp="" platform="linux" trusted="false" action="" store="" manual="" message="" rc=0
+  local interactive=0 allow_password=0 ans=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --yes) yes=1; shift ;;
+      --help|-h) print_help_ca; return 0 ;;
+      *) usage_error "ca trust 未知参数：$1" "运行 feedstock-connector ca --help 查看用法。" ;;
+    esac
+  done
+  if ! declare -F ca_trust_inspect >/dev/null 2>&1; then
+    usage_error "缺少 CA 系统信任辅助库（$CA_TRUST_HELPER）" "请重新运行连接器安装器恢复安装。"
+  fi
+  ca_acquire
+  ca_file="$CA_FILE_PATH"; fp="$CA_FINGERPRINT"
+
+  ca_trust_inspect "$ca_file"
+  if [ "$CA_TRUST_STATUS" = "trusted" ]; then
+    ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "true" "already_trusted" "${CA_TRUST_STORE:-}" "" "部署 CA 已受系统信任，无需安装"
+    return 0
+  fi
+  if [ "$CA_TRUST_STATUS" = "ca_missing" ]; then
+    usage_error "CA 文件不可用：${CA_TRUST_DETAIL:-未知原因}" "请重新获取或检查部署 CA 文件后重试。"
+  fi
+  store="${CA_TRUST_STORE:-}"
+  manual="${CA_TRUST_MANUAL_COMMAND:-}"
+
+  [ -t 0 ] && interactive=1
+  if [ "$yes" -ne 1 ]; then
+    if [ "$interactive" -ne 1 ]; then
+      message="部署 CA 尚未受系统信任；标准输入不是终端，无法交互确认。请加 --yes 非交互安装，或手动执行手工命令"
+      ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "false" "failed" "$store" "$manual" "$message"
+      return 2
+    fi
+    printf '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]: ' >&2
+    IFS= read -r ans || ans=""
+    case "$ans" in
+      ''|y|Y|yes|YES|Yes|是) allow_password=1 ;;
+      n|N|no|NO|No|否)
+        message="已取消，未安装；部署 CA 仍未受系统信任"
+        ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "false" "failed" "$store" "$manual" "$message"
+        return 1
+        ;;
+      *)
+        usage_error "无法识别的确认输入：$ans" "请输入 y 或 n 后重试（或加 --yes 非交互安装）。"
+        ;;
+    esac
+  fi
+
+  if ca_trust_install "$ca_file" "$allow_password"; then
+    ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "true" "installed" "${CA_TRUST_STORE:-$store}" "" "${CA_TRUST_INSTALL_MESSAGE:-部署 CA 已安装到系统受信任根证书存储}"
+    return 0
+  fi
+  manual="${CA_TRUST_MANUAL_COMMAND:-$manual}"
+  store="${CA_TRUST_STORE:-$store}"
+  message="${CA_TRUST_INSTALL_MESSAGE:-安装系统信任失败；未安装}"
+  ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "false" "failed" "$store" "$manual" "$message"
+  return 1
+}
+
+cmd_ca() { # json_flag args...
+  local json_flag="${1:-0}"
+  shift || true
+  if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    print_help_ca
+    return 0
+  fi
+  if [ -z "${1:-}" ]; then
+    usage_error "ca 需要子命令 download 或 trust" "运行 feedstock-connector ca --help 查看用法。"
+  fi
+  case "$1" in
+    download) shift; cmd_ca_download "$json_flag" "$@" ;;
+    trust) shift; cmd_ca_trust "$json_flag" "$@" ;;
+    *) usage_error "ca 未知子命令：$1" "运行 feedstock-connector ca --help 查看用法。" ;;
+  esac
+}
+
+print_help_ca() {
+  cat <<'EOF'
+feedstock-connector ca — 获取/导出/信任部署 CA（宿主侧执行；不要求连接器运行）
+
+用法: feedstock-connector ca download [--out <文件>] [--force] [--json]
+      feedstock-connector ca trust [--yes] [--json]
+      feedstock-connector ca --help
+
+说明:
+  - 要求当前实例已完成 setup（全局 CLI 可用 --home <安装目录> 临时选择实例）。
+  - CA 来源：优先实例 <data>/secrets/ca.crt；本地缺失时从实例配置中心 GET /api/v1/ca 获取，并用实例 CA
+    或系统信任校验 TLS；校验响应头 X-Feedstock-CA-SHA256 与证书 SHA-256 指纹一致后才使用。
+  - 容器/独立包均在宿主侧执行（不进入容器运行）；不恢复 Web /system/ca，不修改实例 CA 或连接器配置。
+  - 不打印 PAT、连接器凭据、私钥或证书内容。
+
+ca download:
+  导出部署 CA 到本机文件；不修改系统信任、不修改实例 <data>/secrets/ca.crt。
+  --out <文件>   精确目标路径；默认当前目录 feedstock-deployment-ca.crt；父目录自动创建。
+  --force        目标已存在时覆盖（原子替换；目标为符号链接时替换链接本身，不写穿）。
+  --json         输出 JSON（stdout 仅 JSON）：ca_file、sha256、source（instance|center）、bytes。
+
+ca trust:
+  先检查系统是否已信任；已信任输出 already_trusted 并退出 0（不提示、不修改）。
+  未信任时交互确认（默认是）；--yes 跳过确认；标准输入非 TTY 且未传 --yes 时不等待输入，退出 2 并提示加 --yes。
+  --yes 下 Linux 非 root 以 sudo -n 免密尝试，失败给出手工命令并退出 1；交互 TTY 允许 sudo 提示密码。
+  安装后复检；支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine（锚文件 feedstock-connector-ca.crt）；
+  不修改浏览器独立 NSS 信任库（浏览器可能需重启或单独信任）。
+  --yes          非交互安装（跳过确认）
+  --json         输出 JSON（stdout 仅 JSON）：ca_file、ca_fingerprint、platform（linux）、trusted（布尔）、
+                 action（already_trusted|installed|failed）、store、manual_command（失败时为命令，否则 null）、message。
+
+退出码:
+  0  download 成功 / 已受信任 / 安装并复检成功
+  1  ca download 目标已存在（未加 --force）、目标不可写，或 ca trust 安装/复检失败（含交互拒绝）
+  2  用法错误、实例未配置、CA 不可用（本地与中心均不可用）、非 TTY 未加 --yes
+
+示例:
+  feedstock-connector ca download
+  feedstock-connector ca download --out ./certs/deployment-ca.crt --force
+  feedstock-connector ca download --json
+  feedstock-connector ca trust
+  feedstock-connector ca trust --yes
+  feedstock-connector ca trust --yes --json
+  feedstock-connector --home /opt/feedstock-connector ca trust --yes
+
+下一步:
+  安装后浏览器/HTTPS 客户端信任部署 CA；MCP 走本地 HTTP 回环，无需 CA。
+  导出文件后可按组织流程分发到其他主机，在目标主机运行 feedstock-connector ca trust 或手动导入。
+EOF
+}
+
+# ---------------------------------------------------------------------------
 # download
 # ---------------------------------------------------------------------------
 
@@ -2339,6 +2797,7 @@ cmd_uninstall() {
   must_remove_path "$INSTALL_DIR/install-info.txt"
   must_remove_path "$INSTALL_DIR/install.env"
   must_remove_path "$INSTALL_DIR/connector.sh"
+  must_remove_path "$INSTALL_DIR/connector-ca-trust.sh"
 
   # Global CLI and pointer: only remove them when the current pointer points at this install.
   # A missing pointer cannot prove ownership of the shared CLI, so keep the CLI and prompt the user.
@@ -2430,7 +2889,7 @@ print_help() {
 
 全局参数（由 feedstock-connector 全局 CLI 提供）:
   --home <安装目录>   临时选择其他实例（不修改当前实例指针）
-  --json              status/info/download/mcp config 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
+  --json              status/info/download/mcp config/ca 以 JSON 输出（stdout 仅 JSON；也可写在命令后）
   --help, -h          显示帮助；每个子命令都支持 <命令> --help
   --version           显示当前安装版本
 
@@ -2446,6 +2905,9 @@ print_help() {
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                     下载已获授权的文件到本机路径（需要连接器运行中）
   mcp config [--client|--json]      输出本地 MCP 配置（HTTP 回环 URL；--client 可直接粘贴；离线可用）
+  ca download [--out <文件>] [--force] [--json]
+                                    导出部署 CA 到本机文件（默认当前目录 feedstock-deployment-ca.crt）
+  ca trust [--yes] [--json]         检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -2459,6 +2921,9 @@ print_help() {
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
   feedstock-connector mcp config --client
   feedstock-connector mcp config --json
+  feedstock-connector ca download --out ./feedstock-deployment-ca.crt
+  feedstock-connector ca trust
+  feedstock-connector ca trust --yes --json
   feedstock-connector logs --lines 100
   feedstock-connector uninstall            # 交互确认；默认保留 data/
   feedstock-connector uninstall --purge-data --yes
@@ -2467,6 +2932,8 @@ print_help() {
   - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
   - 下载需要连接器运行中；容器形态使用 <data>/.download-tmp/<任务ID>/ 由容器取数后再校验/原子复制到宿主目标。
   - mcp config 离线读取安装目录并输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1）；输出含敏感 PAT（按设计），请勿写入日志或提交仓库。
+  - ca download/trust 在宿主侧执行：优先本地 <data>/secrets/ca.crt，缺失时从实例中心 GET /api/v1/ca 获取；不改实例 CA。
+    ca trust 先检查已信任（不提示）；未信任交互确认（默认是）或 --yes 非交互（非 TTY 未加 --yes 退出 2）。
   - 实例选择（--home / FEEDSTOCK_CONNECTOR_HOME / 当前指针 / 默认目录）由全局 CLI 处理；
     --home 只对本次调用生效，不修改当前实例指针。
   - 卸载只删除本项目生成的全局 CLI（带 feedstock-connector-managed: v1 标记）与指向本实例的指针；
@@ -2597,7 +3064,8 @@ feedstock-connector setup — 配置/重新配置当前连接器
     --install-dir、--config、--secrets-dir、--storage-dir、--listen-port
   - 本地 MCP HTTP 回环端口可通过 --mcp-port <端口>（或环境变量 CONNECTOR_MCP_PORT）重新配置；
     默认 listen_port + 1，仅绑定 127.0.0.1，不得与 listen_port 相同。
-  - 容器形态下 --install-system-ca 会被忽略并提示（容器内不支持安装系统信任）。
+  - 容器形态下 --install-system-ca / --no-install-system-ca 映射为宿主侧系统信任请求（容器内不执行信任安装），
+    由本入口在宿主检查/确认/安装；未指定时默认检查已信任（已信任不提示），未信任交互确认（默认是）。
   - 交互模式需要 TTY；自动化请显式传入 --non-interactive。
 
 常用参数:
@@ -2766,8 +3234,8 @@ print_help_uninstall() {
   - 默认保留 data/；只有显式 --purge-data 才删除数据目录。
   - 默认交互确认（默认否）；自动化（非交互）必须显式 --yes。
   - --purge-data 且交互模式时会再次确认是否删除数据（默认否）。
-  - 移除：实例控制入口、app/、运行时、日志、.run/、install.env、install-info.txt、
-    connector.env 与旧版残留目录；停止并移除容器（不删数据卷）。
+  - 移除：实例控制入口、CA 系统信任辅助库（connector-ca-trust.sh）、app/、运行时、日志、.run/、
+    install.env、install-info.txt、connector.env 与旧版残留目录；停止并移除容器（不删数据卷）。
   - 全局 CLI 仅当它是本项目生成（含 feedstock-connector-managed: v1 标记）且安全时删除；
     当前指针仅当指向本安装目录时删除；当前指针指向其他安装时不会删除全局 CLI 或指针。
   - 递归删除前校验目标均位于安装目录内；data/ 清理同样校验。
@@ -2797,6 +3265,7 @@ print_command_help() {
     ingest) print_help_ingest ;;
     download) print_help_download ;;
     mcp) print_help_mcp ;;
+    ca) print_help_ca ;;
     uninstall) print_help_uninstall ;;
     help) print_help ;;
     *) print_help ;;
@@ -2845,7 +3314,7 @@ main() {
     fi
     case "${args[0]}" in
       help|--help|-h) print_help; return 0 ;;
-      status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall)
+      status|info|start|stop|restart|setup|ingest|download|mcp|ca|logs|uninstall)
         print_command_help "${args[0]}"
         return 0
         ;;
@@ -2872,7 +3341,7 @@ main() {
     fi
     case "${args[0]}" in
       --help|-h) print_help; return 0 ;;
-      status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall|help)
+      status|info|start|stop|restart|setup|ingest|download|mcp|ca|logs|uninstall|help)
         print_command_help "${args[0]}"
         return 0
         ;;
@@ -2883,7 +3352,7 @@ main() {
   fi
 
   case "$cmd" in
-    status|info|start|stop|restart|setup|ingest|download|mcp|logs|uninstall) ;;
+    status|info|start|stop|restart|setup|ingest|download|mcp|ca|logs|uninstall) ;;
     *)
       usage_error "未知命令：$cmd" "运行 feedstock-connector help 查看用法。"
       ;;
@@ -2891,9 +3360,9 @@ main() {
 
   if [ "$global_json" -eq 1 ]; then
     case "$cmd" in
-      status|info|download|mcp) ;;
+      status|info|download|mcp|ca) ;;
       *)
-        usage_error "--json 仅支持 status、info、download 与 mcp config" "请去掉 --json，或改用 feedstock-connector status --json。"
+        usage_error "--json 仅支持 status、info、download、mcp config 与 ca" "请去掉 --json，或改用 feedstock-connector status --json / ca trust --json。"
         ;;
     esac
   fi
@@ -2937,6 +3406,7 @@ main() {
     ingest) cmd_ingest ${args[@]+"${args[@]}"} ;;
     download) cmd_download "$global_json" ${args[@]+"${args[@]}"} ;;
     mcp) cmd_mcp "$global_json" ${args[@]+"${args[@]}"} ;;
+    ca) cmd_ca "$global_json" ${args[@]+"${args[@]}"} ;;
     logs) cmd_logs ${args[@]+"${args[@]}"} ;;
     uninstall) cmd_uninstall ${args[@]+"${args[@]}"} ;;
   esac

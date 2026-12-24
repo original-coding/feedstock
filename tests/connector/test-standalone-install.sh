@@ -23,6 +23,7 @@ INSTALLER="$ROOT/scripts/install-connector-standalone.sh"
 CONTROL="$ROOT/scripts/connector-control.sh"
 CLI_TEMPLATE="$ROOT/scripts/connector-cli.sh"
 CLI_HELPER="$ROOT/scripts/connector-cli-install.sh"
+CA_HELPER="$ROOT/scripts/connector-ca-trust.sh"
 NODE_BIN="$(command -v node || true)"
 BASE_PATH="$PATH"
 PKG_NAME="feedstock-connector-0.1.0-test-linux-x64"
@@ -187,10 +188,17 @@ new_case() { # name
 run_case() {
   local in="$1"; shift
   local out="$TMP/.out" err="$TMP/.err"
+  local run_path="${RUN_PATH:-$C_PATH}"
+  local -a trust_envs=(
+    "CONNECTOR_CA_TRUST_ROOT=${RUN_TRUST_ROOT:-}"
+    "CONNECTOR_CA_TRUST_EUID=${RUN_TRUST_EUID:-}"
+    "TRUST_STUB_LOG=${RUN_TRUST_STUB_LOG:-}"
+    "TRUST_STUB_FAIL_FLAG=${RUN_TRUST_FAIL_FLAG:-}"
+  )
   if [ "$in" = "-" ]; then
-    ( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" STUB_TEST_LOG="$C_STUB_LOG" "$@" </dev/null ) >"$out" 2>"$err"
+    ( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$run_path" STUB_TEST_LOG="$C_STUB_LOG" "${trust_envs[@]}" "$@" </dev/null ) >"$out" 2>"$err"
   else
-    ( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" STUB_TEST_LOG="$C_STUB_LOG" "$@" ) <"$in" >"$out" 2>"$err"
+    ( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$run_path" STUB_TEST_LOG="$C_STUB_LOG" "${trust_envs[@]}" "$@" ) <"$in" >"$out" 2>"$err"
   fi
   RC=$?
   OUT="$(cat "$out")"
@@ -453,7 +461,8 @@ stage_fake_package() {
   cp "$CONTROL" "$pkg/connector-control.sh"
   cp "$CLI_TEMPLATE" "$pkg/connector-cli.sh"
   cp "$CLI_HELPER" "$pkg/connector-cli-install.sh"
-  chmod 0755 "$pkg/install-connector.sh" "$pkg/connector-control.sh" "$pkg/connector-cli.sh" "$pkg/connector-cli-install.sh"
+  cp "$CA_HELPER" "$pkg/connector-ca-trust.sh"
+  chmod 0755 "$pkg/install-connector.sh" "$pkg/connector-control.sh" "$pkg/connector-cli.sh" "$pkg/connector-cli-install.sh" "$pkg/connector-ca-trust.sh"
   ln -s "$NODE_BIN" "$pkg/runtime/bin/node"
   cat >"$pkg/BUILD-INFO.json" <<EOF
 {
@@ -508,6 +517,10 @@ assert_contains "帮助包含 --reconfigure" "$OUT" "--reconfigure"
 assert_contains "帮助包含 --non-interactive" "$OUT" "--non-interactive"
 assert_contains "帮助包含 --cli-dir" "$OUT" "--cli-dir"
 assert_contains "帮助包含 --force-cli" "$OUT" "--force-cli"
+assert_contains "帮助包含 --trust-system-ca" "$OUT" "--trust-system-ca"
+assert_contains "帮助包含 --no-trust-system-ca" "$OUT" "--no-trust-system-ca"
+assert_contains "帮助说明系统信任默认行为" "$OUT" "已信任不提示"
+assert_contains "帮助说明 CONNECTOR_INSTALL_TRUST_CA" "$OUT" "CONNECTOR_INSTALL_TRUST_CA"
 assert_contains "帮助说明 setup 参数透传" "$OUT" "-- <setup 参数"
 assert_contains "帮助说明全局命令" "$OUT" "feedstock-connector"
 assert_contains "帮助说明卸载" "$OUT" "uninstall"
@@ -675,6 +688,8 @@ assert_contains "setup 传入 --listen-port" "$LOG_TEXT" "\"--listen-port\",\"$P
 assert_contains "setup 传入 --mcp-port" "$LOG_TEXT" "\"--mcp-port\",\"$MCP_PORT\""
 assert_contains "非交互 setup 默认 public-fetch-url" "$LOG_TEXT" "\"--public-fetch-url\",\"https://localhost:$PORT/v1/files/content\""
 assert_contains "非交互 setup 传入 --non-interactive" "$LOG_TEXT" "\"--non-interactive\""
+assert_contains "安装器让 setup 不再检查/提示系统信任（--no-install-system-ca）" "$LOG_TEXT" "\"--no-install-system-ca\""
+assert_not_contains "安装器不向 setup 透传 --install-system-ca" "$LOG_TEXT" "\"--install-system-ca\""
 assert_contains "setup 透传 --center-url" "$LOG_TEXT" "\"--center-url\",\"https://center.test:9043\""
 assert_contains "setup 透传 --ca-fingerprint" "$LOG_TEXT" "\"--ca-fingerprint\",\"deadbeef\""
 assert_contains "setup 透传 --pat-file" "$LOG_TEXT" "\"--pat-file\",\"$C_CASE/pat.txt\""
@@ -964,6 +979,151 @@ assert_no_file "purge 后安装目录一并移除" "$C_INSTALL"
 assert_no_file "purge 移除全局 CLI" "$CLI_DIR/feedstock-connector"
 
 # ---------------------------------------------------------------------------
+# 1.5 宿主系统信任（默认检查/确认/安装；失败不阻塞；--trust/--no-trust 与 `--` 映射）
+# ---------------------------------------------------------------------------
+section "宿主系统信任与 --trust-system-ca/--no-trust-system-ca"
+
+TRUST_DIR="$TMP/trust"; mkdir -p "$TRUST_DIR"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TRUST_DIR/ca.key" -out "$TRUST_DIR/ca.crt" \
+  -days 2 -subj '/CN=Standalone Installer Trust CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TRUST_DIR/other.key" -out "$TRUST_DIR/other.crt" \
+  -days 2 -subj '/CN=Other Trust CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+TRUST_CA="$TRUST_DIR/ca.crt"; TRUST_OTHER="$TRUST_DIR/other.crt"
+make_trust_root() { # root which
+  local root="$1" which="$2"
+  rm -rf "$root"
+  mkdir -p "$root/etc/ssl/certs" "$root/usr/local/share/ca-certificates"
+  printf 'ID=ubuntu\n' >"$root/etc/os-release"
+  if [ "$which" = ca ]; then cp "$TRUST_CA" "$root/etc/ssl/certs/ca-certificates.crt"; else cp "$TRUST_OTHER" "$root/etc/ssl/certs/ca-certificates.crt"; fi
+}
+TRUST_STUB="$TRUST_DIR/bin"; mkdir -p "$TRUST_STUB"
+cat >"$TRUST_STUB/sudo" <<'SUDO_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${TRUST_STUB_LOG:?}"
+while [ "${1:-}" = "-n" ]; do shift; done
+if [ -n "${TRUST_STUB_FAIL_FLAG:-}" ] && [ -f "$TRUST_STUB_FAIL_FLAG" ]; then echo "sudo: a password is required" >&2; exit 1; fi
+exec "$@"
+SUDO_EOF
+cat >"$TRUST_STUB/install" <<'INSTALL_EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in -m) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+done
+cp -f -- "$1" "$2"
+INSTALL_EOF
+cat >"$TRUST_STUB/update-ca-certificates" <<'UPDATE_EOF'
+#!/usr/bin/env bash
+root="${CONNECTOR_CA_TRUST_ROOT:-}"
+[ -n "$root" ] || exit 0
+anchor="$root/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+bundle="$root/etc/ssl/certs/ca-certificates.crt"
+[ -f "$anchor" ] || exit 1
+cat "$anchor" >>"$bundle"
+UPDATE_EOF
+chmod 0755 "$TRUST_STUB/sudo" "$TRUST_STUB/install" "$TRUST_STUB/update-ca-certificates"
+TRUST_SUDO_LOG="$TRUST_DIR/sudo.log"; : >"$TRUST_SUDO_LOG"
+TRUST_FAIL_FLAG="$TRUST_DIR/sudo-fail"
+
+trust_no_secrets() { # label text
+  local label="$1" hay="$2" pat
+  for pat in 'fspat_' 'fsc_' 'BEGIN PRIVATE KEY' 'BEGIN CERTIFICATE'; do
+    assert_not_contains "$label: must not leak <$pat>" "$hay" "$pat"
+  done
+}
+
+new_case trust
+P_TRUST="$(free_port)"; MCP_TRUST=$((P_TRUST + 1)); CLI_TRUST_DIR="$C_HOME/.local/bin"
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$P_TRUST" --cli-dir "$CLI_TRUST_DIR" \
+  -- --center-url https://center.test:9043 --ca-fingerprint deadbeef --pat-file "$C_CASE/pat.txt"
+assert_rc "独立包无本地 CA 首次安装退出 0" 0
+assert_contains "独立包无本地 CA 时明确提示系统信任跳过" "$ERR" "系统信任"
+assert_eq "独立包无本地 CA 时记录 CA_TRUST_STATE=missing" "missing" "$(envv "$C_INSTALL/install.env" CA_TRUST_STATE)"
+assert_eq "独立包无本地 CA 时不调用 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+trust_no_secrets "独立包无本地 CA 安装输出" "$OUT$ERR"
+# 停止本 case 的后台连接器，避免影响后续安装/升级。
+"$C_INSTALL/connector.sh" stop >/dev/null 2>&1 || true
+
+# 写入有效本地 CA，供宿主信任流程使用。
+cp "$TRUST_CA" "$C_INSTALL/data/secrets/ca.crt"
+TRUST_SETUP_BASE="$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+
+# --no-trust-system-ca：跳过检查/安装，给出手工命令。
+TRUST_ROOT_SKIP="$TRUST_DIR/root-skip"; make_trust_root "$TRUST_ROOT_SKIP" other
+: >"$TRUST_SUDO_LOG"
+RUN_TRUST_ROOT="$TRUST_ROOT_SKIP" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$BASE_PATH" \
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --no-trust-system-ca
+assert_rc "独立包 --no-trust-system-ca 升级退出 0" 0
+assert_contains "独立包 --no-trust-system-ca 输出跳过" "$ERR" "跳过"
+assert_contains "独立包 --no-trust-system-ca 给出手工命令" "$ERR" "手工命令: sudo install -m 0644"
+assert_eq "独立包 --no-trust-system-ca 不调用 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_eq "独立包 --no-trust-system-ca 记录 CA_TRUST_STATE=skipped" "skipped" "$(envv "$C_INSTALL/install.env" CA_TRUST_STATE)"
+assert_no_file "独立包 --no-trust-system-ca 不写锚文件" "$TRUST_ROOT_SKIP/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_eq "独立包 --no-trust-system-ca 不重跑 setup" "$TRUST_SETUP_BASE" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+trust_no_secrets "独立包 --no-trust-system-ca 输出" "$OUT$ERR"
+
+# --trust-system-ca：升级（不重跑 setup）仍检查并安装；非交互使用 sudo -n；复检通过。
+TRUST_ROOT_OK="$TRUST_DIR/root-ok"; make_trust_root "$TRUST_ROOT_OK" other
+: >"$TRUST_SUDO_LOG"
+RUN_TRUST_ROOT="$TRUST_ROOT_OK" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$BASE_PATH" \
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --trust-system-ca
+assert_rc "独立包 --trust-system-ca 升级退出 0" 0
+assert_contains "独立包 --trust-system-ca 输出已安装" "$ERR" "已安装"
+assert_file "独立包 --trust-system-ca 写入宿主锚文件" "$TRUST_ROOT_OK/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+assert_eq "独立包 --trust-system-ca 锚文件内容与 CA 一致" "$(cat "$TRUST_CA")" "$(cat "$TRUST_ROOT_OK/usr/local/share/ca-certificates/feedstock-connector-ca.crt")"
+assert_contains "独立包 --trust-system-ca 非交互使用 sudo -n" "$(cat "$TRUST_SUDO_LOG")" "-n install -m 0644"
+assert_eq "独立包 --trust-system-ca 记录 CA_TRUST_STATE=installed" "installed" "$(envv "$C_INSTALL/install.env" CA_TRUST_STATE)"
+assert_contains "独立包 --trust-system-ca 记录 CA_TRUST_STORE" "$(envv "$C_INSTALL/install.env" CA_TRUST_STORE)" "feedstock-connector-ca.crt"
+assert_eq "独立包 --trust-system-ca 不重跑 setup" "$TRUST_SETUP_BASE" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+trust_no_secrets "独立包 --trust-system-ca 输出" "$OUT$ERR"
+
+# 已信任：安静通过、不安装、不调用 sudo。
+: >"$TRUST_SUDO_LOG"
+RUN_TRUST_ROOT="$TRUST_ROOT_OK" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$BASE_PATH" \
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL"
+assert_rc "独立包已信任后升级退出 0" 0
+assert_contains "独立包已信任后输出已信任" "$ERR" "已信任"
+assert_eq "独立包已信任后不调用 sudo" "" "$(cat "$TRUST_SUDO_LOG")"
+assert_eq "独立包已信任后记录 CA_TRUST_STATE=trusted" "trusted" "$(envv "$C_INSTALL/install.env" CA_TRUST_STATE)"
+
+# sudo -n 失败：警告+手工命令并继续完成升级（退出 0），不误报已安装。
+TRUST_ROOT_FAIL="$TRUST_DIR/root-fail"; make_trust_root "$TRUST_ROOT_FAIL" other
+: >"$TRUST_SUDO_LOG"; : >"$TRUST_FAIL_FLAG"
+RUN_TRUST_ROOT="$TRUST_ROOT_FAIL" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_TRUST_FAIL_FLAG="$TRUST_FAIL_FLAG" RUN_PATH="$TRUST_STUB:$BASE_PATH" \
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --trust-system-ca
+assert_rc "独立包 sudo -n 失败时升级仍退出 0" 0
+assert_contains "独立包 sudo -n 失败时如实提示未安装" "$ERR" "未安装"
+assert_contains "独立包 sudo -n 失败时给出手工命令" "$ERR" "手工命令: sudo install -m 0644"
+assert_contains "独立包 sudo -n 失败时说明原因" "$ERR" "需要 root 或免密 sudo"
+assert_eq "独立包 sudo -n 失败时记录 CA_TRUST_STATE=not_installed" "not_installed" "$(envv "$C_INSTALL/install.env" CA_TRUST_STATE)"
+assert_no_file "独立包 sudo -n 失败时不写锚文件" "$TRUST_ROOT_FAIL/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+trust_no_secrets "独立包 sudo -n 失败输出" "$OUT$ERR"
+rm -f "$TRUST_FAIL_FLAG"
+
+# `--` 后的 --install-system-ca 映射宿主信任并剥离；--reconfigure 的内部 setup 收到 --no-install-system-ca。
+: >"$C_STUB_LOG"
+: >"$TRUST_SUDO_LOG"
+TRUST_ROOT_MAP="$TRUST_DIR/root-map"; make_trust_root "$TRUST_ROOT_MAP" other
+RUN_TRUST_ROOT="$TRUST_ROOT_MAP" RUN_TRUST_EUID=1000 RUN_TRUST_STUB_LOG="$TRUST_SUDO_LOG" RUN_PATH="$TRUST_STUB:$BASE_PATH" \
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --reconfigure -- --install-system-ca
+assert_rc "独立包 -- 后 --install-system-ca 映射并退出 0" 0
+MAP_LOG="$(cat "$C_STUB_LOG")"
+assert_contains "独立包 --reconfigure 运行 setup" "$MAP_LOG" '"cmd":"setup"'
+assert_not_contains "独立包不向 setup 透传 --install-system-ca" "$MAP_LOG" '"--install-system-ca"'
+assert_contains "独立包 setup 收到 --no-install-system-ca" "$MAP_LOG" '"--no-install-system-ca"'
+assert_contains "独立包映射后仍报告系统信任状态" "$ERR" "系统信任"
+trust_no_secrets "独立包映射输出" "$OUT$ERR"
+# reconfigure 的 stub setup 会把 ca.crt 覆盖为无效内容；如实报告未安装，不误报已安装。
+assert_not_contains "独立包无效 CA 不误报已安装" "$ERR" "系统信任: 已安装"
+"$C_INSTALL/connector.sh" stop >/dev/null 2>&1 || true
+
+# 互斥选项被拒绝（退出 2，不运行 setup）。
+: >"$C_STUB_LOG"
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --trust-system-ca --no-trust-system-ca
+assert_rc "独立包 --trust-system-ca 与 --no-trust-system-ca 互斥" 2
+assert_contains "独立包互斥提示" "$ERR" "不能同时使用"
+assert_eq "独立包互斥参数不运行 setup" "0" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+
+# ---------------------------------------------------------------------------
 # 2. 全局 CLI 冲突、--cli-dir/--force-cli、默认位置与交互确认
 # ---------------------------------------------------------------------------
 section "全局 CLI 冲突、--cli-dir/--force-cli、默认位置与交互确认"
@@ -1232,7 +1392,7 @@ if [ -n "$ARTIFACT" ]; then
   TOP_COUNT="$(printf '%s\n' "$TAR_LIST" | cut -d/ -f1 | sort -u | grep -c . || true)"
   assert_eq "Linux 包只有一个顶层目录" "1" "$TOP_COUNT"
   TOP_NAME="$(printf '%s\n' "$TAR_LIST" | cut -d/ -f1 | sort -u | head -n1)"
-  for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh BUILD-INFO.json bin/feedstock-connector dist/server.js dist/cli.js dist/instance.js runtime/bin/node; do
+  for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh BUILD-INFO.json bin/feedstock-connector dist/server.js dist/cli.js dist/instance.js runtime/bin/node; do
     if grep -qxF -- "$TOP_NAME/$entry" <<<"$TAR_LIST"; then pass "Linux 包顶层包含 $entry"; else fail "Linux 包顶层包含 $entry" "artifact=$ARTIFACT"; fi
   done
   if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)skills(/|$)' >/dev/null; then fail "Linux 包不含 skills/" "found skills entry"; else pass "Linux 包不含 skills/"; fi
@@ -1240,7 +1400,7 @@ if [ -n "$ARTIFACT" ]; then
   # BUILD-INFO 文件哈希应覆盖新增顶层文件。
   BUILD_INFO_JSON="$TMP/artifact-build-info.json"
   tar -xOzf "$ARTIFACT" "$TOP_NAME/BUILD-INFO.json" >"$BUILD_INFO_JSON"
-  for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+  for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
     if "$NODE_BIN" -e 'const fs=require("node:fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.exit(j.files && j.files[process.argv[2]] ? 0 : 1)' "$BUILD_INFO_JSON" "$entry"; then
       pass "BUILD-INFO 文件哈希包含 $entry"
     else
@@ -1257,7 +1417,7 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
     print('\n'.join(zf.namelist()))
 PY
 )"
-    for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+    for entry in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh connector-ca-trust.sh; do
       if printf '%s\n' "$WIN_NAMES" | grep -E "(^|/)$(printf '%s' "$entry" | sed 's/\./\\./g')$" >/dev/null; then
         fail "Windows 包不含 Linux 条目 $entry" "found in zip"
       else
@@ -1279,7 +1439,7 @@ PY
   assert_contains "产物内帮助包含 --install-dir" "$OUT" "--install-dir"
   assert_contains "产物内帮助包含 --cli-dir" "$OUT" "--cli-dir"
   assert_not_contains "产物内帮助不出现 skills" "$OUT" "skills"
-  if bash -n "$EXTRACTED/connector-control.sh" && bash -n "$EXTRACTED/connector-cli.sh" && bash -n "$EXTRACTED/connector-cli-install.sh"; then
+  if bash -n "$EXTRACTED/connector-control.sh" && bash -n "$EXTRACTED/connector-cli.sh" && bash -n "$EXTRACTED/connector-cli-install.sh" && bash -n "$EXTRACTED/connector-ca-trust.sh"; then
     pass "产物内控制入口与全局 CLI 模板语法正确"
   else
     fail "产物内控制入口与全局 CLI 模板语法正确" "bash -n failed"

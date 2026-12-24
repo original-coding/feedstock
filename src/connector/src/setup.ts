@@ -36,6 +36,7 @@ import {
   TlsValidationError,
   deriveSubjectAltNames,
   generateTlsKeyPair,
+  inspectSystemTrust,
   installSystemTrust,
   normalizeFingerprint,
   normalizePem,
@@ -43,6 +44,7 @@ import {
   validateExistingCertificate,
   validateIssuedCertificate,
   type SystemTrustEnv,
+  type SystemTrustInspection,
   type SystemTrustResult,
   type ValidatedCertificate,
 } from './setup-tls';
@@ -96,7 +98,7 @@ export interface SetupIo {
   readStdin(): Buffer;
   platform: NodeJS.Platform;
   isElevated(): boolean;
-  runCommand(command: string, args: string[]): CommandResult;
+  runCommand(command: string, args: string[], options?: { interactive?: boolean }): CommandResult;
 }
 
 function promptLine(question: string): Promise<string> {
@@ -180,6 +182,12 @@ function promptSecretLine(question: string): Promise<string> {
   });
 }
 
+function windowsProcessElevated(): boolean {
+  // `net session` succeeds only for an elevated administrator token on Windows.
+  const result = spawnSync('net', ['session'], { stdio: 'ignore', windowsHide: true });
+  return result.error === undefined && result.status === 0;
+}
+
 export function defaultSetupIo(): SetupIo {
   return {
     stdout: (text) => process.stdout.write(text),
@@ -190,9 +198,15 @@ export function defaultSetupIo(): SetupIo {
     promptSecret: promptSecretLine,
     readStdin: () => readFileSync(0),
     platform: process.platform,
-    isElevated: () => typeof process.getuid === 'function' && process.getuid() === 0,
-    runCommand: (command, args) => {
-      const result = spawnSync(command, args, { stdio: 'ignore' });
+    isElevated: () =>
+      process.platform === 'win32'
+        ? windowsProcessElevated()
+        : typeof process.getuid === 'function' && process.getuid() === 0,
+    runCommand: (command, args, options) => {
+      const result = spawnSync(command, args, {
+        stdio: options?.interactive === true ? 'inherit' : 'ignore',
+        windowsHide: true,
+      });
       const errorCode = result.error ? (result.error as NodeJS.ErrnoException).code ?? 'ERROR' : undefined;
       return { status: result.status, ...(errorCode !== undefined ? { error: errorCode } : {}) };
     },
@@ -203,10 +217,13 @@ export function defaultSetupIo(): SetupIo {
 // Argument parsing
 // ---------------------------------------------------------------------------
 
+export type SystemTrustMode = 'auto' | 'yes' | 'no';
+
 export interface SetupArgs {
   help: boolean;
   nonInteractive: boolean;
-  installSystemCa: boolean;
+  /** System trust handling: auto (default), explicit install (`--install-system-ca`) or skip (`--no-install-system-ca`). */
+  installSystemCa: SystemTrustMode;
   passwordStdin: boolean;
   installDir?: string;
   configPath?: string;
@@ -253,7 +270,7 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
   const args: SetupArgs = {
     help: false,
     nonInteractive: false,
-    installSystemCa: false,
+    installSystemCa: 'auto',
     passwordStdin: false,
   };
   if (argv.length === 0) return args;
@@ -279,7 +296,13 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
       continue;
     }
     if (arg === '--install-system-ca') {
-      args.installSystemCa = true;
+      if (args.installSystemCa === 'no') throw new ArgError('--install-system-ca 与 --no-install-system-ca 不能同时使用');
+      args.installSystemCa = 'yes';
+      continue;
+    }
+    if (arg === '--no-install-system-ca') {
+      if (args.installSystemCa === 'yes') throw new ArgError('--install-system-ca 与 --no-install-system-ca 不能同时使用');
+      args.installSystemCa = 'no';
       continue;
     }
     if (arg === '--password-stdin') {
@@ -472,7 +495,11 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --ca-source <download|file|system>    部署 CA 信任来源（默认: 有 --ca-file 用 file，否则 download）
   --ca-file <path>                      已有部署 CA/信任链 PEM（环境变量 FEEDSTOCK_CA_FILE）
   --ca-fingerprint <hex>                期望的部署 CA SHA-256 指纹（64 位十六进制；环境变量 FEEDSTOCK_CA_FINGERPRINT）
-  --install-system-ca                   尽力把部署 CA 安装到系统信任库（权限不足会明确提示未安装）
+  --install-system-ca                   显式把部署 CA 安装到系统信任库（不询问确认；权限不足时如实提示未安装）
+  --no-install-system-ca                跳过系统信任检查与安装（安装器/自动化调用 setup 时使用，避免重复提示）
+  默认行为: 先检查系统是否已信任；已信任不提示；未信任时交互确认（默认是），非交互模式尝试安装
+  （Linux 仅 root 或 sudo -n，不等待密码；Windows 当前用户或管理员本机）；失败/拒绝时给出
+  手工命令并继续完成配置，不误报已安装。系统信任模式（--ca-source system）跳过自动安装。
 
 监听、取数与本地配置:
   --install-dir <dir>                   安装目录（默认当前目录；只给 --config 时取配置文件所在目录）
@@ -514,6 +541,7 @@ TLS 证书:
 
 退出码:
   0 成功；1 中心/认证/所有权/CA 信任/TLS 签发失败；2 用法、输入、本地路径/端口或已有证书校验错误
+  系统信任安装失败不改变退出码：setup 继续完成配置并在摘要中如实显示未安装与手工命令。
 
 下一步:
   启动服务: feedstock-connector serve --config <connector.json>
@@ -1627,6 +1655,12 @@ function commitArtifacts(artifacts: Artifact[], storageDir: string): void {
   }
 }
 
+export interface SystemTrustSummary {
+  state: 'already_trusted' | 'installed' | 'not_installed';
+  message: string;
+  manual?: string;
+}
+
 function buildSummary(options: {
   centerUrl: string;
   layout: SetupLayout;
@@ -1638,8 +1672,7 @@ function buildSummary(options: {
   tlsInfo: ValidatedCertificate;
   tlsMode: 'issue' | 'existing';
   mcpPort: number;
-  systemTrust?: SystemTrustResult;
-  installSystemCaRequested: boolean;
+  systemTrust?: SystemTrustSummary;
 }): string {
   const lines: string[] = [];
   lines.push('Setup 完成。');
@@ -1661,16 +1694,18 @@ function buildSummary(options: {
   if (options.trusted.source === 'system') {
     lines.push('  系统信任:    使用系统信任库作为 CA 来源（无需再安装）');
   } else if (options.systemTrust !== undefined) {
-    if (options.systemTrust.installed) {
-      lines.push(`  系统信任:    已安装 — ${options.systemTrust.message}`);
-    } else {
-      lines.push(`  系统信任:    未安装 — ${options.systemTrust.message}`);
-      if (options.systemTrust.manual !== undefined) lines.push(`              手工命令: ${options.systemTrust.manual}`);
+    const label =
+      options.systemTrust.state === 'already_trusted'
+        ? '已信任'
+        : options.systemTrust.state === 'installed'
+          ? '已安装'
+          : '未安装';
+    lines.push(`  系统信任:    ${label} — ${options.systemTrust.message}`);
+    if (options.systemTrust.state === 'not_installed' && options.systemTrust.manual !== undefined) {
+      lines.push(`              手工命令: ${options.systemTrust.manual}`);
     }
-  } else if (options.installSystemCaRequested) {
-    lines.push('  系统信任:    未安装（已请求安装但未执行）');
   } else {
-    lines.push('  系统信任:    未安装（未使用 --install-system-ca；可用该选项或手工导入 CA）');
+    lines.push('  系统信任:    未安装（未执行系统信任检查或安装）');
   }
   lines.push('');
   lines.push('下一步：');
@@ -1692,11 +1727,10 @@ function buildSystemTrustEnv(io: SetupIo): SystemTrustEnv {
   return {
     platform: io.platform,
     elevated: io.isElevated(),
+    rootPrefix: io.env.CONNECTOR_CA_TRUST_ROOT ?? '',
     pathExists: (path) => existsSync(path),
-    copyFile: (source, destination) => {
-      writeFileSync(destination, readFileSync(source), { mode: 0o644 });
-    },
-    run: (command, args) => io.runCommand(command, args),
+    readFile: (path) => readFileSync(path),
+    run: (command, args, options) => io.runCommand(command, args, options),
   };
 }
 
@@ -1910,14 +1944,30 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   if (trusted.writeFile) assertFileTargetUsable(layout.caOutputFile, 'CA 文件');
   assertDistinctArtifactPaths(layout, trusted.writeFile);
 
-  let installSystemCa = args.installSystemCa;
-  if (canPrompt && !installSystemCa && trusted.writeFile) {
-    const answer = (
-      await io.prompt('是否尝试把部署 CA 安装到系统信任库？（可能需要 root/管理员权限；默认否）[y/N]: ')
-    )
-      .trim()
-      .toLowerCase();
-    installSystemCa = answer === 'y' || answer === 'yes' || answer === '是';
+  // --- system trust decision: inspect first; prompt only when untrusted and interactive.
+  // A trust failure never aborts setup; the summary reports the real outcome and manual command.
+  let systemTrustDecision: 'already' | 'install' | 'declined' | 'skip' | undefined;
+  let systemTrustInspection: SystemTrustInspection | undefined;
+  if (trusted.writeFile) {
+    const trustEnv = buildSystemTrustEnv(io);
+    systemTrustInspection = inspectSystemTrust({ caFile: layout.caOutputFile, caPem: trusted.caPem }, trustEnv);
+    if (systemTrustInspection.status === 'trusted') {
+      io.stdout(`系统信任: 部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装。\n`);
+      systemTrustDecision = 'already';
+    } else if (args.installSystemCa === 'yes') {
+      systemTrustDecision = 'install';
+    } else if (args.installSystemCa === 'no') {
+      systemTrustDecision = 'skip';
+    } else if (canPrompt) {
+      const answer = (
+        await io.prompt('系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/管理员权限）[Y/n]: ')
+      )
+        .trim()
+        .toLowerCase();
+      systemTrustDecision = answer === '' || answer === 'y' || answer === 'yes' || answer === '是' ? 'install' : 'declined';
+    } else {
+      systemTrustDecision = 'install';
+    }
   }
 
   // --- TLS source decision and validation of caller-provided certificate/key
@@ -2345,10 +2395,42 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
 
   removeLegacySkills(layout);
 
-  // --- optional system trust installation (best effort, reported honestly)
-  let systemTrustResult: SystemTrustResult | undefined;
-  if (installSystemCa && trusted.writeFile) {
-    systemTrustResult = installSystemTrust(layout.caOutputFile, buildSystemTrustEnv(io));
+  // --- system trust installation (best effort, reported honestly; never blocks setup)
+  let systemTrustSummary: SystemTrustSummary | undefined;
+  if (trusted.writeFile && systemTrustInspection !== undefined) {
+    const trustEnv = buildSystemTrustEnv(io);
+    if (systemTrustDecision === 'already') {
+      systemTrustSummary = {
+        state: 'already_trusted',
+        message: `部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装`,
+      };
+    } else if (systemTrustDecision === 'install') {
+      const result: SystemTrustResult = installSystemTrust(layout.caOutputFile, trustEnv, {
+        allowPassword: canPrompt,
+      });
+      if (result.installed) {
+        systemTrustSummary = {
+          state: result.already === true ? 'already_trusted' : 'installed',
+          message: result.message,
+        };
+      } else {
+        systemTrustSummary = {
+          state: 'not_installed',
+          message: result.message,
+          ...(result.manual !== undefined ? { manual: result.manual } : {}),
+        };
+      }
+    } else {
+      const manual = systemTrustInspection.manual;
+      systemTrustSummary = {
+        state: 'not_installed',
+        message:
+          systemTrustDecision === 'declined'
+            ? '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
+            : '未安装（已通过 --no-install-system-ca 跳过；可手动导入 CA 或运行 feedstock-connector ca trust）',
+        ...(manual !== undefined && manual.length > 0 ? { manual } : {}),
+      };
+    }
   }
 
   io.stdout(
@@ -2363,8 +2445,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       tlsInfo,
       tlsMode,
       mcpPort,
-      ...(systemTrustResult !== undefined ? { systemTrust: systemTrustResult } : {}),
-      installSystemCaRequested: installSystemCa,
+      ...(systemTrustSummary !== undefined ? { systemTrust: systemTrustSummary } : {}),
     }),
   );
 }

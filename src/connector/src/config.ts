@@ -20,6 +20,8 @@ export interface ConnectorConfig {
   ca_cert_file?: string;
   listen_host: string;
   listen_port: number;
+  /** Local MCP HTTP loopback port (always bound on 127.0.0.1); defaults to listen_port + 1. */
+  mcp_listen_port: number;
   tls_cert_file: string;
   tls_key_file: string;
   public_fetch_url: string;
@@ -50,6 +52,7 @@ const ALLOWED_KEYS = new Set([
   'ca_cert_file',
   'listen_host',
   'listen_port',
+  'mcp_listen_port',
   'tls_cert_file',
   'tls_key_file',
   'public_fetch_url',
@@ -130,6 +133,12 @@ function resolvePathValue(value: string, baseDir: string): string {
   return isAbsolute(value) ? resolve(value) : resolve(baseDir, value);
 }
 
+/** Default local MCP loopback port: the connector HTTPS port + 1 when representable. */
+export function deriveMcpListenPort(listenPort: number): number | undefined {
+  const candidate = listenPort + 1;
+  return Number.isInteger(candidate) && candidate >= 1 && candidate <= 65535 ? candidate : undefined;
+}
+
 export interface ParseConfigOptions {
   /** Directory used to resolve relative file paths; usually the config file's directory. */
   baseDir?: string;
@@ -197,6 +206,30 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Con
     issues.push({ field: 'listen_port', message: 'must be between 1 and 65535' });
   } else {
     listenPort = raw.listen_port;
+  }
+
+  // mcp_listen_port (optional; defaults to listen_port + 1 and must differ from listen_port)
+  let mcpListenPort = 0;
+  if (raw.mcp_listen_port !== undefined) {
+    if (typeof raw.mcp_listen_port !== 'number' || !Number.isInteger(raw.mcp_listen_port)) {
+      issues.push({ field: 'mcp_listen_port', message: 'must be an integer between 1 and 65535' });
+    } else if (raw.mcp_listen_port < 1 || raw.mcp_listen_port > 65535) {
+      issues.push({ field: 'mcp_listen_port', message: 'must be between 1 and 65535' });
+    } else if (listenPort > 0 && raw.mcp_listen_port === listenPort) {
+      issues.push({ field: 'mcp_listen_port', message: 'must not equal listen_port' });
+    } else {
+      mcpListenPort = raw.mcp_listen_port;
+    }
+  } else if (listenPort > 0) {
+    const derived = deriveMcpListenPort(listenPort);
+    if (derived === undefined) {
+      issues.push({
+        field: 'mcp_listen_port',
+        message: 'must be set explicitly when listen_port + 1 exceeds 65535',
+      });
+    } else {
+      mcpListenPort = derived;
+    }
   }
 
   // local_api_url (optional; defaults to https://127.0.0.1:<listen_port>)
@@ -282,6 +315,7 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Con
     ...(caCertFile !== undefined ? { ca_cert_file: caCertFile } : {}),
     listen_host: listenHost,
     listen_port: listenPort,
+    mcp_listen_port: mcpListenPort,
     tls_cert_file: resolvePathValue(tlsCertRaw as string, baseDir),
     tls_key_file: resolvePathValue(tlsKeyRaw as string, baseDir),
     public_fetch_url: publicFetchUrl as string,

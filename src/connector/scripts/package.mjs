@@ -175,7 +175,7 @@ Usage:
   feedstock-connector --version
 
 Commands:
-  serve     Start the connector HTTPS service (dist/server.js)
+  serve     Start the connector HTTPS service and local MCP HTTP loopback listener (dist/server.js)
   setup     Configure a connector in the terminal (run 'feedstock-connector setup --help')
   ingest    Submit a project snapshot to the local connector ingest API
 
@@ -188,7 +188,7 @@ export function linuxWrapperSource(version) {
   return `#!/bin/sh
 # feedstock-connector launcher (bundled Node runtime).
 #   feedstock-connector setup [options]                    configure connector.json + secrets
-#   feedstock-connector serve --config <path>              start the HTTPS service
+#   feedstock-connector serve --config <path>              start HTTPS + local MCP HTTP loopback
 #   feedstock-connector ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
 #   feedstock-connector --help | --version
 set -eu

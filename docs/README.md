@@ -35,7 +35,7 @@
 
 - [人工验收环境部署](demo-deploy.md)：单脚本 `scripts/demo.sh`（`--help` 给出访问地址/账号/命令）将人工验收环境部署到项目 `tmp/acceptance/feedstock-demo`（独立项目/端口/镜像/卷/连接器，与开发栈隔离；仅在明确要求时创建或更新）。
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
-- [本地 MCP 使用指南](mcp.md)：连接器内嵌 `/mcp`（仅 loopback、连接器 PAT）、`mcp config` 配置输出与 CA 信任、三工具示例、CLI `download` 下载闭环、错误排障与安全边界；契约见 [spec/mcp/](../spec/mcp/README.md)。
+- [本地 MCP 使用指南](mcp.md)：连接器内嵌 HTTP 回环 `/mcp`（仅 loopback、Host 白名单、连接器 PAT、无需 CA）、`mcp config` 配置输出、CA 字段与 `ca trust` 用途、三工具示例、CLI `download` 下载闭环、错误排障与安全边界；契约见 [spec/mcp/](../spec/mcp/README.md)。
 - [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
 - [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
 - [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
@@ -46,7 +46,7 @@
 - [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。
 - [部署与验收手册](deployment.md)：Compose 部署、证书、连接器打包/安装、验收脚本、故障排查与已知限制。
-- [连接器实现说明](connector.md)：单端口 HTTPS、接入/取数/心跳、内嵌本地 MCP 与 `mcp config`、CLI `download`、本地存储与恢复、包内 CLI、全局 CLI `feedstock-connector`、实例控制入口、安装/升级/卸载、容器 `ingest` 任务临时目录、SKILL 独立交付、打包与偏差。
+- [连接器实现说明](connector.md)：HTTPS 服务端口与独立 HTTP 回环 MCP 端口、接入/取数/心跳、内嵌本地 MCP 与 `mcp config`、CLI `download`、本地存储与恢复、包内 CLI、全局 CLI `feedstock-connector`、实例控制入口、安装/升级/卸载、容器 `ingest` 任务临时目录、SKILL 独立交付、打包与偏差。
 - [中心目录、接入、嵌入索引与检索](catalog-search.md)：接入校验顺序、快照规范化、四类向量/8 通道 RRF/查询参数、可见性与检索语义、数据生命周期、实现取舍。
 - [Embedding 推理服务](embedding.md)：接口、模型与版本、配置、Docker、日志与遗留。
 - [Embedding 模型对比评测](embedding-eval.md)：合成中文回归集上的模型对比、资源指标与限制。

@@ -1,5 +1,7 @@
 ﻿# feedstock 连接器 Windows 安装/更新脚本（当前用户安装，无需管理员权限）。
 # 默认安装到 %LOCALAPPDATA%\feedstock-connector；升级时保留 data\。
+# 连接器 HTTPS 默认端口 9045；本地 MCP 另监听 127.0.0.1:<MCP_PORT>（默认连接器端口 + 1，即 9046），
+# 可用 -McpPort 或环境变量 CONNECTOR_MCP_PORT 覆盖，写入 install.env 的 MCP_PORT。
 # 安装实例控制入口 <InstallDir>\connector.cmd 与全局 CLI feedstock-connector.cmd（优先当前用户
 # PATH 中可写目录，优先 %LOCALAPPDATA%\Microsoft\WindowsApps；否则回退 <InstallDir>\bin 并追加
 # HKCU Path），更新当前实例指针 %LOCALAPPDATA%\feedstock-connector\current，并按需执行 setup。
@@ -9,6 +11,7 @@
 param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'feedstock-connector'),
   [string]$CliDir = '',
+  [string]$McpPort = '',
   [switch]$ForceCli,
   [switch]$AutoStart,
   [switch]$NoAutoStart,
@@ -790,11 +793,91 @@ try {
     Copy-FileAtomic -Source (Join-Path $PackageDir $name) -Destination (Join-Path $InstallDir $name)
   }
 
+  # 连接器 HTTPS 端口与本地 MCP HTTP 回环端口：-McpPort / CONNECTOR_MCP_PORT > 已有配置 > 连接器端口 + 1。
+  foreach ($arg in $SetupArgs) {
+    if ($arg -eq '--mcp-port' -or $arg -like '--mcp-port=*') {
+      throw 'setup 参数 --mcp-port 由安装器管理：请使用 -McpPort <端口> 指定 MCP 端口。'
+    }
+  }
+  $port = $DefaultPort
+  $oldPort = Get-EnvValue -Map $oldEnv -Key 'CONNECTOR_PORT'
+  if ($oldPort -match '^\d+$' -and [int]$oldPort -ge 1 -and [int]$oldPort -le 65535) { $port = [string][int]$oldPort }
+  $oldMcpPort = Get-EnvValue -Map $oldEnv -Key 'MCP_PORT'
+  $existingConfig = $null
+  $existingMcpPort = ''
+  if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+    try {
+      $existingConfig = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
+      if ($null -ne $existingConfig.listen_port) {
+        $portText = [string]$existingConfig.listen_port
+        if ($portText -match '^\d+$' -and [int]$portText -ge 1 -and [int]$portText -le 65535) { $port = [string][int]$portText }
+      }
+      if ($null -ne $existingConfig.mcp_listen_port) {
+        $mcpText = [string]$existingConfig.mcp_listen_port
+        if ($mcpText -match '^\d+$' -and [int]$mcpText -ge 1 -and [int]$mcpText -le 65535 -and [int]$mcpText -ne [int]$port) {
+          $existingMcpPort = [string][int]$mcpText
+        }
+      }
+    } catch {
+    }
+  }
+  $hasExistingInstall = (Test-Path -LiteralPath $envFile -PathType Leaf) -or (Test-Path -LiteralPath $ConfigPath -PathType Leaf)
+  if ($hasExistingInstall -and $existingMcpPort.Length -eq 0 -and $oldMcpPort -match '^\d+$' -and [int]$oldMcpPort -ge 1 -and [int]$oldMcpPort -le 65535 -and [int]$oldMcpPort -ne [int]$port) {
+    $existingMcpPort = [string][int]$oldMcpPort
+  }
+  if ($hasExistingInstall -and $existingMcpPort.Length -eq 0 -and [int]$port -lt 65535) {
+    $existingMcpPort = [string]([int]$port + 1)
+  }
+  $effectiveMcpPort = $existingMcpPort
+  $requestedMcpPort = ''
+  if (-not [string]::IsNullOrWhiteSpace($McpPort)) { $requestedMcpPort = ([string]$McpPort).Trim() }
+  elseif (-not [string]::IsNullOrWhiteSpace([string]$env:CONNECTOR_MCP_PORT)) { $requestedMcpPort = ([string]$env:CONNECTOR_MCP_PORT).Trim() }
+  if ($requestedMcpPort.Length -gt 0) {
+    if ($requestedMcpPort -notmatch '^\d+$' -or [int]$requestedMcpPort -lt 1 -or [int]$requestedMcpPort -gt 65535) {
+      throw "MCP 端口非法：$requestedMcpPort（需要 1..65535 的整数；默认连接器端口 + 1）。"
+    }
+    if ([int]$requestedMcpPort -eq [int]$port) {
+      throw "MCP 端口不能与连接器端口相同：$requestedMcpPort（请使用 -McpPort 指定不同端口）。"
+    }
+    $effectiveMcpPort = [string][int]$requestedMcpPort
+  } elseif (Test-Interactive) {
+    $mcpDefault = $existingMcpPort
+    if ([string]::IsNullOrEmpty($mcpDefault)) {
+      if ([int]$port -ge 65535) { throw '无法推导 MCP 端口：连接器端口为 65535 时 +1 超出范围；请使用 -McpPort 指定。' }
+      $mcpDefault = [string]([int]$port + 1)
+    }
+    $mcpAttempts = 0
+    while ($true) {
+      $mcpAttempts += 1
+      if ($mcpAttempts -gt 5) { throw '未提供可用的 MCP 端口：请重新运行安装器并使用 -McpPort 指定 1..65535 的可用端口。' }
+      $answer = Read-Host ("本地 MCP HTTP 回环端口（仅 127.0.0.1，需与连接器端口不同） [" + $mcpDefault + "]")
+      $candidate = ([string]$answer).Trim()
+      if ([string]::IsNullOrEmpty($candidate)) { $candidate = $mcpDefault }
+      if ($candidate -notmatch '^\d+$' -or [int]$candidate -lt 1 -or [int]$candidate -gt 65535) {
+        Write-Host "MCP 端口非法：$candidate（需要 1..65535 的整数），请重试。"
+        continue
+      }
+      if ([int]$candidate -eq [int]$port) {
+        Write-Host "MCP 端口不能与连接器端口相同（$port），请重试。"
+        continue
+      }
+      $effectiveMcpPort = [string][int]$candidate
+      break
+    }
+  } elseif ($effectiveMcpPort.Length -eq 0) {
+    if ([int]$port -ge 65535) { throw '无法推导 MCP 端口：连接器端口为 65535 时 +1 超出范围；请使用 -McpPort 指定。' }
+    $effectiveMcpPort = [string]([int]$port + 1)
+  }
+  if ($effectiveMcpPort.Length -eq 0) { throw '无法确定 MCP 端口：请使用 -McpPort 或 CONNECTOR_MCP_PORT 指定 1..65535 的端口。' }
+  if ($hasExistingInstall -and $existingMcpPort.Length -gt 0 -and $effectiveMcpPort -ne $existingMcpPort -and (-not $Reconfigure)) {
+    throw "变更 MCP 端口需要同时重新运行 setup：请追加 -Reconfigure（例如 -McpPort $effectiveMcpPort -Reconfigure）。"
+  }
+
   $needSetup = $Reconfigure -or (-not (Test-Path -LiteralPath $ConfigPath))
   if ($needSetup) {
     $node = Join-Path $AppDir 'runtime\node.exe'
     $cli = Join-Path $AppDir 'dist\cli.js'
-    $setup = @($cli, 'setup', '--install-dir', $DataDir) + $SetupArgs
+    $setup = @($cli, 'setup', '--install-dir', $DataDir, '--mcp-port', $effectiveMcpPort) + $SetupArgs
     & $node @setup
     $setupExit = $LASTEXITCODE
     if ($null -eq $setupExit) { $setupExit = 1 }
@@ -863,22 +946,6 @@ try {
   if ($pathAdded) { $pathAddedFlag = '1' }
   $reopenNeeded = -not (Test-PathListContainsDir ([string]$env:PATH) $resolvedCliDir)
 
-  $port = $DefaultPort
-  $oldPort = Get-EnvValue -Map $oldEnv -Key 'CONNECTOR_PORT'
-  if ($oldPort -match '^\d+$') { $port = $oldPort }
-  # 已有 connector.json 时以其 listen_port 为准（升级保留现有端口配置）。
-  if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
-    try {
-      $existingConfig = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
-      if ($null -ne $existingConfig.listen_port) {
-        $portText = [string]$existingConfig.listen_port
-        if ($portText -match '^\d+$' -and [int]$portText -ge 1 -and [int]$portText -le 65535) {
-          $port = [string][int]$portText
-        }
-      }
-    } catch {
-    }
-  }
   $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   $stateLines = @(
     'INSTALL_FORMAT=1',
@@ -888,6 +955,7 @@ try {
     "DATA_DIR=$DataDir",
     "CONNECTOR_DATA_DIR=$DataDir",
     "CONNECTOR_PORT=$port",
+    "MCP_PORT=$effectiveMcpPort",
     "CONTROL_ENTRY=$ControlCmd",
     "SOURCE_VERSION=$version",
     "SOURCE_COMMIT=$commit",
@@ -907,6 +975,7 @@ try {
     "安装目录:     $InstallDir",
     "数据目录:     $DataDir",
     "实例控制入口: $ControlCmd",
+    "MCP 地址:     http://127.0.0.1:$effectiveMcpPort/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）",
     "全局 CLI:     $cliCmdPath",
     "当前实例指针: $pointerDisplay",
     "托盘程序:     $TrayScript",
@@ -930,6 +999,7 @@ try {
   Write-Host 'feedstock 连接器安装完成。'
   Write-Host "  安装目录:     $InstallDir"
   Write-Host "  数据目录:     $DataDir"
+  Write-Host "  MCP 地址:     http://127.0.0.1:$effectiveMcpPort/mcp（HTTP 回环，仅 127.0.0.1）"
   Write-Host "  实例控制入口: $ControlCmd"
   Write-Host "  全局 CLI:     $cliCmdPath"
   if ($pathError.Length -gt 0) {

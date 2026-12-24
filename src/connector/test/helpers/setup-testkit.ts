@@ -114,6 +114,7 @@ export interface BaseArgsOptions {
   port: number;
   caFingerprint?: string;
   listenHost?: string;
+  mcpPort?: number;
   extra?: string[];
 }
 
@@ -129,6 +130,7 @@ export function baseSetupArgs(options: BaseArgsOptions): string[] {
     '--listen-port',
     String(options.port),
   ];
+  if (options.mcpPort !== undefined) args.push('--mcp-port', String(options.mcpPort));
   if (options.caFingerprint !== undefined) args.push('--ca-fingerprint', options.caFingerprint);
   if (options.extra !== undefined) args.push(...options.extra);
   return args;

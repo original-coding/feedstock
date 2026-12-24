@@ -45,6 +45,7 @@ INSTALL_KIND=""
 STATE_INSTALL_DIR=""
 PROJECT_NAME=""
 CONNECTOR_PORT=""
+MCP_PORT=""
 CONNECTOR_DATA_DIR=""
 HOST_UID=""
 HOST_GID=""
@@ -186,6 +187,7 @@ load_state() {
   STATE_INSTALL_DIR=""
   PROJECT_NAME=""
   CONNECTOR_PORT=""
+  MCP_PORT=""
   CONNECTOR_DATA_DIR=""
   HOST_UID=""
   HOST_GID=""
@@ -200,6 +202,7 @@ load_state() {
     STATE_INSTALL_DIR="$(env_file_get "$STATE_FILE" INSTALL_DIR)"
     PROJECT_NAME="$(env_file_get "$STATE_FILE" PROJECT_NAME)"
     CONNECTOR_PORT="$(env_file_get "$STATE_FILE" CONNECTOR_PORT)"
+    MCP_PORT="$(env_file_get "$STATE_FILE" MCP_PORT)"
     CONNECTOR_DATA_DIR="$(env_file_get "$STATE_FILE" CONNECTOR_DATA_DIR)"
     HOST_UID="$(env_file_get "$STATE_FILE" HOST_UID)"
     HOST_GID="$(env_file_get "$STATE_FILE" HOST_GID)"
@@ -213,6 +216,7 @@ load_state() {
   if [ -f "$CONNECTOR_ENV_FILE" ]; then
     [ -n "$PROJECT_NAME" ] || PROJECT_NAME="$(env_file_get "$CONNECTOR_ENV_FILE" COMPOSE_PROJECT_NAME)"
     [ -n "$CONNECTOR_PORT" ] || CONNECTOR_PORT="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_PORT)"
+    [ -n "$MCP_PORT" ] || MCP_PORT="$(env_file_get "$CONNECTOR_ENV_FILE" MCP_PORT)"
     [ -n "$CONNECTOR_IMAGE" ] || CONNECTOR_IMAGE="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_IMAGE)"
     [ -n "$CONNECTOR_DATA_DIR" ] || CONNECTOR_DATA_DIR="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_DATA_DIR)"
     [ -n "$CONNECTOR_UID" ] || CONNECTOR_UID="$(env_file_get "$CONNECTOR_ENV_FILE" CONNECTOR_UID)"
@@ -496,17 +500,33 @@ standalone_process_state() {
 }
 
 probe_connector_port() {
+  # Ready only when both the HTTPS connector port and the local MCP HTTP loopback port accept TCP.
   "$NODE" -e '
     const fs = require("fs");
+    const net = require("net");
     let cfg;
     try { cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(1); }
     const host = (cfg.listen_host === "0.0.0.0" || cfg.listen_host === "::" || !cfg.listen_host) ? "127.0.0.1" : cfg.listen_host;
-    const port = Number(cfg.listen_port);
-    const done = (code) => { try { socket.destroy(); } catch {} process.exit(code); };
-    const socket = require("net").connect({ host, port });
-    socket.on("connect", () => done(0));
-    socket.on("error", () => done(1));
-    setTimeout(() => done(1), 800);
+    const listenPort = Number(cfg.listen_port);
+    const rawMcp = Number(cfg.mcp_listen_port);
+    const mcpPort = Number.isInteger(rawMcp) && rawMcp >= 1 && rawMcp <= 65535 ? rawMcp : listenPort + 1;
+    if (!(listenPort >= 1 && listenPort <= 65535) || !(mcpPort >= 1 && mcpPort <= 65535) || mcpPort === listenPort) process.exit(1);
+    let pending = 2;
+    let failed = false;
+    const finish = (ok) => {
+      if (!ok) failed = true;
+      pending -= 1;
+      if (pending === 0) process.exit(failed ? 1 : 0);
+    };
+    const check = (h, p) => {
+      const socket = net.connect({ host: h, port: p });
+      const done = (ok) => { try { socket.destroy(); } catch {} finish(ok); };
+      socket.on("connect", () => done(true));
+      socket.on("error", () => done(false));
+    };
+    check(host, listenPort);
+    check("127.0.0.1", mcpPort);
+    setTimeout(() => process.exit(1), 800);
   ' "$CONNECTOR_DATA_DIR/connector.json" >/dev/null 2>&1
 }
 
@@ -603,8 +623,15 @@ fallback_container_status() { # json_flag process_state
 fallback_container_info() { # json_flag
   local json_flag="$1"
   local cfg="$CONNECTOR_DATA_DIR/connector.json" pat="$CONNECTOR_DATA_DIR/secrets/pat.txt" center="" version
+  local mcp_url="" mcp_listen_port="" mcp_port=""
   center="$(config_center_url "$cfg")"
   version="${SOURCE_VERSION:-unknown}"
+  if [ -f "$cfg" ]; then
+    mcp_listen_port="$(mcp_config_port "$cfg")"
+    if mcp_port="$(mcp_config_mcp_port "$cfg" "$mcp_listen_port" 2>/dev/null)"; then
+      mcp_url="http://127.0.0.1:$mcp_port/mcp"
+    fi
+  fi
   if [ "$json_flag" -eq 1 ]; then
     printf '{\n'
     printf '  "install_format": 1,\n'
@@ -614,7 +641,12 @@ fallback_container_info() { # json_flag
     printf '  "pat_file": "%s",\n' "$(json_escape "$pat")"
     printf '  "center_url": "%s",\n' "$(json_escape "$center")"
     printf '  "control_entry": "%s",\n' "$(json_escape "$INSTALL_DIR/connector.sh")"
-    printf '  "source_version": "%s"\n' "$(json_escape "$version")"
+    printf '  "source_version": "%s",\n' "$(json_escape "$version")"
+    if [ -n "$mcp_url" ]; then
+      printf '  "mcp_url": "%s"\n' "$(json_escape "$mcp_url")"
+    else
+      printf '  "mcp_url": null\n'
+    fi
     printf '}\n'
     return 0
   fi
@@ -626,6 +658,7 @@ fallback_container_info() { # json_flag
   printf '  PAT 文件:   %s\n' "$pat"
   printf '  中心地址:   %s\n' "${center:-（未知）}"
   printf '  控制入口:   %s\n' "$INSTALL_DIR/connector.sh"
+  printf '  MCP 地址:   %s\n' "${mcp_url:-（未知）}"
   printf '  版本:       %s\n' "$version"
   printf '\n提示：Docker 或连接器镜像不可用，以上信息来自安装目录。\n'
   printf '下一步:\n'
@@ -981,6 +1014,7 @@ cmd_setup_standalone() {
     printf '错误：setup 失败（退出码 %s）。\n下一步：检查上面的错误信息并重新运行：feedstock-connector setup\n' "$rc" >&2
     return "$rc"
   fi
+  sync_state_mcp_port
   if [ "$was_running" -eq 1 ]; then
     cmd_start_standalone "$DEFAULT_STANDALONE_TIMEOUT" || return $?
     printf '连接器已重新配置并重启。\n'
@@ -1015,6 +1049,7 @@ cmd_setup_container() {
     printf '错误：setup 失败（退出码 %s）。\n下一步：检查上面的错误信息并重新运行：feedstock-connector setup\n' "$rc" >&2
     return "$rc"
   fi
+  sync_state_mcp_port
   cmd_start_container "$DEFAULT_CONTAINER_TIMEOUT" || return $?
   printf '连接器已重新配置并重启。\n'
   return 0
@@ -1616,12 +1651,70 @@ mcp_config_host_path() { # raw path -> host path (maps container /data to the ho
   esac
 }
 
-# /mcp 只接受 loopback 对端；listen_host 必须覆盖 loopback，否则本地 MCP 不可用。
-mcp_listen_host_covers_loopback() { # listen_host（空值按配置校验默认视为覆盖）
-  case "$1" in
-    ''|0.0.0.0|::|127.0.0.1|::1|localhost|::ffff:127.0.0.1) return 0 ;;
-    *) return 1 ;;
-  esac
+# 解析本地 MCP 端口：connector.json 的 mcp_listen_port > listen_port + 1；非法/冲突配置报错（退出码 2）。
+mcp_config_mcp_port() { # config listen_port
+  local cfg="$1" listen_port="$2" raw=""
+  raw="$(sed -n 's/.*"mcp_listen_port"[[:space:]]*:[[:space:]]*\([^,}[:space:]]*\).*/\1/p' "$cfg" 2>/dev/null | head -n1)"
+  if [ -n "$raw" ]; then
+    case "$raw" in
+      ''|*[!0-9]*)
+        printf '错误：connector.json 的 mcp_listen_port 无效：%s\n' "$raw" >&2
+        printf '下一步：请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。\n' >&2
+        return 2
+        ;;
+    esac
+    if [ "$raw" -lt 1 ] || [ "$raw" -gt 65535 ]; then
+      printf '错误：connector.json 的 mcp_listen_port 必须在 1..65535 之间：%s\n' "$raw" >&2
+      printf '下一步：请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。\n' >&2
+      return 2
+    fi
+    if [ "$raw" = "$listen_port" ]; then
+      printf '错误：connector.json 的 mcp_listen_port 不能与 listen_port 相同（%s）\n' "$listen_port" >&2
+      printf '下一步：请修改为不同的端口（默认 listen_port + 1），或重新运行 feedstock-connector setup。\n' >&2
+      return 2
+    fi
+    printf '%s' "$raw"
+    return 0
+  fi
+  if [ "$listen_port" -ge 1 ] && [ "$listen_port" -lt 65535 ]; then
+    printf '%s' $((listen_port + 1))
+    return 0
+  fi
+  printf '错误：无法从 connector.json 推导 MCP 端口（listen_port=%s 时 listen_port + 1 超出 1..65535）\n' "$listen_port" >&2
+  printf '下一步：请在 connector.json 设置 mcp_listen_port（1..65535），或重新运行 feedstock-connector setup。\n' >&2
+  return 2
+}
+
+# 将 connector.json 解析出的 MCP 端口同步写入 install.env 的 MCP_PORT（setup 成功更新配置后调用）。
+sync_state_mcp_port() {
+  local cfg="$CONNECTOR_DATA_DIR/connector.json" port mcp tmp line found=0
+  [ -f "$STATE_FILE" ] || return 0
+  [ -f "$cfg" ] || return 0
+  port="$(mcp_config_port "$cfg")" || return 0
+  mcp="$(mcp_config_mcp_port "$cfg" "$port" 2>/dev/null)" || return 0
+  tmp="$STATE_FILE.tmp.$$"
+  : >"$tmp" 2>/dev/null || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      MCP_PORT=*)
+        printf 'MCP_PORT=%s\n' "$mcp" >>"$tmp"
+        found=1
+        ;;
+      *)
+        printf '%s\n' "$line" >>"$tmp"
+        ;;
+    esac
+  done <"$STATE_FILE"
+  if [ "$found" -eq 0 ]; then
+    printf 'MCP_PORT=%s\n' "$mcp" >>"$tmp"
+  fi
+  chmod 0644 "$tmp" 2>/dev/null || true
+  if mv -f "$tmp" "$STATE_FILE" 2>/dev/null; then
+    MCP_PORT="$mcp"
+  else
+    rm -f "$tmp" 2>/dev/null || true
+  fi
+  return 0
 }
 
 # 计算部署 CA 首张证书的 SHA-256 指纹（与 setup 的指纹语义一致：DER 字节的 SHA-256，小写 hex）。
@@ -1684,9 +1777,10 @@ cmd_mcp() { # json_flag args...
   read_pat_token "$CONNECTOR_DATA_DIR/secrets/pat.txt"
   local pat="$PAT_TOKEN"
 
-  local port url ca_raw ca_host ca_file="" ca_fp="" data_dir="$CONNECTOR_DATA_DIR"
+  local port mcp_port url ca_raw ca_host ca_file="" ca_fp="" data_dir="$CONNECTOR_DATA_DIR"
   port="$(mcp_config_port "$cfg")"
-  url="https://127.0.0.1:$port/mcp"
+  mcp_port="$(mcp_config_mcp_port "$cfg" "$port")" || exit $?
+  url="http://127.0.0.1:$mcp_port/mcp"
   ca_raw="$(mcp_config_json_string "$cfg" ca_cert_file)"
   if [ -n "$ca_raw" ]; then
     ca_host="$(mcp_config_host_path "$ca_raw")"
@@ -1696,15 +1790,9 @@ cmd_mcp() { # json_flag args...
     fi
   fi
   local download_cmd='feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
-  local instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  local instructions='本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。'
   if [ "$INSTALL_KIND" = "container" ]; then
-    instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用；容器内数据目录为 /data。'
-  fi
-  local listen_host
-  listen_host="$(mcp_config_json_string "$cfg" listen_host)"
-  if ! mcp_listen_host_covers_loopback "$listen_host"; then
-    instructions="$instructions；注意：listen_host=$listen_host 未覆盖 loopback，本地 MCP 不可用。"
-    printf '注意：connector.json 的 listen_host=%s 未覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），本地 MCP 不可用；请修改后重启连接器。\n' "$listen_host" >&2
+    instructions='本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用；容器内数据目录为 /data。'
   fi
 
   if [ "$client_flag" -eq 1 ]; then
@@ -1756,7 +1844,8 @@ cmd_mcp() { # json_flag args...
 
   printf 'feedstock 本地 MCP 配置（仅同主机本地使用）\n'
   printf '  MCP 地址:      %s\n' "$url"
-  printf '  传输方式:      streamable-http（仅 loopback 本机可访问）\n'
+  printf '  MCP 端口:      %s（仅 127.0.0.1；Host 白名单 127.0.0.1/localhost/[::1]:%s）\n' "$mcp_port" "$mcp_port"
+  printf '  传输方式:      streamable-http（明文 HTTP 回环，无需 CA）\n'
   printf '  Authorization: Bearer %s\n' "$pat"
   printf '  PAT（敏感）:   上述 Authorization 含数据源账户 PAT 明文；请勿写入日志或提交仓库。\n'
   if [ -n "$ca_file" ]; then
@@ -1785,6 +1874,7 @@ cmd_mcp() { # json_flag args...
   printf '    }\n'
   printf '  说明:          %s\n' "$instructions"
   printf '  提示: 运行 feedstock-connector mcp config --client 可直接输出上述纯 JSON（stdout 无其他内容）。\n'
+  printf '  提示: MCP 走明文 HTTP 回环，无需 CA；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust。\n'
   printf '  提示: 输出含敏感 PAT，请勿写入日志或提交仓库；PAT 过期/撤销需重新运行 feedstock-connector setup。\n'
   return 0
 }
@@ -2355,7 +2445,7 @@ print_help() {
   ingest --request <文件|-> [选项]  提交本机接入请求
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                     下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--client|--json]      输出本地 MCP 配置（--client 可直接粘贴；离线可用）
+  mcp config [--client|--json]      输出本地 MCP 配置（HTTP 回环 URL；--client 可直接粘贴；离线可用）
   uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
   help [命令]                       显示本帮助或某个命令的帮助
 
@@ -2376,7 +2466,7 @@ print_help() {
 说明:
   - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
   - 下载需要连接器运行中；容器形态使用 <data>/.download-tmp/<任务ID>/ 由容器取数后再校验/原子复制到宿主目标。
-  - mcp config 离线读取安装目录并输出本地 MCP 配置；输出含敏感 PAT（按设计），请勿写入日志或提交仓库。
+  - mcp config 离线读取安装目录并输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1）；输出含敏感 PAT（按设计），请勿写入日志或提交仓库。
   - 实例选择（--home / FEEDSTOCK_CONNECTOR_HOME / 当前指针 / 默认目录）由全局 CLI 处理；
     --home 只对本次调用生效，不修改当前实例指针。
   - 卸载只删除本项目生成的全局 CLI（带 feedstock-connector-managed: v1 标记）与指向本实例的指针；
@@ -2413,9 +2503,9 @@ print_help_info() {
   feedstock-connector info [--json]
   <install-dir>/connector.sh info [--json]          # Windows: connector.cmd info [--json]
 
-显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口与版本。
+显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口、本地 MCP 地址与版本。
   --json      输出 JSON（stdout 仅 JSON），字段：install_format、install_kind、install_dir、
-              config_path、pat_file、center_url、control_entry、source_version。
+              config_path、pat_file、center_url、control_entry、source_version、mcp_url。
   --help, -h  显示本帮助
 
 退出码:
@@ -2505,6 +2595,8 @@ feedstock-connector setup — 配置/重新配置当前连接器
   - 如服务正在运行会先停止；在数据目录上运行 setup；若配置前服务正在运行，成功后自动重启。
   - 参数原样透传给连接器 setup；以下路径/端口参数由实例控制入口管理，不能覆盖：
     --install-dir、--config、--secrets-dir、--storage-dir、--listen-port
+  - 本地 MCP HTTP 回环端口可通过 --mcp-port <端口>（或环境变量 CONNECTOR_MCP_PORT）重新配置；
+    默认 listen_port + 1，仅绑定 127.0.0.1，不得与 listen_port 相同。
   - 容器形态下 --install-system-ca 会被忽略并提示（容器内不支持安装系统信任）。
   - 交互模式需要 TTY；自动化请显式传入 --non-interactive。
 
@@ -2513,6 +2605,7 @@ feedstock-connector setup — 配置/重新配置当前连接器
   --username <用户>                 中心用户名（或 FEEDSTOCK_USERNAME）
   --password-file <文件>            从文件读取登录密码
   --ca-fingerprint <hex>            期望的部署 CA SHA-256 指纹
+  --mcp-port <port>                 本地 MCP HTTP 回环端口（默认 listen_port + 1）
   --connector-id <uuid>             复用已有连接器
   --pat-file <文件>                 复用已有 PAT
   --pat-output-file <文件>          自定义 PAT 输出位置
@@ -2618,27 +2711,35 @@ print_help_mcp() {
   cat <<'EOF'
 用法: feedstock-connector mcp config [--client | --json]
 
-输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
-数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+输出本地 MCP 配置：连接器内建本地 MCP 端点的 HTTP 回环 URL、Authorization（数据源账户 PAT）、
+CA 文件/指纹（供 CLI/HTTPS 调用与手动 CA 信任，不用于 MCP）、数据目录、下载命令、mcpServers 片段与使用说明。
+MCP 仅同主机本地使用：明文 HTTP、只监听 127.0.0.1，不需要部署 CA；旧 HTTPS /mcp 已移除。
 
 选项:
   --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
-                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；--client 与 --json 互斥
-  --json            以 JSON 输出完整诊断字段（stdout 仅 JSON；用于诊断/自动化，不保证整段可直接粘贴）
+                    服务 feedstock_mcp 仅含 url（http://127.0.0.1:<mcp_port>/mcp）与 headers（默认不输出
+                    type、无 CA 字段）；--client 与 --json 互斥
+  --json            以 JSON 输出完整诊断字段（stdout 仅 JSON；用于诊断/自动化，不保证整段可直接粘贴）：
+                    transport、url、headers、ca_file、ca_fingerprint、data_dir、download_command、
+                    mcpServers、instructions
   --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
   --help, -h        显示本帮助
 
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、
     data/secrets/pat.txt 与 CA 文件（容器形态也不启动容器）。
+  - MCP 端口取自 connector.json 的 mcp_listen_port；未配置时按 listen_port + 1 推导（Linux 默认 9045，
+    Windows 默认 9046）。MCP 端口只绑定 127.0.0.1，不受 listen_host 影响；mcp_listen_port 不得与
+    listen_port 相同。
+  - 客户端请求的 Host 必须命中 Host 白名单：127.0.0.1:<mcp_port>、localhost:<mcp_port> 或
+    [::1]:<mcp_port>（大小写不敏感、端口精确）；缺失或其他 Host 返回 403 access.denied。
+    不要通过反向代理或 LAN 地址暴露 MCP。
   - PAT 缺失、不可读或为空时退出 2 并提示先完成 setup；PAT 过期/撤销无法离线判断，工具调用时由中心校验。
-  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
   - 输出（--client、--json 与人类可读）含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
   - --client 字段：mcpServers.feedstock_mcp.url、mcpServers.feedstock_mcp.headers.Authorization；
     如客户端要求显式声明传输类型，可按其文档补 "type": "http"（默认不输出，以匹配常见客户端示例）。
-  - --json 输出字段：transport、url、headers、ca_file、ca_fingerprint、data_dir、download_command、
-    mcpServers、instructions（stdout 仅 JSON）。
+  - CA 字段（--json 的 ca_file、ca_fingerprint）保留供 CLI HTTPS 调用与手动 CA 信任（feedstock-connector
+    ca trust）；MCP 本身走 HTTP 回环，无需 CA。
   - 下载不在 MCP 中提供；请在本机运行 feedstock-connector download（见 download_command）。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 
@@ -2650,6 +2751,7 @@ print_help_mcp() {
 
 下一步:
   客户端配置：将 mcp config --client 输出粘贴到本机 MCP 客户端（仅同主机使用）
+  浏览器/HTTPS 客户端信任部署 CA：feedstock-connector ca trust
   未完成配置：feedstock-connector setup
 EOF
 }

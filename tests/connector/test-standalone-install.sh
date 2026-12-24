@@ -248,6 +248,13 @@ if (cmd === 'setup') {
   const cfgPath = path.join(installDir, 'connector.json');
   let previous = {};
   try { previous = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch {}
+  const explicitMcp = argValue('--mcp-port');
+  const previousMcp = Number(previous.mcp_listen_port);
+  const mcpPort = Number(explicitMcp || (Number.isInteger(previousMcp) && previousMcp >= 1 && previousMcp <= 65535 && previousMcp !== port ? previousMcp : port + 1));
+  if (!Number.isInteger(mcpPort) || mcpPort < 1 || mcpPort > 65535 || mcpPort === port) {
+    console.error('stub setup: invalid MCP port');
+    process.exit(2);
+  }
   const cfg = {
     connector_id: '11111111-2222-4333-8444-555555555555',
     credential: 'fsc_stub_credential_do_not_leak',
@@ -255,6 +262,7 @@ if (cmd === 'setup') {
     ca_cert_file: path.join(installDir, 'secrets', 'ca.crt'),
     listen_host: argValue('--listen-host') || previous.listen_host || '127.0.0.1',
     listen_port: port,
+    mcp_listen_port: mcpPort,
     public_fetch_url: argValue('--public-fetch-url') || previous.public_fetch_url || ('https://localhost:' + port + '/v1/files/content'),
     storage_dir: path.join(installDir, 'storage'),
     allowed_origins: [],
@@ -325,22 +333,31 @@ if (process.env.STUB_SERVER_EXIT === '1') {
 }
 const host = (!cfg.listen_host || cfg.listen_host === '0.0.0.0' || cfg.listen_host === '::') ? '127.0.0.1' : cfg.listen_host;
 const port = Number(cfg.listen_port);
+const rawMcp = Number(cfg.mcp_listen_port);
+const mcpPort = Number.isInteger(rawMcp) && rawMcp >= 1 && rawMcp <= 65535 && rawMcp !== port ? rawMcp : port + 1;
 const server = net.createServer((socket) => { socket.end(); });
 server.on('error', (err) => {
   console.error(JSON.stringify({ msg: 'stub server error', error: err.code || 'error' }));
   process.exit(1);
 });
+const mcpServer = net.createServer((socket) => { socket.end(); });
+mcpServer.on('error', (err) => {
+  console.error(JSON.stringify({ msg: 'stub mcp server error', error: err.code || 'error' }));
+  process.exit(1);
+});
 server.listen(port, host, () => {
-  console.log(JSON.stringify({ msg: 'connector listening', port }));
+  mcpServer.listen(mcpPort, '127.0.0.1', () => {
+    console.log(JSON.stringify({ msg: 'connector listening', port, mcp_listen_port: mcpPort }));
+  });
 });
 let stopping = false;
 function shutdown() {
   if (stopping) return;
   stopping = true;
-  server.close(() => {
-    console.log(JSON.stringify({ msg: 'connector stopped' }));
-    process.exit(0);
-  });
+  let pending = 2;
+  const done = () => { pending -= 1; if (pending <= 0) { console.log(JSON.stringify({ msg: 'connector stopped' })); process.exit(0); } };
+  server.close(done);
+  mcpServer.close(done);
   setTimeout(() => process.exit(0), 300).unref();
 }
 process.on('SIGTERM', shutdown);
@@ -375,6 +392,13 @@ try {
   const m = /^SOURCE_VERSION=(.*)$/m.exec(text);
   if (m) sourceVersion = m[1].replace(/^"|"$/g, '');
 } catch {}
+let mcpUrl = null;
+{
+  const lp = Number(cfg.listen_port);
+  const rawMcp = Number(cfg.mcp_listen_port);
+  const mp = Number.isInteger(rawMcp) && rawMcp >= 1 && rawMcp <= 65535 && rawMcp !== lp ? rawMcp : lp + 1;
+  if (Number.isInteger(lp) && lp >= 1 && mp >= 1 && mp <= 65535 && mp !== lp) mcpUrl = 'http://127.0.0.1:' + mp + '/mcp';
+}
 const status = {
   install_kind: 'standalone',
   install_dir: installDir,
@@ -405,12 +429,14 @@ if (cmd === 'info') {
     center_url: status.center_url,
     control_entry: status.control_entry,
     source_version: sourceVersion,
+    mcp_url: mcpUrl,
   };
   if (json) {
     process.stdout.write(JSON.stringify(info, null, 2) + '\n');
     process.exit(0);
   }
   console.log('feedstock 连接器安装信息（stub）');
+  console.log('  MCP 地址: ' + (mcpUrl || '（未知）'));
   console.log('  版本: ' + sourceVersion);
   process.exit(0);
 }
@@ -584,6 +610,7 @@ section "首次安装：布局、setup 参数、全局 CLI、状态与启停"
 
 new_case first-install
 PORT="$(free_port)"
+MCP_PORT=$((PORT + 1))
 NEW_PORT="$(free_port)"
 CLI_DIR="$C_HOME/.local/bin"
 run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
@@ -620,6 +647,9 @@ assert_eq "INSTALL_DIR 指向安装目录" "$C_INSTALL" "$(envv "$C_INSTALL/inst
 assert_eq "DATA_DIR 指向 data/" "$C_INSTALL/data" "$(envv "$C_INSTALL/install.env" DATA_DIR)"
 assert_eq "CONNECTOR_DATA_DIR 指向 data/" "$C_INSTALL/data" "$(envv "$C_INSTALL/install.env" CONNECTOR_DATA_DIR)"
 assert_eq "CONNECTOR_PORT 写入端口" "$PORT" "$(envv "$C_INSTALL/install.env" CONNECTOR_PORT)"
+assert_eq "MCP_PORT 写入默认推导的 MCP 端口" "$MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_eq "connector.json 写入默认 mcp_listen_port" "$MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_contains "安装器输出 MCP 地址" "$ERR" "http://127.0.0.1:$MCP_PORT/mcp"
 assert_eq "SOURCE_VERSION 来自 BUILD-INFO" "$TEST_VERSION" "$(envv "$C_INSTALL/install.env" SOURCE_VERSION)"
 assert_eq "SOURCE_COMMIT 来自 BUILD-INFO" "$TEST_COMMIT" "$(envv "$C_INSTALL/install.env" SOURCE_COMMIT)"
 assert_eq "GLOBAL_CLI_PATH 写入全局 CLI 路径" "$CLI_DIR/feedstock-connector" "$(envv "$C_INSTALL/install.env" GLOBAL_CLI_PATH)"
@@ -642,6 +672,7 @@ assert_eq "首次安装运行一次 setup" "1" "$SETUP_CALLS"
 LOG_TEXT="$(cat "$C_STUB_LOG")"
 assert_contains "setup 传入 --install-dir data 目录" "$LOG_TEXT" "\"--install-dir\",\"$C_INSTALL/data\""
 assert_contains "setup 传入 --listen-port" "$LOG_TEXT" "\"--listen-port\",\"$PORT\""
+assert_contains "setup 传入 --mcp-port" "$LOG_TEXT" "\"--mcp-port\",\"$MCP_PORT\""
 assert_contains "非交互 setup 默认 public-fetch-url" "$LOG_TEXT" "\"--public-fetch-url\",\"https://localhost:$PORT/v1/files/content\""
 assert_contains "非交互 setup 传入 --non-interactive" "$LOG_TEXT" "\"--non-interactive\""
 assert_contains "setup 透传 --center-url" "$LOG_TEXT" "\"--center-url\",\"https://center.test:9043\""
@@ -655,6 +686,7 @@ if [ -n "$PID1" ] && kill -0 "$PID1" 2>/dev/null; then pass "后台连接器进�
 assert_file "日志目录写入 stdout 日志" "$C_INSTALL/logs/connector.out.log"
 assert_contains "日志记录监听完成" "$(cat "$C_INSTALL/logs/connector.out.log" 2>/dev/null)" "connector listening"
 if port_open "$PORT"; then pass "连接器端口开始监听"; else fail "连接器端口开始监听" "port $PORT"; fi
+if port_open "$MCP_PORT"; then pass "MCP HTTP 回环端口开始监听"; else fail "MCP HTTP 回环端口开始监听" "port $MCP_PORT"; fi
 
 # 通过全局 CLI（PATH）调用 status/info/logs。
 C_PATH="$CLI_DIR:$BASE_PATH"
@@ -679,6 +711,10 @@ assert_rc "全局 CLI info --json 退出 0" 0
 printf '%s\n' "$OUT" >"$TMP/info.json"
 assert_eq "info source_version" "$TEST_VERSION" "$(json_get "$TMP/info.json" 'data.source_version')"
 assert_eq "info install_kind" "standalone" "$(json_get "$TMP/info.json" 'data.install_kind')"
+assert_eq "info mcp_url 使用 HTTP 回环默认端口" "http://127.0.0.1:$MCP_PORT/mcp" "$(json_get "$TMP/info.json" 'data.mcp_url')"
+run_case - feedstock-connector info
+assert_rc "全局 CLI info 人读退出 0" 0
+assert_contains "info 人读显示 MCP 地址" "$OUT" "http://127.0.0.1:$MCP_PORT/mcp"
 
 run_case - feedstock-connector logs --lines 5
 assert_rc "全局 CLI logs 退出 0" 0
@@ -690,7 +726,7 @@ DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
 run_case - feedstock-connector mcp config --json
 assert_rc "独立包 mcp config --json 退出 0" 0
 printf '%s\n' "$OUT" >"$TMP/mcp-config.json"
-assert_eq "mcp config URL 使用实例端口" "https://127.0.0.1:$PORT/mcp" "$(json_get "$TMP/mcp-config.json" 'data.url')"
+assert_eq "mcp config URL 使用 MCP 回环端口" "http://127.0.0.1:$MCP_PORT/mcp" "$(json_get "$TMP/mcp-config.json" 'data.url')"
 assert_eq "mcp config transport" "streamable-http" "$(json_get "$TMP/mcp-config.json" 'data.transport')"
 assert_eq "mcp config data_dir" "$C_INSTALL/data" "$(json_get "$TMP/mcp-config.json" 'data.data_dir')"
 assert_eq "mcp config ca_file 为宿主 CA 路径" "$C_INSTALL/data/secrets/ca.crt" "$(json_get "$TMP/mcp-config.json" 'data.ca_file')"
@@ -698,7 +734,7 @@ assert_eq "mcp config ca_fingerprint 对非 PEM CA 为 null" "null" "$(json_get 
 assert_eq "mcp config download_command" "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_get "$TMP/mcp-config.json" 'data.download_command')"
 assert_eq "mcp config Authorization 使用数据源 PAT" "Bearer fspat_stub_pat_do_not_leak" "$(json_get "$TMP/mcp-config.json" 'data.headers.Authorization')"
 assert_eq "mcp config 字段含 mcpServers 且无 mcp_servers" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-config.json")"
-assert_eq "mcp config mcpServers 仅含 url/headers（无 type）" "url,headers|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(s).join(",")+"|"+s.url+"|"+s.headers.Authorization);' "$TMP/mcp-config.json")"
+assert_eq "mcp config mcpServers 仅含 url/headers（无 type）" "url,headers|http://127.0.0.1:$MCP_PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(s).join(",")+"|"+s.url+"|"+s.headers.Authorization);' "$TMP/mcp-config.json")"
 assert_not_contains "mcp config 不含连接器凭据" "$OUT$ERR" "fsc_stub_credential_do_not_leak"
 assert_contains "mcp config 按设计输出 PAT" "$OUT" "fspat_stub_pat_do_not_leak"
 # --client：stdout 仅可直接粘贴的完整 JSON（顶层 mcpServers，feedstock_mcp 仅 url/headers）。
@@ -708,7 +744,7 @@ assert_eq "独立包 mcp config --client 无 stderr" "" "$ERR"
 printf '%s\n' "$OUT" >"$TMP/mcp-client.json"
 if "$NODE_BIN" -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"))' "$TMP/mcp-client.json" 2>/dev/null; then pass "独立包 mcp config --client 输出为合法 JSON"; else fail "独立包 mcp config --client 输出为合法 JSON" "$OUT"; fi
 assert_eq "mcp config --client 顶层仅 mcpServers" "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-client.json")"
-assert_eq "mcp config --client 服务条目仅 url/headers" "url,headers|feedstock_mcp|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+Object.keys(j.mcpServers).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client.json")"
+assert_eq "mcp config --client 服务条目仅 url/headers" "url,headers|feedstock_mcp|http://127.0.0.1:$MCP_PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+Object.keys(j.mcpServers).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client.json")"
 assert_not_contains "mcp config --client 不含 type" "$OUT" '"type"'
 assert_not_contains "mcp config --client 不含 mcp_servers" "$OUT" "mcp_servers"
 assert_not_contains "mcp config --client 不含人读文本" "$OUT" "feedstock 本地 MCP 配置"
@@ -717,7 +753,7 @@ assert_not_contains "mcp config --client 不含连接器凭据" "$OUT$ERR" "fsc_
 run_case - feedstock-connector --home "$C_INSTALL" mcp config --client
 assert_rc "独立包 --home mcp config --client 退出 0" 0
 printf '%s\n' "$OUT" >"$TMP/mcp-client-home.json"
-assert_eq "mcp config --client --home 选中实例 URL" "https://127.0.0.1:$PORT/mcp" "$(json_get "$TMP/mcp-client-home.json" 'data.mcpServers.feedstock_mcp.url')"
+assert_eq "mcp config --client --home 选中实例 URL" "http://127.0.0.1:$MCP_PORT/mcp" "$(json_get "$TMP/mcp-client-home.json" 'data.mcpServers.feedstock_mcp.url')"
 run_case - feedstock-connector mcp config --client --json
 assert_rc "独立包 mcp config --client --json 退出 2" 2
 assert_eq "独立包 mcp config --client --json stdout 为空" "" "$OUT"
@@ -831,6 +867,8 @@ run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_
 assert_rc "同目录重跑升级退出 0" 0
 assert_contains "升级输出提示保留数据" "$ERR" "保留"
 assert_eq "升级未重新运行 setup" "$SETUP_CALLS_BEFORE" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+assert_eq "升级保留 install.env MCP_PORT" "$MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_eq "升级保留 connector.json mcp_listen_port" "$MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
 assert_eq "升级保留 connector.json 内容" "$CONFIG_HASH_BEFORE" "$(sha256sum "$C_INSTALL/data/connector.json" | awk '{print $1}')"
 assert_file "升级保留 storage 数据" "$C_INSTALL/data/storage/keep.txt"
 assert_no_file "升级清理 <install>/skills" "$C_INSTALL/skills"
@@ -851,7 +889,16 @@ assert_eq "拒绝后 install.env 端口保持原值" "$PORT" "$(envv "$C_INSTALL
 assert_eq "拒绝后 setup 未重新运行" "$SETUP_CALLS_BEFORE" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
 if kill -0 "$PID4" 2>/dev/null; then pass "拒绝后原服务仍在运行"; else fail "拒绝后原服务仍在运行" "pid=$PID4"; fi
 
-# --reconfigure + 新端口：重新运行 setup、保留 data/、切换监听端口。
+# 变更 MCP 端口但未 --reconfigure：拒绝且不改动现有安装。
+BLOCKED_MCP_U="$((PORT + 3))"
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --mcp-port "$BLOCKED_MCP_U" --cli-dir "$CLI_DIR"
+assert_rc "未 --reconfigure 变更 MCP 端口被拒绝" 2
+assert_contains "变更 MCP 端口提示使用 --reconfigure" "$ERR" "变更 MCP 端口"
+assert_contains "变更 MCP 端口提示参数" "$ERR" "--reconfigure"
+assert_eq "拒绝后 install.env MCP_PORT 保持原值" "$MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_eq "拒绝后 MCP 端口变更未运行 setup" "$SETUP_CALLS_BEFORE" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+
+# --reconfigure + 新端口：重新运行 setup、保留 data/、切换监听端口；未传 --mcp-port 时保留可用 MCP 端口。
 run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$NEW_PORT" --reconfigure --cli-dir "$CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
 assert_rc "--reconfigure 升级退出 0" 0
 assert_contains "--reconfigure 输出提示重新配置" "$ERR" "重新配置"
@@ -861,11 +908,34 @@ assert_contains "重新配置使用新端口" "$LOG_TEXT" "\"--listen-port\",\"$
 assert_eq "重新配置更新 install.env 端口" "$NEW_PORT" "$(envv "$C_INSTALL/install.env" CONNECTOR_PORT)"
 assert_eq "重新配置保留 connector.json 身份字段" "11111111-2222-4333-8444-555555555555" "$(json_get "$C_INSTALL/data/connector.json" 'data.connector_id')"
 assert_eq "重新配置更新监听端口" "$NEW_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.listen_port')"
+EXPECTED_MCP="$MCP_PORT"
+if [ "$EXPECTED_MCP" = "$NEW_PORT" ]; then EXPECTED_MCP=$((NEW_PORT + 1)); fi
+assert_eq "重新配置未传 --mcp-port 时沿用已保存的 MCP 端口（冲突则推导 +1）" "$EXPECTED_MCP" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_eq "重新配置更新 install.env MCP_PORT" "$EXPECTED_MCP" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_contains "重新配置 setup 传入有效 --mcp-port" "$LOG_TEXT" "\"--mcp-port\",\"$EXPECTED_MCP\""
 assert_file "重新配置保留 storage 数据" "$C_INSTALL/data/storage/keep.txt"
 PID5="$(tr -d '[:space:]' <"$C_INSTALL/.run/connector.pid" 2>/dev/null || true)"
 if [ -n "$PID5" ] && kill -0 "$PID5" 2>/dev/null; then pass "重新配置后服务运行中"; else fail "重新配置后服务运行中" "pid=$PID5"; fi
 if port_open "$NEW_PORT"; then pass "重新配置后新端口监听"; else fail "重新配置后新端口监听" "port $NEW_PORT"; fi
+if port_open "$EXPECTED_MCP"; then pass "重新配置后 MCP 端口监听"; else fail "重新配置后 MCP 端口监听" "port $EXPECTED_MCP"; fi
 if port_open "$PORT"; then fail "重新配置后旧端口释放" "old port $PORT still open"; else pass "重新配置后旧端口释放"; fi
+
+# --reconfigure + 显式 --mcp-port：更新 MCP 端口并重启监听。
+NEW_MCP_PORT=$((NEW_PORT + 2))
+if [ "$NEW_MCP_PORT" -eq "$EXPECTED_MCP" ] || [ "$NEW_MCP_PORT" -eq "$NEW_PORT" ]; then NEW_MCP_PORT=$((NEW_MCP_PORT + 2)); fi
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --mcp-port "$NEW_MCP_PORT" --reconfigure --cli-dir "$CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+assert_rc "--reconfigure 变更 MCP 端口退出 0" 0
+assert_eq "重新配置更新 connector.json mcp_listen_port" "$NEW_MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_eq "重新配置更新 install.env MCP_PORT" "$NEW_MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+LOG_TEXT="$(cat "$C_STUB_LOG")"
+assert_contains "重新配置显式传入新 --mcp-port" "$LOG_TEXT" "\"--mcp-port\",\"$NEW_MCP_PORT\""
+if port_open "$NEW_MCP_PORT"; then pass "重新配置后新 MCP 端口监听"; else fail "重新配置后新 MCP 端口监听" "port $NEW_MCP_PORT"; fi
+if [ "$NEW_MCP_PORT" != "$EXPECTED_MCP" ]; then
+  if port_open "$EXPECTED_MCP"; then fail "重新配置后旧 MCP 端口释放" "old mcp port $EXPECTED_MCP still open"; else pass "重新配置后旧 MCP 端口释放"; fi
+fi
+run_case - feedstock-connector mcp config --json
+printf '%s\n' "$OUT" >"$TMP/mcp-config-updated.json"
+assert_eq "MCP 端口变更后 mcp config URL 更新" "http://127.0.0.1:$NEW_MCP_PORT/mcp" "$(json_get "$TMP/mcp-config-updated.json" 'data.url')"
 
 section "卸载：默认保留数据，--purge-data 删除数据"
 
@@ -970,7 +1040,7 @@ fi
 new_case interactive
 if command -v script >/dev/null 2>&1; then
   PORT="$(free_port)"
-  run_pty $'\n\ny\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+  run_pty $'\n\n\ny\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
   assert_rc "交互确认首次安装退出 0" 0
   assert_contains "交互模式提示首次安装确认" "$OUT" "确认开始"
   assert_contains "交互模式完成安装" "$OUT" "安装完成"
@@ -997,7 +1067,7 @@ if command -v script >/dev/null 2>&1; then
   printf '#!/bin/sh\n# OTHER_PTY_TOOL\n' >"$CONFLICT_CLI"
   chmod 0755 "$CONFLICT_CLI"
   PORT="$(free_port)"
-  run_pty $'\n\ny\n\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$CONFLICT_CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+  run_pty $'\n\n\ny\n\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$CONFLICT_CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
   assert_rc "交互冲突默认取消退出 3" 3
   assert_contains "交互冲突提示清空并替换" "$OUT" "清空并替换"
   assert_contains "交互冲突取消提示 --cli-dir" "$OUT" "--cli-dir"
@@ -1008,6 +1078,73 @@ if command -v script >/dev/null 2>&1; then
 else
   skip "缺少 util-linux script，跳过交互冲突用例"
 fi
+
+# ---------------------------------------------------------------------------
+# 2b. --mcp-port / CONNECTOR_MCP_PORT：校验、冲突、占用预检、自定义与 install.env
+# ---------------------------------------------------------------------------
+section "--mcp-port 参数、预检与自定义端口"
+
+new_case mcp-port-invalid
+PORT="$(free_port)"
+for bad_mcp in 0 70000 abc; do
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --mcp-port "$bad_mcp" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+  assert_rc "非法 --mcp-port $bad_mcp 退出 2" 2
+  assert_contains "非法 --mcp-port $bad_mcp 提示 MCP 端口" "$ERR" "MCP 端口"
+  assert_no_file "非法 --mcp-port $bad_mcp 不创建安装目录" "$C_INSTALL"
+done
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --mcp-port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+assert_rc "MCP 端口等于连接器端口退出 2" 2
+assert_contains "MCP 端口等于连接器端口提示" "$ERR" "MCP 端口不能与连接器端口相同"
+assert_no_file "端口冲突不创建安装目录" "$C_INSTALL"
+assert_eq "端口冲突未运行 setup" "0" "$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
+
+# 首次安装预检 MCP 端口被占用：失败且不落盘。
+new_case mcp-port-busy
+PORT="$(free_port)"; BLOCK_MCP=$((PORT + 4))
+"$NODE_BIN" -e 'const net=require("node:net");const s=net.createServer();s.listen(Number(process.argv[1]),"127.0.0.1",()=>{console.log("ready");});setTimeout(()=>process.exit(0),30000);' "$BLOCK_MCP" >"$C_CASE/block.log" 2>&1 &
+BLOCK_PID=$!
+for _ in $(seq 1 50); do grep -q ready "$C_CASE/block.log" 2>/dev/null && break; sleep 0.1; done
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --mcp-port "$BLOCK_MCP" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+kill "$BLOCK_PID" 2>/dev/null || true
+wait "$BLOCK_PID" 2>/dev/null || true
+assert_rc "MCP 端口被占用时安装器退出 2" 2
+assert_contains "MCP 端口被占用提示 MCP 端口" "$ERR" "MCP 端口"
+assert_contains "MCP 端口被占用提示占用" "$ERR" "已被占用"
+assert_no_file "MCP 端口被占用不创建安装目录" "$C_INSTALL"
+
+# 自定义 --mcp-port 与 CONNECTOR_MCP_PORT 生效并写入配置/install.env。
+new_case mcp-port-custom
+PORT="$(free_port)"; CUSTOM_MCP=$((PORT + 2))
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --mcp-port "$CUSTOM_MCP" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+assert_rc "自定义 --mcp-port 安装退出 0" 0
+assert_eq "自定义 mcp_listen_port 写入 connector.json" "$CUSTOM_MCP" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_eq "自定义 MCP 端口写入 install.env MCP_PORT" "$CUSTOM_MCP" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+LOG_TEXT="$(cat "$C_STUB_LOG")"
+assert_contains "自定义 --mcp-port 传给 setup" "$LOG_TEXT" "\"--mcp-port\",\"$CUSTOM_MCP\""
+if port_open "$PORT"; then pass "自定义 MCP 安装后 HTTPS 端口监听"; else fail "自定义 MCP 安装后 HTTPS 端口监听" "port $PORT"; fi
+if port_open "$CUSTOM_MCP"; then pass "自定义 MCP 端口监听"; else fail "自定义 MCP 端口监听" "port $CUSTOM_MCP"; fi
+C_PATH="$C_CLI:$BASE_PATH"
+run_case - feedstock-connector mcp config --client
+assert_rc "自定义 MCP 安装后 mcp config --client 退出 0" 0
+assert_eq "mcp config --client 使用自定义 MCP 端口" "http://127.0.0.1:$CUSTOM_MCP/mcp" "$(printf '%s' "$OUT" | "$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(j.mcpServers.feedstock_mcp.url);')"
+run_case - feedstock-connector info --json
+printf '%s\n' "$OUT" >"$TMP/info-custom.json"
+assert_eq "info mcp_url 使用自定义 MCP 端口" "http://127.0.0.1:$CUSTOM_MCP/mcp" "$(json_get "$TMP/info-custom.json" 'data.mcp_url')"
+run_case - feedstock-connector uninstall --yes
+assert_rc "自定义 MCP 安装可卸载" 0
+C_PATH="$BASE_PATH"
+
+# CONNECTOR_MCP_PORT 环境变量（未传 --mcp-port）。
+new_case mcp-port-env
+PORT="$(free_port)"; ENV_MCP=$((PORT + 2))
+( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" STUB_TEST_LOG="$C_STUB_LOG" CONNECTOR_MCP_PORT="$ENV_MCP" bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt" ) >"$TMP/.out" 2>"$TMP/.err"
+RC=$?; OUT="$(cat "$TMP/.out")"; ERR="$(cat "$TMP/.err")"
+assert_rc "CONNECTOR_MCP_PORT 安装退出 0" 0
+assert_eq "CONNECTOR_MCP_PORT 写入 connector.json" "$ENV_MCP" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_eq "CONNECTOR_MCP_PORT 写入 install.env MCP_PORT" "$ENV_MCP" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+C_PATH="$C_CLI:$BASE_PATH"
+run_case - feedstock-connector uninstall --yes
+assert_rc "CONNECTOR_MCP_PORT 安装可卸载" 0
 
 # ---------------------------------------------------------------------------
 # 3. setup/启动失败与恢复

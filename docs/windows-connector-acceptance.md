@@ -23,7 +23,7 @@
 
 ## 3. 交互式 `setup`
 
-Windows 生产默认监听端口为 `9045`（Linux 容器/独立包默认 `9044`，开发/验收端口另见部署文档）；可用 `--listen-port` 显式覆盖。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行。包未安装时可先用包根应用入口验证 `setup`；安装后请用全局 CLI 或 `<InstallDir>\connector.cmd`：
+Windows 生产默认监听 HTTPS 端口 `9045` 与本地 MCP HTTP 回环端口 `9046`（`listen_port + 1`）；Linux 容器/独立包默认 HTTPS `9044`、MCP `9045`；开发/验收端口另见部署文档。可用 `--listen-port`/`--mcp-port`（安装器 `-McpPort`）显式覆盖，MCP 端口只绑定 `127.0.0.1`。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行。包未安装时可先用包根应用入口验证 `setup`；安装后请用全局 CLI 或 `<InstallDir>\connector.cmd`：
 
 ```powershell
 # 包内直接运行
@@ -40,7 +40,7 @@ feedstock-connector setup
 - [ ] 创建或复用命名 PAT 与连接器；复用已有连接器时，若登录账户不是 owner（含管理员尝试复用他人连接器），明确拒绝且不产生副作用；不转移所有权、不输出他人凭据明文。
 - [ ] 自动向部署 CA 申请连接器证书；若中心未启用签发（503）或拒绝 SAN，给出可操作提示，不静默降级；也可验证已有证书/组织 CA 预签路径（`--tls-cert-file`/`--tls-key-file`）。
 - [ ] 产物：`connector.json`（不含 PAT、密码、私钥）、`secrets/pat.txt`、`secrets/ca.crt`（或系统信任模式不写）、`secrets/tls.crt`、`secrets/tls.key`、`storage/`；确认秘密文件位置合理，非运行用户不可读（Windows 依赖目录 ACL；记录实际 ACL 设置）。`secrets/pat.txt` 即后续本地 MCP `/mcp` 与 `feedstock-connector download` 使用的 PAT。
-- [ ] `setup` 不自动启动服务；输出包内直接运行方式的下一步命令（`serve --config` / `ingest --config`），安装后则以 `feedstock-connector status`/`start`/`ingest --request`/`download`/`mcp config` 为主。
+- [ ] `setup` 不自动启动服务；输出 `connector.json`、MCP 地址（`http://127.0.0.1:<mcp_port>/mcp`，仅 loopback、无需 CA）与包内直接运行方式的下一步命令（`serve --config` / `ingest --config`），安装后则以 `feedstock-connector status`/`start`/`ingest --request`/`download`/`mcp config` 为主。
 
 ## 4. 安装、升级与全局 CLI
 
@@ -53,7 +53,7 @@ feedstock-connector setup
 - [ ] 安装脚本无需管理员权限；默认安装目录 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定；带空格路径正常。
 - [ ] 首次安装且 `data\connector.json` 不存在时运行 `setup`（交互中文、密码/PAT 不回显；也可用 `-SetupArgs` 传非交互参数）；成功后生成 `app\`、`data\connector.json`、`data\secrets\`、`data\storage\`、`logs\`、`connector.cmd`/`connector.ps1`、`uninstall-connector-windows.cmd`/`.ps1`、`install.env`、`install-info.txt`。
 - [ ] 安装后 `app\` 仅包含运行时文件（`runtime\`、`dist\`、`bin\`、`feedstock-connector*.cmd/.ps1`、托盘脚本），不包含 `skills\`、`docs\`、`README.md`、`config.example.json`、安装脚本或源码/依赖缓存。
-- [ ] `install.env`（UTF-8 BOM + CRLF）含 `INSTALL_FORMAT=1`、`INSTALL_KIND=windows`、`INSTALL_DIR`、`APP_DIR`、`DATA_DIR`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`CONTROL_ENTRY`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`；不含 `SKILLS_DIR`、PAT、连接器凭据或私钥。
+- [ ] `install.env`（UTF-8 BOM + CRLF）含 `INSTALL_FORMAT=1`、`INSTALL_KIND=windows`、`INSTALL_DIR`、`APP_DIR`、`DATA_DIR`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`MCP_PORT`、`CONTROL_ENTRY`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`；不含 `SKILLS_DIR`、PAT、连接器凭据或私钥。
 - [ ] `install-info.txt` 为中文非秘密摘要，含安装/数据目录、控制入口、全局 CLI、当前指针、托盘、卸载命令（默认保留数据）与常用命令。
 - [ ] **全局 CLI 位置与 PATH**：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`（若存在且位于 HKCU 用户 `Path`）；否则使用 HKCU 用户 `Path` 中首个存在、非重解析点、可写的目录；都不可用时回退创建 `<InstallDir>\bin`，将其追加到 HKCU `Path` 并提示重新打开终端。确认 HKCU `Path` 原有值、顺序、空项与 `REG_EXPAND_SZ`/`REG_SZ` 类型保持不变，未重复追加，未使用 `setx`。
 - [ ] 重新打开终端后 `Get-Command feedstock-connector` 指向 `<cli-dir>\feedstock-connector.cmd`；`<cli-dir>` 同时存在配套 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF，首行 `# feedstock-connector-managed: v1`）。
@@ -86,8 +86,9 @@ feedstock-connector ingest --request "C:\data\ingest-request.json"
 - [ ] 托盘应用：开始菜单快捷方式启动后无控制台窗口、托盘图标可见；`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Exit` 行为符合预期；退出菜单停止连接器并清理 pid，任务管理器无残留 `node.exe`。
 - [ ] 安装脚本默认不启动托盘；`-Start` 安装后立即启动；`-AutoStart` 创建当前用户启动文件夹快捷方式，`-NoAutoStart` 仅移除属于本安装的启动项（核对目标/参数）；注销/重新登录后自启与托盘菜单勾选状态一致。
 - [ ] 开始菜单出现托盘快捷方式与卸载快捷方式；`UninstallString` 带 `-InstallDir "<InstallDir>"`，`QuietUninstallString` 追加 `-Yes`；`InstallLocation` 指向本安装目录；Windows“应用和功能”出现卸载项。
-- [ ] **本地 MCP（`/mcp`）**：`feedstock-connector start` 后，在连接器主机用 `curl --cacert data\secrets\ca.crt` 访问 `https://127.0.0.1:9045/mcp`（PAT 取自 `data\secrets\pat.txt`）：无/错 PAT（含 `initialize`/`tools/list`）返回 `401` + `WWW-Authenticate: Bearer realm="feedstock-mcp"`；PAT 文件缺失/为空返回 `503`；`GET`/`DELETE`/`OPTIONS` 返回 `405` + `Allow: POST`；带 `Origin` 返回 `403`；`initialize` 返回 `feedstock_mcp`/连接器版本/含 CLI 下载指引的 `instructions`；`tools/list` 恰为三工具（检索/详情/申请）且无下载工具；三工具可调用中心并返回 `request_id`/溯源字段；从本机非 loopback 地址访问被 `403` 拒绝。
-- [ ] **`mcp config`**：连接器停止/离线时仍可运行；`--client` stdout 仅**可直接粘贴**的完整 JSON（顶层仅 `mcpServers`，`feedstock_mcp` 仅 `url` 与 `headers`，无 `type`），可粘贴到本机 MCP 客户端并成功 `initialize`/`tools/list`/调用三工具；`--client` 与 `--json` 同时使用退出 2 且 stdout 为空。`--json` stdout 仅 JSON，字段与 `docs/mcp.md` 第 3 节一致（`transport`、`url`、`headers`、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcpServers`、`instructions`），端口取本实例配置，`ca_file` 为本机宿主路径/指纹与独立计算一致（CA 文件不可读时 `ca_file`/`ca_fingerprint` 均为 `null`），`mcpServers.feedstock_mcp` 仅 `url` + `headers.Authorization`（无 `type`）；人读输出含 URL、PAT（标注敏感）、CA、数据目录、下载命令、无 `type` 的客户端示例与 `--client` 提示；PAT 缺失/为空/未 setup 退出 2 并提示先 `setup`（`--client`/`--json` 均 stdout 为空）；PAT 文件为指向可读普通文件的符号链接时可用，悬空/目录/不可读时退出 2；`listen_host` 仅非 loopback 时 stderr 给出中文提示且 `--json` 的 `instructions` 标明本地 MCP 不可用、`--client` 的 stdout 仍只有 JSON；`--home` 输出对应实例配置；不要把整段输出写入共享日志或仓库。
+- [ ] **本地 MCP（`/mcp`）**：`feedstock-connector start` 后，在连接器主机用 `curl` 访问 `http://127.0.0.1:9046/mcp`（PAT 取自 `data\secrets\pat.txt`；无需 CA；默认端口 `9045 + 1`，以 `mcp config --client` 的 `url` 为准）：无/错 PAT（含 `initialize`/`tools/list`）返回 `401` + `WWW-Authenticate: Bearer realm="feedstock-mcp"`；PAT 文件缺失/为空返回 `503`；`GET`/`DELETE`/`OPTIONS` 返回 `405` + `Allow: POST`；带 `Origin` 返回 `403`；`Host` 为 `127.0.0.1:9046`/`localhost:9046`/`[::1]:9046` 之外或缺失时返回 `403`；`initialize` 返回 `feedstock_mcp`/连接器版本/含 CLI 下载与 `ca trust` 提示的 `instructions`；`tools/list` 恰为三工具（检索/详情/申请）且无下载工具；三工具可调用中心并返回 `request_id`/溯源字段；从本机非 loopback 地址或 `https://127.0.0.1:9045/mcp` 访问不提供 MCP（HTTPS `/mcp` 为 `404`）；MCP 端口不提供 `/v1/*`/`/health`。
+- [ ] **`mcp config`**：连接器停止/离线时仍可运行；`--client` stdout 仅**可直接粘贴**的完整 JSON（顶层仅 `mcpServers`，`feedstock_mcp` 仅 `url`（`http://127.0.0.1:<mcp_port>/mcp`）与 `headers`，无 `type`、无 CA 字段），可粘贴到本机 MCP 客户端并成功 `initialize`/`tools/list`/调用三工具；`--client` 与 `--json` 同时使用退出 2 且 stdout 为空。`--json` stdout 仅 JSON，字段与 `docs/mcp.md` 第 3 节一致（`transport`、`url`、`headers`、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcpServers`、`instructions`），`url` 与 `mcpServers.feedstock_mcp.url` 为 HTTP MCP 地址（端口取 `connector.json` 的 `mcp_listen_port`，未配置时 `listen_port + 1`），`ca_file` 为本机宿主路径/指纹与独立计算一致（CA 文件不可读时 `ca_file`/`ca_fingerprint` 均为 `null`；CA 字段供 CLI HTTPS 与手动 CA 信任），`mcpServers.feedstock_mcp` 仅 `url` + `headers.Authorization`（无 `type`）；人读输出含 MCP 地址与端口、PAT（标注敏感）、CA、数据目录、下载命令、无 `type` 的客户端示例、`--client` 与 `ca trust` 提示；PAT 缺失/为空/未 setup 退出 2 并提示先 `setup`（`--client`/`--json` 均 stdout 为空）；PAT 文件为指向可读普通文件的符号链接时可用，悬空/目录/不可读时退出 2；`connector.json` 的 `mcp_listen_port` 非法或等于 `listen_port` 时退出 2；`--home` 输出对应实例配置；不要把整段输出写入共享日志或仓库。
+- [ ] **CA 信任与 `ca` 命令**：浏览器/HTTPS 客户端可按 `ca trust` 与部署 CA 核对方式信任部署 CA；MCP 不需要 CA；详见 [docs/mcp.md](mcp.md) 与 [docs/connector-setup.md](connector-setup.md)。
 - [ ] **`download`**：用 MCP 检索/详情得到 `project_id`/`file_id`；`feedstock-connector download --project-id <uuid> --file-id <uuid> --out <宿主目标路径> --json` 退出 0，stdout 仅六字段 JSON（`file_id`、`project_id`、`path`、`bytes`、`sha256`、`content_hash`），目标文件字节/SHA-256 与源文件一致、内容正确；目标为已存在文件且未传 `--force` 退出 1 且保留旧目标；`--force` 覆盖目标；目标为目录失败；相对 `--out` 按当前目录解析、父目录自动创建；失败/中断不留下半成品或临时文件；目标为符号链接时 `--force` 只替换链接不写穿；连接器停止时退出 1 并提示 `start`；PAT 缺失/未 setup 退出 2 并提示 `setup`；输出与日志不含 PAT、连接器凭据或 ticket。
 - [ ] 按 [docs/connector-setup.md](connector-setup.md) 与 [docs/data-governance.md](data-governance.md) 准备一个 L1 合成夹具项目并提交：
 

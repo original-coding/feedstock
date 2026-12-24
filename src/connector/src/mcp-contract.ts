@@ -33,8 +33,25 @@ export function toolInputSchema(name: string): JsonSchema | undefined {
   return MCP_TOOL_BY_NAME.get(name)?.inputSchema;
 }
 
+export const MCP_LOOPBACK_HOST = '127.0.0.1';
+
+/** Local MCP HTTP endpoint URL (loopback IPv4, independent of the connector HTTPS port). */
+export function mcpEndpointUrl(mcpPort: number): string {
+  return `http://${MCP_LOOPBACK_HOST}:${mcpPort}/mcp`;
+}
+
+/** Host header values accepted by the local MCP HTTP endpoint (case-insensitive, exact port). */
+export function mcpAllowedHosts(mcpPort: number): readonly string[] {
+  return [`127.0.0.1:${mcpPort}`, `localhost:${mcpPort}`, `[::1]:${mcpPort}`];
+}
+
+export function isAllowedMcpHost(hostHeader: string | undefined, mcpPort: number): boolean {
+  if (hostHeader === undefined || hostHeader.length === 0) return false;
+  return mcpAllowedHosts(mcpPort).includes(hostHeader.toLowerCase());
+}
+
 export const MCP_INSTRUCTIONS =
-  'feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务：仅接受同主机回环连接，使用连接器保存的数据源账户 PAT 认证，只提供受中心服务端裁决的三个工具——feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。先检索并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，请在本机执行 feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>，从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。';
+  'feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务：在本机 HTTP 回环地址 127.0.0.1 的独立端口提供（无需部署 CA），仅接受同主机回环连接与允许的 Host，使用连接器保存的数据源账户 PAT 认证，只提供受中心服务端裁决的三个工具——feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。先检索并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，请在本机执行 feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>，从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。如需浏览器或其他 HTTPS 客户端信任部署 CA，可在本机运行 feedstock-connector ca trust。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。';
 
 export interface InitializeResult {
   protocolVersion: string;
@@ -70,6 +87,7 @@ export const MCP_SAFE_MESSAGES: Record<string, string> = {
 
 export const MCP_ENDPOINT_DETAILS = {
   nonLoopback: 'MCP only accepts direct loopback connections.',
+  host: 'The Host header is not allowed for the local MCP endpoint.',
   origin: 'Requests with an Origin header are not accepted.',
   loginRequired: 'A connector personal access token is required in Authorization: Bearer <PAT>.',
   tokenInvalid: 'The connector personal access token is invalid.',

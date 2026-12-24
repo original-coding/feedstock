@@ -13,6 +13,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
+import { mcpEndpointUrl } from './mcp-contract';
 import {
   SetupCenterClient,
   SetupHttpError,
@@ -75,6 +76,8 @@ export interface InfoJson {
   center_url: string;
   control_entry: string;
   source_version: string;
+  /** Local MCP HTTP loopback endpoint URL derived from the connector config. */
+  mcp_url: string;
 }
 
 export interface OnlineQueryResult {
@@ -599,6 +602,7 @@ export function collectInfo(layout: InstanceLayout): InfoJson {
     center_url: config.center_url,
     control_entry: layout.controlEntry,
     source_version: layout.sourceVersion || config.software_version || 'unknown',
+    mcp_url: mcpEndpointUrl(config.mcp_listen_port),
   };
 }
 
@@ -699,6 +703,7 @@ export function formatInfoHuman(info: InfoJson): string {
     `  PAT 文件:   ${info.pat_file}`,
     `  中心地址:   ${info.center_url}`,
     `  控制入口:   ${info.control_entry}`,
+    `  MCP 地址:   ${info.mcp_url}（仅本机 HTTP 回环；无需 CA）`,
     `  版本:       ${info.source_version}`,
     '',
     '下一步:',
@@ -722,7 +727,7 @@ export const INSTANCE_USAGE = `${PACKAGE_NAME} 实例状态查询（由实例控
 
 命令:
   status   显示安装信息、本机进程状态与中心在线状态（--json 输出固定字段）
-  info     显示安装基本信息（版本、路径、控制入口）
+  info     显示安装基本信息（版本、路径、控制入口与本地 MCP 地址）
   help     显示本帮助
 
 选项（status/info）:
@@ -768,9 +773,9 @@ export const INFO_USAGE = `用法:
   feedstock-connector info [--json]
   <install-dir>/connector.sh info [--json]          # Windows: connector.cmd info [--json]
 
-显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口与版本。
+显示安装基本信息：安装格式/类型、安装目录、配置文件、PAT 文件、中心地址、控制入口、本地 MCP 地址与版本。
   --json    输出 JSON（stdout 仅 JSON），字段：install_format、install_kind、install_dir、
-            config_path、pat_file、center_url、control_entry、source_version。
+            config_path、pat_file、center_url、control_entry、source_version、mcp_url。
   --help, -h  显示本帮助
 
 退出码:

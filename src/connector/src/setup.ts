@@ -21,7 +21,7 @@ import { createServer as createNetServer } from 'node:net';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { ConfigError, loadConfig, parseConfig } from './config';
+import { ConfigError, deriveMcpListenPort, loadConfig, parseConfig } from './config';
 import {
   SetupCenterClient,
   SetupHttpError,
@@ -46,6 +46,7 @@ import {
   type SystemTrustResult,
   type ValidatedCertificate,
 } from './setup-tls';
+import { MCP_LOOPBACK_HOST, mcpEndpointUrl } from './mcp-contract';
 import { VERSION } from './version';
 
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -216,6 +217,7 @@ export interface SetupArgs {
   caFingerprint?: string;
   listenHost?: string;
   listenPort?: number;
+  mcpPort?: number;
   publicFetchUrl?: string;
   localApiUrl?: string;
   storageDir?: string;
@@ -404,6 +406,12 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
         args.listenPort = parseIntOption(taken.value, '--listen-port', 1, 65535);
         break;
       }
+      case '--mcp-port': {
+        const taken = takeValue(flag, inline, index);
+        index = taken.next;
+        args.mcpPort = parseIntOption(taken.value, '--mcp-port', 1, 65535);
+        break;
+      }
       case '--heartbeat-interval-ms': {
         const taken = takeValue(flag, inline, index);
         index = taken.next;
@@ -472,6 +480,8 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --secrets-dir <dir>                   CA/证书/私钥目录（默认 <install-dir>/secrets）
   --listen-host <host>                  监听地址（默认 ${DEFAULT_LISTEN_HOST}）
   --listen-port <port>                  监听端口（默认 Linux 9044 / Windows 9045）
+  --mcp-port <port>                     本地 MCP HTTP 回环端口（默认 listen_port + 1；仅绑定 127.0.0.1；
+                                        不得与 --listen-port 相同；Linux 默认 9045 / Windows 默认 9046）
   --public-fetch-url <url>              对外取数地址（默认 https://localhost:<port>/v1/files/content）
   --local-api-url <url>                 本机 API 地址（默认 https://127.0.0.1:<port> 或监听地址）
   --storage-dir <dir>                   本地存储目录（默认 <install-dir>/storage）
@@ -488,6 +498,7 @@ TLS 证书:
   FEEDSTOCK_CENTER_URL                  中心基地址（--center-url 优先）
   FEEDSTOCK_CA_FILE                     已有部署 CA/信任链 PEM（--ca-file 优先）
   FEEDSTOCK_CA_FINGERPRINT              期望的部署 CA SHA-256 指纹（--ca-fingerprint 优先）
+  CONNECTOR_MCP_PORT                    本地 MCP HTTP 回环端口（--mcp-port 优先）
   FEEDSTOCK_USERNAME                    中心用户名（--username 优先）
   FEEDSTOCK_PAT / FEEDSTOCK_PAT_FILE    已有 PAT / PAT 文件（--pat、--pat-file 优先）
   密码与新密码只从文件、stdin 或交互式不回显提示读取，不接受环境变量或命令行明文。
@@ -586,6 +597,7 @@ interface ExistingSetupConfig {
     centerUrl?: string;
     listenHost?: string;
     listenPort?: number;
+    mcpListenPort?: number;
     publicFetchUrl?: string;
     localApiUrl?: string;
     storageDir?: string;
@@ -621,6 +633,9 @@ function readExistingSetupConfig(layout: SetupLayout): ExistingSetupConfig {
   if (typeof raw.listen_host === 'string') defaults.listenHost = safe(() => normalizeListenHost(raw.listen_host as string));
   if (typeof raw.listen_port === 'number' && Number.isInteger(raw.listen_port) && raw.listen_port >= 1 && raw.listen_port <= 65535) {
     defaults.listenPort = raw.listen_port;
+  }
+  if (typeof raw.mcp_listen_port === 'number' && Number.isInteger(raw.mcp_listen_port) && raw.mcp_listen_port >= 1 && raw.mcp_listen_port <= 65535) {
+    defaults.mcpListenPort = raw.mcp_listen_port;
   }
   if (typeof raw.public_fetch_url === 'string') defaults.publicFetchUrl = safe(() => normalizePublicFetchUrl(raw.public_fetch_url as string));
   if (typeof raw.local_api_url === 'string') defaults.localApiUrl = safe(() => normalizeLocalApiUrl(raw.local_api_url as string));
@@ -1013,18 +1028,25 @@ function assertDistinctArtifactPaths(layout: SetupLayout, writeCaFile: boolean):
   }
 }
 
-async function assertPortAvailable(host: string, port: number): Promise<void> {
+async function assertPortAvailable(
+  host: string,
+  port: number,
+  options: { label?: string; flag?: string; hostFlag?: string } = {},
+): Promise<void> {
+  const label = options.label ?? '监听端口';
+  const flag = options.flag ?? '--listen-port';
+  const hostFlag = options.hostFlag ?? '--listen-host';
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const server = createNetServer();
     server.once('error', (err: NodeJS.ErrnoException) => {
       const code = err.code;
       let message: string;
       if (code === 'EADDRINUSE') {
-        message = `监听端口 ${port}（${host}）已被占用：请停止占用该端口的进程，或使用 --listen-port 选择其他端口`;
+        message = `${label} ${port}（${host}）已被占用：请停止占用该端口的进程，或使用 ${flag} 选择其他端口`;
       } else if (code === 'EACCES') {
-        message = `没有权限绑定监听端口 ${port}（${host}）`;
+        message = `没有权限绑定${label} ${port}（${host}）`;
       } else if (code === 'EADDRNOTAVAIL') {
-        message = `本机不存在监听地址 ${host}：请检查 --listen-host 是否为本机地址`;
+        message = `本机不存在监听地址 ${host}：请检查 ${hostFlag} 是否为本机地址`;
       } else {
         message = `无法绑定监听地址 ${host}:${port}${code ? `（${code}）` : ''}`;
       }
@@ -1615,6 +1637,7 @@ function buildSummary(options: {
   username: string;
   tlsInfo: ValidatedCertificate;
   tlsMode: 'issue' | 'existing';
+  mcpPort: number;
   systemTrust?: SystemTrustResult;
   installSystemCaRequested: boolean;
 }): string {
@@ -1633,6 +1656,7 @@ function buildSummary(options: {
   );
   lines.push(`  TLS 私钥:    ${options.layout.tlsKeyOutputFile} (0600)`);
   lines.push(`  存储目录:    ${options.storageDir}`);
+  lines.push(`  MCP 地址:    ${mcpEndpointUrl(options.mcpPort)}（仅本机 HTTP 回环；无需 CA）`);
   lines.push(`  连接器:      ${options.connectorId}（${options.connectorCreated ? '新建' : '复用'}）；账户 <${options.username}>`);
   if (options.trusted.source === 'system') {
     lines.push('  系统信任:    使用系统信任库作为 CA 来源（无需再安装）');
@@ -1657,6 +1681,10 @@ function buildSummary(options: {
   lines.push(
     `    feedstock-connector ingest --config "${options.layout.configPath}" --request <request.json> --pat-file "${options.layout.patOutputFile}"`,
   );
+  lines.push('  本地 MCP 客户端配置（HTTP 回环，无需 CA）：');
+  lines.push('    feedstock-connector mcp config --client');
+  lines.push('  如需浏览器/HTTPS 客户端信任部署 CA（MCP 不需要）：');
+  lines.push('    feedstock-connector ca trust');
   return lines.join('\n') + '\n';
 }
 
@@ -1718,6 +1746,91 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     listenPort = parseIntOption(answer, '监听端口', 1, 65535);
   } else {
     listenPort = existing.defaults.listenPort ?? defaultListenPort;
+  }
+
+  // --- local MCP HTTP loopback port: --mcp-port > CONNECTOR_MCP_PORT > existing/default
+  const envMcpPort = envValue(io, 'CONNECTOR_MCP_PORT');
+  const derivedMcpPort = deriveMcpListenPort(listenPort);
+  const savedMcpPort =
+    existing.defaults.mcpListenPort !== undefined && existing.defaults.mcpListenPort !== listenPort
+      ? existing.defaults.mcpListenPort
+      : undefined;
+  let mcpPort: number | undefined;
+  if (args.mcpPort !== undefined) {
+    if (args.mcpPort === listenPort) {
+      throw new SetupError(`MCP 端口不能与连接器监听端口相同（${listenPort}）：请使用 --mcp-port 指定其他端口`, 2);
+    }
+    mcpPort = args.mcpPort;
+  } else if (envMcpPort !== undefined) {
+    let parsed: number;
+    try {
+      parsed = parseIntOption(envMcpPort, 'CONNECTOR_MCP_PORT', 1, 65535);
+    } catch (err) {
+      if (err instanceof ArgError) throw new SetupError(err.message, 2);
+      throw err;
+    }
+    if (parsed === listenPort) {
+      throw new SetupError(`CONNECTOR_MCP_PORT 不能与连接器监听端口相同（${listenPort}）：请指定其他端口`, 2);
+    }
+    mcpPort = parsed;
+  } else if (canPrompt) {
+    const fallbackDefault = savedMcpPort ?? derivedMcpPort;
+    for (let attempt = 0; attempt < 5 && mcpPort === undefined; attempt += 1) {
+      let answer: string;
+      if (fallbackDefault !== undefined) {
+        answer = await promptWithDefault(
+          io,
+          canPrompt,
+          'MCP HTTP 回环端口（mcp_listen_port，仅绑定 127.0.0.1）',
+          String(fallbackDefault),
+        );
+      } else {
+        answer = (
+          await io.prompt(
+            'MCP HTTP 回环端口（mcp_listen_port，仅绑定 127.0.0.1；listen_port + 1 超出范围，请显式指定）: ',
+          )
+        ).trim();
+      }
+      let candidate: number;
+      try {
+        candidate = parseIntOption(answer, 'MCP 端口', 1, 65535);
+      } catch (err) {
+        if (err instanceof ArgError) {
+          io.stdout(`${err.message}，请重试。\n`);
+          continue;
+        }
+        throw err;
+      }
+      if (candidate === listenPort) {
+        io.stdout(`MCP 端口不能与连接器监听端口相同（${listenPort}），请重试。\n`);
+        continue;
+      }
+      try {
+        await assertPortAvailable(MCP_LOOPBACK_HOST, candidate, {
+          label: 'MCP HTTP 回环端口',
+          flag: '--mcp-port',
+        });
+      } catch (err) {
+        if (err instanceof SetupError) {
+          io.stdout(`${err.message}\n`);
+          continue;
+        }
+        throw err;
+      }
+      mcpPort = candidate;
+    }
+    if (mcpPort === undefined) {
+      throw new SetupError('未提供可用的 MCP 端口：请使用 --mcp-port 或 CONNECTOR_MCP_PORT 指定 1..65535 的可用端口', 2);
+    }
+  } else if (savedMcpPort !== undefined) {
+    mcpPort = savedMcpPort;
+  } else if (derivedMcpPort !== undefined) {
+    mcpPort = derivedMcpPort;
+  } else {
+    throw new SetupError(
+      `无法推导 MCP 端口：listen_port=${listenPort} 时 listen_port + 1 超出 1..65535；请使用 --mcp-port 或 CONNECTOR_MCP_PORT 指定`,
+      2,
+    );
   }
 
   const publicFetchInput =
@@ -1787,9 +1900,10 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   }
   io.stdout(`证书 SAN：${sans.join(', ')}\n`);
 
-  // --- preflight local paths and port before contacting the center or creating side effects
+  // --- preflight local paths and ports before contacting the center or creating side effects
   preflightLocalTargets(layout, storageDir, false);
   await assertPortAvailable(listenHost, listenPort);
+  await assertPortAvailable(MCP_LOOPBACK_HOST, mcpPort, { label: 'MCP HTTP 回环端口', flag: '--mcp-port' });
 
   // --- CA trust (download fingerprint check, existing file, or system trust) + center TLS check
   const trusted = await acquireTrustedCa(io, canPrompt, args, centerUrl, existing.defaults.caCertFile);
@@ -2190,6 +2304,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     ...(trusted.writeFile ? { ca_cert_file: layout.caOutputFile } : {}),
     listen_host: listenHost,
     listen_port: listenPort,
+    mcp_listen_port: mcpPort,
     tls_cert_file: layout.tlsCertOutputFile,
     tls_key_file: layout.tlsKeyOutputFile,
     public_fetch_url: publicFetchUrl,
@@ -2247,6 +2362,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       username: actingUser.username,
       tlsInfo,
       tlsMode,
+      mcpPort,
       ...(systemTrustResult !== undefined ? { systemTrust: systemTrustResult } : {}),
       installSystemCaRequested: installSystemCa,
     }),

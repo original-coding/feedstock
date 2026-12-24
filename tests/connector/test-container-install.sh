@@ -382,10 +382,19 @@ case "$cmd" in
       control_entry="$(get --control-entry "$@")"
       process_state="$(get --process-state "$@")"
       source_version="$(get --source-version "$@")"
+      mcp_url=""
+      if [ -f "$display_data_dir/connector.json" ] && command -v node >/dev/null 2>&1; then
+        mcp_url="$(node -e 'const fs=require("fs");try{const c=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const lp=Number(c.listen_port);const raw=Number(c.mcp_listen_port);const mp=Number.isInteger(raw)&&raw>=1&&raw<=65535&&raw!==lp?raw:lp+1;if(lp>=1&&lp<=65535&&mp>=1&&mp<=65535&&mp!==lp)process.stdout.write("http://127.0.0.1:"+mp+"/mcp");}catch{}' "$display_data_dir/connector.json" 2>/dev/null || true)"
+      fi
       if [ "$json" -eq 1 ]; then
         if [ "$sub" = "info" ]; then
-          printf '{"install_format":1,"install_kind":"%s","install_dir":"%s","config_path":"%s/connector.json","pat_file":"%s/secrets/pat.txt","center_url":"https://127.0.0.1:19443","control_entry":"%s","source_version":"%s"}\n' \
-            "$kind" "$install_dir" "$display_data_dir" "$display_data_dir" "$control_entry" "$source_version"
+          if [ -n "$mcp_url" ]; then
+            printf '{"install_format":1,"install_kind":"%s","install_dir":"%s","config_path":"%s/connector.json","pat_file":"%s/secrets/pat.txt","center_url":"https://127.0.0.1:19443","control_entry":"%s","source_version":"%s","mcp_url":"%s"}\n' \
+              "$kind" "$install_dir" "$display_data_dir" "$display_data_dir" "$control_entry" "$source_version" "$mcp_url"
+          else
+            printf '{"install_format":1,"install_kind":"%s","install_dir":"%s","config_path":"%s/connector.json","pat_file":"%s/secrets/pat.txt","center_url":"https://127.0.0.1:19443","control_entry":"%s","source_version":"%s","mcp_url":null}\n' \
+              "$kind" "$install_dir" "$display_data_dir" "$display_data_dir" "$control_entry" "$source_version"
+          fi
         else
           printf '{"install_kind":"%s","install_dir":"%s","config_path":"%s/connector.json","pat_file":"%s/secrets/pat.txt","center_url":"https://127.0.0.1:19443","process_state":"%s","online":"unknown","control_entry":"%s"}\n' \
             "$kind" "$install_dir" "$display_data_dir" "$display_data_dir" "$process_state" "$control_entry"
@@ -396,12 +405,14 @@ case "$cmd" in
       exit 0
     fi
     if [ "$has_setup" -eq 1 ]; then
-      data_src=""; listen_port="9044"; prev=""
+      data_src=""; listen_port="9044"; mcp_port=""; prev=""
       for a in "$@"; do
         if [ "$prev" = "-v" ]; then case "$a" in *:/data) data_src="${a%:/data}" ;; esac; fi
         if [ "$prev" = "--listen-port" ]; then listen_port="$a"; fi
+        if [ "$prev" = "--mcp-port" ]; then mcp_port="$a"; fi
         prev="$a"
       done
+      [ -n "$mcp_port" ] || mcp_port=$((listen_port + 1))
       if [ -n "$data_src" ]; then
         mkdir -p "$data_src/secrets" "$data_src/storage"
         cat >"$data_src/connector.json" <<JSON
@@ -411,6 +422,7 @@ case "$cmd" in
   "center_url": "https://127.0.0.1:19443",
   "listen_host": "0.0.0.0",
   "listen_port": $listen_port,
+  "mcp_listen_port": $mcp_port,
   "tls_cert_file": "/data/secrets/tls.crt",
   "tls_key_file": "/data/secrets/tls.key",
   "public_fetch_url": "https://127.0.0.1:$listen_port/v1/files/content",
@@ -557,6 +569,8 @@ assert_contains "帮助包含全局 CLI" "$HELP_TEXT" "feedstock-connector"
 assert_contains "帮助包含控制入口" "$HELP_TEXT" "connector.sh"
 assert_contains "帮助包含卸载" "$HELP_TEXT" "uninstall"
 assert_contains "帮助包含升级/重新配置说明" "$HELP_TEXT" "--reconfigure"
+assert_contains "帮助包含 --mcp-port" "$HELP_TEXT" "--mcp-port"
+assert_contains "帮助说明 MCP 端口默认" "$HELP_TEXT" "连接器端口 + 1"
 assert_not_contains "帮助不再提及技能目录" "$HELP_TEXT" "skills"
 assert_not_contains "帮助不再提及旧 up/down 命令面" "$HELP_TEXT" "down --volumes"
 
@@ -576,6 +590,7 @@ INSTALL_A="$TMP/install-a"
 CLI_A="$TMP/cli-a"
 PROJECT_A="fc-install-a"
 PORT_A=19044
+MCP_A=19045
 # 预置旧技能目录（顶层与 data/），首次安装应清理且不因白名单拒绝。
 mkdir -p "$INSTALL_A/skills/feedstock-data-governance" "$INSTALL_A/data/skills/feedstock-data-governance"
 printf 'old skill\n' >"$INSTALL_A/skills/feedstock-data-governance/SKILL.md"
@@ -586,7 +601,7 @@ printf 'pre-existing data\n' >"$INSTALL_A/data/keep.txt"
 run_with_env bash "$PKG/install-connector.sh" --non-interactive \
   --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --cli-dir "$CLI_A"
 assert_rc "首次安装退出 0" 0
-assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --public-fetch-url https://localhost:$PORT_A/v1/files/content --non-interactive"
+assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --mcp-port $MCP_A --public-fetch-url https://localhost:$PORT_A/v1/files/content --non-interactive"
 assert_no_secrets "首次安装输出" "$OUT$ERR"
 assert_contains "首次安装提示全局 CLI 已安装" "$OUT$ERR" "全局 CLI 已安装"
 assert_contains "安装输出显示全局 CLI 路径" "$OUT$ERR" "$CLI_A/feedstock-connector"
@@ -616,6 +631,8 @@ assert_eq "install.env INSTALL_KIND=container" "container" "$(env_get "$STATE_A"
 assert_eq "install.env INSTALL_DIR" "$INSTALL_A" "$(env_get "$STATE_A" INSTALL_DIR)"
 assert_eq "install.env CONNECTOR_DATA_DIR" "$INSTALL_A/data" "$(env_get "$STATE_A" CONNECTOR_DATA_DIR)"
 assert_eq "install.env CONNECTOR_PORT" "$PORT_A" "$(env_get "$STATE_A" CONNECTOR_PORT)"
+assert_eq "install.env MCP_PORT" "$MCP_A" "$(env_get "$STATE_A" MCP_PORT)"
+assert_eq "connector.json mcp_listen_port" "$MCP_A" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
 assert_eq "install.env PROJECT_NAME" "$PROJECT_A" "$(env_get "$STATE_A" PROJECT_NAME)"
 assert_eq "install.env CONNECTOR_IMAGE" "${PROJECT_A}-connector:${PKG_VERSION}" "$(env_get "$STATE_A" CONNECTOR_IMAGE)"
 assert_eq "install.env CONNECTOR_UID" "$(id -u)" "$(env_get "$STATE_A" CONNECTOR_UID)"
@@ -674,6 +691,7 @@ printf '%s' "$OUT" >"$TMP/info-a.json"
 assert_valid_json "$TMP/info-a.json" "info --json 输出合法 JSON"
 assert_eq "info install_kind" "container" "$(json_field "$TMP/info-a.json" install_kind)"
 assert_eq "info source_version" "$PKG_VERSION" "$(json_field "$TMP/info-a.json" source_version)"
+assert_eq "info mcp_url 使用默认 MCP 端口" "http://127.0.0.1:$MCP_A/mcp" "$(json_field "$TMP/info-a.json" mcp_url)"
 
 # PATH 调用：模拟新终端在任意目录直接调用 feedstock-connector。
 RUN_PATH="$CLI_A:$STUB_BIN:$BASE_PATH" run_with_env bash -c 'feedstock-connector --version'
@@ -760,6 +778,71 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 2b. --mcp-port / CONNECTOR_MCP_PORT：校验、冲突、占用预检、自定义与 install.env
+# ---------------------------------------------------------------------------
+section "--mcp-port 参数、预检与自定义端口"
+
+for bad_mcp in 0 70000 abc; do
+  BAD_DIR="$TMP/install-bad-mcp-$bad_mcp"
+  run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$BAD_DIR" --project-name fc-bad-mcp --port 19100 --mcp-port "$bad_mcp" --cli-dir "$TMP/cli-bad-mcp"
+  assert_nonzero_rc "非法 --mcp-port $bad_mcp 被拒绝"
+  assert_contains "非法 --mcp-port $bad_mcp 提示 MCP 端口" "$ERR" "MCP 端口"
+  assert_no_file "非法 --mcp-port $bad_mcp 不创建安装目录" "$BAD_DIR"
+done
+
+run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$TMP/install-mcp-conflict" --project-name fc-mcp-conflict --port 19100 --mcp-port 19100 --cli-dir "$TMP/cli-mcp-conflict"
+assert_nonzero_rc "MCP 端口等于连接器端口被拒绝"
+assert_contains "MCP 端口等于连接器端口提示" "$ERR" "MCP 端口不能与连接器端口相同"
+assert_no_file "端口冲突不创建安装目录" "$TMP/install-mcp-conflict"
+
+# 首次安装预检 MCP 端口被占用：失败且不调用 Docker。
+: >"$DOCKER_LOG"
+"$NODE_BIN" -e 'const net=require("node:net");const s=net.createServer();s.listen(Number(process.argv[1]),"127.0.0.1",()=>{console.log("ready");});setTimeout(()=>process.exit(0),30000);' 19112 >"$TMP/block-mcp.log" 2>&1 &
+BLOCK_MCP_PID=$!
+for _ in $(seq 1 50); do grep -q ready "$TMP/block-mcp.log" 2>/dev/null && break; sleep 0.1; done
+run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$TMP/install-mcp-busy" --project-name fc-mcp-busy --port 19110 --mcp-port 19112 --cli-dir "$TMP/cli-mcp-busy"
+kill "$BLOCK_MCP_PID" 2>/dev/null || true
+wait "$BLOCK_MCP_PID" 2>/dev/null || true
+assert_nonzero_rc "MCP 端口被占用时安装器失败"
+assert_contains "MCP 端口被占用提示 MCP 端口" "$ERR" "MCP 端口"
+assert_contains "MCP 端口被占用提示占用" "$ERR" "已被占用"
+assert_no_file "MCP 端口被占用不创建安装目录" "$TMP/install-mcp-busy"
+assert_not_contains "MCP 端口被占用时不加载镜像/不启动容器" "$(cat "$DOCKER_LOG")" "load -i"
+assert_not_contains "MCP 端口被占用时不运行 setup 容器" "$(cat "$DOCKER_LOG")" "run --rm"
+
+# 自定义 --mcp-port：写入配置/install.env，传给 setup，info/mcp config 使用该端口。
+INSTALL_MCP="$TMP/install-mcp-custom"
+CLI_MCP="$TMP/cli-mcp-custom"
+: >"$DOCKER_LOG"
+run_with_env bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_MCP" --project-name fc-mcp-custom --port 19120 --mcp-port 19122 --cli-dir "$CLI_MCP"
+assert_rc "自定义 --mcp-port 安装退出 0" 0
+assert_eq "自定义 mcp_listen_port 写入 connector.json" "19122" "$(json_field "$INSTALL_MCP/data/connector.json" mcp_listen_port)"
+assert_eq "自定义 MCP 端口写入 install.env MCP_PORT" "19122" "$(env_get "$INSTALL_MCP/install.env" MCP_PORT)"
+assert_contains "自定义 --mcp-port 传给 setup" "$(cat "$DOCKER_LOG")" "--mcp-port 19122"
+assert_contains "install-info 显示 MCP 地址" "$(cat "$INSTALL_MCP/install-info.txt")" "http://127.0.0.1:19122/mcp"
+run_with_env "$CLI_MCP/feedstock-connector" --home "$INSTALL_MCP" info --json
+assert_rc "自定义 MCP 安装后 info --json 退出 0" 0
+printf '%s' "$OUT" >"$TMP/info-mcp-custom.json"
+assert_eq "info mcp_url 使用自定义 MCP 端口" "http://127.0.0.1:19122/mcp" "$(json_field "$TMP/info-mcp-custom.json" mcp_url)"
+run_with_env "$CLI_MCP/feedstock-connector" --home "$INSTALL_MCP" mcp config --client
+assert_rc "自定义 MCP 安装后 mcp config --client 退出 0" 0
+assert_eq "mcp config --client 使用自定义 MCP 端口" "http://127.0.0.1:19122/mcp" "$(printf '%s' "$OUT" | "$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(j.mcpServers.feedstock_mcp.url);')"
+run_with_env "$CLI_MCP/feedstock-connector" --home "$INSTALL_MCP" uninstall --yes
+assert_rc "自定义 MCP 安装可卸载" 0
+
+# CONNECTOR_MCP_PORT 环境变量（未传 --mcp-port）。
+INSTALL_MCP_ENV="$TMP/install-mcp-env"
+CLI_MCP_ENV="$TMP/cli-mcp-env"
+: >"$DOCKER_LOG"
+run_with_env env CONNECTOR_MCP_PORT=19132 bash "$PKG/install-connector.sh" --non-interactive --install-dir "$INSTALL_MCP_ENV" --project-name fc-mcp-env --port 19130 --cli-dir "$CLI_MCP_ENV"
+assert_rc "CONNECTOR_MCP_PORT 安装退出 0" 0
+assert_eq "CONNECTOR_MCP_PORT 写入 connector.json" "19132" "$(json_field "$INSTALL_MCP_ENV/data/connector.json" mcp_listen_port)"
+assert_eq "CONNECTOR_MCP_PORT 写入 install.env MCP_PORT" "19132" "$(env_get "$INSTALL_MCP_ENV/install.env" MCP_PORT)"
+assert_contains "CONNECTOR_MCP_PORT 传给 setup" "$(cat "$DOCKER_LOG")" "--mcp-port 19132"
+run_with_env "$CLI_MCP_ENV/feedstock-connector" --home "$INSTALL_MCP_ENV" uninstall --yes
+assert_rc "CONNECTOR_MCP_PORT 安装可卸载" 0
+
+# ---------------------------------------------------------------------------
 # 3. 升级：保留 data、清理旧 skills、拒绝切换安装形态
 # ---------------------------------------------------------------------------
 section "升级与安装形态校验"
@@ -779,6 +862,8 @@ assert_file "升级保留 setup 生成的 storage" "$INSTALL_A/data/storage/sent
 assert_no_file "升级清理旧顶层 skills/" "$INSTALL_A/skills"
 assert_no_file "升级清理旧 data/skills" "$INSTALL_A/data/skills"
 assert_eq "升级不重新运行 setup" "0" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+assert_eq "升级保留 install.env MCP_PORT" "$MCP_A" "$(env_get "$STATE_A" MCP_PORT)"
+assert_eq "升级保留 connector.json mcp_listen_port" "$MCP_A" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
 assert_eq "升级保留 INSTALLED_AT" "$INSTALLED_AT_A" "$(env_get "$STATE_A" INSTALLED_AT)"
 assert_eq "升级保留 INSTALL_KIND=container" "container" "$(env_get "$STATE_A" INSTALL_KIND)"
 assert_eq "升级保持 GLOBAL_CLI_PATH" "$CLI_A/feedstock-connector" "$(env_get "$STATE_A" GLOBAL_CLI_PATH)"
@@ -787,11 +872,24 @@ assert_contains "升级自动更新 marker 全局 CLI（无需 --force-cli）" "
 assert_contains "升级输出显示全局 CLI 路径" "$OUT$ERR" "$CLI_A/feedstock-connector"
 assert_no_secrets "升级输出" "$OUT$ERR"
 
-# --reconfigure：停服后重新运行 setup，仍保留 data/ 与既有数据文件。
+# 变更 MCP 端口但未 --reconfigure：拒绝且不改动现有安装。
+MCP_NEW=19047
 : >"$DOCKER_STATE/setup-count"
 : >"$DOCKER_LOG"
 run_with_env bash "$PKG/install-connector.sh" --non-interactive \
-  --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --cli-dir "$CLI_A" --reconfigure
+  --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --mcp-port "$MCP_NEW" --cli-dir "$CLI_A"
+assert_nonzero_rc "未 --reconfigure 变更 MCP 端口被拒绝"
+assert_contains "变更 MCP 端口提示使用 --reconfigure" "$ERR" "变更 MCP 端口"
+assert_contains "变更 MCP 端口提示 --reconfigure" "$ERR" "--reconfigure"
+assert_eq "拒绝后未重新运行 setup" "0" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+assert_eq "拒绝后 install.env MCP_PORT 保持原值" "$MCP_A" "$(env_get "$STATE_A" MCP_PORT)"
+assert_eq "拒绝后 connector.json mcp_listen_port 保持原值" "$MCP_A" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
+
+# --reconfigure：停服后重新运行 setup，仍保留 data/ 与既有数据文件，并更新 MCP 端口。
+: >"$DOCKER_STATE/setup-count"
+: >"$DOCKER_LOG"
+run_with_env bash "$PKG/install-connector.sh" --non-interactive \
+  --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --mcp-port "$MCP_NEW" --cli-dir "$CLI_A" --reconfigure
 assert_rc "同目录 --reconfigure 退出 0" 0
 assert_eq "--reconfigure 重新运行 setup" "1" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
 assert_contains "--reconfigure 先停止容器" "$(cat "$DOCKER_LOG")" "down --remove-orphans"
@@ -800,6 +898,10 @@ assert_file "--reconfigure 保留 data/ 既有文件" "$INSTALL_A/data/keep.txt"
 assert_eq "--reconfigure 保留 INSTALLED_AT" "$INSTALLED_AT_A" "$(env_get "$STATE_A" INSTALLED_AT)"
 assert_eq "--reconfigure 保留 GLOBAL_CLI_PATH" "$CLI_A/feedstock-connector" "$(env_get "$STATE_A" GLOBAL_CLI_PATH)"
 assert_eq "--reconfigure 后指针仍指向本实例" "$INSTALL_A" "$(cat "$POINTER_A")"
+assert_eq "--reconfigure 更新 connector.json mcp_listen_port" "$MCP_NEW" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
+assert_eq "--reconfigure 更新 install.env MCP_PORT" "$MCP_NEW" "$(env_get "$STATE_A" MCP_PORT)"
+assert_contains "--reconfigure 向 setup 传入新 --mcp-port" "$(cat "$DOCKER_LOG")" "--mcp-port $MCP_NEW"
+MCP_A="$MCP_NEW"
 
 # 同目录切换安装形态应被拒绝（container 安装目录不能改作 standalone）。
 INSTALL_SWITCH="$TMP/install-switch"
@@ -921,7 +1023,7 @@ if command -v script >/dev/null 2>&1; then
   printf '#!/bin/sh\necho other cli\n' >"$CLI_PTY1/feedstock-connector"
   chmod 0755 "$CLI_PTY1/feedstock-connector"
   PTY1_BEFORE="$(sha256sum "$CLI_PTY1/feedstock-connector" | awk '{print $1}')"
-  run_pty_install $'\n\n\ny\nn\n' "$INSTALL_PTY1" fc-install-pty1 19049 "$CLI_PTY1"
+  run_pty_install $'\n\n\n\ny\nn\n' "$INSTALL_PTY1" fc-install-pty1 19049 "$CLI_PTY1"
   assert_rc "交互模式冲突默认取消退出 3" 3
   assert_contains "交互模式询问清空并替换" "$OUT$ERR" "清空并替换"
   assert_eq "交互模式取消后未知文件未被覆盖" "$PTY1_BEFORE" "$(sha256sum "$CLI_PTY1/feedstock-connector" | awk '{print $1}')"
@@ -935,7 +1037,7 @@ if command -v script >/dev/null 2>&1; then
   mkdir -p "$CLI_PTY2"
   printf '#!/bin/sh\necho other cli\n' >"$CLI_PTY2/feedstock-connector"
   chmod 0755 "$CLI_PTY2/feedstock-connector"
-  run_pty_install $'\n\n\ny\ny\n' "$INSTALL_PTY2" fc-install-pty2 19051 "$CLI_PTY2"
+  run_pty_install $'\n\n\n\ny\ny\n' "$INSTALL_PTY2" fc-install-pty2 19051 "$CLI_PTY2"
   assert_rc "交互模式确认替换退出 0" 0
   assert_contains "交互模式确认后写入本项目 marker" "$(cat "$CLI_PTY2/feedstock-connector")" "# feedstock-connector-managed: v1"
   assert_eq "交互模式确认后写入 GLOBAL_CLI_PATH" "$CLI_PTY2/feedstock-connector" "$(env_get "$INSTALL_PTY2/install.env" GLOBAL_CLI_PATH)"
@@ -1391,7 +1493,7 @@ assert_eq "容器 mcp config 不调用 Docker" "" "$(cat "$DOCKER_LOG")"
 printf '%s' "$OUT" >"$TMP/mcp-config-container.json"
 assert_valid_json "$TMP/mcp-config-container.json" "容器 mcp config 输出合法 JSON"
 assert_eq "mcp config 字段固定" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$(json_keys "$TMP/mcp-config-container.json")"
-assert_eq "mcp config URL 使用容器端口" "https://127.0.0.1:$PORT_A/mcp" "$(json_field "$TMP/mcp-config-container.json" url)"
+assert_eq "mcp config URL 使用 MCP 回环端口" "http://127.0.0.1:$MCP_A/mcp" "$(json_field "$TMP/mcp-config-container.json" url)"
 assert_eq "mcp config transport" "streamable-http" "$(json_field "$TMP/mcp-config-container.json" transport)"
 assert_eq "mcp config data_dir 为宿主数据目录" "$INSTALL_A/data" "$(json_field "$TMP/mcp-config-container.json" data_dir)"
 assert_eq "mcp config ca_file 为 null（系统信任）" "null" "$(json_field "$TMP/mcp-config-container.json" ca_file)"
@@ -1410,7 +1512,7 @@ assert_eq "容器 mcp config --client 不调用 Docker" "" "$(cat "$DOCKER_LOG")
 printf '%s' "$OUT" >"$TMP/mcp-client-container.json"
 assert_valid_json "$TMP/mcp-client-container.json" "容器 mcp config --client 输出合法 JSON"
 assert_eq "mcp config --client 顶层仅 mcpServers" "mcpServers" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-client-container.json")"
-assert_eq "mcp config --client 条目仅 url/headers" "url,headers|https://127.0.0.1:$PORT_A/mcp|Bearer fspat_installer_stub_secret_pat_0123456789" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client-container.json")"
+assert_eq "mcp config --client 条目仅 url/headers" "url,headers|http://127.0.0.1:$MCP_A/mcp|Bearer fspat_installer_stub_secret_pat_0123456789" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(e).join(",")+"|"+e.url+"|"+e.headers.Authorization);' "$TMP/mcp-client-container.json")"
 assert_not_contains "mcp config --client 不含 type" "$OUT" '"type"'
 assert_not_contains "mcp config --client 不含 mcp_servers" "$OUT" "mcp_servers"
 assert_contains "mcp config --client 含 PAT" "$OUT" "fspat_installer_stub_secret_pat_0123456789"

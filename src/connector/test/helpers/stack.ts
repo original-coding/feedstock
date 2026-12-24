@@ -10,7 +10,7 @@ import { loadConfig, type ConnectorConfig } from '../../src/config';
 import { Storage } from '../../src/storage';
 import type { TestCerts } from './certs';
 import { FakeCenter } from './fake-center';
-import { httpsRequest, type HttpResult } from './https-client';
+import { httpRequest, httpsRequest, type HttpResult } from './https-client';
 import { makeTempDir, removeDir } from './tmp';
 
 export const TEST_CONNECTOR_ID = '11111111-2222-4333-8444-555555555555';
@@ -23,17 +23,31 @@ export function sha256(data: string | Buffer): string {
 }
 
 export function getFreePort(host = '0.0.0.0'): Promise<number> {
+  // Pick a random port from a non-ephemeral range instead of asking the OS for port 0:
+  // sequential ephemeral allocation would hand out port+1 to the next call, colliding with
+  // default MCP ports (listen_port + 1) in parallel test files.
   return new Promise((resolvePromise, reject) => {
-    const srv = createServer();
-    srv.once('error', reject);
-    srv.listen(0, host, () => {
-      const address = srv.address();
-      const port = address && typeof address === 'object' ? address.port : 0;
-      srv.close(() => resolvePromise(port));
-    });
+    let attempts = 0;
+    const tryOnce = (): void => {
+      attempts += 1;
+      const candidate = 20_000 + Math.floor(Math.random() * 40_000);
+      const srv = createServer();
+      const onError = (): void => {
+        srv.off('listening', onListening);
+        if (attempts >= 200) reject(new Error('unable to allocate a free port'));
+        else tryOnce();
+      };
+      const onListening = (): void => {
+        srv.off('error', onError);
+        srv.close(() => resolvePromise(candidate));
+      };
+      srv.once('error', onError);
+      srv.once('listening', onListening);
+      srv.listen(candidate, host);
+    };
+    tryOnce();
   });
 }
-
 export interface SnapshotFileSpec {
   path: string;
   content: string | Buffer;
@@ -50,6 +64,8 @@ export interface SnapshotFileSpec {
 export interface StackOptions {
   certs: TestCerts;
   listenHost?: string;
+  /** Explicit connector HTTPS port (default: a free port). */
+  listenPort?: number;
   heartbeatIntervalMs?: number;
   allowedOrigins?: string[];
   localApiUrl?: string;
@@ -61,6 +77,11 @@ export interface StackOptions {
   autoStart?: boolean;
   /** Connector PAT written to <data>/secrets/pat.txt (default TEST_PAT); null leaves the file absent. */
   mcpPat?: string | null;
+  /**
+   * Local MCP HTTP loopback port. Default: a free loopback port written to mcp_listen_port.
+   * Pass null to omit mcp_listen_port and exercise the default listen_port + 1 derivation.
+   */
+  mcpPort?: number | null;
   /**
    * Override storage_dir (default `<data>/storage`). The config file stays at
    * `<data>/connector.json` and the PAT always at `<data>/secrets/pat.txt`.
@@ -77,6 +98,8 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** Send the body with chunked transfer encoding (no Content-Length header). */
   chunked?: boolean;
+  /** Omit the Host header (HTTP/1.0 style) to exercise the MCP Host allowlist. */
+  omitHost?: boolean;
 }
 
 export interface Stack {
@@ -86,8 +109,10 @@ export interface Stack {
   patFile: string;
   certs: TestCerts;
   port: number;
+  mcpPort: number;
   host: string;
   baseUrl: string;
+  mcpBaseUrl: string;
   config: ConnectorConfig;
   configPath: string;
   center: FakeCenter;
@@ -96,6 +121,9 @@ export interface Stack {
   connector: ConnectorHandle | undefined;
   url: (path: string, host?: string) => string;
   request: (path: string, options?: RequestOptions) => Promise<HttpResult>;
+  mcpUrl: (path: string, host?: string) => string;
+  /** Request against the local MCP HTTP loopback listener (plain HTTP). */
+  mcpRequest: (path: string, options?: RequestOptions) => Promise<HttpResult>;
   snapshot: (
     project: { name: string; summary?: string; tags?: string[] },
     files: SnapshotFileSpec[],
@@ -148,7 +176,24 @@ export async function startStack(options: StackOptions): Promise<Stack> {
   await center.start();
 
   const listenHost = options.listenHost ?? '127.0.0.1';
-  const port = await getFreePort(listenHost === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1');
+  const port = options.listenPort ?? (await getFreePort(listenHost === '0.0.0.0' ? '0.0.0.0' : '127.0.0.1'));
+  const configOverrides = options.configOverrides ?? {};
+  let mcpPort: number;
+  if (configOverrides.mcp_listen_port !== undefined) {
+    mcpPort = Number(configOverrides.mcp_listen_port);
+  } else if (options.mcpPort === null) {
+    mcpPort = port + 1;
+  } else if (options.mcpPort !== undefined) {
+    mcpPort = options.mcpPort;
+  } else {
+    mcpPort = await getFreePort('127.0.0.1');
+  }
+  // Explicit configOverrides.mcp_listen_port is spread below; otherwise use the chosen free MCP
+  // port (or omit it when mcpPort === null to exercise default listen_port + 1 derivation).
+  const mcpPortConfig =
+    configOverrides.mcp_listen_port !== undefined || options.mcpPort === null
+      ? {}
+      : { mcp_listen_port: mcpPort };
   const rawConfig: Record<string, unknown> = {
     connector_id: TEST_CONNECTOR_ID,
     credential: TEST_CREDENTIAL,
@@ -164,7 +209,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     software_version: '0.1.0-test',
     heartbeat_interval_ms: options.disableHeartbeat ? 3_600_000 : options.heartbeatIntervalMs ?? 3_600_000,
     ...(options.localApiUrl !== undefined ? { local_api_url: options.localApiUrl } : {}),
-    ...(options.configOverrides ?? {}),
+    ...mcpPortConfig,
+    ...configOverrides,
   };
   const configPath = join(dataDir, 'connector.json');
   writeFileSync(configPath, JSON.stringify(rawConfig, null, 2));
@@ -178,8 +224,10 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     patFile,
     certs,
     port,
+    mcpPort,
     host: '127.0.0.1',
     baseUrl: `https://127.0.0.1:${port}`,
+    mcpBaseUrl: `http://127.0.0.1:${mcpPort}`,
     config,
     configPath,
     center,
@@ -187,6 +235,7 @@ export async function startStack(options: StackOptions): Promise<Stack> {
     logRecords: () => logs.map((line) => JSON.parse(line)),
     connector: undefined,
     url: (path: string, host = '127.0.0.1') => `https://${host}:${port}${path}`,
+    mcpUrl: (path: string, host = '127.0.0.1') => `http://${host}:${mcpPort}${path}`,
     async request(path: string, reqOptions: RequestOptions = {}) {
       const host = reqOptions.host ?? '127.0.0.1';
       const target = path.startsWith('http') ? path : `https://${host}:${port}${path}`;
@@ -199,6 +248,21 @@ export async function startStack(options: StackOptions): Promise<Stack> {
         chunked: reqOptions.chunked,
         connectHost: reqOptions.host ?? '127.0.0.1',
         connectPort: port,
+      });
+    },
+    async mcpRequest(path: string, reqOptions: RequestOptions = {}) {
+      const target = path.startsWith('http') ? path : `${stack.mcpBaseUrl}${path}`;
+      const headers: Record<string, string> = { ...(reqOptions.headers ?? {}) };
+      if (reqOptions.host !== undefined && headers.Host === undefined && headers.host === undefined) {
+        headers.Host = reqOptions.host;
+      }
+      return httpRequest(target, {
+        method: reqOptions.method ?? 'POST',
+        headers,
+        body: reqOptions.body,
+        timeoutMs: reqOptions.timeoutMs,
+        chunked: reqOptions.chunked,
+        setHost: reqOptions.omitHost !== true,
       });
     },
     snapshot(project, files) {

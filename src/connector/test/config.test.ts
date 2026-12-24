@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigError, loadConfig, parseConfig } from '../src/config';
+import { ConfigError, deriveMcpListenPort, loadConfig, parseConfig } from '../src/config';
 import { makeTempDir, removeDir } from './helpers/tmp';
 
 const VALID = {
@@ -49,12 +49,14 @@ test('valid config parses and keeps all fields', () => {
   assert.equal(config.heartbeat_interval_ms, 15000);
   assert.equal(config.local_api_url, 'https://127.0.0.1:9443');
   assert.equal(config.storage_dir, '/abs/storage');
+  assert.equal(config.mcp_listen_port, 9444, 'mcp_listen_port defaults to listen_port + 1');
 });
 
 test('config.example.json is valid', () => {
   const raw = JSON.parse(readFileSync(join(__dirname, '../config.example.json'), 'utf8'));
   const config = parseConfig(raw);
   assert.equal(config.listen_port, 9044);
+  assert.equal(config.mcp_listen_port, 9045);
   assert.equal(config.heartbeat_interval_ms, 15000);
   assert.equal(config.local_api_url, 'https://127.0.0.1:9044');
   assert.deepEqual(config.allowed_origins, ['https://localhost:9043']);
@@ -71,6 +73,27 @@ test('optional fields get documented defaults', () => {
   assert.equal(config.heartbeat_interval_ms, 15000);
   assert.deepEqual(config.allowed_origins, []);
   assert.equal(config.ca_cert_file, undefined);
+  assert.equal(config.mcp_listen_port, 9444);
+});
+
+test('mcp_listen_port accepts a custom loopback port and rejects invalid or conflicting values', () => {
+  const custom = parse({ mcp_listen_port: 19045 });
+  assert.equal(custom.mcp_listen_port, 19045);
+  // 65535 is a valid connector port only when mcp_listen_port is explicit.
+  const top = parse({ listen_port: 65535, mcp_listen_port: 1 });
+  assert.equal(top.mcp_listen_port, 1);
+  assert.equal(deriveMcpListenPort(65535), undefined);
+  for (const bad of [0, 65536, 9444.5, '9444', null, true, -1]) {
+    expectConfigError(() => parse({ mcp_listen_port: bad }), 'mcp_listen_port');
+  }
+  // mcp_listen_port must not equal listen_port.
+  const conflict = expectConfigError(() => parse({ mcp_listen_port: 9443 }), 'mcp_listen_port');
+  assert.match(conflict.message, /must not equal listen_port/);
+  // listen_port + 1 cannot be represented: require an explicit mcp_listen_port.
+  const overflow = expectConfigError(() => parse({ listen_port: 65535 }), 'mcp_listen_port');
+  assert.match(overflow.message, /listen_port \+ 1/);
+  // An explicit mcp_listen_port next to listen_port 65535 is fine.
+  expectConfigError(() => parseConfig({ ...VALID, listen_port: 65535, mcp_listen_port: 65535 }), 'mcp_listen_port');
 });
 
 test('relative file paths resolve against the config file directory', () => {

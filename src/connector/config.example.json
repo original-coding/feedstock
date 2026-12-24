@@ -5,6 +5,7 @@
   "ca_cert_file": "/etc/feedstock/certs/ca.crt",
   "listen_host": "0.0.0.0",
   "listen_port": 9044,
+  "mcp_listen_port": 9045,
   "tls_cert_file": "/etc/feedstock/certs/connector.crt",
   "tls_key_file": "/etc/feedstock/certs/connector.key",
   "public_fetch_url": "https://localhost:9044/v1/files/content",

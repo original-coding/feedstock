@@ -12,7 +12,7 @@
 连接器是安装在数据源一侧的数据平面组件，只使用一个对外 HTTPS 监听端口：
 
 - **本机项目接入**（`POST /v1/projects/ingest`，只接受本机回环直连）：校验输入与密级规则、校验/复制本地文件到内容寻址 blob、生成规范化快照与 `sha256-jcs-v1` 快照 hash、提交中心、在中心确认后原子切换当前快照。
-- **本地 MCP**（`POST /mcp`，只接受本机回环直连）：连接器 HTTPS 服务内嵌的本地 MCP 表面，复用同一端口、TLS 与 CA；使用连接器 PAT 认证，提供检索、项目详情、访问申请三个工具，只做协议适配与中心调用；不提供下载工具、stdio 或远端接入。
+- **本地 MCP**（`POST /mcp`，只接受本机回环直连）：连接器同进程在独立明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 内嵌的本地 MCP 表面（无 TLS/CA）；使用连接器 PAT 认证，提供检索、项目详情、访问申请三个工具，只做协议适配与中心调用；不提供下载工具、stdio 或远端接入。
 - **凭 ticket 取数**（`POST /v1/files/content`，可跨设备）：先向中心核销一次性 ticket，再按中心返回的项目/路径/hash 定位本地当前清单与 blob，校验 blob 的 SHA-256 后流式返回完整单文件。宿主机 CLI `feedstock-connector download` 与 Web/API 调用方共用该取数流程。
 - **CLI 下载与本地 MCP 配置**：全局 CLI `feedstock-connector download` 按项目详情与 ticket 取数流程下载单个文件到宿主机目标路径（容器形态经任务临时目录与宿主校验复制）；`feedstock-connector mcp config` 离线输出本地 MCP 的 URL、PAT、CA、数据目录与下载命令；`feedstock-connector ca download`/`ca trust` 在宿主侧导出部署 CA 并安装到系统信任（不要求连接器运行）。
 - **部署 CA 系统信任**：中心安装器、连接器 Linux 容器/独立包安装器、Windows 安装器与直接 `setup` 默认检查部署 CA 是否已受系统信任；未信任时交互确认（默认是）或非交互尝试安装，失败/拒绝给出手工命令并继续；容器/独立包由宿主安装器与控制入口在宿主侧处理，容器内不安装。详见 [connector-setup.md](connector-setup.md) 第 5.4–5.5 节。

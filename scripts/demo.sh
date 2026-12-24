@@ -35,6 +35,7 @@ TARGET_POS=""
 REF="main"
 CENTER_PORT="8543"
 CONNECTOR_PORTS="9543,9544"
+CONNECTOR_MCP_PORTS="9545,9546"
 PROJECT_NAME="feedstock-demo"
 NO_BUILD=0
 FORCE=0
@@ -103,6 +104,8 @@ load_target_env() {
   PS_SETUP="$APP_DIR/scripts/windows-demo-setup.ps1"
   IFS=',' read -r CONNECTOR_PORT_1 CONNECTOR_PORT_2 _conn_rest <<< "${DEMO_CONNECTOR_PORTS:-9543,9544}"
   unset _conn_rest
+  IFS=',' read -r CONNECTOR_MCP_PORT_1 CONNECTOR_MCP_PORT_2 _mcp_rest <<< "${DEMO_CONNECTOR_MCP_PORTS:-9545,9546}"
+  unset _mcp_rest
 }
 
 resolve_target() {
@@ -125,7 +128,7 @@ EOF
 }
 
 print_help() {
-  local target="" center="8543" conns="9543,9544" url="https://localhost:8543" version="（尚未部署）" ca="<部署目录>/app/docker/certs/test-ca.crt" deployed=0
+  local target="" center="8543" conns="9543,9544" mcp_ports="9545,9546" url="https://localhost:8543" version="（尚未部署）" ca="<部署目录>/app/docker/certs/test-ca.crt" deployed=0
   if [ -n "$SELF_TARGET" ]; then
     target="$SELF_TARGET"
   elif [ -n "$TARGET_ARG" ] && [ -f "${TARGET_ARG}/deploy.env" ]; then
@@ -135,6 +138,7 @@ print_help() {
     deployed=1
     center="$(target_var "$target" CENTER_PORT)"; center="${center:-8543}"
     conns="$(target_var "$target" DEMO_CONNECTOR_PORTS)"; conns="${conns:-9543,9544}"
+    mcp_ports="$(target_var "$target" DEMO_CONNECTOR_MCP_PORTS)"; mcp_ports="${mcp_ports:-9545,9546}"
     url="$(target_var "$target" WEB_ORIGIN)"; url="${url:-https://localhost:${center}}"
     version="$(target_var "$target" DEPLOY_REF)@$(target_var "$target" DEPLOY_COMMIT)"
     ca="$target/app/docker/certs/test-ca.crt"
@@ -158,7 +162,7 @@ feedstock 人工验收环境 — 单脚本部署与管理
   部署目录:   ${target:-（未指定；默认部署到 tmp/acceptance/feedstock-demo）}
   部署版本:   ${version}
   访问地址:   ${url}/
-  端口:       中心 ${center}；连接器 ${conns}（开发栈保留 8443/9443,9444；演示禁止使用这些端口）
+  端口:       中心 ${center}；连接器 HTTPS ${conns}；本地 MCP HTTP 回环 ${mcp_ports:-9545,9546}（开发栈保留 8443/9443,9444 与 MCP 9445,9446；演示禁止使用这些端口）
   演示账号:
 $(print_accounts)
   CA 证书:    ${ca}（固定测试 CA；Windows 安装一次即可，无需重复安装）
@@ -172,7 +176,8 @@ $(print_accounts)
                 选项: --dir <目录>（或位置参数）  部署父目录（默认 tmp/acceptance；实际环境目录为 <父目录>/<project-name>）
                       --ref <git-ref>             部署提交，默认 main（只含已提交内容）
                       --center-port <port>         中心端口，默认 8543
-                      --connector-ports <a,b>      两个连接器端口，默认 9543,9544
+                      --connector-ports <a,b>      两个连接器 HTTPS 端口，默认 9543,9544
+                      --connector-mcp-ports <a,b>  两个连接器本地 MCP HTTP 回环端口，默认 9545,9546（须与 HTTPS/中心端口不同）
                       --project-name <name>        Compose 项目/网络/镜像/连接器前缀，默认 feedstock-demo
                       --no-build                  复用已有镜像
                       --force                     允许写入非空且非既有演示部署的目录
@@ -198,7 +203,7 @@ $(print_accounts)
   help        显示本帮助
 
 示例:
-  # 1) 在开发仓库一键部署人工验收环境（默认父目录 tmp/acceptance；默认独立端口 8543 / 9543,9544）
+  # 1) 在开发仓库一键部署人工验收环境（默认父目录 tmp/acceptance；默认独立端口 8543 / HTTPS 9543,9544 / MCP 9545,9546）
   bash scripts/demo.sh deploy --dir tmp/acceptance
 
   # 2) 部署后的日常管理（目录内）
@@ -221,9 +226,9 @@ $(print_accounts)
 
 隔离说明:
   - 目标目录自包含：app/ 为提交快照，运行期在 app/tmp/；不挂载开发工作区；不自动跟随开发改动（更新需重新 deploy）。
-  - 默认独立标识: Compose 项目/网络 feedstock-demo；端口 ${center}/${conns}；镜像 feedstock-demo-*:<sha>；
+  - 默认独立标识: Compose 项目/网络 feedstock-demo；端口 ${center}/${conns}（MCP 回环 ${mcp_ports:-9545,9546}）；镜像 feedstock-demo-*:<sha>；
     数据卷 feedstock-demo_*；连接器容器 feedstock-demo-connector-*。
-  - 开发栈/E2E 默认: Compose 项目 feedstock；端口 8443/9443,9444；镜像 feedstock-*:local；可同时运行。
+  - 开发栈/E2E 默认: Compose 项目 feedstock；端口 8443/9443,9444（MCP 回环 9445,9446）；镜像 feedstock-*:local；可同时运行。
   - 人工验收环境默认位于项目 tmp/acceptance/feedstock-demo，也可放在仓库外目录；禁止使用开发默认端口 8443/9443,9444 与项目名 feedstock（脚本会拒绝）。
   - 重部署会先停旧演示并重置数据；零中断可用新目录 + 其他空闲端口/项目名切换。
   - 完整文档: docs/demo-deploy.md；部署目录内: DEPLOY-INFO.md、app/docs/demo-deploy.md。
@@ -259,6 +264,8 @@ cmd_deploy() {
       --center-port=*) CENTER_PORT="${1#--center-port=}"; shift ;;
       --connector-ports) CONNECTOR_PORTS="${2:?--connector-ports 需要端口}"; shift 2 ;;
       --connector-ports=*) CONNECTOR_PORTS="${1#--connector-ports=}"; shift ;;
+      --connector-mcp-ports) CONNECTOR_MCP_PORTS="${2:?--connector-mcp-ports 需要端口}"; shift 2 ;;
+      --connector-mcp-ports=*) CONNECTOR_MCP_PORTS="${1#--connector-mcp-ports=}"; shift ;;
       --project-name) PROJECT_NAME="${2:?--project-name 需要名称}"; shift 2 ;;
       --project-name=*) PROJECT_NAME="${1#--project-name=}"; shift ;;
       --no-build) NO_BUILD=1; shift ;;
@@ -303,10 +310,28 @@ cmd_deploy() {
   CONNECTOR_PORT_2="${_cports[1]}"
   unset _p _cports
   CONNECTOR_PORTS="${CONNECTOR_PORT_1},${CONNECTOR_PORT_2}"
-  for _p in "$CENTER_PORT" "$CONNECTOR_PORT_1" "$CONNECTOR_PORT_2"; do
+  IFS=',' read -r -a _mcports <<< "$CONNECTOR_MCP_PORTS"
+  if [ "${#_mcports[@]}" -ne 2 ]; then
+    die "--connector-mcp-ports 需要两个逗号分隔端口（张伟、王强），例如 9545,9546"
+  fi
+  for _p in "${_mcports[@]}"; do
+    if ! [[ "$_p" =~ ^[0-9]+$ ]] || [ "$_p" -lt 1 ] || [ "$_p" -gt 65535 ]; then
+      die "连接器 MCP 端口非法: $_p"
+    fi
     case "$_p" in
-      8443|9443|9444)
-        die "演示部署必须使用独立端口，不能使用开发栈默认端口 $_p（开发栈/E2E 使用 8443/9443,9444）；请使用默认 8543/9543,9544 或其他空闲端口" ;;
+      "$CENTER_PORT"|"$CONNECTOR_PORT_1"|"$CONNECTOR_PORT_2")
+        die "连接器 MCP 端口不能与中心/连接器 HTTPS 端口相同: $_p（MCP=${CONNECTOR_MCP_PORTS}，中心=${CENTER_PORT}，HTTPS=${CONNECTOR_PORTS}）" ;;
+    esac
+  done
+  if [ "${_mcports[0]}" = "${_mcports[1]}" ]; then die "两个连接器 MCP 端口不能相同: $CONNECTOR_MCP_PORTS"; fi
+  CONNECTOR_MCP_PORT_1="${_mcports[0]}"
+  CONNECTOR_MCP_PORT_2="${_mcports[1]}"
+  unset _p _mcports
+  CONNECTOR_MCP_PORTS="${CONNECTOR_MCP_PORT_1},${CONNECTOR_MCP_PORT_2}"
+  for _p in "$CENTER_PORT" "$CONNECTOR_PORT_1" "$CONNECTOR_PORT_2" "$CONNECTOR_MCP_PORT_1" "$CONNECTOR_MCP_PORT_2"; do
+    case "$_p" in
+      8443|9443|9444|9445|9446)
+        die "演示部署必须使用独立端口，不能使用开发栈默认端口 $_p（开发栈/E2E 使用 8443/9443,9444 与 MCP 9445,9446）；请使用默认 8543/9543,9544 与 MCP 9545,9546 或其他空闲端口" ;;
     esac
   done
   unset _p
@@ -348,11 +373,11 @@ cmd_deploy() {
   # 端口占用检查（避免与开发栈/其他演示冲突）。
   if command -v ss >/dev/null 2>&1; then
     _occupied=""
-    for _p in "$CENTER_PORT" "$CONNECTOR_PORT_1" "$CONNECTOR_PORT_2"; do
+    for _p in "$CENTER_PORT" "$CONNECTOR_PORT_1" "$CONNECTOR_PORT_2" "$CONNECTOR_MCP_PORT_1" "$CONNECTOR_MCP_PORT_2"; do
       if ss -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${_p}$"; then _occupied="${_occupied} ${_p}"; fi
     done
     if [ -n "$_occupied" ]; then
-      die "以下宿主端口已被占用:${_occupied}（开发栈默认使用 8443/9443,9444；可直接改用空闲端口，或先停止占用进程/旧演示）"
+      die "以下宿主端口已被占用:${_occupied}（开发栈默认使用 8443/9443,9444 与 MCP 9445,9446；可直接改用空闲端口，或先停止占用进程/旧演示）"
     fi
     unset _p _occupied
   fi
@@ -375,13 +400,14 @@ cmd_deploy() {
     printf 'WEB_ORIGIN=%q\n' "$WEB_ORIGIN"
     printf 'CONNECTOR_CONTAINER_PREFIX=%q\n' "$CONNECTOR_PREFIX"
     printf 'DEMO_CONNECTOR_PORTS=%q\n' "$CONNECTOR_PORTS"
+    printf 'DEMO_CONNECTOR_MCP_PORTS=%q\n' "$CONNECTOR_MCP_PORTS"
     printf 'CENTER_IMAGE=%q\n' "$CENTER_IMAGE"
     printf 'EMBEDDING_IMAGE=%q\n' "$EMBEDDING_IMAGE"
   } >"$TARGET/deploy.env"
   chmod 0644 "$TARGET/deploy.env"
 
   # ---- 在目标目录内构建并启动（不引用开发工作区）----
-  log "在目标目录构建并启动独立演示栈（Compose 项目 ${PROJECT_NAME}，端口 ${CENTER_PORT} / ${CONNECTOR_PORTS}）..."
+  log "在目标目录构建并启动独立演示栈（Compose 项目 ${PROJECT_NAME}，端口 ${CENTER_PORT} / HTTPS ${CONNECTOR_PORTS} / MCP ${CONNECTOR_MCP_PORTS}）..."
   local deployed_env=(
     FEEDSTOCK_DEPLOYED=1
     FEEDSTOCK_SKIP_TOOLCHAIN=1
@@ -389,6 +415,7 @@ cmd_deploy() {
     COMPOSE_NETWORK="$PROJECT_NAME"
     CONNECTOR_CONTAINER_PREFIX="$CONNECTOR_PREFIX"
     DEMO_CONNECTOR_PORTS="$CONNECTOR_PORTS"
+    DEMO_CONNECTOR_MCP_PORTS="$CONNECTOR_MCP_PORTS"
     CENTER_PORT="$CENTER_PORT"
     WEB_ORIGIN="$WEB_ORIGIN"
     CENTER_IMAGE="$CENTER_IMAGE"
@@ -415,6 +442,7 @@ compose_project=${PROJECT_NAME}
 compose_network=${PROJECT_NAME}
 center_port=${CENTER_PORT}
 connector_ports=${CONNECTOR_PORTS}
+connector_mcp_ports=${CONNECTOR_MCP_PORTS}
 connector_prefix=${CONNECTOR_PREFIX}
 center_image=${CENTER_IMAGE}
 embedding_image=${EMBEDDING_IMAGE}
@@ -432,7 +460,7 @@ EOF
 - **演示账号**：\`admin / DemoAdmin123\`；\`zhangwei / lina / wangqiang / chenjing\` 均为 \`DemoUser123\`
 - **部署版本**：\`${REF}@${COMMIT_SHORT}\`（${DEPLOYED_AT}）
 - **演示目录**：\`${TARGET}\`（\`app/\` 为代码快照；\`deploy.env\` 为配置；运行期在 \`app/tmp/\`）
-- **隔离标识**：Compose 项目/网络 \`${PROJECT_NAME}\`；镜像 \`${CENTER_IMAGE}\` / \`${EMBEDDING_IMAGE}\`；连接器 \`${CONNECTOR_PREFIX}-zhangwei/wangqiang\`（端口 ${CONNECTOR_PORTS}）；卷 \`${PROJECT_NAME}_pgdata\`、\`${PROJECT_NAME}_center-data\`
+- **隔离标识**：Compose 项目/网络 \`${PROJECT_NAME}\`；镜像 \`${CENTER_IMAGE}\` / \`${EMBEDDING_IMAGE}\`；连接器 \`${CONNECTOR_PREFIX}-zhangwei/wangqiang\`（HTTPS 端口 ${CONNECTOR_PORTS}，本地 MCP HTTP 回环 ${CONNECTOR_MCP_PORTS}）；卷 \`${PROJECT_NAME}_pgdata\`、\`${PROJECT_NAME}_center-data\`
 - **测试 CA**：\`${TARGET}/app/docker/certs/test-ca.crt\`（固定测试 CA，与开发/演示环境相同，Windows 无需重装）
 
 ## 单脚本管理
@@ -462,7 +490,7 @@ bash scripts/demo.sh deploy --dir ${TARGET}
 
 ## 与开发并存
 
-开发栈/E2E 默认 Compose 项目 \`feedstock\`、端口 8443/9443,9444、镜像 \`feedstock-*:local\`、连接器 \`feedstock-dev-demo-connector-*\`；独立演示默认 \`feedstock-demo\`、8543/9543,9544、\`feedstock-demo-*\`、\`feedstock-demo-connector-*\`，可同时运行、互不影响。
+开发栈/E2E 默认 Compose 项目 \`feedstock\`、端口 8443/9443,9444（MCP 回环 9445,9446）、镜像 \`feedstock-*:local\`、连接器 \`feedstock-dev-demo-connector-*\`；独立演示默认 \`feedstock-demo\`、8543/9543,9544（MCP 回环 9545,9546）、\`feedstock-demo-*\`、\`feedstock-demo-connector-*\`，可同时运行、互不影响。
 
 更多：\`app/docs/demo-deploy.md\`、\`app/docs/demo.md\`；数据摘要 \`app/tmp/demo/DEMO-SUMMARY.md\`。
 EOF
@@ -475,9 +503,9 @@ feedstock 独立演示部署完成：
   版本       ${REF}@${COMMIT_SHORT}
   访问地址   ${WEB_ORIGIN}/
   演示账号   admin / DemoAdmin123；zhangwei、lina、wangqiang、chenjing / DemoUser123
-  隔离       project=${PROJECT_NAME} network=${PROJECT_NAME} center=${CENTER_PORT} connectors=${CONNECTOR_PORTS}
+  隔离       project=${PROJECT_NAME} network=${PROJECT_NAME} center=${CENTER_PORT} connectors=${CONNECTOR_PORTS} mcp=${CONNECTOR_MCP_PORTS}
              镜像 ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}；连接器 ${CONNECTOR_PREFIX}-*
-             （开发栈默认 project=feedstock、端口 8443/9443,9444，可同时运行）
+             （开发栈默认 project=feedstock、端口 8443/9443,9444、MCP 9445,9446，可同时运行）
   CA 证书    ${TARGET}/app/docker/certs/test-ca.crt（固定测试 CA；Windows 无需重装）
   帮助       在部署目录运行：./demo.sh --help
   管理       ./demo.sh status | up | down --volumes --purge | logs | windows | eval
@@ -553,7 +581,7 @@ cmd_status() {
   echo "  访问地址:   ${WEB_ORIGIN}/"
   echo "  演示账号:"
   print_accounts
-  echo "  端口:       中心 ${CENTER_PORT}；连接器 ${CONNECTOR_PORT_1},${CONNECTOR_PORT_2}"
+  echo "  端口:       中心 ${CENTER_PORT}；连接器 HTTPS ${CONNECTOR_PORT_1},${CONNECTOR_PORT_2}；本地 MCP HTTP 回环 ${CONNECTOR_MCP_PORT_1:-9545},${CONNECTOR_MCP_PORT_2:-9546}"
   echo "  项目/网络:  ${COMPOSE_PROJECT_NAME} / ${COMPOSE_NETWORK}"
   echo "  连接器容器: ${CONNECTOR_CONTAINER_PREFIX}-zhangwei / ${CONNECTOR_CONTAINER_PREFIX}-wangqiang"
   echo "  CA 证书:    ${TARGET}/app/docker/certs/test-ca.crt"

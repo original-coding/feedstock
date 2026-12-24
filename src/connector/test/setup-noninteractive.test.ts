@@ -89,6 +89,7 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     const code = await runSetup(
       [
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',
@@ -140,6 +141,7 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     assert.equal(rawConfig.ca_cert_file, caOut);
     assert.equal(rawConfig.listen_host, '127.0.0.1');
     assert.equal(rawConfig.listen_port, port);
+    assert.equal(rawConfig.mcp_listen_port, port + 1);
     assert.equal(rawConfig.tls_cert_file, certOut);
     assert.equal(rawConfig.tls_key_file, keyOut);
     assert.equal(rawConfig.public_fetch_url, `https://127.0.0.1:${port}/v1/files/content`);
@@ -152,6 +154,7 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     const config = loadConfig(configPath);
     assert.equal(config.connector_id, connector.connector_id);
     assert.equal(config.credential, connector.credential);
+    assert.equal(config.mcp_listen_port, port + 1);
 
     // Output never contains secrets or private key material.
     const output = testIo.stdout() + testIo.stderr();
@@ -221,6 +224,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     const firstCode = await runSetup(
       [
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',
@@ -246,7 +250,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     const firstConfig = JSON.parse(readFileSync(configPath, 'utf8'));
 
     const secondIo = makeTestIo({ env: {} });
-    const secondCode = await runSetup(['--non-interactive', '--install-dir', dir], secondIo.io);
+    const secondCode = await runSetup(['--non-interactive', '--no-install-system-ca', '--install-dir', dir], secondIo.io);
     assert.equal(secondCode, 0, secondIo.stderr());
 
     assert.equal(center.connectors.size, 1, 'reconfigure must not create another connector');
@@ -260,6 +264,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     assert.equal(secondConfig.center_url, firstConfig.center_url);
     assert.equal(secondConfig.listen_host, firstConfig.listen_host);
     assert.equal(secondConfig.listen_port, firstConfig.listen_port);
+    assert.equal(secondConfig.mcp_listen_port, firstConfig.mcp_listen_port);
     assert.equal(secondConfig.public_fetch_url, firstConfig.public_fetch_url);
     assert.equal(secondConfig.local_api_url, firstConfig.local_api_url);
     assert.equal(secondConfig.storage_dir, firstConfig.storage_dir);

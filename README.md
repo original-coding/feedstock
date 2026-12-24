@@ -11,7 +11,7 @@
 - **目录（Catalog）**：描述符的集中索引与检索面。
 - **连接器（Connector）**：实现接入标准、把数据源注册进目录的适配器。
 - **上下文包（Context Package）**：在授权后交给 LLM 的最终输入，含摘要、片段或引用、出处、时效与权限标记。
-- **本地 MCP 表面**：由本机连接器 HTTPS 服务在 loopback 提供的本地 MCP（`/mcp`），提供检索、项目详情与访问申请；只做协议适配，业务裁决仍在中心；下载由宿主机 CLI `feedstock-connector download` 完成，不提供独立 MCP 进程或远端接入。
+- **本地 MCP 表面**：由本机连接器在独立 HTTP 回环端口提供的本地 MCP（`POST /mcp`，仅 `127.0.0.1`、Host 白名单、无需 CA），提供检索、项目详情与访问申请；只做协议适配，业务裁决仍在中心；下载由宿主机 CLI `feedstock-connector download` 完成，不提供独立 MCP 进程或远端接入。
 - **Agent SKILL**：独立分发的工作流资源包（数据治理），通过 PATH 中的全局 CLI `feedstock-connector` 完成实例检查与数据接入；检索与申请由本地 MCP 或中心 Web 提供，下载由全局 CLI `download` 完成，不提供检索 SKILL。
 
 接入标准需要回答的问题（身份与出处、语义摘要、结构、访问、时效、质量）与字段约定见 [docs/design/systems/contract.md](docs/design/systems/contract.md) 与 [spec/README.md](spec/README.md)。
@@ -81,7 +81,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 CLI 下载 `feedstock-connector download`、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
+- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 CLI 下载 `feedstock-connector download`、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`；安装器/`setup` 已信任不提示、未信任默认确认是或非交互尝试安装、失败给出手工命令并继续；不修改浏览器 NSS）、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
 - 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
-- 尚未完成/未验证：Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`、`mcp config`、`download` 等）待人工执行；系统信任安装成功路径需 root/免密 sudo 环境补测；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
+- 尚未完成/未验证：Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`、`mcp config`、`download`、`ca` 命令与系统信任等）待人工执行；Linux 真实 root/免密 sudo 下的系统信任安装成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支）；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

@@ -13,7 +13,7 @@ bash scripts/package-connector-container.sh
 ```
 
 - 从已提交 git 快照取安装器、实例控制入口模板、全局 CLI 模板/安装辅助、Compose 文件与连接器源码构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
-- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。
+- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`connector-ca-trust.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。
 - `package-info.txt` 记录 `contents: installer-control-cli-and-image`、版本、commit、架构、镜像、包大小与 SHA-256。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前 HEAD 版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
@@ -27,7 +27,7 @@ cd feedstock-connector-<version>
 bash install-connector.sh
 ```
 
-安装器默认交互式：依次询问安装目录、Compose 项目名与端口（默认 9044）；首次安装会确认，已有安装提供“1) 升级并复用现有配置（不重新运行 setup，默认）、2) 升级并重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT/连接器）、3) 取消”。首次安装加载镜像后，通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等），随后启动常驻服务。安装完成后在 `<安装目录>/connector.sh` 生成实例控制入口，并安装全局 CLI 与当前实例指针。
+安装器默认交互式：依次询问安装目录、Compose 项目名、连接器 HTTPS 端口（默认 9044）与本地 MCP HTTP 回环端口（默认连接器端口 + 1，即 9045）；首次安装会确认，已有安装提供“1) 升级并复用现有配置（不重新运行 setup，默认）、2) 升级并重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT/连接器/MCP 端口）、3) 取消”；已有安装交互式升级沿用已保存/默认 MCP 端口时识别本实例旧服务占用，不误报端口冲突，首次安装遇到真实占用仍提示重输。首次安装加载镜像后，通过一次性容器运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等；安装器传 `--no-install-system-ca`，容器内不检查/提示/安装系统信任），随后启动常驻服务并完成宿主侧系统信任处理（检查已信任→未信任交互确认默认是→root/sudo 安装→复检；失败/拒绝给出手工命令并继续）。安装完成后在 `<安装目录>/connector.sh` 生成实例控制入口，并安装全局 CLI 与当前实例指针。
 
 非交互安装（自动化）：
 
@@ -48,13 +48,18 @@ bash install-connector.sh --non-interactive \
 | `--install-dir <目录>` | 安装目录（默认 `$HOME/.local/share/feedstock-connector`；环境变量 `CONNECTOR_INSTALL_DIR`） |
 | `--project-name <名称>` | Compose 项目名（默认 `feedstock-connector`；禁止 `feedstock`/`feedstock-demo`；升级时不可更改） |
 | `--port <端口>` | 连接器 HTTPS 监听端口（默认 9044；容器使用 host 网络） |
+| `--mcp-port <端口>` | 本地 MCP HTTP 回环端口（默认连接器端口 + 1，仅绑定 `127.0.0.1`；不得与连接器端口相同；也可用环境变量 `CONNECTOR_MCP_PORT`） |
+| `--trust-system-ca` | 显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 `sudo -n`） |
+| `--no-trust-system-ca` | 真正跳过宿主系统信任检查与安装（不读取系统 bundle；输出“已跳过/未检查”，记录 `CA_TRUST_STATE=skipped`；可稍后运行 `feedstock-connector ca trust`） |
 | `--cli-dir <目录>` | 全局 CLI 安装目录（默认 root `/usr/local/bin`、普通用户 `$HOME/.local/bin`） |
 | `--force-cli` | 目标位置存在非本项目同名文件时显式覆盖（默认拒绝/询问） |
 | `--reconfigure` | 已有安装上停服并重新运行 setup（保留 `data/`，默认沿用已有配置） |
 | `--non-interactive` | 非交互模式；setup 与全局 CLI 冲突处理均以非交互运行（环境变量 `CONNECTOR_INSTALL_NON_INTERACTIVE=1`） |
 | `--` | 其后的参数原样传给连接器 setup |
 
-- 数据目录固定挂载到容器 `/data`；安装器拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数；`--install-system-ca` 在容器内不可用，会提示并忽略（请用 `--ca-fingerprint`/`--ca-file` 并在调用方/浏览器另行信任部署 CA）。
+- 数据目录固定挂载到容器 `/data`；安装器拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port`、`--mcp-port` 等会破坏布局的 setup 参数。`--` 后的 `--install-system-ca`/`--no-install-system-ca` 会映射为宿主系统信任请求并从容器 setup 参数中剥离（等价于 `--trust-system-ca`/`--no-trust-system-ca`），避免容器内重复提示；安装器始终向 setup 传 `--no-install-system-ca`。
+- 宿主系统信任默认行为：先检查宿主是否已信任 `<data>/secrets/ca.crt`（已信任不提示不安装）；未信任时交互确认（默认是），非交互尝试安装（仅 root 或 `sudo -n`，不等待密码）；拒绝/失败/无权限时警告+中文手工命令并继续完成安装，不误报已安装。升级/同目录重装即使不运行 setup 也检查；`--reconfigure` 同样处理；CA 文件缺失（系统信任模式）跳过并明确提示。可用环境变量 `CONNECTOR_INSTALL_TRUST_CA=1|0` 显式安装/跳过。支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine，锚文件为 `feedstock-connector-ca.crt`；不修改浏览器 NSS。详见 [connector-setup.md](connector-setup.md) 第 5.4 节。
+- 安装器首次安装/重新配置预检连接器端口与 MCP 端口；升级未传 `--mcp-port` 时沿用已保存的 MCP 端口，已有配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导；变更 MCP 端口需同时 `--reconfigure`。
 - 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或修改配置时，可在交互菜单选择“升级并重新运行 setup”，或非交互加 `--reconfigure`（安装器先停服，再重跑 setup；setup 从 `data/` 中的原有 `connector.json`、`secrets/pat.txt` 与 `secrets/ca.crt` 读取默认值，默认复用已有连接器身份和 PAT）。
 - 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。升级时若未传 `--cli-dir` 且 `install.env` 记录了 `GLOBAL_CLI_PATH`，安装器沿用原 CLI 目录；`--cli-dir` 显式指向新位置时原位置由本项目安装的 CLI 不会自动删除。镜像标签随版本变化时 `compose up -d` 重建容器；同版本升级若镜像未变化则可能保持同一容器，但数据、入口、全局 CLI 与指针仍按当前安装更新（不保证同版本升级重建容器）。
 - 同目录形态切换：已有安装的 `INSTALL_KIND` 不是 `container`（例如独立包或 Windows 安装）时拒绝并提示改用新目录或对应安装器；非空目录、缺少/非法 `INSTALL_FORMAT`、`INSTALL_DIR` 不一致、`app`/`data` 为符号链接等会被拒绝。
@@ -63,6 +68,8 @@ bash install-connector.sh --non-interactive \
 ### 2.1 CA 与证书
 
 - 默认 CA 来源为从中心下载并核对指纹（`--ca-fingerprint`）；也可用 `--ca-file` 提供经核对的部署 CA。
+- 宿主系统信任由安装器统一处理（容器内不执行）；`--trust-system-ca`/`--no-trust-system-ca`、交互确认默认是（空回车=是；EOF/读取失败取消）、非交互 `sudo -n`、失败继续与手工命令见第 2 节与 [connector-setup.md](connector-setup.md) 第 5.4 节。显式跳过真正跳过检查/安装，不误报已信任；安装器在 `install.env` 统一记录 `CA_TRUST_STATE`（`trusted`/`installed`/`skipped`/`missing`/`declined`/`not_installed`）与 `CA_TRUST_STORE`（锚文件路径/实际目标）。
+- 手动下载/信任可在宿主运行 `feedstock-connector ca download` / `ca trust`（不进入容器、不要求连接器运行）；系统信任未就绪时浏览器/HTTPS 客户端需重启或单独信任。
 - 默认向部署 CA 自动申请连接器证书；中心未启用签发时，使用已有证书路径：`--tls-cert-file`/`--tls-key-file`（证书与私钥须在数据目录内，容器路径如 `/data/connector.crt`）。完整规则见 [connector-setup.md](connector-setup.md)。
 - 自动签发的 SAN 由 `setup` 按实际 `public_fetch_url`、非通配 `listen_host` 与 loopback 派生；跨设备调用时把 `public-fetch-url` 设为调用方可达的 IP/DNS，并确保中心允许该 SAN。
 
@@ -91,16 +98,17 @@ bash install-connector.sh --non-interactive \
     .ingest-tmp/                  # 容器 ingest 任务临时目录（按需创建，任务结束清理）
     .download-tmp/                # 容器 download 任务临时目录（按需创建，任务结束清理）
   connector.sh                    # 实例控制入口（0755，来自 connector-control.sh）
+  connector-ca-trust.sh           # CA 系统信任辅助库（来源模板；ca 命令与宿主信任流程使用）
   connector.env                   # Compose 运行期变量（0600）
-  install.env                     # 安装状态（0644；INSTALL_FORMAT=1、INSTALL_KIND=container、项目/端口/镜像/数据目录/GLOBAL_CLI_PATH 等）
+  install.env                     # 安装状态（0644；INSTALL_FORMAT=1、INSTALL_KIND=container、项目/端口/镜像/数据目录/GLOBAL_CLI_PATH、CA_TRUST_STATE/CA_TRUST_STORE 等）
   install-info.txt                # 非秘密安装摘要
   .docker-config/                 # 可写 Docker 配置目录（按需创建）
 ```
 
-- `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container`、`INSTALL_DIR`、`PROJECT_NAME`、`CONNECTOR_PORT`、`CONNECTOR_DATA_DIR`、`HOST_UID`、`HOST_GID`、`CONNECTOR_UID`、`CONNECTOR_IMAGE`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`INSTALLED_AT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`（升级时保留首次 `INSTALLED_AT`）；不含 PAT、连接器凭据或私钥。`connector.env` 承载 `COMPOSE_PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_PORT`、`CONNECTOR_DATA_DIR`、`CONNECTOR_UID`、`HOST_GID`。
+- `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container`、`INSTALL_DIR`、`PROJECT_NAME`、`CONNECTOR_PORT`、`MCP_PORT`、`CONNECTOR_DATA_DIR`、`HOST_UID`、`HOST_GID`、`CONNECTOR_UID`、`CONNECTOR_IMAGE`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`INSTALLED_AT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`（升级时保留首次 `INSTALLED_AT`）、`CA_TRUST_STATE`/`CA_TRUST_STORE`（系统信任处理结果）；不含 PAT、连接器凭据或私钥。`connector.env` 承载 `COMPOSE_PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_PORT`、`CONNECTOR_DATA_DIR`、`CONNECTOR_UID`、`HOST_GID`。
 - 运行时容器只把 `<安装目录>/data` 挂载到 `/data`；Node 运行时与 `dist/` 在镜像内，`app/` 不挂载进容器。数据目录由安装器创建；非 root 安装时属主为安装用户（容器也以该用户运行），root 安装时以镜像内非 root 用户（`CONNECTOR_UID=10001`）运行。`data/` 与 `secrets/` 不随包发布，也不进入镜像。
 - 连接器不自动清理历史原文 blob/清单；磁盘容量由部署方规划。
-- 连接器容器使用 **host 网络**：直接监听宿主 `CONNECTOR_PORT`（默认 9044），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心、本机 API 与本地 MCP（`https://127.0.0.1:<CONNECTOR_PORT>/mcp`，仅 loopback、连接器 PAT）。该端口需在宿主防火墙放行；容器形态的本地 MCP 依赖 host 网络，其他网络命名空间/其他主机/其他容器不支持。
+- 连接器容器使用 **host 网络**：HTTPS 直接监听宿主 `CONNECTOR_PORT`（默认 9044），本地 MCP 由容器内同进程监听宿主 `127.0.0.1:<MCP_PORT>`（默认 `CONNECTOR_PORT + 1`，即 9045；明文 HTTP、无 TLS/CA、不随 `listen_host` 改变），不发布 Compose 端口映射；因此同机可通过 `127.0.0.1` 访问中心、本机 API 与本地 MCP（`http://127.0.0.1:<MCP_PORT>/mcp`，仅 loopback、Host 白名单、连接器 PAT）。HTTPS 端口需在宿主防火墙放行；MCP 端口只监听回环。容器形态的本地 MCP 依赖 host 网络，其他网络命名空间/其他主机/其他容器不支持。
 - 容器只运行服务；`setup`/`ingest`/`download` 由安装器或实例控制入口启动一次性容器执行，共用同一数据目录；`mcp config` 离线读取安装目录与 `data/`，不调用 Docker。
 - 连接器包不包含 `skills/`，安装器也不创建或更新技能目录；数据治理 SKILL 以独立包 `tmp/skill-packages/feedstock-data-governance.zip` 交付（见 [data-governance.md](data-governance.md) 与 `scripts/package-skills.sh`）。
 
@@ -111,15 +119,17 @@ bash install-connector.sh --non-interactive \
 | 命令 | 说明 |
 | --- | --- |
 | `status [--json]` | 安装信息、容器状态与健康、中心在线状态；`--json` 输出固定 8 字段（含 `online` 三态） |
-| `info [--json]` | 安装摘要；`--json` 输出固定 8 字段（含 `source_version`） |
+| `info [--json]` | 安装摘要；`--json` 输出固定 9 字段（含 `source_version` 与 `mcp_url`） |
 | `start [--timeout <秒>]` | 启动/重启容器并等待健康（默认 60s）；不删除数据 |
 | `stop` | 停止并移除容器（`compose down --remove-orphans`，不删数据卷） |
 | `restart [--timeout <秒>]` | 停止后重新启动并等待健康；不删除数据 |
 | `logs [--lines <n>] [-f]` | 查看连接器日志（Compose 日志；默认 100 行） |
-| `setup [setup 参数...]` | 停服后运行一次性容器 `setup --install-dir /data --listen-port <端口>`，成功后重启 |
+| `setup [setup 参数...]` | 停服后运行一次性容器 `setup --install-dir /data --listen-port <端口>`，成功后重启；容器 setup 不检查/安装系统信任，宿主侧由控制入口处理（`--install-system-ca`/`--no-install-system-ca` 映射为宿主信任请求并从容器参数剥离） |
 | `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 复制/改写任务临时目录后经一次性容器提交本机接入；默认使用 `/data/secrets/pat.txt` |
 | `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 经 `.download-tmp` 任务临时目录 + 一次性容器取数，宿主校验后原子复制到目标路径 |
-| `mcp config [--client\|--json]` | 离线输出本地 MCP 配置（`--client` 可直接粘贴到本机客户端且无 `type`；不调用 Docker；含敏感 PAT） |
+| `mcp config [--client\|--json]` | 离线输出本地 MCP 配置（HTTP 回环 URL；`--client` 可直接粘贴到本机客户端且无 `type`/无 CA 字段；不调用 Docker；含敏感 PAT） |
+| `ca download [--out <文件>] [--force] [--json]` | 在宿主侧导出部署 CA 到本机文件（不进入容器、不要求连接器运行；优先 `<data>/secrets/ca.crt`，缺失时从中心获取） |
+| `ca trust [--yes] [--json]` | 在宿主侧检查并安装部署 CA 到系统信任（已信任不提示；未信任交互确认默认是或 `--yes`；EOF/读取失败取消；失败给出手工命令与退出码；从中心获取时保存 `<data>/deployment-ca.crt` 稳定副本） |
 | `uninstall [--purge-data] [--yes]` | 停止并移除容器，移除安装文件；仅当前指针指向自身时移除本项目全局 CLI 与指针；默认保留 `data/` |
 | `help [命令]` | 显示帮助 |
 
@@ -127,22 +137,23 @@ bash install-connector.sh --non-interactive \
 - **`status --json` / `info --json`**：固定字段与 `online` 三态语义见 [connector.md](connector.md) 第 6.4 节。容器形态下控制入口通过一次性容器运行 `dist/instance.js` 读取 `/data` 并在输出中显示宿主 `config_path`/`pat_file`；Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。安装不完整或尚未完成 setup 时退出 2 且不输出 JSON。
 - **容器 `ingest` 与 `local_disk_path`**：宿主机解析请求中 `files[].local_disk_path` 与校验请求；`/data` 或 `/data/...` 保持原样（`data/` 已挂载到 `/data`），相对路径按控制入口当前工作目录解析，其余宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 下的唯一临时文件（序号前缀避免重名；符号链接解析为真实普通文件内容，悬空链接按缺失、指向目录按目录报错），并生成请求临时副本把对应路径改写为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`；随后经一次性容器 `ingest --config /data/connector.json --request -`（stdin 传入改写后请求）走常驻 serve 本地 API。不挂载任何宿主源文件，不使用 `--direct`，项目并发由 serve 进程内锁保证（409 `connector.conflict`）；复制只要求当前用户可读，不依赖宿主挂载权限。缺失/不可读退出 1；目录/非普通文件/非规范路径（`.`/`..`/`//`/尾部 `/`）/控制字符/非法 JSON 退出 2；磁盘空间不足或复制失败在启动 ingest 容器前报错并清理，不启动容器。任务目录 `0700`、复制文件 `0600`；root 安装时复制文件 `chown` 为容器运行 UID（默认 10001）保证可读。成功/失败/中断清理任务目录；`start`/`setup` 清理超过 1 小时且无存活持有进程的陈旧 `.ingest-tmp` 残留（空根目录保留）。错误均为中文并含下一步。
 - **容器 `download` 与任务临时目录**：控制入口创建 `<data>/.download-tmp/<任务ID>/`，一次性容器运行 `download --config /data/connector.json ... --out /data/.download-tmp/<任务ID>/payload --json`（仅挂载 `data:/data`，不挂载 `--out` 目标目录/文件）；宿主机校验 `payload` 为普通文件且 SHA-256/大小与运行时结果一致，再在宿主目标目录用临时文件 + `cp` + `chmod 0600` + `sync` + SHA-256 复核 + 原子重命名写入 `--out`（`--force` 只替换目标本身，不写穿符号链接；目标已存在/目录/非普通文件按规则失败并保留旧目标），成功/失败/中断清理任务目录与宿主临时文件；`start`/`setup` 按与 `.ingest-tmp` 相同策略清理陈旧 `.download-tmp` 残留。下载需要连接器运行中；未运行退出 1 并提示 `start`。`--json` 输出宿主目标 `path` 与 `file_id`、`project_id`、`bytes`、`sha256`、`content_hash`，不含容器临时路径。
-- **`mcp config`**：离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA，不调用 Docker、不启动容器、不访问中心。`--client` 在 stdout 只输出可直接粘贴到本机 MCP 客户端的完整 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅 `url`/`headers`，无 `type`）；`--json` 输出 `transport`、`url`（`https://127.0.0.1:<CONNECTOR_PORT>/mcp`）、`headers`、`ca_file`（容器 `/data` 映射为宿主路径）、`ca_fingerprint`、`data_dir`（宿主路径，`instructions` 注明容器内 `/data`）、`download_command`、`mcpServers` 与 `instructions`（诊断/自动化，不保证整段可直接粘贴）；`--client` 与 `--json` 互斥。PAT 缺失/为空/未 setup 退出 2 并提示先完成 setup；`listen_host` 仅绑定非 loopback 地址时 stderr 给出中文提示且 `--json` 的 `instructions` 标明本地 MCP 不可用（JSON 字段不变；`--client` 的 stdout 仍只有 JSON）；输出含敏感 PAT，勿写入日志或仓库。
-- **卸载**：默认保留 `data/`；`--purge-data` 才删除数据（交互模式二次确认，默认否）；`--yes` 跳过确认，非交互未传 `--yes` 退出 2 且不做修改。停止并移除容器（不删卷）后移除 `app/`、日志、`.docker-config`、`connector.sh`、`connector.env`、`install.env`、`install-info.txt` 与残留目录；当前指针缺失、指向其他安装或无效时保留全局 CLI 与指针并提示；仅当指针指向自身时删除全局 CLI 与指针；递归删除前校验目标位于安装目录内，`--purge-data` 拒绝安装目录外的数据目录。卸载不移除已加载到本机 Docker 的镜像。
+- **`ca download` / `ca trust`**：在宿主侧执行（不调用 Docker、不进入容器、不要求连接器运行）；来源优先 `<data>/secrets/ca.crt`，缺失时从实例中心 `GET /api/v1/ca` 获取并用实例 CA 或系统信任校验 TLS，校验 `X-Feedstock-CA-SHA256` 响应头。`ca download` 默认当前目录 `feedstock-deployment-ca.crt`、`--out` 精确路径、`--force` 不写穿符号链接、不覆盖实例 CA；`ca trust` 先检查（已信任 `already_trusted` 退出 0）、交互确认默认是（空回车=是；EOF/读取失败退出 1 并取消）、非 TTY 未加 `--yes` 退出 2、`--yes` 非 root 用 `sudo -n` 失败退出 1、交互 TTY 可 `sudo` 提示密码、安装后复检。`ca trust` 从中心获取时保存稳定副本 `<data>/deployment-ca.crt`，失败/拒绝/非 TTY/EOF 的 `manual_command` 与 `ca_file` 指向该路径，进程退出后仍可用；成功/失败均更新 `install.env` 的 `CA_TRUST_STATE`/`CA_TRUST_STORE`。JSON 字段与退出码见 [connector-setup.md](connector-setup.md) 第 5.5 节。
+- **`mcp config`**：离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA，不调用 Docker、不启动容器、不访问中心。`--client` 在 stdout 只输出可直接粘贴到本机 MCP 客户端的完整 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅 `url`（`http://127.0.0.1:<mcp_port>/mcp`）/`headers`，无 `type`、无 CA 字段）；`--json` 输出 `transport`、`url`（`http://127.0.0.1:<mcp_port>/mcp`，端口取 `mcp_listen_port` 或 `listen_port + 1`）、`headers`、`ca_file`（容器 `/data` 映射为宿主路径，供 CLI HTTPS 与手动 CA 信任）、`ca_fingerprint`、`data_dir`（宿主路径，`instructions` 注明容器内 `/data`）、`download_command`、`mcpServers` 与 `instructions`（诊断/自动化，不保证整段可直接粘贴）；`--client` 与 `--json` 互斥。PAT 缺失/为空/未 setup 退出 2 并提示先完成 setup；配置的 `mcp_listen_port` 非法或等于 `listen_port` 时退出 2；输出含敏感 PAT，勿写入日志或仓库。
+- **卸载**：默认保留 `data/`；`--purge-data` 才删除数据（交互模式二次确认，默认否）；`--yes` 跳过确认，非交互未传 `--yes` 退出 2 且不做修改。停止并移除容器（不删卷）后移除 `app/`、日志、`.docker-config`、`connector.sh`、`connector-ca-trust.sh`、`connector.env`、`install.env`、`install-info.txt` 与残留目录；当前指针缺失、指向其他安装或无效时保留全局 CLI 与指针并提示；仅当指针指向自身时删除全局 CLI 与指针；递归删除前校验目标位于安装目录内，`--purge-data` 拒绝安装目录外的数据目录。卸载不移除已加载到本机 Docker 的镜像。
 - 也可以用原始 `docker compose -p <project> --env-file <安装目录>/connector.env -f <安装目录>/app/docker/connector-compose.yaml ...` 管理，但推荐通过 `connector.sh` 或全局 CLI。
 
 ## 5. 与独立连接器包的关系
 
 - 本文的容器包用于 Linux 运维安装/升级；`scripts/package-connector.sh` 产出的自带 Node 运行时独立包用于不走容器的 Linux/Windows 场景，同样提供顶层 `install-connector.sh`、`connector.sh`、全局 CLI 与卸载。
-- 两个包共用同一套连接器 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP（`/mcp`）、实例控制命令面、全局 CLI 与配置格式；差别只在运行载体、安装布局、持久化目录与网络方式。
+- 两个包共用同一套连接器 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP（`http://127.0.0.1:<mcp_listen_port>/mcp`）、实例控制命令面、全局 CLI 与配置格式；差别只在运行载体、安装布局、持久化目录与网络方式。
 - 连接器实现、权限与取数规则不变；见 [connector.md](connector.md) 与 [current.md](current.md)。
 
 ## 6. 已知限制
 
 - 仅 Linux + Docker Compose 单机；无 systemd 托管、自动续期、CRL/OCSP、在线证书吊销、备份恢复、回滚或镜像签名。
-- 使用 host 网络，一个宿主端口同时只能运行一个连接器；多实例需分配不同 `--port` 或使用独立宿主。
+- 使用 host 网络，一个宿主 HTTPS 端口与一个 MCP 端口同时只能运行一个连接器；多实例需分配不同 `--port`/`--mcp-port` 或使用独立宿主。
 - 安装包按主机架构构建；跨架构需在目标架构上重新打包。
-- 容器内不安装系统信任；调用方信任由部署方/浏览器/本地 agent 单独处理（`mcp config` 输出 `ca_file`/`ca_fingerprint` 供客户端核对）。
-- 本地 MCP 仅接受同主机 loopback 且使用连接器 PAT，依赖 host 网络；不提供远端 MCP/远端文件系统/远端下载交付，也不支持多用户共享连接器。
+- 容器内不安装系统信任；宿主系统信任由安装器/控制入口在宿主侧处理（`--trust-system-ca`/`--no-trust-system-ca`、`ca trust`），失败/拒绝不阻塞安装但会如实提示未安装与手工命令；真实 root/`sudo` 成功路径需在目标主机按验收清单补测。`mcp config` 仍输出 `ca_file`/`ca_fingerprint` 供客户端核对。
+- 本地 MCP 仅监听 `127.0.0.1:<MCP_PORT>`、接受同主机 loopback 与 Host 白名单且使用连接器 PAT，依赖 host 网络；不提供远端 MCP/远端文件系统/远端下载交付，也不支持多用户共享连接器。
 - 容器 `ingest`/`download` 的任务临时目录复制受 `data/` 磁盘空间与宿主文件读取权限影响；文件不会进入 `storage/` 布局；`start`/`setup` 清理陈旧残留。
 - Windows 连接器不通过本流程安装；其托盘后台形态为独立交付项。

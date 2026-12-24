@@ -4,18 +4,23 @@
 # 用法：
 #   bash scripts/e2e-installers.sh [选项]
 #
-#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：控制入口/全局 CLI/容器安装器/
-#                     独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心发布包；复用/构建连接器
-#                     Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中真实
-#                     安装中心；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录）→ 全局 CLI
-#                     驱动 status/start/stop/restart/logs/ingest → 检索/ticket/直连下载 →
-#                     本地 MCP `/mcp`（loopback/PAT/Origin/方法/媒体类型/协议版本、三工具真实中心调用、
-#                     无下载工具、instructions 指引 CLI 下载、日志无 q/purpose/tags/原文）→
-#                     `mcp config`（字段/--home/离线/PAT 缺失/未 setup）与 `download`（真实取数/六字段/
-#                     --force/已存在/目录/未运行）→ 升级与旧 skills 清理 → 第二实例（bob）与 L2 申请
-#                     （alice 经 MCP 申请 bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use →
-#                     卸载（保留数据、--purge-data、其他实例保护）→ 中心同目录重跑（禁用签发）→
-#                     组织 CA 切换 → 错误路径 → 敏感扫描（`mcp config` 仅 PAT 按设计例外、不落日志）；
+#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：CA 信任库/控制入口/全局 CLI/
+#                     容器安装器/独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心发布包；复用/构建
+#                     连接器 Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中
+#                     真实安装中心（显式 --no-trust-system-ca 跳过宿主信任）；从 Linux 独立包顶层安装器
+#                     安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP 端口 = 连接器端口 + 1，显式跳过宿主
+#                     信任）→ 全局 CLI 驱动 status/start/stop/restart/logs/ingest → 检索/ticket/直连下载 →
+#                     本地 MCP HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS
+#                     /mcp 404/MCP 端口不提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、三工具
+#                     真实中心调用、无下载工具、instructions 指引 CLI 下载与 ca trust、日志无 q/purpose/tags/
+#                     原文）→ `mcp config`（HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/
+#                     PAT 缺失/未 setup）、`download` 与 `ca download`/`ca trust`（实例/中心获取、--out/
+#                     --force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→
+#                     MCP 端口占用启动失败与恢复 → 升级与旧 skills 清理（保留默认 MCP 端口；--trust-system-ca
+#                     fake 失败不误报）→ 第二实例（bob，显式不同 MCP 端口）与 L2 申请（alice 经 MCP 申请
+#                     bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use → 卸载（保留数据、--purge-data、
+#                     其他实例保护）→ 中心同目录重跑（禁用签发，fake root 已信任）→ 组织 CA 切换（环境变量
+#                     跳过信任）→ 错误路径 → 敏感扫描（`mcp config` 仅 PAT 按设计例外、不落日志）；
 #                     结束后默认清理全部临时资源。
 #   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*；
 #                     要求连接器包与当前 HEAD 的安装相关源码/文档一致。
@@ -25,7 +30,8 @@
 #   --reset-stale     启动前清理本项目（--project）遗留的容器/网络/卷/镜像（仅本项目资源）。
 #   --project <名>    Compose 项目/网络名，默认 feedstock-eval-17（禁止 feedstock/feedstock-demo）。
 #   --center-port <端口>    中心 HTTPS 端口，默认 9143。
-#   --connector-port <端口> 连接器监听端口，默认 9644（避开当前环境可能占用的 9643）。
+#   --connector-port <端口> 连接器监听端口，默认 9644（避开当前环境可能占用的 9643）；默认 MCP HTTP
+#                           端口为连接器端口 + 1（9645），第二实例会显式使用不同端口。
 #   --work-dir <目录> 临时工作目录（默认 tmp/deploy-e2e/run-<UTC 时间>-<pid>；须为空或不存在）。
 #   -h, --help        显示本帮助。
 #
@@ -56,6 +62,7 @@ fi
 PROJECT="feedstock-eval-17"
 CENTER_PORT=9143
 CONNECTOR_PORT=9644
+CONNECTOR_MCP_PORT=$((CONNECTOR_PORT + 1))
 ACCESS_HOST="127.0.0.2"
 NO_BUILD=0
 REBUILD_CONNECTOR=0
@@ -65,7 +72,7 @@ WORK_DIR=""
 WORK_CREATED=0
 CLEANUP_DONE=0
 PY_RC=0
-RESERVED_PORTS="8443 8543 9043 9044 9045 9243 9443 9543 9643"
+RESERVED_PORTS="8443 8543 9043 9044 9045 9243 9443 9445 9446 9543 9545 9546 9643"
 # 决定连接器 Linux/Windows 包内容的路径：任一变化都视为旧包，需重新构建。
 # 与 tests/deploy/deploy_helpers.py 的 CONNECTOR_PACKAGE_INPUT_PATHS 保持一致。
 CONNECTOR_PKG_PATHS=(
@@ -75,6 +82,7 @@ CONNECTOR_PKG_PATHS=(
   scripts/connector-control.sh
   scripts/connector-cli.sh
   scripts/connector-cli-install.sh
+  scripts/connector-ca-trust.sh
   scripts/package-connector.sh
   docs/connector.md
   docs/connector-setup.md
@@ -82,6 +90,8 @@ CONNECTOR_PKG_PATHS=(
   docs/mcp.md
 )
 CONNECTOR_TEST_SCRIPTS=(
+  tests/connector/test-ca-trust.sh
+  tests/connector/test-center-ca-trust.sh
   tests/connector/test-control-entry.sh
   tests/connector/test-global-cli.sh
   tests/connector/test-container-install.sh
@@ -287,6 +297,10 @@ if [ -n "$STALE" ]; then
 fi
 if ! port_free "$CENTER_PORT"; then die "中心端口 ${CENTER_PORT} 已被占用；请改用 --center-port 或停止占用进程"; fi
 if ! port_free "$CONNECTOR_PORT"; then die "连接器端口 ${CONNECTOR_PORT} 已被占用；请改用 --connector-port 或停止占用进程"; fi
+case " $RESERVED_PORTS " in
+  *" $CONNECTOR_MCP_PORT "*) die "默认 MCP 端口 ${CONNECTOR_MCP_PORT} 为保留端口；请改用其他 --connector-port" ;;
+esac
+if ! port_free "$CONNECTOR_MCP_PORT"; then die "默认 MCP 端口 ${CONNECTOR_MCP_PORT}（连接器端口 + 1）已被占用；请释放该端口或改用其他 --connector-port"; fi
 
 # 工作目录：默认 tmp/deploy-e2e/run-<UTC>-<pid>；允许 --work-dir，但必须不存在或为空，且不得指向仓库/验收环境。
 if [ -z "$WORK_DIR" ]; then
@@ -474,6 +488,7 @@ RESIDUE="${RESIDUE# }"
 PORT_RESIDUE=""
 port_free "$CENTER_PORT" || PORT_RESIDUE="$PORT_RESIDUE center:$CENTER_PORT"
 port_free "$CONNECTOR_PORT" || PORT_RESIDUE="$PORT_RESIDUE connector:$CONNECTOR_PORT"
+port_free "$CONNECTOR_MCP_PORT" || PORT_RESIDUE="$PORT_RESIDUE mcp:$CONNECTOR_MCP_PORT"
 PORT_RESIDUE="${PORT_RESIDUE# }"
 
 STACK_OK=1
@@ -527,7 +542,7 @@ fi
 
 printf '\n================ 清理与保持校验 ================\n' >&2
 printf '  清理结果: %s\n' "$([ -z "$RESIDUE" ] && [ -z "$PORT_RESIDUE" ] && echo '无残留容器/网络/卷/镜像；临时端口空闲' || echo "有残留: ${RESIDUE} ${PORT_RESIDUE}")" >&2
-printf '  端口 %s/%s: %s\n' "$CENTER_PORT" "$CONNECTOR_PORT" "$([ -z "$PORT_RESIDUE" ] && echo '空闲' || echo '仍被占用')" >&2
+printf '  端口 %s/%s/%s（中心/连接器/默认 MCP）: %s\n' "$CENTER_PORT" "$CONNECTOR_PORT" "$CONNECTOR_MCP_PORT" "$([ -z "$PORT_RESIDUE" ] && echo '空闲' || echo '仍被占用')" >&2
 if [ -z "$STACK_PRE" ]; then
   printf '  开发栈/人工验收栈: 未运行（跳过）\n' >&2
 else

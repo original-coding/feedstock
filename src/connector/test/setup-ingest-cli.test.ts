@@ -70,6 +70,7 @@ test('CLI: node dist/cli.js setup --non-interactive runs end to end against a fa
       CLI_ENTRY,
       'setup',
       '--non-interactive',
+      '--no-install-system-ca',
       '--install-dir',
       dir,
       '--center-url',
@@ -83,9 +84,13 @@ test('CLI: node dist/cli.js setup --non-interactive runs end to end against a fa
       '--pat-file',
       patFile,
     ];
-    const res = await runNode(args);
+    // 显式跳过系统信任并指向隔离 fake root：即使以 root/免密 sudo 运行测试也不会改写宿主信任。
+    const res = await runNode(args, { CONNECTOR_CA_TRUST_ROOT: join(dir, 'fake-trust-root') });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stderr, '');
+    assert.match(res.stdout, /系统信任:\s+已跳过 — 已跳过系统信任检查与安装（--no-install-system-ca）/);
+    assert.equal(res.stdout.includes('系统信任:    已信任'), false, 'setup must not inspect/report trusted when skipped');
+    assert.equal(res.stdout.includes('系统信任:    已安装'), false, 'setup must not install system trust when skipped');
     const config = loadConfig(join(dir, 'connector.json'));
     assert.equal(center.connectors.size, 1);
     const connector = [...center.connectors.values()][0];

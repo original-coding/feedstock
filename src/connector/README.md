@@ -1,7 +1,7 @@
 # feedstock-connector
 
 feedstock 连接器：数据源一侧的数据平面组件（TypeScript/Node，**零运行时 npm 依赖**）。
-它在单个 HTTPS 端口上提供本机项目接入、本地 MCP（`POST /mcp`，仅 loopback、连接器 PAT、检索/项目详情/访问申请三工具）与一次性 ticket 取数，提供宿主机 CLI `feedstock-connector download` 与 `mcp config`，本地保存内容寻址原文与不可变快照清单，
+它在 HTTPS 端口上提供本机项目接入、浏览器下载与一次性 ticket 取数，并在独立的明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 上提供本地 MCP（`POST /mcp`，仅 loopback、Host 白名单、连接器 PAT、无需 CA、检索/项目详情/访问申请三工具）；提供宿主机 CLI `feedstock-connector download` 与 `mcp config`，本地保存内容寻址原文与不可变快照清单，
 并每 15 秒向中心上报心跳。`setup` 子命令在终端完成连接器身份、PAT、TLS 证书、CA 信任与监听/存储配置。
 
 完整实现与协议说明见仓库 `docs/connector.md`，终端配置（setup）说明见 `docs/connector-setup.md`；安装与全局 CLI 说明见 `docs/connector.md` 第 6–7 节（打包产物内位于 `docs/`）。
@@ -25,6 +25,7 @@ install-connector.sh             顶层安装/升级入口（首次 setup、升�
 connector-control.sh             实例控制入口模板（安装为 <安装目录>/connector.sh）
 connector-cli.sh                 全局 CLI 模板（安装为 feedstock-connector）
 connector-cli-install.sh         全局 CLI 安装辅助（冲突/PATH/指针）
+connector-ca-trust.sh            部署 CA 系统信任辅助库（宿主侧 ca 命令/安装器信任流程使用）
 bin/feedstock-connector          包内 wrapper（setup / serve / ingest / --help / --version）
 runtime/bin/node                 内置官方 Linux x64 Node 运行时
 runtime/LICENSE                  Node 运行时许可证
@@ -79,10 +80,10 @@ feedstock-connector logs --lines 100
 feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --yes 一并删除数据
 ```
 
-- 自动化安装：`bash install-connector.sh --non-interactive --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 -- --non-interactive --center-url ... --ca-fingerprint ... --pat-file ...`；`--` 之后参数透传给 `setup`。
+- 自动化安装：`bash install-connector.sh --non-interactive --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 --mcp-port 9045 -- --non-interactive --center-url ... --ca-fingerprint ... --pat-file ...`；`--` 之后参数透传给 `setup`。
 - 升级：解压新包后对原安装目录重跑 `install-connector.sh`；保留 `data/`、连接器身份、PAT、证书与原文存储。`--reconfigure` 停服后重跑 `setup`；变更端口需同时 `--reconfigure`。不注册 systemd（后台 pid 位于 `.run/connector.pid`，日志位于 `logs/`）。
 - 全局 CLI 冲突：目标位置存在非本项目同名文件时，交互询问（默认取消），非交互拒绝并提示 `--cli-dir` 或 `--force-cli`；不静默覆盖。不在 PATH 时只打印配置命令，不修改 profile。
-- Linux 容器离线包：顶层 `install-connector.sh` 加载包内镜像并运行容器，其余安装/全局 CLI/卸载语义相同；详见仓库 `docs/connector-container.md`。
+- Linux 容器离线包：顶层 `install-connector.sh` 加载包内镜像并运行容器，其余安装/全局 CLI/卸载语义相同；部署 CA 系统信任由安装器/控制入口在宿主侧处理（容器内不安装）；详见仓库 `docs/connector-container.md` 与 `docs/connector-setup.md` 第 5.4–5.5 节。
 
 ### 包内直接运行（手工/排障）
 
@@ -96,7 +97,7 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --username alice --password-file /run/secrets/center-password \
-  --listen-host 0.0.0.0 --listen-port 9044 \
+  --listen-host 0.0.0.0 --listen-port 9044 --mcp-port 9045 \
   --public-fetch-url https://connector.example.internal:9044/v1/files/content
 ./bin/feedstock-connector serve --config "/etc/feedstock/connector/connector.json"
 ./bin/feedstock-connector ingest \
@@ -109,7 +110,7 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
 - `--request -` 从 stdin 读取；PAT 优先级 `--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`。成功时 stdout 输出 ingest-result JSON（退出码 0）；请求/API/网络错误退出码 1；用法或配置错误退出码 2。
 - `setup` 不启动服务；CA 指纹核对、系统信任、已有证书/组织 CA、所有权约束与续期见 `docs/connector-setup.md`。
 - 取数由中心签发一次性 ticket 后，调用方直连 `POST <public_fetch_url>?file_id=<uuid>`，请求头 `Authorization: Bearer <ticket>`；连接器先向中心核销再流式返回完整文件。宿主机下载由全局 CLI `feedstock-connector download` 完成（校验 SHA-256 并原子写入 `--out` 目标）；本地 MCP 不提供下载工具。
-- 本地 MCP 与 `download` 使用 `data/secrets/pat.txt` 中的连接器 PAT；`feedstock-connector mcp config [--json]` 离线输出本地 MCP 配置（URL、PAT、CA、数据目录、下载命令与 `mcpServers` 片段，含敏感 PAT）。
+- 本地 MCP 与 `download` 使用 `data/secrets/pat.txt` 中的连接器 PAT；`feedstock-connector mcp config [--client|--json]` 离线输出本地 MCP 配置（HTTP 回环 URL、PAT、数据目录、下载命令与 `mcpServers` 片段，含敏感 PAT；`--json` 的 CA 字段供 CLI HTTPS 与手动 CA 信任，不用于 MCP）；MCP 端口取 `connector.json` 的 `mcp_listen_port`，默认 `listen_port + 1`（Linux 9045，Windows 9046）。
 - `local_disk_path` 位于连接器主机；容器形态由控制入口把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求后经 serve 本地 API 提交（不挂载宿主源文件；相对路径按当前工作目录解析，`/data` 或 `/data/...` 保持原样）；独立包/Windows 直接读取宿主路径。
 
 ## 快速开始（Windows）
@@ -130,7 +131,7 @@ feedstock-connector uninstall                # 交互确认；默认保留 data\
 
 - 安装选项：`-InstallDir`、`-CliDir`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`。安装器生成 `<InstallDir>\connector.cmd`/`.ps1`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path` 并提示重开终端）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未传 `-CliDir` 且旧 CLI 位置存在、为本项目 marker CLI 时沿用原位置；显式 `-CliDir` 以新值为准。
 - 卸载：`feedstock-connector uninstall [--purge-data] [--yes]` 或 `uninstall-connector-windows.cmd [-PurgeData] [-Yes]`；默认保留 `data\`，`-PurgeData` 删除数据、`-Yes` 跳过确认；按归属清理本项目全局 CLI、配套 ps1、PATH 项、快捷方式与卸载注册项；仅当前指针指向本安装时清理全局 CLI 与指针，指针缺失/无效/指向其他安装时保留并提示，不误删其他实例。
-- 包内直接运行：包根 `.\feedstock-connector.cmd setup` / `serve --config ...` / `ingest --config ...`；Windows 默认端口 `9045`，`--ca-source system` 或 `--install-system-ca` 可把部署 CA 安装到当前用户受信任根（`certutil -user -addstore Root`）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
+- 包内直接运行：包根 `.\feedstock-connector.cmd setup` / `serve --config ...` / `ingest --config ...`；Windows 默认 HTTPS 端口 `9045`、MCP HTTP 回环端口 `9046`（安装器 `-McpPort` 可覆盖），`--ca-source system` 或 `--install-system-ca` 可把部署 CA 安装到当前用户受信任根（`certutil -user -addstore Root`）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 托盘应用：开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 启动；`-Start` 安装后立即启动，`-AutoStart`/`-NoAutoStart` 或托盘菜单 `Start with Windows` 管理开机自启；`connector.cmd start/stop/restart` 复用托盘与进程管理。设计见仓库 `docs/design/windows-connector-tray.md`，实机验收见 `docs/windows-connector-acceptance.md`。
 
 ## 全局 CLI 与实例控制入口
@@ -165,13 +166,13 @@ npm run verify-package   # 重新校验 dist-package/ 下最新的 Linux/Windows
 
 - `npm run package` 默认内置官方 Node LTS `22.22.2`；可用 `FEEDSTOCK_NODE_VERSION` 覆盖。运行时压缩包缓存在 `src/connector/tmp/node-runtime-cache/`，每次构建都会重新核对 SHA-256；不匹配会丢弃并重下。网络不可用且缓存不完整时打包明确失败并非零退出，不会省略 Windows 包。镜像源按 `FEEDSTOCK_NODE_MIRROR` / `NODE_DIST_MIRROR`（逗号分隔）→ nodejs.org → npmmirror → TUNA 顺序尝试。
 - `scripts/package.mjs` 依赖 `tar`、`python3`（创建/检查 Windows zip）与 `git`（记录 commit，缺失时记为 `unknown`）。
-- 校验脚本 `scripts/verify-package.ts`：Linux 包执行完整校验（`--help`/`--version`/`setup --help`、顶层安装器/控制入口/全局 CLI 模板、独立包安装器全生命周期：布局/`install.env`/全局 CLI/指针/`status`/`info`/启停/升级保留数据/卸载、非交互 `setup`、`serve`/心跳/`ingest`/ticket 核销与取数、停止与日志脱敏、包内无 `skills/`）；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码、launcher 转发；Windows 原生执行在 Linux 上明确标记为跳过，不计为通过。`download`/`mcp config` 与本地 `/mcp` 由 `src/connector/test/mcp*.test.ts`、`download.test.ts` 与 `tests/connector/test-*.sh` 及部署实栈覆盖，`verify-package` 不单独调用它们。
+- 校验脚本 `scripts/verify-package.ts`：Linux 包执行完整校验（`--help`/`--version`/`setup --help`、顶层安装器/控制入口/全局 CLI 模板、独立包安装器全生命周期：布局/`install.env`/全局 CLI/指针/`status`/`info`/启停/升级保留数据/卸载、非交互 `setup`、`serve`/心跳/`ingest`/ticket 核销与取数、停止与日志脱敏、包内无 `skills/`）；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码、launcher 转发；Windows 原生执行在 Linux 上明确标记为跳过，不计为通过。`download`/`mcp config` 与本地 HTTP `/mcp` 由 `src/connector/test/mcp*.test.ts`、`download.test.ts` 与 `tests/connector/test-*.sh` 及部署实栈覆盖，`verify-package` 不单独调用它们。
 - 仓库根 `bash scripts/package-connector.sh` 会把两个产物复制到 `tmp/connector-package/` 并写入验证摘要；`--smoke` 额外对既有开发栈执行一次真实接入；`--no-build` 复用 `dist-package/` 已有产物并重新校验。
 - 测试位于 `src/connector/test/`，仓库根 `tests/connector/` 覆盖全局 CLI、实例控制入口、安装器与 SKILL 包；说明见仓库 `tests/connector/README.md`。测试不进入交付包。
 
 ## 平台与验证状态
 
-- **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数、停止与日志脱敏、独立包安装/升级/卸载、全局 CLI/指针、容器 `ingest`/`download` 任务临时目录与 `mcp config`、本地 MCP `/mcp` 已由打包验证、`src/connector/test/mcp*.test.ts`/`download.test.ts`、`tests/connector/test-*.sh` 与部署实栈覆盖。
-- **Windows x64**：交付 zip 包含官方 `node.exe`、包内应用入口、实例控制入口、全局 CLI 模板、托盘应用与安装/卸载脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、脚本结构与编码，并用宿主 Node 验证 launcher 的参数转发与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、安装/更新/卸载、全局 CLI PATH 生效、指针 ACL、启动项、证书存储、交互式 `setup` 以及本地 `/mcp`、`mcp config`、`download` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
+- **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数、停止与日志脱敏、独立包安装/升级/卸载、全局 CLI/指针、容器 `ingest`/`download` 任务临时目录与 `mcp config`、本地 HTTP MCP `/mcp`（默认 `127.0.0.1:9045`）已由打包验证、`src/connector/test/mcp*.test.ts`/`download.test.ts`、`tests/connector/test-*.sh` 与部署实栈覆盖。
+- **Windows x64**：交付 zip 包含官方 `node.exe`、包内应用入口、实例控制入口、全局 CLI 模板、托盘应用与安装/卸载脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、脚本结构与编码，并用宿主 Node 验证 launcher 的参数转发与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、安装/更新/卸载、全局 CLI PATH 生效、指针 ACL、启动项、证书存储、交互式 `setup` 以及本地 HTTP `/mcp`（默认 `127.0.0.1:9046`）、`mcp config`、`download` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - 服务化：不提供 systemd/Windows Service 注册；Linux 独立包/容器由实例控制入口后台运行；Windows 通过 per-user 托盘应用后台运行，需用户登录会话；无人登录的服务化由部署方自行托管。
 - 代码签名、自动更新、自动续期、macOS 包不在当前交付范围；证书续期通过重新运行 `setup` 完成。

@@ -28,7 +28,7 @@ $script:VersionPlaceholder = '@FEEDSTOCK_CONNECTOR' + '_VERSION@'
 
 $script:Marker = '# feedstock-connector-managed: v1'
 $script:ValidKinds = @('container', 'standalone', 'windows')
-$script:KnownCommands = @('status', 'info', 'setup', 'start', 'stop', 'restart', 'ingest', 'download', 'mcp', 'logs', 'use', 'uninstall', 'help')
+$script:KnownCommands = @('status', 'info', 'setup', 'start', 'stop', 'restart', 'ingest', 'download', 'mcp', 'ca', 'logs', 'use', 'uninstall', 'help')
 
 # ---------------------------------------------------------------------------
 # 基础输出
@@ -73,6 +73,8 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
   feedstock-connector mcp config --client
   feedstock-connector mcp config --json
+  feedstock-connector ca download --out .\feedstock-deployment-ca.crt
+  feedstock-connector ca trust --yes
   feedstock-connector logs --lines 100
   feedstock-connector use "C:\Users\<you>\AppData\Local\feedstock-connector"
   feedstock-connector --home "D:\feedstock-connector" status --json
@@ -89,7 +91,10 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
                                       下载已获授权的文件到本机路径（需要连接器运行中）
-  mcp config [--client|--json]        输出本地 MCP 配置（--client 可直接粘贴到本机客户端；离线可用）
+  mcp config [--client|--json]        输出本地 MCP 配置（HTTP 回环 URL；--client 可直接粘贴到本机客户端；离线可用）
+  ca download [--out <文件>] [--force] [--json]
+                                      导出部署 CA 到本机文件（默认当前目录 feedstock-deployment-ca.crt）
+  ca trust [--yes] [--json]           检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
   logs [--lines N] [-f]               查看当前实例日志
   use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
   uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data\）
@@ -104,13 +109,14 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
 
 全局参数:
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
-  --json              JSON 输出（仅 status、info、download、mcp config 支持；stdout 只输出 JSON）
+  --json              JSON 输出（仅 status、info、download、mcp config、ca 支持；stdout 只输出 JSON）
   -h, --help          显示帮助
   --version           显示版本
 
 说明:
   - 全局 CLI 只负责选择实例并转发命令；配置、PAT 与数据由实例目录内的 connector.cmd 处理，不在此读取或打印。
-  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
+  - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1；含敏感 PAT，按设计输出，勿写入日志或仓库）。
+  - ca download/trust 在宿主侧执行（不要求连接器运行）：优先实例 data\secrets\ca.crt，缺失时从中心获取；ca trust 已信任不提示，未信任交互确认（默认是）或 --yes。
   - 安装目录须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.cmd 实例控制入口。
   - 退出码: 帮助/版本为 0；未知命令、非法参数或实例校验失败为 2；命令退出码由实例控制入口透传。
   - 示例路径可按实际安装位置替换；完整文档见安装目录 app\docs\connector.md。
@@ -146,7 +152,7 @@ function Show-CommandHelp {
       Write-Out @'
 用法: feedstock-connector info [--json] [--home <安装目录>]
 
-查看当前实例的基本信息（安装类型、安装目录、配置/PAT 路径、中心地址、版本等）。
+查看当前实例的基本信息（安装类型、安装目录、配置/PAT 路径、中心地址、本地 MCP 地址与版本等）。
 
 选项:
   --json    以 JSON 输出（stdout 只输出 JSON；不含秘密）
@@ -177,9 +183,9 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
   feedstock-connector --home "D:\feedstock-connector" setup
 
 说明:
-  - setup 的详细参数（如 --center-url、--pat、--non-interactive）由实例控制入口透传给连接器运行时。
+  - setup 的详细参数（如 --center-url、--pat、--non-interactive、--mcp-port）由实例控制入口透传给连接器运行时。
   - 全局 CLI 不读取或打印 PAT；交互式输入由 setup 自身完成。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'start' {
@@ -198,7 +204,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
 
 说明:
   - 启动不会删除 data\；启动后可用 feedstock-connector status 查看状态。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'stop' {
@@ -216,7 +222,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
 
 说明:
   - 停止后数据保留；需要彻底删除数据请使用 uninstall --purge-data。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'restart' {
@@ -233,7 +239,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
   feedstock-connector --home "D:\feedstock-connector" restart
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'ingest' {
@@ -256,7 +262,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 全局 CLI 不读取请求文件、配置或 PAT；退出码与错误信息由实例控制入口给出。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'download' {
@@ -282,19 +288,21 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 说明:
   - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
   - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
 '@
     }
     'mcp' {
       Write-Out @'
 用法: feedstock-connector mcp config [--client | --json] [--home <安装目录>]
 
-输出本地 MCP 配置：连接器内建端点（POST /mcp）的 URL、Authorization（数据源账户 PAT）、CA 文件/指纹、
-数据目录、下载命令、mcpServers 片段与使用说明。仅同主机本地使用。
+输出本地 MCP 配置：连接器内建本地 MCP 端点的 HTTP 回环 URL、Authorization（数据源账户 PAT）、
+CA 文件/指纹（供 CLI/HTTPS 调用与手动 CA 信任，不用于 MCP）、数据目录、下载命令、mcpServers 片段与使用说明。
+MCP 仅同主机本地使用：明文 HTTP、只监听 127.0.0.1，不需要部署 CA；旧 HTTPS /mcp 已移除。
 
 选项:
   --client          输出可直接粘贴到本机 MCP 客户端的完整 JSON（stdout 仅 JSON）：顶层 mcpServers，
-                    服务 feedstock_mcp 仅含 url 与 headers（默认不输出 type）；与 --json 互斥
+                    服务 feedstock_mcp 仅含 url（http://127.0.0.1:<mcp_port>/mcp）与 headers（默认不输出
+                    type、无 CA 字段）；与 --json 互斥
   --json            以 JSON 输出完整诊断字段（stdout 仅 JSON）：transport、url、headers、ca_file、
                     ca_fingerprint、data_dir、download_command、mcpServers、instructions；
                     用于诊断/自动化，不保证整段可直接粘贴
@@ -309,12 +317,53 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 不要求连接器、Docker 或中心在线；从安装目录读取 install.env、connector.json、PAT 与 CA。
+  - MCP 端口取自 connector.json 的 mcp_listen_port；未配置时按 listen_port + 1 推导（Windows 默认 9046）。
+    MCP 端口只绑定 127.0.0.1，不受 listen_host 影响；mcp_listen_port 不得与 listen_port 相同。
+  - 客户端请求 Host 必须为 127.0.0.1:<mcp_port>、localhost:<mcp_port> 或 [::1]:<mcp_port>
+    （大小写不敏感、端口精确）；缺失或其他 Host 返回 403 access.denied。
   - PAT 缺失/不可读/为空时退出 2 并提示先完成 setup；PAT 过期/撤销由中心在工具调用时校验。
-  - listen_host 必须覆盖 loopback（0.0.0.0/::/127.0.0.1/::1/localhost），否则本地 MCP 不可用；
-    mcp config 会在 stderr 给出提示（--client 的 stdout 仍只有 JSON）。
   - 如客户端要求显式声明传输类型，可按其文档补 "type": "http"；字段名/结构不同时按客户端文档映射。
+  - CA 字段（--json 的 ca_file、ca_fingerprint）保留供 CLI HTTPS 与手动 CA 信任（feedstock-connector
+    ca trust）；MCP 走 HTTP 回环，无需 CA。
   - 输出含 PAT 明文，属于敏感信息：请勿写入日志或提交仓库。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
+'@
+    }
+    'ca' {
+      Write-Out @'
+用法: feedstock-connector ca download [--out <文件>] [--force] [--json] [--home <安装目录>]
+      feedstock-connector ca trust [--yes] [--json] [--home <安装目录>]
+
+获取/导出/信任部署 CA（宿主侧执行；不要求连接器运行；要求实例已完成 setup）。
+CA 来源：优先实例 data\secrets\ca.crt；本地缺失时从实例配置中心 GET /api/v1/ca 获取，并用实例 CA 或系统信任校验 TLS。
+
+  ca download     导出部署 CA 到本机文件；默认当前目录 feedstock-deployment-ca.crt
+    --out <文件>  精确目标路径（父目录自动创建）；已存在默认失败
+    --force       覆盖已存在目标（不写穿符号链接）
+    --json        输出 JSON：ca_file、sha256、source（instance|center）、bytes
+
+  ca trust        检查系统是否已信任；已信任输出 already_trusted 并退出 0（不提示、不修改）
+    --yes         非交互安装（跳过确认）
+    --json        输出 JSON：ca_file、ca_fingerprint、platform（windows）、trusted、action
+                  （already_trusted|installed|failed）、store、manual_command、message
+
+  --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针
+  --help, -h        显示本帮助
+  不提供 ca status；不修改实例 CA 或连接器配置。
+
+示例:
+  feedstock-connector ca download
+  feedstock-connector ca download --out .\certs\deployment-ca.crt --force --json
+  feedstock-connector ca trust
+  feedstock-connector ca trust --yes --json
+  feedstock-connector --home "D:\feedstock-connector" ca trust --yes
+
+退出码:
+  0 导出成功 / 已受信任 / 安装并复检成功
+  1 导出目标已存在（未加 --force）、目标不可写，或安装/复检失败（含交互拒绝）
+  2 用法错误、实例未配置、CA 不可用（本地与中心均不可用）、非 TTY 未加 --yes
+
+  - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config 与 ca。
 '@
     }
     'logs' {
@@ -335,7 +384,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
   feedstock-connector --home "D:\feedstock-connector" logs --lines 100
 
 说明:
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'use' {
@@ -358,7 +407,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
     须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.cmd。
   - 当前实例指针: %LOCALAPPDATA%\feedstock-connector\current（单行绝对路径，当前用户 ACL 保护）。
   - 校验或写入失败时退出 2，原指针保持不变。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'uninstall' {
@@ -381,7 +430,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 只删除带本项目 marker 的全局 CLI 文件；当前指针仅当指向本安装目录时才清除。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     'help' {
@@ -398,7 +447,7 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 也可使用 feedstock-connector <命令> --help 或 -h 查看指定命令帮助。
-  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
+  - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
     default {
@@ -1057,8 +1106,8 @@ try {
   }
   $cmdArgs = @($cmdArgsList)
 
-  if ($optJson -and ($cmd -notin @('status', 'info', 'download', 'mcp'))) {
-    Fail-Usage '--json 仅适用于 status、info、download 与 mcp config 命令' "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法"
+  if ($optJson -and ($cmd -notin @('status', 'info', 'download', 'mcp', 'ca'))) {
+    Fail-Usage '--json 仅适用于 status、info、download、mcp config 与 ca 命令' "请去掉 --json，或运行 feedstock-connector $cmd --help 查看用法"
   }
 
   if ($cmd -eq 'status' -or $cmd -eq 'info' -or $cmd -eq 'start' -or $cmd -eq 'stop' -or $cmd -eq 'restart') {
@@ -1096,7 +1145,7 @@ try {
   } else {
     $forward += $cmd
     foreach ($x in $cmdArgs) { $forward += $x }
-    if ($optJson -and ($cmd -eq 'download' -or $cmd -eq 'mcp')) { $forward += '--json' }
+    if ($optJson -and ($cmd -eq 'download' -or $cmd -eq 'mcp' -or $cmd -eq 'ca')) { $forward += '--json' }
   }
 
   $control = Join-Path $res.Dir 'connector.cmd'

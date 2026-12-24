@@ -8,8 +8,21 @@
   "endpoint": {
     "path": "/mcp",
     "method": "POST",
-    "scheme": "https",
-    "connector_port": true,
+    "scheme": "http",
+    "bind_host": "127.0.0.1",
+    "port_field": "mcp_listen_port",
+    "default_port": "listen_port + 1",
+    "tls": false,
+    "ca_required": false,
+    "host_header_allowlist": [
+      "127.0.0.1:<mcp_listen_port>",
+      "localhost:<mcp_listen_port>",
+      "[::1]:<mcp_listen_port>"
+    ],
+    "https_connector_port": {
+      "path": "/mcp",
+      "served": false
+    },
     "loopback_only": true,
     "origin": "forbidden",
     "stateless": true,
@@ -30,7 +43,7 @@
       "title": "feedstock MCP",
       "version": "0.1.0"
     },
-    "instructions": "feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务：仅接受同主机回环连接，使用连接器保存的数据源账户 PAT 认证，只提供受中心服务端裁决的三个工具——feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。先检索并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，请在本机执行 feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>，从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。"
+    "instructions": "feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务：在本机 HTTP 回环地址 127.0.0.1 的独立端口提供（无需部署 CA），仅接受同主机回环连接与允许的 Host，使用连接器保存的数据源账户 PAT 认证，只提供受中心服务端裁决的三个工具——feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。先检索并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，请在本机执行 feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>，从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。如需浏览器或其他 HTTPS 客户端信任部署 CA，可在本机运行 feedstock-connector ca trust。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。"
   },
   "tools_file": "tools.json",
   "tool_order": [

@@ -1,6 +1,8 @@
-// Connector-hosted local MCP endpoint: POST /mcp on the existing connector HTTPS port.
-// Streamable HTTP, stateless, no session/SSE/CORS; loopback-only; every request is
-// authenticated against the connector PAT file before JSON-RPC dispatch.
+// Connector-hosted local MCP endpoint: POST /mcp on the dedicated HTTP loopback port
+// (127.0.0.1:<mcp_listen_port>). Streamable HTTP, stateless, no session/SSE/CORS; the
+// direct TCP peer must be loopback and the Host header must name the local MCP port;
+// every request is authenticated against the connector PAT file before JSON-RPC dispatch.
+// Path routing (only /mcp; other paths 404) happens in mcp-http.ts before this handler.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -10,6 +12,7 @@ import { errorMeta, type Logger } from './logger';
 import { McpCenterClient } from './mcp-center';
 import {
   initializeResultFor,
+  isAllowedMcpHost,
   isSupportedProtocolVersion,
   MCP_CODE_PATTERN,
   MCP_ENDPOINT_DETAILS,
@@ -444,15 +447,20 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
     if (!isLoopbackPeer(req.socket.remoteAddress)) {
       throw problem(403, 'access.denied', MCP_ENDPOINT_DETAILS.nonLoopback);
     }
-    // 2. Only POST is served (no GET stream, no DELETE session, no OPTIONS preflight).
+    // 2. Host allowlist: exactly one Host header naming the current MCP port on a loopback alias.
+    const hostValues = rawHeaderValues(req, 'host');
+    if (hostValues.length !== 1 || !isAllowedMcpHost(hostValues[0], config.mcp_listen_port)) {
+      throw problem(403, 'access.denied', MCP_ENDPOINT_DETAILS.host);
+    }
+    // 3. Only POST is served (no GET stream, no DELETE session, no OPTIONS preflight).
     if ((req.method ?? 'GET') !== 'POST') {
       throw problem(405, 'mcp.method_not_allowed', MCP_ENDPOINT_DETAILS.methodNotAllowed, { Allow: 'POST' });
     }
-    // 3. Any Origin header is rejected; no CORS support.
+    // 4. Any Origin header is rejected; no CORS support.
     if (rawHeaderValues(req, 'origin').length > 0) {
       throw problem(403, 'access.denied', MCP_ENDPOINT_DETAILS.origin);
     }
-    // 4. Media type, Accept and Content-Encoding checks.
+    // 5. Media type, Accept and Content-Encoding checks.
     if (!validRequestContentType(firstHeader(req, 'content-type'))) {
       throw problem(415, 'mcp.unsupported_media_type', MCP_ENDPOINT_DETAILS.unsupportedMediaType);
     }
@@ -462,11 +470,11 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
     if (!acceptableContentEncoding(rawHeaderValues(req, 'content-encoding'))) {
       throw problem(415, 'mcp.unsupported_media_type', MCP_ENDPOINT_DETAILS.unsupportedMediaType);
     }
-    // 5. Declared body size limit checked before auth; chunked overflow is checked while reading.
+    // 6. Declared body size limit checked before auth; chunked overflow is checked while reading.
     if (contentLengthTooLarge(req)) {
       throw problem(413, 'mcp.request_too_large', MCP_ENDPOINT_DETAILS.requestTooLarge);
     }
-    // 6. Authorization header presence/format, then the connector PAT file, then constant-time compare.
+    // 7. Authorization header presence/format, then the connector PAT file, then constant-time compare.
     const auth = parseBearerAuthorization(firstHeader(req, 'authorization'));
     if ('error' in auth) {
       const detail =
@@ -485,7 +493,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
       });
     }
 
-    // 7. Read the request body (≤ 1 MiB) and parse the JSON-RPC envelope.
+    // 8. Read the request body (≤ 1 MiB) and parse the JSON-RPC envelope.
     let rawBody: Buffer;
     try {
       rawBody = await readBodyLimited(req, MCP_MAX_BODY_BYTES);
@@ -503,7 +511,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
     }
     const env = parsed.envelope;
 
-    // 8. MCP-Protocol-Version: required on non-initialize requests, optional but validated on initialize.
+    // 9. MCP-Protocol-Version: required on non-initialize requests, optional but validated on initialize.
     const versionValues = rawHeaderValues(req, 'mcp-protocol-version');
     const headerPresent = versionValues.length > 0;
     const requestedVersion = headerPresent ? (versionValues[0] ?? '').trim() : '';
@@ -526,7 +534,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
       return;
     }
 
-    // 9. Notifications are accepted and produce no response body.
+    // 10. Notifications are accepted and produce no response body.
     if (!env.hasId) {
       sendNotificationAccepted(res, requestId);
       return;

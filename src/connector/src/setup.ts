@@ -21,7 +21,7 @@ import { createServer as createNetServer } from 'node:net';
 import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { ConfigError, loadConfig, parseConfig } from './config';
+import { ConfigError, deriveMcpListenPort, loadConfig, parseConfig } from './config';
 import {
   SetupCenterClient,
   SetupHttpError,
@@ -35,7 +35,9 @@ import {
 import {
   TlsValidationError,
   deriveSubjectAltNames,
+  detectSystemTrustTarget,
   generateTlsKeyPair,
+  inspectSystemTrust,
   installSystemTrust,
   normalizeFingerprint,
   normalizePem,
@@ -43,9 +45,11 @@ import {
   validateExistingCertificate,
   validateIssuedCertificate,
   type SystemTrustEnv,
+  type SystemTrustInspection,
   type SystemTrustResult,
   type ValidatedCertificate,
 } from './setup-tls';
+import { MCP_LOOPBACK_HOST, mcpEndpointUrl } from './mcp-contract';
 import { VERSION } from './version';
 
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -95,7 +99,7 @@ export interface SetupIo {
   readStdin(): Buffer;
   platform: NodeJS.Platform;
   isElevated(): boolean;
-  runCommand(command: string, args: string[]): CommandResult;
+  runCommand(command: string, args: string[], options?: { interactive?: boolean }): CommandResult;
 }
 
 function promptLine(question: string): Promise<string> {
@@ -118,7 +122,8 @@ function promptLine(question: string): Promise<string> {
       finish(() => rejectPromise(new SetupError('已取消（未写入任何配置）', 2)));
     };
     rl.once('line', (line) => finish(() => resolvePromise(line)));
-    rl.once('close', () => finish(() => resolvePromise('')));
+    // EOF（Ctrl-D/输入流关闭）不是空回车：确认提示不得因此采用默认值，统一按取消处理。
+    rl.once('close', () => finish(() => rejectPromise(new SetupError('已取消（未读取到输入，未写入任何配置）', 2))));
     rl.once('SIGINT', cancel);
     rl.once('SIGTSTP', cancel);
   });
@@ -128,7 +133,7 @@ function promptSecretLine(question: string): Promise<string> {
   process.stdout.write(question);
   const stdin = process.stdin;
   if (stdin.isTTY !== true) {
-    return new Promise<string>((resolvePromise) => {
+    return new Promise<string>((resolvePromise, rejectPromise) => {
       const rl = createInterface({ input: stdin, output: process.stdout, terminal: false });
       let settled = false;
       rl.once('line', (line) => {
@@ -137,7 +142,7 @@ function promptSecretLine(question: string): Promise<string> {
         resolvePromise(line);
       });
       rl.once('close', () => {
-        if (!settled) resolvePromise('');
+        if (!settled) rejectPromise(new SetupError('已取消（未读取到输入，未写入任何配置）', 2));
       });
     });
   }
@@ -155,7 +160,7 @@ function promptSecretLine(question: string): Promise<string> {
     const onData = (chunk: string): void => {
       const cleaned = chunk.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
       for (const ch of cleaned) {
-        if (ch === '\u0003' || ch === '\u001a') {
+        if (ch === '\u0003' || ch === '\u001a' || ch === '\u0004') {
           cleanup();
           process.stdout.write('\n');
           rejectPromise(new SetupError('已取消（未写入任何配置）', 2));
@@ -179,6 +184,12 @@ function promptSecretLine(question: string): Promise<string> {
   });
 }
 
+function windowsProcessElevated(): boolean {
+  // `net session` succeeds only for an elevated administrator token on Windows.
+  const result = spawnSync('net', ['session'], { stdio: 'ignore', windowsHide: true });
+  return result.error === undefined && result.status === 0;
+}
+
 export function defaultSetupIo(): SetupIo {
   return {
     stdout: (text) => process.stdout.write(text),
@@ -189,9 +200,15 @@ export function defaultSetupIo(): SetupIo {
     promptSecret: promptSecretLine,
     readStdin: () => readFileSync(0),
     platform: process.platform,
-    isElevated: () => typeof process.getuid === 'function' && process.getuid() === 0,
-    runCommand: (command, args) => {
-      const result = spawnSync(command, args, { stdio: 'ignore' });
+    isElevated: () =>
+      process.platform === 'win32'
+        ? windowsProcessElevated()
+        : typeof process.getuid === 'function' && process.getuid() === 0,
+    runCommand: (command, args, options) => {
+      const result = spawnSync(command, args, {
+        stdio: options?.interactive === true ? 'inherit' : 'ignore',
+        windowsHide: true,
+      });
       const errorCode = result.error ? (result.error as NodeJS.ErrnoException).code ?? 'ERROR' : undefined;
       return { status: result.status, ...(errorCode !== undefined ? { error: errorCode } : {}) };
     },
@@ -202,10 +219,13 @@ export function defaultSetupIo(): SetupIo {
 // Argument parsing
 // ---------------------------------------------------------------------------
 
+export type SystemTrustMode = 'auto' | 'yes' | 'no';
+
 export interface SetupArgs {
   help: boolean;
   nonInteractive: boolean;
-  installSystemCa: boolean;
+  /** System trust handling: auto (default), explicit install (`--install-system-ca`) or skip (`--no-install-system-ca`). */
+  installSystemCa: SystemTrustMode;
   passwordStdin: boolean;
   installDir?: string;
   configPath?: string;
@@ -216,6 +236,7 @@ export interface SetupArgs {
   caFingerprint?: string;
   listenHost?: string;
   listenPort?: number;
+  mcpPort?: number;
   publicFetchUrl?: string;
   localApiUrl?: string;
   storageDir?: string;
@@ -251,7 +272,7 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
   const args: SetupArgs = {
     help: false,
     nonInteractive: false,
-    installSystemCa: false,
+    installSystemCa: 'auto',
     passwordStdin: false,
   };
   if (argv.length === 0) return args;
@@ -277,7 +298,13 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
       continue;
     }
     if (arg === '--install-system-ca') {
-      args.installSystemCa = true;
+      if (args.installSystemCa === 'no') throw new ArgError('--install-system-ca 与 --no-install-system-ca 不能同时使用');
+      args.installSystemCa = 'yes';
+      continue;
+    }
+    if (arg === '--no-install-system-ca') {
+      if (args.installSystemCa === 'yes') throw new ArgError('--install-system-ca 与 --no-install-system-ca 不能同时使用');
+      args.installSystemCa = 'no';
       continue;
     }
     if (arg === '--password-stdin') {
@@ -404,6 +431,12 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
         args.listenPort = parseIntOption(taken.value, '--listen-port', 1, 65535);
         break;
       }
+      case '--mcp-port': {
+        const taken = takeValue(flag, inline, index);
+        index = taken.next;
+        args.mcpPort = parseIntOption(taken.value, '--mcp-port', 1, 65535);
+        break;
+      }
       case '--heartbeat-interval-ms': {
         const taken = takeValue(flag, inline, index);
         index = taken.next;
@@ -464,7 +497,11 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --ca-source <download|file|system>    部署 CA 信任来源（默认: 有 --ca-file 用 file，否则 download）
   --ca-file <path>                      已有部署 CA/信任链 PEM（环境变量 FEEDSTOCK_CA_FILE）
   --ca-fingerprint <hex>                期望的部署 CA SHA-256 指纹（64 位十六进制；环境变量 FEEDSTOCK_CA_FINGERPRINT）
-  --install-system-ca                   尽力把部署 CA 安装到系统信任库（权限不足会明确提示未安装）
+  --install-system-ca                   显式把部署 CA 安装到系统信任库（不询问确认；权限不足时如实提示未安装）
+  --no-install-system-ca                跳过系统信任检查与安装（安装器/自动化调用 setup 时使用，避免重复提示）
+  默认行为: 先检查系统是否已信任；已信任不提示；未信任时交互确认（默认是），非交互模式尝试安装
+  （Linux 仅 root 或 sudo -n，不等待密码；Windows 当前用户或管理员本机）；失败/拒绝时给出
+  手工命令并继续完成配置，不误报已安装。系统信任模式（--ca-source system）跳过自动安装。
 
 监听、取数与本地配置:
   --install-dir <dir>                   安装目录（默认当前目录；只给 --config 时取配置文件所在目录）
@@ -472,6 +509,8 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --secrets-dir <dir>                   CA/证书/私钥目录（默认 <install-dir>/secrets）
   --listen-host <host>                  监听地址（默认 ${DEFAULT_LISTEN_HOST}）
   --listen-port <port>                  监听端口（默认 Linux 9044 / Windows 9045）
+  --mcp-port <port>                     本地 MCP HTTP 回环端口（默认 listen_port + 1；仅绑定 127.0.0.1；
+                                        不得与 --listen-port 相同；Linux 默认 9045 / Windows 默认 9046）
   --public-fetch-url <url>              对外取数地址（默认 https://localhost:<port>/v1/files/content）
   --local-api-url <url>                 本机 API 地址（默认 https://127.0.0.1:<port> 或监听地址）
   --storage-dir <dir>                   本地存储目录（默认 <install-dir>/storage）
@@ -488,6 +527,7 @@ TLS 证书:
   FEEDSTOCK_CENTER_URL                  中心基地址（--center-url 优先）
   FEEDSTOCK_CA_FILE                     已有部署 CA/信任链 PEM（--ca-file 优先）
   FEEDSTOCK_CA_FINGERPRINT              期望的部署 CA SHA-256 指纹（--ca-fingerprint 优先）
+  CONNECTOR_MCP_PORT                    本地 MCP HTTP 回环端口（--mcp-port 优先）
   FEEDSTOCK_USERNAME                    中心用户名（--username 优先）
   FEEDSTOCK_PAT / FEEDSTOCK_PAT_FILE    已有 PAT / PAT 文件（--pat、--pat-file 优先）
   密码与新密码只从文件、stdin 或交互式不回显提示读取，不接受环境变量或命令行明文。
@@ -503,6 +543,7 @@ TLS 证书:
 
 退出码:
   0 成功；1 中心/认证/所有权/CA 信任/TLS 签发失败；2 用法、输入、本地路径/端口或已有证书校验错误
+  系统信任安装失败不改变退出码：setup 继续完成配置并在摘要中如实显示未安装与手工命令。
 
 下一步:
   启动服务: feedstock-connector serve --config <connector.json>
@@ -586,6 +627,7 @@ interface ExistingSetupConfig {
     centerUrl?: string;
     listenHost?: string;
     listenPort?: number;
+    mcpListenPort?: number;
     publicFetchUrl?: string;
     localApiUrl?: string;
     storageDir?: string;
@@ -621,6 +663,9 @@ function readExistingSetupConfig(layout: SetupLayout): ExistingSetupConfig {
   if (typeof raw.listen_host === 'string') defaults.listenHost = safe(() => normalizeListenHost(raw.listen_host as string));
   if (typeof raw.listen_port === 'number' && Number.isInteger(raw.listen_port) && raw.listen_port >= 1 && raw.listen_port <= 65535) {
     defaults.listenPort = raw.listen_port;
+  }
+  if (typeof raw.mcp_listen_port === 'number' && Number.isInteger(raw.mcp_listen_port) && raw.mcp_listen_port >= 1 && raw.mcp_listen_port <= 65535) {
+    defaults.mcpListenPort = raw.mcp_listen_port;
   }
   if (typeof raw.public_fetch_url === 'string') defaults.publicFetchUrl = safe(() => normalizePublicFetchUrl(raw.public_fetch_url as string));
   if (typeof raw.local_api_url === 'string') defaults.localApiUrl = safe(() => normalizeLocalApiUrl(raw.local_api_url as string));
@@ -1013,18 +1058,25 @@ function assertDistinctArtifactPaths(layout: SetupLayout, writeCaFile: boolean):
   }
 }
 
-async function assertPortAvailable(host: string, port: number): Promise<void> {
+async function assertPortAvailable(
+  host: string,
+  port: number,
+  options: { label?: string; flag?: string; hostFlag?: string } = {},
+): Promise<void> {
+  const label = options.label ?? '监听端口';
+  const flag = options.flag ?? '--listen-port';
+  const hostFlag = options.hostFlag ?? '--listen-host';
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const server = createNetServer();
     server.once('error', (err: NodeJS.ErrnoException) => {
       const code = err.code;
       let message: string;
       if (code === 'EADDRINUSE') {
-        message = `监听端口 ${port}（${host}）已被占用：请停止占用该端口的进程，或使用 --listen-port 选择其他端口`;
+        message = `${label} ${port}（${host}）已被占用：请停止占用该端口的进程，或使用 ${flag} 选择其他端口`;
       } else if (code === 'EACCES') {
-        message = `没有权限绑定监听端口 ${port}（${host}）`;
+        message = `没有权限绑定${label} ${port}（${host}）`;
       } else if (code === 'EADDRNOTAVAIL') {
-        message = `本机不存在监听地址 ${host}：请检查 --listen-host 是否为本机地址`;
+        message = `本机不存在监听地址 ${host}：请检查 ${hostFlag} 是否为本机地址`;
       } else {
         message = `无法绑定监听地址 ${host}:${port}${code ? `（${code}）` : ''}`;
       }
@@ -1605,6 +1657,12 @@ function commitArtifacts(artifacts: Artifact[], storageDir: string): void {
   }
 }
 
+export interface SystemTrustSummary {
+  state: 'already_trusted' | 'installed' | 'skipped' | 'not_installed';
+  message: string;
+  manual?: string;
+}
+
 function buildSummary(options: {
   centerUrl: string;
   layout: SetupLayout;
@@ -1615,8 +1673,8 @@ function buildSummary(options: {
   username: string;
   tlsInfo: ValidatedCertificate;
   tlsMode: 'issue' | 'existing';
-  systemTrust?: SystemTrustResult;
-  installSystemCaRequested: boolean;
+  mcpPort: number;
+  systemTrust?: SystemTrustSummary;
 }): string {
   const lines: string[] = [];
   lines.push('Setup 完成。');
@@ -1633,20 +1691,28 @@ function buildSummary(options: {
   );
   lines.push(`  TLS 私钥:    ${options.layout.tlsKeyOutputFile} (0600)`);
   lines.push(`  存储目录:    ${options.storageDir}`);
+  lines.push(`  MCP 地址:    ${mcpEndpointUrl(options.mcpPort)}（仅本机 HTTP 回环；无需 CA）`);
   lines.push(`  连接器:      ${options.connectorId}（${options.connectorCreated ? '新建' : '复用'}）；账户 <${options.username}>`);
   if (options.trusted.source === 'system') {
     lines.push('  系统信任:    使用系统信任库作为 CA 来源（无需再安装）');
   } else if (options.systemTrust !== undefined) {
-    if (options.systemTrust.installed) {
-      lines.push(`  系统信任:    已安装 — ${options.systemTrust.message}`);
-    } else {
-      lines.push(`  系统信任:    未安装 — ${options.systemTrust.message}`);
-      if (options.systemTrust.manual !== undefined) lines.push(`              手工命令: ${options.systemTrust.manual}`);
+    const label =
+      options.systemTrust.state === 'already_trusted'
+        ? '已信任'
+        : options.systemTrust.state === 'installed'
+          ? '已安装'
+          : options.systemTrust.state === 'skipped'
+            ? '已跳过'
+            : '未安装';
+    lines.push(`  系统信任:    ${label} — ${options.systemTrust.message}`);
+    if (
+      (options.systemTrust.state === 'not_installed' || options.systemTrust.state === 'skipped') &&
+      options.systemTrust.manual !== undefined
+    ) {
+      lines.push(`              手工命令: ${options.systemTrust.manual}`);
     }
-  } else if (options.installSystemCaRequested) {
-    lines.push('  系统信任:    未安装（已请求安装但未执行）');
   } else {
-    lines.push('  系统信任:    未安装（未使用 --install-system-ca；可用该选项或手工导入 CA）');
+    lines.push('  系统信任:    未安装（未执行系统信任检查或安装）');
   }
   lines.push('');
   lines.push('下一步：');
@@ -1657,6 +1723,10 @@ function buildSummary(options: {
   lines.push(
     `    feedstock-connector ingest --config "${options.layout.configPath}" --request <request.json> --pat-file "${options.layout.patOutputFile}"`,
   );
+  lines.push('  本地 MCP 客户端配置（HTTP 回环，无需 CA）：');
+  lines.push('    feedstock-connector mcp config --client');
+  lines.push('  如需浏览器/HTTPS 客户端信任部署 CA（MCP 不需要）：');
+  lines.push('    feedstock-connector ca trust');
   return lines.join('\n') + '\n';
 }
 
@@ -1664,11 +1734,10 @@ function buildSystemTrustEnv(io: SetupIo): SystemTrustEnv {
   return {
     platform: io.platform,
     elevated: io.isElevated(),
+    rootPrefix: io.env.CONNECTOR_CA_TRUST_ROOT ?? '',
     pathExists: (path) => existsSync(path),
-    copyFile: (source, destination) => {
-      writeFileSync(destination, readFileSync(source), { mode: 0o644 });
-    },
-    run: (command, args) => io.runCommand(command, args),
+    readFile: (path) => readFileSync(path),
+    run: (command, args, options) => io.runCommand(command, args, options),
   };
 }
 
@@ -1718,6 +1787,91 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     listenPort = parseIntOption(answer, '监听端口', 1, 65535);
   } else {
     listenPort = existing.defaults.listenPort ?? defaultListenPort;
+  }
+
+  // --- local MCP HTTP loopback port: --mcp-port > CONNECTOR_MCP_PORT > existing/default
+  const envMcpPort = envValue(io, 'CONNECTOR_MCP_PORT');
+  const derivedMcpPort = deriveMcpListenPort(listenPort);
+  const savedMcpPort =
+    existing.defaults.mcpListenPort !== undefined && existing.defaults.mcpListenPort !== listenPort
+      ? existing.defaults.mcpListenPort
+      : undefined;
+  let mcpPort: number | undefined;
+  if (args.mcpPort !== undefined) {
+    if (args.mcpPort === listenPort) {
+      throw new SetupError(`MCP 端口不能与连接器监听端口相同（${listenPort}）：请使用 --mcp-port 指定其他端口`, 2);
+    }
+    mcpPort = args.mcpPort;
+  } else if (envMcpPort !== undefined) {
+    let parsed: number;
+    try {
+      parsed = parseIntOption(envMcpPort, 'CONNECTOR_MCP_PORT', 1, 65535);
+    } catch (err) {
+      if (err instanceof ArgError) throw new SetupError(err.message, 2);
+      throw err;
+    }
+    if (parsed === listenPort) {
+      throw new SetupError(`CONNECTOR_MCP_PORT 不能与连接器监听端口相同（${listenPort}）：请指定其他端口`, 2);
+    }
+    mcpPort = parsed;
+  } else if (canPrompt) {
+    const fallbackDefault = savedMcpPort ?? derivedMcpPort;
+    for (let attempt = 0; attempt < 5 && mcpPort === undefined; attempt += 1) {
+      let answer: string;
+      if (fallbackDefault !== undefined) {
+        answer = await promptWithDefault(
+          io,
+          canPrompt,
+          'MCP HTTP 回环端口（mcp_listen_port，仅绑定 127.0.0.1）',
+          String(fallbackDefault),
+        );
+      } else {
+        answer = (
+          await io.prompt(
+            'MCP HTTP 回环端口（mcp_listen_port，仅绑定 127.0.0.1；listen_port + 1 超出范围，请显式指定）: ',
+          )
+        ).trim();
+      }
+      let candidate: number;
+      try {
+        candidate = parseIntOption(answer, 'MCP 端口', 1, 65535);
+      } catch (err) {
+        if (err instanceof ArgError) {
+          io.stdout(`${err.message}，请重试。\n`);
+          continue;
+        }
+        throw err;
+      }
+      if (candidate === listenPort) {
+        io.stdout(`MCP 端口不能与连接器监听端口相同（${listenPort}），请重试。\n`);
+        continue;
+      }
+      try {
+        await assertPortAvailable(MCP_LOOPBACK_HOST, candidate, {
+          label: 'MCP HTTP 回环端口',
+          flag: '--mcp-port',
+        });
+      } catch (err) {
+        if (err instanceof SetupError) {
+          io.stdout(`${err.message}\n`);
+          continue;
+        }
+        throw err;
+      }
+      mcpPort = candidate;
+    }
+    if (mcpPort === undefined) {
+      throw new SetupError('未提供可用的 MCP 端口：请使用 --mcp-port 或 CONNECTOR_MCP_PORT 指定 1..65535 的可用端口', 2);
+    }
+  } else if (savedMcpPort !== undefined) {
+    mcpPort = savedMcpPort;
+  } else if (derivedMcpPort !== undefined) {
+    mcpPort = derivedMcpPort;
+  } else {
+    throw new SetupError(
+      `无法推导 MCP 端口：listen_port=${listenPort} 时 listen_port + 1 超出 1..65535；请使用 --mcp-port 或 CONNECTOR_MCP_PORT 指定`,
+      2,
+    );
   }
 
   const publicFetchInput =
@@ -1787,23 +1941,47 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   }
   io.stdout(`证书 SAN：${sans.join(', ')}\n`);
 
-  // --- preflight local paths and port before contacting the center or creating side effects
+  // --- preflight local paths and ports before contacting the center or creating side effects
   preflightLocalTargets(layout, storageDir, false);
   await assertPortAvailable(listenHost, listenPort);
+  await assertPortAvailable(MCP_LOOPBACK_HOST, mcpPort, { label: 'MCP HTTP 回环端口', flag: '--mcp-port' });
 
   // --- CA trust (download fingerprint check, existing file, or system trust) + center TLS check
   const trusted = await acquireTrustedCa(io, canPrompt, args, centerUrl, existing.defaults.caCertFile);
   if (trusted.writeFile) assertFileTargetUsable(layout.caOutputFile, 'CA 文件');
   assertDistinctArtifactPaths(layout, trusted.writeFile);
 
-  let installSystemCa = args.installSystemCa;
-  if (canPrompt && !installSystemCa && trusted.writeFile) {
-    const answer = (
-      await io.prompt('是否尝试把部署 CA 安装到系统信任库？（可能需要 root/管理员权限；默认否）[y/N]: ')
-    )
-      .trim()
-      .toLowerCase();
-    installSystemCa = answer === 'y' || answer === 'yes' || answer === '是';
+  // --- system trust decision: inspect first; prompt only when untrusted and interactive.
+  // A trust failure never aborts setup; the summary reports the real outcome and manual command.
+  let systemTrustDecision: 'already' | 'install' | 'declined' | 'skip' | undefined;
+  let systemTrustInspection: SystemTrustInspection | undefined;
+  let systemTrustSkipManual: string | undefined;
+  if (trusted.writeFile) {
+    if (args.installSystemCa === 'no') {
+      // 真正跳过系统信任检查：不调用 inspectSystemTrust（不读系统 bundle、不查询 Windows 证书存储），
+      // 仅解析目标以给出手工命令；摘要明确输出“已跳过/未检查”，不得误报已信任。
+      systemTrustDecision = 'skip';
+      const target = detectSystemTrustTarget(buildSystemTrustEnv(io), layout.caOutputFile);
+      systemTrustSkipManual = target.manual;
+    } else {
+      const trustEnv = buildSystemTrustEnv(io);
+      systemTrustInspection = inspectSystemTrust({ caFile: layout.caOutputFile, caPem: trusted.caPem }, trustEnv);
+      if (systemTrustInspection.status === 'trusted') {
+        io.stdout(`系统信任: 部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装。\n`);
+        systemTrustDecision = 'already';
+      } else if (args.installSystemCa === 'yes') {
+        systemTrustDecision = 'install';
+      } else if (canPrompt) {
+        const answer = (
+          await io.prompt('系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/管理员权限）[Y/n]: ')
+        )
+          .trim()
+          .toLowerCase();
+        systemTrustDecision = answer === '' || answer === 'y' || answer === 'yes' || answer === '是' ? 'install' : 'declined';
+      } else {
+        systemTrustDecision = 'install';
+      }
+    }
   }
 
   // --- TLS source decision and validation of caller-provided certificate/key
@@ -2190,6 +2368,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     ...(trusted.writeFile ? { ca_cert_file: layout.caOutputFile } : {}),
     listen_host: listenHost,
     listen_port: listenPort,
+    mcp_listen_port: mcpPort,
     tls_cert_file: layout.tlsCertOutputFile,
     tls_key_file: layout.tlsKeyOutputFile,
     public_fetch_url: publicFetchUrl,
@@ -2230,10 +2409,48 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
 
   removeLegacySkills(layout);
 
-  // --- optional system trust installation (best effort, reported honestly)
-  let systemTrustResult: SystemTrustResult | undefined;
-  if (installSystemCa && trusted.writeFile) {
-    systemTrustResult = installSystemTrust(layout.caOutputFile, buildSystemTrustEnv(io));
+  // --- system trust installation (best effort, reported honestly; never blocks setup)
+  let systemTrustSummary: SystemTrustSummary | undefined;
+  if (trusted.writeFile && systemTrustDecision === 'skip') {
+    systemTrustSummary = {
+      state: 'skipped',
+      message:
+        '已跳过系统信任检查与安装（--no-install-system-ca）；未检查是否已受信任；可手动导入 CA 或运行 feedstock-connector ca trust',
+      ...(systemTrustSkipManual !== undefined && systemTrustSkipManual.length > 0
+        ? { manual: systemTrustSkipManual }
+        : {}),
+    };
+  } else if (trusted.writeFile && systemTrustInspection !== undefined) {
+    const trustEnv = buildSystemTrustEnv(io);
+    if (systemTrustDecision === 'already') {
+      systemTrustSummary = {
+        state: 'already_trusted',
+        message: `部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装`,
+      };
+    } else if (systemTrustDecision === 'install') {
+      const result: SystemTrustResult = installSystemTrust(layout.caOutputFile, trustEnv, {
+        allowPassword: canPrompt,
+      });
+      if (result.installed) {
+        systemTrustSummary = {
+          state: result.already === true ? 'already_trusted' : 'installed',
+          message: result.message,
+        };
+      } else {
+        systemTrustSummary = {
+          state: 'not_installed',
+          message: result.message,
+          ...(result.manual !== undefined ? { manual: result.manual } : {}),
+        };
+      }
+    } else {
+      const manual = systemTrustInspection.manual;
+      systemTrustSummary = {
+        state: 'not_installed',
+        message: '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）',
+        ...(manual !== undefined && manual.length > 0 ? { manual } : {}),
+      };
+    }
   }
 
   io.stdout(
@@ -2247,8 +2464,8 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       username: actingUser.username,
       tlsInfo,
       tlsMode,
-      ...(systemTrustResult !== undefined ? { systemTrust: systemTrustResult } : {}),
-      installSystemCaRequested: installSystemCa,
+      mcpPort,
+      ...(systemTrustSummary !== undefined ? { systemTrust: systemTrustSummary } : {}),
     }),
   );
 }

@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
@@ -66,6 +66,7 @@ test('CA download: non-interactive mode refuses to trust a downloaded CA without
       const port = await getFreePort('127.0.0.1');
       const out = await runSetupWithIo([
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',
@@ -277,7 +278,7 @@ test('system trust mode fails closed when the center certificate is not trusted 
   }
 });
 
-test('--install-system-ca without privileges reports that system trust was not installed', async () => {
+test('--install-system-ca attempts sudo -n without privileges and reports system trust was not installed', async () => {
   const center = await startFakeCenter(certs);
   try {
     const pat = center.mintPat('alice', 'trust-pat');
@@ -286,15 +287,19 @@ test('--install-system-ca without privileges reports that system trust was not i
       const port = await getFreePort('127.0.0.1');
       const patFile = writePatFile(dir, pat);
       const credFile = writeSecretFile(dir, 'credential.txt', connector.credential);
-      const ran: string[] = [];
+      const trustRoot = join(dir, 'trust-root');
+      mkdirSync(join(trustRoot, 'etc', 'ssl', 'certs'), { recursive: true });
+      mkdirSync(join(trustRoot, 'usr', 'local', 'share', 'ca-certificates'), { recursive: true });
+      writeFileSync(join(trustRoot, 'etc', 'os-release'), 'ID=ubuntu\n');
+      writeFileSync(join(trustRoot, 'etc', 'ssl', 'certs', 'ca-certificates.crt'), readFileSync(certs.connectorCert, 'utf8'));
+      const ran: string[][] = [];
       const out = await runSetupWithIo(
         [
-          ...baseSetupArgs({ center, dir, port }),
+          ...baseSetupArgs({ center, dir, port, systemTrust: 'yes' }),
           '--ca-source',
           'file',
           '--ca-file',
           certs.caCert,
-          '--install-system-ca',
           '--pat-file',
           patFile,
           '--connector-id',
@@ -303,18 +308,24 @@ test('--install-system-ca without privileges reports that system trust was not i
           credFile,
         ],
         {
+          env: { CONNECTOR_CA_TRUST_ROOT: trustRoot },
           elevated: false,
-          runCommand: (command) => {
-            ran.push(command);
-            return { status: 0 };
+          runCommand: (command, args) => {
+            ran.push([command, ...args]);
+            // Non-interactive non-root without passwordless sudo: sudo -n fails.
+            return command === 'sudo' ? { status: 1 } : { status: 0 };
           },
         },
       );
       assert.equal(out.code, 0, out.stderr);
-      assert.equal(ran.length, 0, 'non-root must not attempt system trust commands');
+      assert.equal(out.stderr, '');
+      assert.deepEqual(ran[0], ['sudo', '-n', 'install', '-m', '0644', '--', join(dir, 'secrets', 'ca.crt'), join(trustRoot, 'usr', 'local', 'share', 'ca-certificates', 'feedstock-connector-ca.crt')]);
       assert.match(out.stdout, /系统信任:\s+未安装/);
+      assert.match(out.stdout, /需要 root 或免密 sudo 权限/);
+      assert.match(out.stdout, /手工命令: sudo install -m 0644/);
       assert.match(out.stdout, /update-ca-certificates/);
       assert.equal(out.stdout.includes('系统信任:    已安装'), false);
+      assert.equal(out.stdout.includes('系统信任:    已信任'), false);
       assert.equal(existsSync(join(dir, 'connector.json')), true);
       assert.equal(existsSync(join(dir, 'secrets', 'ca.crt')), true);
     });

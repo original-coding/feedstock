@@ -115,6 +115,14 @@ const WINDOWS_SKIPPED_ON_LINUX = [
   'uninstall confirmation, -Yes/-PurgeData semantics, PATH/CLI/pointer cleanup and shortcut/registry ownership checks (requires Windows PowerShell)',
 ];
 
+async function getDistinctFreePort(exclude: number[] = []): Promise<number> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = await getFreePort('127.0.0.1');
+    if (!exclude.includes(candidate)) return candidate;
+  }
+  throw new Error('unable to allocate a distinct free port');
+}
+
 const USAGE = `Usage: node --import tsx scripts/verify-package.ts [--linux-only|--windows-only] [tar.gz] [zip]
 
 Verifies connector packages produced by scripts/package.mjs.
@@ -551,7 +559,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   if (installerHelp.status !== 0) {
     throw new Error(`packaged install-connector.sh --help failed: status=${installerHelp.status} stderr=${tail(installerHelp.stderr)}`);
   }
-  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数']) {
+  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数', '--trust-system-ca', '--no-trust-system-ca']) {
     if (!installerHelp.stdout.includes(needle)) throw new Error(`packaged install-connector.sh --help missing ${needle}`);
   }
   if (/skills|技能/.test(installerHelp.stdout)) throw new Error('packaged install-connector.sh --help must not mention skills');
@@ -599,16 +607,20 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     const patFile = join(patDir, 'alice pat.txt');
     writeFileSync(patFile, `${setupPat}\n`, { mode: 0o600 });
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
     // Simulate an upgrade from the old layout where skills/ lived next to connector.json.
     mkdirSync(join(installDir, 'skills', 'feedstock-retrieval'), { recursive: true });
     writeFileSync(join(installDir, 'skills', 'feedstock-retrieval', 'SKILL.md'), 'legacy skill\n');
 
+    // 显式跳过系统信任并指向隔离 fake root：包校验不得在 root/免密 sudo 环境改写宿主信任。
+    const setupEnv = { ...env, CONNECTOR_CA_TRUST_ROOT: join(setupBase, 'fake-trust-root') };
     const setup = await runCapture(
       wrapper,
       [
         'setup',
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         installDir,
         '--center-url',
@@ -621,16 +633,24 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         '127.0.0.1',
         '--listen-port',
         String(port),
+        '--mcp-port',
+        String(mcpPort),
         '--software-version',
         '0.1.0-package-verify',
       ],
-      { cwd: packageDir, env, timeoutMs: 60_000 },
+      { cwd: packageDir, env: setupEnv, timeoutMs: 60_000 },
     );
     if (setup.status !== 0) {
       throw new Error(`packaged setup failed: status=${setup.status} stderr=${tail(setup.stderr)}`);
     }
     if (setup.stderr.trim().length > 0) throw new Error(`packaged setup wrote to stderr: ${tail(setup.stderr)}`);
     if (!setup.stdout.includes('Setup 完成')) throw new Error('packaged setup did not print its completion summary');
+    if (!/系统信任:\s+已跳过 — 已跳过系统信任检查与安装（--no-install-system-ca）/.test(setup.stdout)) {
+      throw new Error('packaged setup must skip system trust checks/installation when --no-install-system-ca is passed');
+    }
+    if (setup.stdout.includes('系统信任:    已信任') || setup.stdout.includes('系统信任:    已安装')) {
+      throw new Error('packaged setup must not report trusted/installed when system trust is skipped');
+    }
     if (setupCenter.heartbeats.length !== 0) throw new Error('packaged setup must not start the connector service');
     const connectors = [...setupCenter.connectors.values()];
     if (connectors.length !== 1) throw new Error(`packaged setup should create one connector, got ${connectors.length}`);
@@ -660,7 +680,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     if (cfg.connector_id !== connector.connector_id || cfg.credential !== connector.credential) {
       throw new Error('generated connector.json does not match the center-created connector');
     }
-    if (cfg.center_url !== setupCenter.url || cfg.listen_port !== port || cfg.software_version !== '0.1.0-package-verify') {
+    if (cfg.center_url !== setupCenter.url || cfg.listen_port !== port || cfg.mcp_listen_port !== mcpPort || cfg.software_version !== '0.1.0-package-verify') {
       throw new Error('generated connector.json does not reflect the setup options');
     }
     log('[linux] non-interactive setup ok (0600 artifacts, PAT file, generated config loads; no secret output)');
@@ -731,6 +751,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   try {
     await center.start();
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const configDir = join(fetchBase, 'config dir with spaces');
     mkdirSync(configDir, { recursive: true });
     const storageDir = join(fetchBase, 'storage dir');
@@ -743,6 +764,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       ca_cert_file: certs.caCert,
       listen_host: '127.0.0.1',
       listen_port: port,
+      mcp_listen_port: mcpPort,
       tls_cert_file: certs.connectorCert,
       tls_key_file: certs.connectorKey,
       public_fetch_url: `https://localhost:${port}/v1/files/content`,
@@ -861,11 +883,14 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     installerInstallDir = installDir;
     const dataDir = join(installDir, 'data');
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
     const installerEnv = cleanEnv({
       HOME: home,
       XDG_CONFIG_HOME: xdg,
       PATH: `${cliDir}:${process.env.PATH ?? ''}`,
+      // 隔离 fake root：即使 --no-trust-system-ca 回归或未来默认行为变化，也不触碰宿主信任。
+      CONNECTOR_CA_TRUST_ROOT: join(installerBase, 'fake-trust-root'),
     });
     const cli = join(cliDir, 'feedstock-connector');
     const control = join(installDir, 'connector.sh');
@@ -881,6 +906,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         installDir,
         '--port',
         String(port),
+        '--mcp-port',
+        String(mcpPort),
+        '--no-trust-system-ca',
         '--cli-dir',
         cliDir,
         '--',
@@ -899,6 +927,10 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     );
     if (installRes.status !== 0) {
       throw new Error(`packaged installer failed: status=${installRes.status} stderr=${tail(installRes.stderr)} stdout=${tail(installRes.stdout)}`);
+    }
+    const installOut = `${installRes.stdout}\n${installRes.stderr}`;
+    if (!installOut.includes('系统信任') || !installOut.includes('跳过') || !installOut.includes('--no-trust-system-ca')) {
+      throw new Error('packaged installer must report skipped system trust when --no-trust-system-ca is passed');
     }
     for (const secret of [installerPat, 'fspat_', 'BEGIN PRIVATE KEY', 'BEGIN RSA PRIVATE KEY']) {
       if (installRes.stdout.includes(secret) || installRes.stderr.includes(secret)) {
@@ -926,8 +958,10 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       'INSTALL_FORMAT=1',
       'INSTALL_KIND=standalone',
       `CONNECTOR_PORT=${port}`,
+      `MCP_PORT=${mcpPort}`,
       `SOURCE_VERSION=${pkg.version}`,
       `GLOBAL_CLI_PATH=${cli}`,
+      'CA_TRUST_STATE=skipped',
     ]) {
       if (!envText.includes(needle)) throw new Error(`installer install.env missing ${needle}`);
     }
@@ -978,7 +1012,11 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       throw new Error(`installer info --json failed: status=${infoRes.status} stderr=${tail(infoRes.stderr)}`);
     }
     const installerInfo = JSON.parse(infoRes.stdout) as any;
-    if (installerInfo.install_kind !== 'standalone' || installerInfo.source_version !== pkg.version) {
+    if (
+      installerInfo.install_kind !== 'standalone' ||
+      installerInfo.source_version !== pkg.version ||
+      installerInfo.mcp_url !== `http://127.0.0.1:${mcpPort}/mcp`
+    ) {
       throw new Error(`installer info --json unexpected: ${tail(infoRes.stdout)}`);
     }
     log('[linux] installer status/info --json ok (running, online true, no secrets)');
@@ -1021,7 +1059,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     mkdirSync(join(dataDir, 'skills', 'legacy'), { recursive: true });
     writeFileSync(join(dataDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
     const hbBeforeUpgrade = installerCenter.heartbeats.length;
-    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir], {
+    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir, '--no-trust-system-ca'], {
       cwd: installerBase,
       env: installerEnv,
       timeoutMs: 120_000,
@@ -1031,6 +1069,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     }
     if (readFileSync(join(dataDir, 'connector.json'), 'utf8') !== configBefore) {
       throw new Error('installer upgrade changed data/connector.json instead of reusing the existing config');
+    }
+    if (!readFileSync(join(installDir, 'install.env'), 'utf8').includes(`MCP_PORT=${mcpPort}`)) {
+      throw new Error('installer upgrade did not preserve MCP_PORT in install.env');
     }
     if (existsSync(join(installDir, 'skills')) || existsSync(join(dataDir, 'skills'))) {
       throw new Error('installer upgrade kept legacy skills directories');
@@ -1185,6 +1226,9 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   };
   for (const name of [...WINDOWS_EXTRA_ENTRIES, 'feedstock-connector.cmd', 'feedstock-connector.ps1']) {
     const { raw, text, hasBom } = windowsEntry(name);
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(raw)) {
+      throw new Error(`Windows ${name} contains C0 control characters other than TAB/CR/LF`);
+    }
     if (!raw.includes('\r\n') || /[\r\n]/.test(raw.replace(/\r\n/g, ''))) {
       throw new Error(`Windows ${name} must use CRLF line endings only`);
     }
@@ -1248,6 +1292,13 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'connector.pid',
     'tray.pid',
     'Win32_Process',
+    'Invoke-Ca',
+    'ca download',
+    'ca trust',
+    'CurrentUser\\Root',
+    'LocalMachine\\Root',
+    'certutil.exe',
+    '--yes',
   ]) {
     if (!connectorPs1.includes(required)) throw new Error(`Windows connector.ps1 missing ${required}`);
   }
@@ -1282,6 +1333,9 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'connector.cmd',
     '--home',
     '--json',
+    'ca',
+    'ca download',
+    'ca trust',
     'use',
     'uninstall',
   ]) {
@@ -1343,6 +1397,23 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'DATA_DIR=',
     'CONNECTOR_DATA_DIR=',
     'CONNECTOR_PORT=',
+    'MCP_PORT=',
+    '[string]$ListenPort',
+    '[string]$McpPort',
+    '--listen-port',
+    '--mcp-port',
+    'Test-PortAvailable',
+    'setup 后回读 connector.json 校准实际端口',
+    'CONNECTOR_MCP_PORT',
+    '[switch]$TrustSystemCa',
+    '[switch]$NoTrustSystemCa',
+    'CONNECTOR_INSTALL_TRUST_CA',
+    'CA_TRUST_STATE=',
+    'CA_TRUST_STORE=',
+    '--no-install-system-ca',
+    'certutil.exe',
+    'CurrentUser\\Root',
+    'LocalMachine\\Root',
     'CONTROL_ENTRY=',
     'SOURCE_VERSION=',
     'SOURCE_COMMIT=',

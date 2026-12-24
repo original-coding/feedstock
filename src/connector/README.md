@@ -25,6 +25,7 @@ install-connector.sh             顶层安装/升级入口（首次 setup、升�
 connector-control.sh             实例控制入口模板（安装为 <安装目录>/connector.sh）
 connector-cli.sh                 全局 CLI 模板（安装为 feedstock-connector）
 connector-cli-install.sh         全局 CLI 安装辅助（冲突/PATH/指针）
+connector-ca-trust.sh            部署 CA 系统信任辅助库（宿主侧 ca 命令/安装器信任流程使用）
 bin/feedstock-connector          包内 wrapper（setup / serve / ingest / --help / --version）
 runtime/bin/node                 内置官方 Linux x64 Node 运行时
 runtime/LICENSE                  Node 运行时许可证
@@ -82,7 +83,7 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
 - 自动化安装：`bash install-connector.sh --non-interactive --install-dir "$HOME/.local/share/feedstock-connector" --port 9044 --mcp-port 9045 -- --non-interactive --center-url ... --ca-fingerprint ... --pat-file ...`；`--` 之后参数透传给 `setup`。
 - 升级：解压新包后对原安装目录重跑 `install-connector.sh`；保留 `data/`、连接器身份、PAT、证书与原文存储。`--reconfigure` 停服后重跑 `setup`；变更端口需同时 `--reconfigure`。不注册 systemd（后台 pid 位于 `.run/connector.pid`，日志位于 `logs/`）。
 - 全局 CLI 冲突：目标位置存在非本项目同名文件时，交互询问（默认取消），非交互拒绝并提示 `--cli-dir` 或 `--force-cli`；不静默覆盖。不在 PATH 时只打印配置命令，不修改 profile。
-- Linux 容器离线包：顶层 `install-connector.sh` 加载包内镜像并运行容器，其余安装/全局 CLI/卸载语义相同；详见仓库 `docs/connector-container.md`。
+- Linux 容器离线包：顶层 `install-connector.sh` 加载包内镜像并运行容器，其余安装/全局 CLI/卸载语义相同；部署 CA 系统信任由安装器/控制入口在宿主侧处理（容器内不安装）；详见仓库 `docs/connector-container.md` 与 `docs/connector-setup.md` 第 5.4–5.5 节。
 
 ### 包内直接运行（手工/排障）
 

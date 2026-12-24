@@ -559,7 +559,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   if (installerHelp.status !== 0) {
     throw new Error(`packaged install-connector.sh --help failed: status=${installerHelp.status} stderr=${tail(installerHelp.stderr)}`);
   }
-  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数']) {
+  for (const needle of ['--install-dir', '--port', '--reconfigure', '--non-interactive', '--cli-dir', '--force-cli', 'feedstock-connector', 'uninstall', '-- <setup 参数', '--trust-system-ca', '--no-trust-system-ca']) {
     if (!installerHelp.stdout.includes(needle)) throw new Error(`packaged install-connector.sh --help missing ${needle}`);
   }
   if (/skills|技能/.test(installerHelp.stdout)) throw new Error('packaged install-connector.sh --help must not mention skills');
@@ -897,6 +897,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         String(port),
         '--mcp-port',
         String(mcpPort),
+        '--no-trust-system-ca',
         '--cli-dir',
         cliDir,
         '--',
@@ -1042,7 +1043,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     mkdirSync(join(dataDir, 'skills', 'legacy'), { recursive: true });
     writeFileSync(join(dataDir, 'skills', 'legacy', 'SKILL.md'), 'legacy skill\n');
     const hbBeforeUpgrade = installerCenter.heartbeats.length;
-    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir], {
+    const upgradeRes = await runCapture('bash', [installer, '--non-interactive', '--install-dir', installDir, '--no-trust-system-ca'], {
       cwd: installerBase,
       env: installerEnv,
       timeoutMs: 120_000,
@@ -1272,6 +1273,13 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'connector.pid',
     'tray.pid',
     'Win32_Process',
+    'Invoke-Ca',
+    'ca download',
+    'ca trust',
+    'CurrentUser\\Root',
+    'LocalMachine\\Root',
+    'certutil.exe',
+    '--yes',
   ]) {
     if (!connectorPs1.includes(required)) throw new Error(`Windows connector.ps1 missing ${required}`);
   }
@@ -1306,6 +1314,9 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'connector.cmd',
     '--home',
     '--json',
+    'ca',
+    'ca download',
+    'ca trust',
     'use',
     'uninstall',
   ]) {
@@ -1371,6 +1382,16 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     '[string]$McpPort',
     '--mcp-port',
     'CONNECTOR_MCP_PORT',
+    '[switch]$TrustSystemCa',
+    '[switch]$NoTrustSystemCa',
+    'CONNECTOR_INSTALL_TRUST_CA',
+    'CA_TRUST_STATE=',
+    'CA_TRUST_INSTALLED=',
+    'CA_TRUST_FILE=',
+    '--no-install-system-ca',
+    'certutil.exe',
+    'CurrentUser\\Root',
+    'LocalMachine\\Root',
     'CONTROL_ENTRY=',
     'SOURCE_VERSION=',
     'SOURCE_COMMIT=',

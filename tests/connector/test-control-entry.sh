@@ -556,7 +556,8 @@ make_standalone_install() {
   write_config_json "$data" "$port"
   write_global_cli "$cli"
   cp "$TEMPLATE" "$root/connector.sh"
-  chmod 0755 "$root/connector.sh"
+  cp "$ROOT/scripts/connector-ca-trust.sh" "$root/connector-ca-trust.sh"
+  chmod 0755 "$root/connector.sh" "$root/connector-ca-trust.sh"
   {
     printf '# test install state\n'
     printf 'INSTALL_FORMAT=1\n'
@@ -583,7 +584,8 @@ make_container_install() {
   write_fake_docker "$base/bin/docker"
   write_global_cli "$cli"
   cp "$TEMPLATE" "$root/connector.sh"
-  chmod 0755 "$root/connector.sh"
+  cp "$ROOT/scripts/connector-ca-trust.sh" "$root/connector-ca-trust.sh"
+  chmod 0755 "$root/connector.sh" "$root/connector-ca-trust.sh"
   printf 'fake compose file\n' >"$root/app/docker/connector-compose.yaml"
   cat >"$root/connector.env" <<ENV_EOF
 COMPOSE_PROJECT_NAME=test-project
@@ -1118,6 +1120,7 @@ assert_file_exists "$ROOT_DIR/data/storage/keep.txt" "uninstall --yes keeps data
 assert_file_exists "$ROOT_DIR/data/secrets/pat.txt" "uninstall --yes keeps data secrets"
 assert_file_absent "$ROOT_DIR/app" "uninstall removes app/"
 assert_file_absent "$ROOT_DIR/connector.sh" "uninstall removes the instance control entry"
+assert_file_absent "$ROOT_DIR/connector-ca-trust.sh" "uninstall removes the CA trust helper"
 assert_file_absent "$ROOT_DIR/install.env" "uninstall removes install.env"
 assert_file_absent "$ROOT_DIR/install-info.txt" "uninstall removes install-info.txt"
 assert_file_absent "$ROOT_DIR/logs" "uninstall removes logs/"
@@ -1405,9 +1408,11 @@ if printf '%s' "$(cat "$FAKE_DOCKER_LOG")" | grep -qF "run --rm"; then fail "rej
 
 : >"$FAKE_DOCKER_LOG"
 run_entry "$ROOT_DIR" setup --non-interactive --install-system-ca --username alice
-assert_eq "0" "$RUN_RC" "container setup filters --install-system-ca"
+assert_eq "0" "$RUN_RC" "container setup maps --install-system-ca to host trust handling"
 assert_not_contains "$(cat "$FAKE_DOCKER_LOG")" "--install-system-ca" "container setup does not forward --install-system-ca into the container"
-assert_contains "$RUN_ERR" "容器内不支持安装系统信任" "container setup warns about --install-system-ca"
+assert_contains "$(cat "$FAKE_DOCKER_LOG")" "--no-install-system-ca" "container setup tells the container setup not to prompt/install system trust"
+assert_contains "$RUN_ERR" "系统信任" "container setup reports host system trust status"
+assert_not_contains "$RUN_OUT$RUN_ERR" "容器内不支持安装系统信任" "container setup no longer claims trust is unsupported in container mode"
 
 # ingest (container)
 REQUEST_FILE="$DIR/request.json"
@@ -2670,6 +2675,365 @@ PATH="$ORIG_PATH"; export PATH
 unset FAKE_DOCKER_STATE FAKE_DOCKER_LOG FAKE_CLI_ARGS_LOG 2>/dev/null || true
 
 # ===========================================================================
+# 7.5 ca download / ca trust（宿主侧执行；不要求连接器运行）
+# ===========================================================================
+CA_DIR="$TMP_ROOT/ca"; mkdir -p "$CA_DIR"
+CA_CASE_SEQ=0
+CA_CASE_DIR=""
+next_ca_case() { CA_CASE_SEQ=$((CA_CASE_SEQ + 1)); CA_CASE_DIR="$CA_DIR/case-$CA_CASE_SEQ"; mkdir -p "$CA_CASE_DIR"; }
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$CA_DIR/ca.key" -out "$CA_DIR/ca.crt" \
+  -days 2 -subj '/CN=Control Entry Test CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$CA_DIR/other.key" -out "$CA_DIR/other.crt" \
+  -days 2 -subj '/CN=Other Control Entry CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+CA_FILE="$CA_DIR/ca.crt"
+OTHER_CA="$CA_DIR/other.crt"
+CA_FP="$(openssl x509 -in "$CA_FILE" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')"
+CA_BYTES="$(stat -c '%s' "$CA_FILE")"
+CA_FINGERPRINT="${CA_FP:-missing}"
+export CA_FILE OTHER_CA CA_FP CA_BYTES CA_FINGERPRINT
+
+make_ca_trust_root() { # dir bundle: ca|other
+  local root="$1" which="$2"
+  rm -rf "$root"
+  mkdir -p "$root/etc/ssl/certs" "$root/usr/local/share/ca-certificates"
+  printf 'ID=ubuntu\n' >"$root/etc/os-release"
+  if [ "$which" = "ca" ]; then cp "$CA_FILE" "$root/etc/ssl/certs/ca-certificates.crt"; else cp "$OTHER_CA" "$root/etc/ssl/certs/ca-certificates.crt"; fi
+}
+
+make_ca_trust_stubs() { # dir
+  local dir="$1"
+  mkdir -p "$dir"
+  cat >"$dir/sudo" <<'SUDO_EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_CA_SUDO_LOG:-/dev/null}"
+while [ "${1:-}" = "-n" ]; do shift; done
+if [ "${FAKE_CA_SUDO_FAIL:-0}" = "1" ]; then echo "sudo: a password is required" >&2; exit 1; fi
+exec "$@"
+SUDO_EOF
+  cat >"$dir/install" <<'INSTALL_EOF'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ]; do
+  case "$1" in -m) shift 2 ;; --) shift; break ;; -*) shift ;; *) break ;; esac
+done
+[ -n "${1:-}" ] && [ -n "${2:-}" ] || exit 1
+cp -f -- "$1" "$2"
+INSTALL_EOF
+  cat >"$dir/update-ca-certificates" <<'UPDATE_EOF'
+#!/usr/bin/env bash
+root="${CONNECTOR_CA_TRUST_ROOT:-}"
+[ -n "$root" ] || exit 0
+anchor="$root/usr/local/share/ca-certificates/feedstock-connector-ca.crt"
+bundle="$root/etc/ssl/certs/ca-certificates.crt"
+[ -f "$anchor" ] || exit 1
+cat "$anchor" >>"$bundle"
+UPDATE_EOF
+  chmod 0755 "$dir/sudo" "$dir/install" "$dir/update-ca-certificates"
+}
+CA_TRUST_STUB="$CA_DIR/trust-bin"
+make_ca_trust_stubs "$CA_TRUST_STUB"
+CA_CURL_BIN="$CA_DIR/curl-bin"; mkdir -p "$CA_CURL_BIN"
+cat >"$CA_CURL_BIN/curl" <<'CURL_EOF'
+#!/usr/bin/env bash
+out=""; hdr=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -D) hdr="$2"; shift 2 ;;
+    -o) out="$2"; shift 2 ;;
+    --cacert|--max-time|--connect-timeout) shift 2 ;;
+    -*) shift ;;
+    *) shift ;;
+  esac
+done
+if [ "${FAKE_CA_CURL_FAIL:-0}" = "1" ]; then exit 1; fi
+[ -n "$out" ] && cp -f -- "${FAKE_CA_BODY:?}" "$out"
+if [ -n "$hdr" ]; then printf 'X-Feedstock-CA-SHA256: %s\n' "${FAKE_CA_HEADER:-}" >"$hdr"; fi
+exit 0
+CURL_EOF
+chmod 0755 "$CA_CURL_BIN/curl"
+
+# --- 本地 CA：ca download（默认/--out/--json/--force/符号链接/不要求连接器运行）
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_DIR="$(make_standalone_install "$DIR")"
+CA_WORK="$DIR/work"; mkdir -p "$CA_WORK"
+cp "$CA_FILE" "$ROOT_DIR/data/secrets/ca.crt"
+run_entry "$ROOT_DIR" ca --help
+assert_eq "0" "$RUN_RC" "ca --help exits 0"
+assert_contains "$RUN_OUT" "ca download [--out" "ca --help lists ca download"
+assert_contains "$RUN_OUT" "ca trust [--yes]" "ca --help lists ca trust"
+assert_contains "$RUN_OUT" "manual_command" "ca --help documents JSON fields"
+assert_not_contains "$RUN_OUT$RUN_ERR" "ca status" "ca --help does not advertise ca status"
+assert_no_secrets "ca help output" "$RUN_OUT$RUN_ERR"
+
+RUN_CWD="$CA_WORK" run_entry "$ROOT_DIR" ca download
+assert_eq "0" "$RUN_RC" "ca download default exits 0 (connector not running)"
+DEFAULT_CA_OUT="$CA_WORK/feedstock-deployment-ca.crt"
+assert_file_exists "$DEFAULT_CA_OUT" "ca download default writes feedstock-deployment-ca.crt in cwd"
+assert_eq "$(cat "$CA_FILE")" "$(cat "$DEFAULT_CA_OUT")" "ca download default writes the instance CA bytes"
+assert_eq "644" "$(stat -c '%a' "$DEFAULT_CA_OUT")" "ca download target mode is 0644"
+assert_contains "$RUN_OUT" "$CA_FP" "ca download human output shows the CA SHA-256 fingerprint"
+assert_contains "$RUN_OUT" "feedstock-connector ca trust" "ca download human output points at ca trust"
+assert_no_secrets "ca download human output" "$RUN_OUT$RUN_ERR"
+assert_not_contains "$RUN_OUT$RUN_ERR" "fspat_control_entry_secret_pat_0123456789" "ca download never prints the PAT"
+assert_eq "" "$(cat "$FAKE_DOCKER_LOG" 2>/dev/null || true)" "ca download never invokes Docker"
+
+# 已存在默认失败（退出 1），--force 覆盖。
+printf 'keep-target\n' >"$DEFAULT_CA_OUT"
+RUN_CWD="$CA_WORK" run_entry "$ROOT_DIR" ca download
+assert_eq "1" "$RUN_RC" "ca download fails when target exists without --force"
+assert_contains "$RUN_ERR" "已存在" "ca download existing target error"
+assert_contains "$RUN_ERR" "--force" "ca download existing target points at --force"
+assert_eq "keep-target" "$(cat "$DEFAULT_CA_OUT")" "ca download failure leaves existing target untouched"
+
+# --out 精确路径 + 父目录自动创建 + --json 字段/顺序。
+NESTED_OUT="$CA_WORK/nested/deep/exported-ca.crt"
+run_entry "$ROOT_DIR" ca download --out "$NESTED_OUT" --json
+assert_eq "0" "$RUN_RC" "ca download --out --json exits 0"
+assert_eq "" "$RUN_ERR" "ca download --json writes nothing to stderr"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-download.json"
+assert_valid_json "$TMP_ROOT/ca-download.json" "ca download --json output is valid JSON"
+assert_eq "ca_file,sha256,source,bytes" "$(json_keys "$TMP_ROOT/ca-download.json")" "ca download JSON field order"
+assert_eq "$NESTED_OUT" "$(json_field "$TMP_ROOT/ca-download.json" ca_file)" "ca download --out resolves to an absolute exact path"
+assert_eq "$CA_FP" "$(json_field "$TMP_ROOT/ca-download.json" sha256)" "ca download JSON sha256 is the certificate fingerprint"
+assert_eq "instance" "$(json_field "$TMP_ROOT/ca-download.json" source)" "ca download local source is instance"
+assert_eq "$CA_BYTES" "$(json_field "$TMP_ROOT/ca-download.json" bytes)" "ca download JSON bytes matches CA file size"
+assert_file_exists "$NESTED_OUT" "ca download --out creates parent directories"
+assert_no_secrets "ca download --json output" "$RUN_OUT$RUN_ERR"
+
+# --force 覆盖符号链接目标：替换链接本身，不写穿链接指向的文件。
+VICTIM="$CA_WORK/victim.txt"; printf 'victim-content\n' >"$VICTIM"
+LINK_OUT="$CA_WORK/ca-link.crt"; ln -s "$VICTIM" "$LINK_OUT"
+run_entry "$ROOT_DIR" ca download --out "$LINK_OUT"
+assert_eq "1" "$RUN_RC" "ca download fails when target is an existing symlink without --force"
+assert_eq "victim-content" "$(cat "$VICTIM")" "failed symlink overwrite leaves victim untouched"
+run_entry "$ROOT_DIR" ca download --out "$LINK_OUT" --force
+assert_eq "0" "$RUN_RC" "ca download --force replaces a symlink target"
+assert_file_exists "$LINK_OUT" "ca download --force writes target"
+if [ -L "$LINK_OUT" ]; then fail "ca download --force does not write through symlink" "target is still a symlink"; else pass "ca download --force replaces the symlink itself"; fi
+assert_eq "$(cat "$CA_FILE")" "$(cat "$LINK_OUT")" "ca download --force target contains the CA bytes"
+assert_eq "victim-content" "$(cat "$VICTIM")" "ca download --force does not write through the symlink to the victim"
+
+# 拒绝把实例 CA 自身作为目标。
+run_entry "$ROOT_DIR" ca download --out "$ROOT_DIR/data/secrets/ca.crt" --force
+assert_eq "1" "$RUN_RC" "ca download refuses to overwrite the instance CA"
+assert_eq "$CA_FP" "$(openssl x509 -in "$ROOT_DIR/data/secrets/ca.crt" -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" "refused overwrite leaves instance CA intact"
+
+# 用法/未配置实例/未知子命令/非法参数。
+run_entry "$ROOT_DIR" ca download --bogus
+assert_eq "2" "$RUN_RC" "ca download rejects unknown options"
+run_entry "$ROOT_DIR" ca trust --bogus
+assert_eq "2" "$RUN_RC" "ca trust rejects unknown options"
+run_entry "$ROOT_DIR" ca status
+assert_eq "2" "$RUN_RC" "ca status is not provided (usage error)"
+assert_contains "$RUN_ERR" "未知子命令" "ca unknown subcommand is explained"
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_BAD="$(make_standalone_install "$DIR")"
+rm -f "$ROOT_BAD/data/connector.json"
+run_entry "$ROOT_BAD" ca download
+assert_eq "2" "$RUN_RC" "ca download without setup exits 2"
+assert_contains "$RUN_ERR" "尚未完成 setup" "ca download without setup explains the missing config"
+run_entry "$ROOT_BAD" ca trust
+assert_eq "2" "$RUN_RC" "ca trust without setup exits 2"
+
+# --- 本地 CA 缺失时从中心 GET /api/v1/ca 获取（fake curl；TLS 由实例 CA/系统信任校验）
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CENTER="$(make_standalone_install "$DIR")"
+CA_CENTER_WORK="$DIR/work"; mkdir -p "$CA_CENTER_WORK"
+CENTER_OUT="$CA_CENTER_WORK/from-center.crt"
+run_entry "$ROOT_CENTER" ca download --out "$CENTER_OUT" --json -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP"
+assert_eq "0" "$RUN_RC" "ca download fetches from center when local CA is missing"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-download-center.json"
+assert_valid_json "$TMP_ROOT/ca-download-center.json" "center ca download JSON is valid"
+assert_eq "center" "$(json_field "$TMP_ROOT/ca-download-center.json" source)" "center ca download reports source=center"
+assert_eq "$CA_FP" "$(json_field "$TMP_ROOT/ca-download-center.json" sha256)" "center ca download fingerprint matches response cert"
+assert_eq "$CA_BYTES" "$(json_field "$TMP_ROOT/ca-download-center.json" bytes)" "center ca download bytes matches response cert size"
+assert_eq "$(cat "$CA_FILE")" "$(cat "$CENTER_OUT")" "center ca download writes the fetched cert"
+assert_not_contains "$RUN_OUT$RUN_ERR" "PRIVATE KEY" "center ca download output never includes key material"
+
+# 响应头与响应体指纹不一致：拒绝信任（退出 2），不落盘。
+BAD_OUT="$CA_CENTER_WORK/bad-header.crt"
+run_entry "$ROOT_CENTER" ca download --out "$BAD_OUT" -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$(printf '0%.0s' $(seq 1 64))"
+assert_eq "2" "$RUN_RC" "ca download rejects a mismatched CA fingerprint header"
+assert_contains "$RUN_ERR" "指纹" "mismatched header error mentions fingerprint verification"
+assert_file_absent "$BAD_OUT" "mismatched header does not write a target file"
+
+# 缺少指纹响应头：拒绝。
+MISSING_HDR_OUT="$CA_CENTER_WORK/missing-header.crt"
+run_entry "$ROOT_CENTER" ca download --out "$MISSING_HDR_OUT" -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER=""
+assert_eq "2" "$RUN_RC" "ca download rejects a missing CA fingerprint header"
+assert_file_absent "$MISSING_HDR_OUT" "missing header does not write a target file"
+
+# 响应体含私钥标记：拒绝。
+PRIV_BODY="$CA_DIR/private-body.txt"
+printf '%s\n' '-----BEGIN PRIVATE KEY-----' 'not-a-real-key' '-----END PRIVATE KEY-----' >"$PRIV_BODY"
+PRIV_OUT="$CA_CENTER_WORK/private-body.crt"
+run_entry "$ROOT_CENTER" ca download --out "$PRIV_OUT" -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$PRIV_BODY" FAKE_CA_HEADER="$CA_FP"
+assert_eq "2" "$RUN_RC" "ca download rejects a response body containing private key material"
+assert_contains "$RUN_ERR" "私钥" "private key response error mentions private key material"
+assert_file_absent "$PRIV_OUT" "private key response does not write a target file"
+
+# 中心不可达/TLS 校验失败：退出 2，不落盘。
+FAIL_OUT="$CA_CENTER_WORK/center-fail.crt"
+run_entry "$ROOT_CENTER" ca download --out "$FAIL_OUT" -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP" FAKE_CA_CURL_FAIL=1
+assert_eq "2" "$RUN_RC" "ca download fails cleanly when center is unreachable"
+assert_contains "$RUN_ERR" "从中心获取部署 CA 失败" "center failure error is explicit"
+assert_file_absent "$FAIL_OUT" "center failure does not write a target file"
+
+# --- ca trust：已信任（不提示/不修改/不调用 sudo）
+CA_ROOT_CA="$CA_DIR/root-trusted"; make_ca_trust_root "$CA_ROOT_CA" ca
+CA_SUDO_LOG="$CA_DIR/sudo.log"; : >"$CA_SUDO_LOG"
+run_entry "$ROOT_DIR" ca trust --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CA" CONNECTOR_CA_TRUST_EUID=1000 \
+  FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=0
+assert_eq "0" "$RUN_RC" "ca trust on an already trusted CA exits 0"
+assert_eq "" "$RUN_ERR" "ca trust --json writes nothing to stderr on success"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-already.json"
+assert_valid_json "$TMP_ROOT/ca-trust-already.json" "ca trust --json output is valid JSON"
+assert_eq "ca_file,ca_fingerprint,platform,trusted,action,store,manual_command,message" "$(json_keys "$TMP_ROOT/ca-trust-already.json")" "ca trust JSON field order"
+assert_eq "$ROOT_DIR/data/secrets/ca.crt" "$(json_field "$TMP_ROOT/ca-trust-already.json" ca_file)" "ca trust JSON ca_file is the instance CA path"
+assert_eq "$CA_FP" "$(json_field "$TMP_ROOT/ca-trust-already.json" ca_fingerprint)" "ca trust JSON fingerprint"
+assert_eq "linux" "$(json_field "$TMP_ROOT/ca-trust-already.json" platform)" "ca trust JSON platform is linux"
+assert_eq "true" "$(json_field "$TMP_ROOT/ca-trust-already.json" trusted)" "ca trust JSON trusted=true"
+assert_eq "already_trusted" "$(json_field "$TMP_ROOT/ca-trust-already.json" action)" "ca trust already trusted action"
+assert_eq "$CA_ROOT_CA/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "$(json_field "$TMP_ROOT/ca-trust-already.json" store)" "ca trust JSON store is the anchor path"
+assert_eq "null" "$(json_field "$TMP_ROOT/ca-trust-already.json" manual_command)" "ca trust already trusted manual_command is null"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-already.json" message)" "无需安装" "ca trust already trusted message"
+assert_eq "" "$(cat "$CA_SUDO_LOG")" "ca trust already trusted never invokes sudo"
+assert_no_secrets "ca trust already trusted output" "$RUN_OUT$RUN_ERR"
+
+run_entry "$ROOT_DIR" ca trust -- PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CA" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG"
+assert_eq "0" "$RUN_RC" "ca trust human already trusted exits 0"
+assert_contains "$RUN_OUT" "已受系统信任" "ca trust human already trusted message"
+assert_contains "$RUN_OUT" "无需安装" "ca trust human already trusted says no installation needed"
+assert_not_contains "$RUN_OUT$RUN_ERR" "是否" "ca trust already trusted does not prompt"
+
+# --- ca trust：未信任 + 非 TTY 且未加 --yes：不等待输入，退出 2 并提示 --yes
+CA_ROOT_UNTRUSTED="$CA_DIR/root-untrusted"; make_ca_trust_root "$CA_ROOT_UNTRUSTED" other
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_DIR" ca trust --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_UNTRUSTED" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG"
+assert_eq "2" "$RUN_RC" "ca trust non-TTY without --yes exits 2"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-notty.json"
+assert_valid_json "$TMP_ROOT/ca-trust-notty.json" "ca trust non-TTY failure still emits JSON"
+assert_eq "failed" "$(json_field "$TMP_ROOT/ca-trust-notty.json" action)" "ca trust non-TTY action=failed"
+assert_eq "false" "$(json_field "$TMP_ROOT/ca-trust-notty.json" trusted)" "ca trust non-TTY trusted=false"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-notty.json" manual_command)" "sudo install -m 0644" "ca trust non-TTY JSON provides manual command"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-notty.json" message)" "--yes" "ca trust non-TTY message points at --yes"
+assert_eq "" "$(cat "$CA_SUDO_LOG")" "ca trust non-TTY without --yes never invokes sudo"
+assert_file_absent "$CA_ROOT_UNTRUSTED/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "ca trust non-TTY without --yes does not install"
+
+run_entry "$ROOT_DIR" ca trust -- PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_UNTRUSTED" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG"
+assert_eq "2" "$RUN_RC" "ca trust human non-TTY without --yes exits 2"
+assert_contains "$RUN_ERR" "--yes" "ca trust human non-TTY hint mentions --yes"
+assert_contains "$RUN_ERR" "手工命令" "ca trust human non-TTY hint shows the manual command"
+assert_no_secrets "ca trust non-TTY output" "$RUN_OUT$RUN_ERR"
+
+# --- ca trust --yes：非 root 以 sudo -n 安装并复检；install.env 记录状态
+CA_ROOT_INSTALL="$CA_DIR/root-install"; make_ca_trust_root "$CA_ROOT_INSTALL" other
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_DIR" ca trust --yes --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_INSTALL" CONNECTOR_CA_TRUST_EUID=1000 \
+  FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=0
+assert_eq "0" "$RUN_RC" "ca trust --yes installs the CA and exits 0"
+assert_eq "" "$RUN_ERR" "ca trust --yes --json writes nothing to stderr on success"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-installed.json"
+assert_valid_json "$TMP_ROOT/ca-trust-installed.json" "ca trust --yes JSON is valid"
+assert_eq "installed" "$(json_field "$TMP_ROOT/ca-trust-installed.json" action)" "ca trust --yes action=installed"
+assert_eq "true" "$(json_field "$TMP_ROOT/ca-trust-installed.json" trusted)" "ca trust --yes trusted=true"
+assert_eq "null" "$(json_field "$TMP_ROOT/ca-trust-installed.json" manual_command)" "ca trust installed manual_command is null"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-installed.json" store)" "feedstock-connector-ca.crt" "ca trust installed store is the anchor path"
+assert_file_exists "$CA_ROOT_INSTALL/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "ca trust --yes writes the anchor file"
+assert_eq "$(cat "$CA_FILE")" "$(cat "$CA_ROOT_INSTALL/usr/local/share/ca-certificates/feedstock-connector-ca.crt")" "ca trust --yes anchor content matches CA"
+assert_contains "$(cat "$CA_SUDO_LOG")" "-n install -m 0644" "ca trust --yes non-root uses passwordless sudo -n"
+assert_eq "installed" "$(grep -m1 '^CA_TRUST_STATE=' "$ROOT_DIR/install.env" | cut -d= -f2-)" "ca trust records CA_TRUST_STATE in install.env"
+assert_contains "$(grep -m1 '^CA_TRUST_STORE=' "$ROOT_DIR/install.env" | cut -d= -f2-)" "feedstock-connector-ca.crt" "ca trust records CA_TRUST_STORE in install.env"
+assert_no_secrets "ca trust install output" "$RUN_OUT$RUN_ERR"
+run_entry "$ROOT_DIR" ca trust --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_INSTALL" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG"
+assert_eq "0" "$RUN_RC" "ca trust after install reports already_trusted"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-recheck.json"
+assert_eq "already_trusted" "$(json_field "$TMP_ROOT/ca-trust-recheck.json" action)" "ca trust recheck reports already_trusted"
+
+# --- ca trust --yes：sudo -n 失败 -> 退出 1、action=failed、手工命令、不误报
+CA_ROOT_FAIL="$CA_DIR/root-fail"; make_ca_trust_root "$CA_ROOT_FAIL" other
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_DIR" ca trust --yes --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_FAIL" CONNECTOR_CA_TRUST_EUID=1000 \
+  FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=1
+assert_eq "1" "$RUN_RC" "ca trust --yes exits 1 when installation fails"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-failed.json"
+assert_valid_json "$TMP_ROOT/ca-trust-failed.json" "ca trust failure JSON is valid"
+assert_eq "failed" "$(json_field "$TMP_ROOT/ca-trust-failed.json" action)" "ca trust failure action=failed"
+assert_eq "false" "$(json_field "$TMP_ROOT/ca-trust-failed.json" trusted)" "ca trust failure trusted=false"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-failed.json" manual_command)" "sudo install -m 0644" "ca trust failure JSON includes manual command"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-failed.json" message)" "未安装" "ca trust failure message is honest"
+assert_file_absent "$CA_ROOT_FAIL/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "ca trust failure does not write anchor"
+assert_contains "$(cat "$CA_SUDO_LOG")" "-n install -m 0644" "ca trust failure attempted passwordless sudo -n"
+assert_no_secrets "ca trust failure output" "$RUN_OUT$RUN_ERR"
+run_entry "$ROOT_DIR" ca trust --yes -- PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_FAIL" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=1
+assert_eq "1" "$RUN_RC" "ca trust human failure exits 1"
+assert_contains "$RUN_ERR" "手工命令" "ca trust human failure shows the manual command"
+assert_contains "$RUN_ERR" "未安装" "ca trust human failure reports not installed"
+
+# --- ca trust 交互确认（PTY）：默认回车=是；输入 n=取消；交互态允许 sudo 提示密码
+CA_ROOT_PTY="$CA_DIR/root-pty"; make_ca_trust_root "$CA_ROOT_PTY" other
+: >"$CA_SUDO_LOG"
+PTY_OUT="$(cd "$CA_WORK" && printf '\n' | env -i PATH="$CA_TRUST_STUB:$ORIG_PATH" HOME="$TMP_ROOT/home" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_PTY" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" \
+  python3 "$PTY_SCRIPT" $'\n' bash "$ROOT_DIR/connector.sh" ca trust 2>&1)"; PTY_RC=$?
+assert_eq "0" "$PTY_RC" "interactive ca trust default-yes installs and exits 0"
+assert_contains "$PTY_OUT" "[Y/n]" "interactive ca trust prompts with default yes"
+assert_contains "$PTY_OUT" "已安装" "interactive ca trust reports installation"
+assert_file_exists "$CA_ROOT_PTY/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "interactive ca trust writes the anchor"
+assert_contains "$(cat "$CA_SUDO_LOG")" "install -m 0644" "interactive ca trust uses interactive sudo (may prompt password)"
+assert_not_contains "$(cat "$CA_SUDO_LOG")" "-n install" "interactive ca trust does not force sudo -n"
+assert_no_secrets "interactive ca trust output" "$PTY_OUT"
+
+CA_ROOT_PTY_NO="$CA_DIR/root-pty-no"; make_ca_trust_root "$CA_ROOT_PTY_NO" other
+: >"$CA_SUDO_LOG"
+PTY_OUT="$(cd "$CA_WORK" && env -i PATH="$CA_TRUST_STUB:$ORIG_PATH" HOME="$TMP_ROOT/home" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_PTY_NO" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" \
+  python3 "$PTY_SCRIPT" $'n\n' bash "$ROOT_DIR/connector.sh" ca trust 2>&1)"; PTY_RC=$?
+assert_eq "1" "$PTY_RC" "interactive ca trust answered n exits 1"
+assert_contains "$PTY_OUT" "已取消" "interactive ca trust answered n reports cancellation"
+assert_contains "$PTY_OUT" "手工命令" "interactive ca trust answered n shows the manual command"
+assert_file_absent "$CA_ROOT_PTY_NO/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "interactive ca trust answered n does not install"
+assert_eq "" "$(cat "$CA_SUDO_LOG")" "interactive ca trust answered n never invokes sudo"
+assert_no_secrets "interactive ca trust cancellation output" "$PTY_OUT"
+
+# --- 缺失本地 CA 时 ca trust 从中心获取（系统信任已就绪场景）：不要求连接器运行
+CA_ROOT_CENTER="$CA_DIR/root-center"; make_ca_trust_root "$CA_ROOT_CENTER" ca
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CENTER_TRUST="$(make_standalone_install "$DIR")"
+run_entry "$ROOT_CENTER_TRUST" ca trust --json -- \
+  PATH="$CA_CURL_BIN:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CENTER" CONNECTOR_CA_TRUST_EUID=1000
+assert_eq "0" "$RUN_RC" "ca trust fetches center CA and reports already trusted"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-center.json"
+assert_valid_json "$TMP_ROOT/ca-trust-center.json" "ca trust center JSON is valid"
+assert_eq "already_trusted" "$(json_field "$TMP_ROOT/ca-trust-center.json" action)" "ca trust center action=already_trusted"
+assert_eq "$CA_FP" "$(json_field "$TMP_ROOT/ca-trust-center.json" ca_fingerprint)" "ca trust center fingerprint"
+assert_no_secrets "ca trust center output" "$RUN_OUT$RUN_ERR"
+
+# --- 容器形态：ca 命令在宿主侧执行，不调用 Docker；容器内不执行信任安装
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CA_CONTAINER="$(make_container_install "$DIR")"
+cp "$CA_FILE" "$ROOT_CA_CONTAINER/data/secrets/ca.crt"
+CA_ROOT_CONTAINER="$CA_DIR/root-container"; make_ca_trust_root "$CA_ROOT_CONTAINER" other
+CA_CONTAINER_DOCKER_LOG="$CA_DIR/container-docker.log"; : >"$CA_CONTAINER_DOCKER_LOG"
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_CA_CONTAINER" ca trust --yes --json -- \
+  PATH="$CA_TRUST_STUB:$ORIG_PATH" CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CONTAINER" CONNECTOR_CA_TRUST_EUID=1000 \
+  FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=0 FAKE_DOCKER_LOG="$CA_CONTAINER_DOCKER_LOG"
+assert_eq "0" "$RUN_RC" "container ca trust installs on the host side"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-container.json"
+assert_valid_json "$TMP_ROOT/ca-trust-container.json" "container ca trust JSON is valid"
+assert_eq "installed" "$(json_field "$TMP_ROOT/ca-trust-container.json" action)" "container ca trust JSON action=installed"
+assert_eq "" "$(cat "$CA_CONTAINER_DOCKER_LOG")" "container ca trust never invokes Docker"
+assert_file_exists "$CA_ROOT_CONTAINER/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "container ca trust writes the host anchor"
+assert_contains "$(grep -m1 '^CA_TRUST_STATE=' "$ROOT_CA_CONTAINER/install.env" | cut -d= -f2-)" "installed" "container ca trust records CA_TRUST_STATE in install.env"
+assert_no_secrets "container ca trust output" "$RUN_OUT$RUN_ERR"
+
+# ===========================================================================
 # 8. Global CLI dispatcher + instance control entry integration smoke
 # ===========================================================================
 GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
@@ -2773,7 +3137,7 @@ for (const needle of [
   'function Invoke-Download', 'function Invoke-McpConfig',
   "Show-CommandHelp -Topic 'download'", "Show-CommandHelp -Topic 'mcp'",
   'feedstock-connector mcp config', 'feedstock-connector mcp config --client', '--client',
-  '--json 仅支持 status、info、download 与 mcp config',
+  '--json 仅支持 status、info、download、mcp config 与 ca',
   'streamable-http', 'mcpServers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
   'mcp config 不能同时使用 --client 与 --json',
   'PAT（敏感）', '勿写入日志',

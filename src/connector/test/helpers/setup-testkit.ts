@@ -83,7 +83,7 @@ export interface RunOptions {
   stdin?: string;
   elevated?: boolean;
   platform?: NodeJS.Platform;
-  runCommand?: (command: string, args: string[]) => { status: number | null; error?: string };
+  runCommand?: (command: string, args: string[], options?: { interactive?: boolean }) => { status: number | null; error?: string };
 }
 
 export interface RunOutcome {
@@ -115,6 +115,11 @@ export interface BaseArgsOptions {
   caFingerprint?: string;
   listenHost?: string;
   mcpPort?: number;
+  /**
+   * System trust handling passed to setup tests: `no` (default; skip automatic trust so unit tests
+   * never touch the host store), `yes` (`--install-system-ca`), or `auto` (omit the flag).
+   */
+  systemTrust?: 'auto' | 'yes' | 'no';
   extra?: string[];
 }
 
@@ -132,6 +137,9 @@ export function baseSetupArgs(options: BaseArgsOptions): string[] {
   ];
   if (options.mcpPort !== undefined) args.push('--mcp-port', String(options.mcpPort));
   if (options.caFingerprint !== undefined) args.push('--ca-fingerprint', options.caFingerprint);
+  const systemTrust = options.systemTrust ?? 'no';
+  if (systemTrust === 'no') args.push('--no-install-system-ca');
+  else if (systemTrust === 'yes') args.push('--install-system-ca');
   if (options.extra !== undefined) args.push(...options.extra);
   return args;
 }

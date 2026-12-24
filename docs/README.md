@@ -39,7 +39,7 @@
 - [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
 - [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
 - [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
-- [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包（顶层 4 脚本）、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`ingest` 任务临时目录与路径改写、`download`/`mcp config` 与卸载。
+- [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包（顶层 5 脚本）、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`ingest` 任务临时目录与路径改写、`download`/`mcp config` 与卸载。
 - [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新/卸载脚本、实例控制入口、全局 CLI 与指针/PATH、`data\` 布局、启动项与验收边界。
 - [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤（包/编码、安装/升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载）与记录模板；未完成前不宣称 Windows 已验证。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。

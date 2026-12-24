@@ -153,7 +153,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 本地 MCP 与下载门禁：`cd src/connector && npm test`（含 `mcp-*.test.ts` 与 `download.test.ts`）通过；`tests/connector/test-*.sh` 覆盖 CLI/控制入口的 `download` 与 `mcp config`；部署实栈门禁（独立临时部署）覆盖 `/mcp` 三工具、`mcp config`、`download` 与敏感扫描 0 命中。
 - 部署安装分项门禁：`bash scripts/e2e-installers.sh`（中心安装器 + 连接器 Linux 独立包端到端，独立项目/端口/数据卷，覆盖安装/升级/卸载/全局 CLI、本地 MCP/下载与敏感扫描 0 命中）；`bash scripts/e2e-offline-packages.sh`（连接器 Linux 容器离线包安装/升级/卸载与 `ingest`/`download` 任务临时目录、本地 MCP）；`bash tests/connector/test-*.sh`（全局 CLI、实例控制入口、安装器、Windows 模板与 SKILL 包）；Windows 包结构/哈希/脚本与编码检查；Windows 实机按人工清单另验。
 - 检索质量分项门禁：演示集 `1.0/2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）通过；Ecom 既有离线脚本校准 RRF 基线不回退；L5 完成前明确标注领域验收未完成。
-- 打包与资源分项：`bash scripts/package-skills.sh` 只生成数据治理 SKILL 包（`feedstock-data-governance.zip`）并完成结构/链接/秘密/无连接器内容校验；`bash scripts/package-connector.sh` 构建并验证 Linux/Windows 连接器包（含顶层安装器、全局 CLI 模板、无 `skills/`、独立包安装器全生命周期）；`bash scripts/package-connector-container.sh` 构建容器离线包（顶层 4 脚本、无 `skills/`、`contents: installer-control-cli-and-image`）。
+- 打包与资源分项：`bash scripts/package-skills.sh` 只生成数据治理 SKILL 包（`feedstock-data-governance.zip`）并完成结构/链接/秘密/无连接器内容校验；`bash scripts/package-connector.sh` 构建并验证 Linux/Windows 连接器包（含顶层安装器、全局 CLI 模板、无 `skills/`、独立包安装器全生命周期）；`bash scripts/package-connector-container.sh` 构建容器离线包（顶层 5 脚本、无 `skills/`、`contents: installer-control-cli-and-image`）。
 - 各系统待验证事项已有结论或明确不阻塞。
 
 全量验收可用 `bash scripts/e2e.sh --with-gates` 一次执行行为与代码/文档门禁；本地 MCP/下载、部署安装器、检索评测与打包为独立分项门禁（不并入默认重置流程，避免与开发栈/人工验收环境冲突）。本次实际结果、证据与未完成项记录在 [docs/acceptance-record.md](../acceptance-record.md)。

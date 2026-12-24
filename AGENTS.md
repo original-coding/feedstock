@@ -54,6 +54,7 @@ bash tests/connector/test-control-entry.sh      # 实例控制入口：status/in
 bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest/download 任务临时目录
 bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载
 bash tests/connector/test-windows-files.sh      # Windows 模板/安装器/卸载器静态检查
+bash tests/connector/test-ca-trust.sh           # Linux 部署 CA 系统信任辅助库（fake root/命令，不改宿主信任）
 bash tests/connector/test-skill-package.sh      # SKILL 独立包内容与校验
 bash scripts/e2e-installers.sh    # 中心安装器 + 连接器独立包端到端验证（9143/9644，自清理）
 bash scripts/e2e-offline-packages.sh  # 连接器容器离线包端到端验证（自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建）
@@ -81,9 +82,9 @@ bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 �
 
 ## 范围边界（不承诺）
 
-当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 CLI 下载 `feedstock-connector download`、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 CLI 下载 `feedstock-connector download`、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`，宿主侧执行；安装器/`setup` 检查已信任→未信任确认默认是/非交互尝试安装，失败给出手工命令并继续；支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine 与 Windows CurrentUser/LocalMachine 根，不修改浏览器 NSS）、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
 
-当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`/`mcp config`/`download` 等）待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
+当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`/`mcp config`/`download`/`ca` 命令与系统信任等）待人工执行；Linux 真实 root/免密 sudo 下的系统信任安装成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支，不修改宿主信任）；不提供 CA 上传/轮换/私钥管理界面或 API、不修改浏览器 NSS 信任库。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 
 设计不包含（不承诺）：独立 MCP 进程/容器、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付；连接器按单用户/专用主机使用。
 

@@ -8,6 +8,7 @@ import "net/http"
 func registerCatalogRoutes(mux *http.ServeMux, s *Server) {
 	mux.HandleFunc("POST "+APIPrefix+"/projects/detail", s.handleProjectDetail)
 	mux.HandleFunc("POST "+APIPrefix+"/projects/update", s.handleProjectUpdate)
+	mux.HandleFunc("POST "+APIPrefix+"/projects/delete", s.handleProjectDelete)
 	mux.HandleFunc("POST "+APIPrefix+"/files/update", s.handleFileUpdate)
 	mux.HandleFunc("POST "+APIPrefix+"/search", s.handleSearch)
 }

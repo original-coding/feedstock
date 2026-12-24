@@ -19,7 +19,7 @@ bash ../scripts/run.sh npm run check     # typecheck + test + build
 
 - access token 只在内存；refresh token 只在 HttpOnly Cookie；`sessionStorage` 仅暂存 PKCE verifier/state；不使用 `localStorage`。
 - 下载：中心签发一次性 ticket → 浏览器直连连接器（`Authorization: Bearer <ticket>`）→ WebCrypto SHA-256 校验 → 保存；中心与 Web 不代理原文。
-- 不展示凭据明文（创建/重置时只显示一次）；无数据删除入口；所有权限由中心服务端裁决。
+- 不展示凭据明文（创建/重置时只显示一次）；仅项目所有者/管理员可删除项目在中心的目录与检索索引（不删除连接器原始数据），不提供文件/用户/组/连接器及连接器原始数据删除入口；所有权限由中心服务端裁决。
 - 不引入重型 UI 组件库；样式统一在 `src/styles.css`，导航图标使用轻量 `lucide-react`。
 
 ## 代码结构

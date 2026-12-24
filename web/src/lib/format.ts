@@ -193,6 +193,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   'project.view': '查看项目',
   'file.view': '查看文件',
   'project.update': '修改项目',
+  'project.delete': '删除项目',
   'file.update': '修改文件',
   'ticket.issue': '签发取数凭证',
   'ticket.redeem': '核销取数凭证',

@@ -1,6 +1,6 @@
 'use strict';
 // 04 管理：连接器→项目→文件树（折叠/展开）、详情、编辑摘要/标签/discoverability、
-// 无删除入口；manage_grants 委托管理权限边界（owner/admin 可改 discoverability，管理者只能改摘要/标签）。
+// 删除项目仅 owner/admin（只清中心目录与索引）；manage_grants 委托管理权限边界（owner/admin 可改 discoverability，管理者只能改摘要/标签）。
 const { test, expect } = require('@playwright/test');
 const env = require('../helpers/env.cjs');
 const ui = require('../helpers/ui.cjs');
@@ -26,7 +26,7 @@ test.beforeAll(() => {
   weeklyReport = p1.files.find((f) => f.key === 'weeklyReport');
 });
 
-test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要编辑、无删除入口', async ({ browser }) => {
+test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要编辑、项目删除入口', async ({ browser }) => {
   test.setTimeout(180_000);
   const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await ctx.newPage();
@@ -44,6 +44,12 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await expect(page.getByTestId('project-discoverability')).toContainText('公开');
   await expect(page.getByTestId('project-connector-online')).toContainText('在线');
   await expect(page.getByTestId('project-access-summary')).toContainText('可直接获取');
+  await expect(page.getByTestId('delete-project-btn')).toBeVisible();
+  await page.getByTestId('delete-project-btn').click();
+  await page.getByTestId('delete-project-dialog').waitFor();
+  await expect(page.getByTestId('delete-project-dialog')).toContainText('连接器上的原始数据不会被删除');
+  await page.getByTestId('cancel-btn').click();
+  await page.getByTestId('delete-project-dialog').waitFor({ state: 'detached' });
   await page.getByTestId(`tree-files-${p1.project_id}`).waitFor({ timeout: 15000 });
   await page.locator(`[data-testid="tree-file-${weeklyReport.file_id}"]`).waitFor({ timeout: 12000 });
   await ui.shot(page, 'manage-01-tree');
@@ -63,9 +69,9 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await expect(page.getByTestId('file-access-status')).toContainText('所有者');
   await expect(page.getByTestId('file-detail')).toContainText(weeklyReport.content_hash);
   await expect(page.getByTestId(`download-${weeklyReport.file_id}`)).toBeVisible();
-  // 无删除入口（无按钮，仅有说明）
+  // 文件不支持单独删除（无按钮，仅有说明）
   expect(await page.getByRole('button', { name: /删除/ }).count()).toBe(0);
-  await expect(page.getByTestId('no-delete-note')).toContainText('不提供数据删除入口');
+  await expect(page.getByTestId('no-delete-note')).toContainText('文件不支持单独删除');
   await ui.shot(page, 'manage-02-file-detail');
 
   // 编辑文件摘要（owner 可见 discoverability）
@@ -151,6 +157,7 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   await bobPage.getByTestId(`tree-project-${p4.project_id}`).click();
   await bobPage.getByTestId('project-detail').waitFor({ timeout: 15000 });
   await expect(bobPage.getByTestId('edit-project-btn')).toBeVisible();
+  await expect(bobPage.getByTestId('delete-project-btn')).toHaveCount(0);
   await bobPage.getByTestId('edit-project-btn').click();
   await bobPage.getByTestId('edit-project-modal').waitFor();
   await expect(bobPage.getByTestId('edit-project-discoverability')).toHaveCount(0);
@@ -199,11 +206,18 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   });
   expect(p1Update.status).toBe(403);
   expect(p1Update.body?.code).toBe('access.denied');
+  // 项目管理者直接 API 删除项目 → 403。
+  const p4Delete = await api.apiPost(state.base_url, bobToken.accessToken, '/projects/delete', {
+    query: { project_id: p4.project_id },
+  });
+  expect(p4Delete.status).toBe(403);
+  expect(p4Delete.body?.code).toBe('access.denied');
 
   // ---- bob 在 P1 上无编辑/授权入口，L2 文件只有申请入口 ----
   await bobPage.getByTestId(`tree-project-${p1.project_id}`).click();
   await bobPage.getByTestId('project-detail').waitFor({ timeout: 15000 });
   await expect(bobPage.getByTestId('edit-project-btn')).toHaveCount(0);
+  await expect(bobPage.getByTestId('delete-project-btn')).toHaveCount(0);
   await expect(bobPage.getByTestId('grant-project-btn')).toHaveCount(0);
   await expect(bobPage.getByTestId(`project-file-row-${weeklyReport.file_id}`)).toContainText('需申请');
   await expect(bobPage.getByTestId(`apply-${weeklyReport.file_id}`)).toBeVisible();
@@ -259,4 +273,41 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   expect(bobErrors, `bob 页控制台错误：${bobErrors.join(' | ')}`).toEqual([]);
   await bobCtx.close();
   await aliceCtx.close();
+});
+
+test('项目所有者通过管理页删除项目：确认后清理中心目录与索引，接口随即 404', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+  const page = await ctx.newPage();
+  const errors = ui.trackConsole(page);
+  await ui.login(page, alice.username, alice.password);
+  await page.getByTestId('nav-manage').click();
+  await page.getByTestId('manage-page').waitFor();
+  await page.getByTestId(`tree-project-${p4.project_id}`).click();
+  await page.getByTestId('project-detail').waitFor({ timeout: 15000 });
+
+  // 经页面确认删除（仅中心侧；不删除连接器原始数据）。
+  await page.getByTestId('delete-project-btn').click();
+  await page.getByTestId('delete-project-dialog').waitFor();
+  await page.getByTestId('confirm-btn').click();
+  await page.getByTestId('delete-project-dialog').waitFor({ state: 'detached', timeout: 15000 });
+  await ui.waitToast(page, '项目已从中心删除');
+  await expect(page.getByTestId(`tree-project-${p4.project_id}`)).toHaveCount(0);
+  await ui.shot(page, 'manage-10-project-deleted');
+
+  // 服务端已不可见；审计保留 project.delete allow。
+  const aliceToken = await api.loginAs(state, 'alice');
+  const detail = await api.apiPost(state.base_url, aliceToken.accessToken, '/projects/detail', {
+    query: { project_id: p4.project_id },
+  });
+  expect(detail.status).toBe(404);
+  const audit = await api.apiPost(state.base_url, aliceToken.accessToken, '/audit/query', {
+    query: { action: 'project.delete', actor_id: alice.user_id, page: 1, page_size: 20 },
+  });
+  expect(audit.status).toBe(200);
+  const events = audit.body?.items || [];
+  expect(events.some((e) => e.action === 'project.delete' && e.decision === 'allow' && e.resource?.project_id === p4.project_id)).toBe(true);
+
+  expect(errors, `控制台/页面错误：${errors.join(' | ')}`).toEqual([]);
+  await ctx.close();
 });

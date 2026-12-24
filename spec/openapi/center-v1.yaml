@@ -811,6 +811,25 @@ paths:
                 $ref: '#/components/schemas/ProjectDetail'
         default:
           $ref: '#/components/responses/Problem'
+  /projects/delete:
+    post:
+      tags:
+      - Projects
+      operationId: deleteProject
+      security:
+      - bearerAuth: []
+      summary: 删除项目（仅中心目录与检索索引）
+      description: >
+        仅项目所有者或系统管理员可删除。删除中心的项目记录、文件与版本、向量、关联授权与 ticket，
+        不调用连接器、不删除连接器中的原始数据；审计事件保留。删除后同一“连接器 + 项目名”
+        可重新接入并作为新项目建立身份。项目不可见或不存在返回 404，可见但无权返回 403。
+      parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '204':
+          description: 已删除
+        default:
+          $ref: '#/components/responses/Problem'
   /files/update:
     post:
       tags:
@@ -1240,6 +1259,7 @@ paths:
           - project.view
           - file.view
           - project.update
+          - project.delete
           - file.update
           - ticket.issue
           - ticket.redeem

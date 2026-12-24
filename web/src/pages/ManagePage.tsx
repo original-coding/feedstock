@@ -1,5 +1,6 @@
 // 数据管理：连接器 → 项目 → 文件树（折叠/展开）、详情、编辑摘要/标签/discoverability、
-// 授权/申请/撤销入口。无删除入口；编辑与授权按前端权限提示展示，最终由服务端裁决。
+// 授权/申请/撤销入口；项目所有者/管理员可删除项目在中心的目录与检索索引（不删除连接器原始数据）。
+// 编辑、授权与删除按前端权限提示展示，最终由服务端裁决。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -178,6 +179,9 @@ export function ManagePage() {
   const [revokeTarget, setRevokeTarget] = useState<{ grant: Grant; label: string } | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [deleteProjectOpen, setDeleteProjectOpen] = useState(false);
+  const [deleteProjectBusy, setDeleteProjectBusy] = useState(false);
+  const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
 
   const deepLinkRef = useRef('');
@@ -468,6 +472,29 @@ export function ManagePage() {
     void refreshGrants();
   };
 
+  const confirmDeleteProject = async () => {
+    if (!detail) return;
+    setDeleteProjectBusy(true);
+    setDeleteProjectError(null);
+    try {
+      await api.deleteProject(detail.project_id);
+      notify('项目已从中心删除，连接器原始数据未受影响', 'success');
+      setDeleteProjectOpen(false);
+      setDetails((prev) => {
+        const next = { ...prev };
+        delete next[detail.project_id];
+        return next;
+      });
+      setSelection(null);
+      await loadTree();
+      await refreshGrants();
+    } catch (err) {
+      setDeleteProjectError(describeError(err));
+    } finally {
+      setDeleteProjectBusy(false);
+    }
+  };
+
   const confirmRevoke = async () => {
     if (!revokeTarget) return;
     setRevokeBusy(true);
@@ -566,7 +593,7 @@ export function ManagePage() {
     <div className="page" data-testid="manage-page">
       <PageHeader
         title="数据管理"
-        description="按连接器、项目和文件树浏览可见资源，查看详情并管理摘要、标签、发现性与授权。系统不提供数据删除入口；文件是否展示由数据接入时的文件清单决定。"
+        description="按连接器、项目和文件树浏览可见资源，查看详情并管理摘要、标签、发现性与授权。所有者或管理员可删除项目在中心的目录与检索索引；连接器上的原始数据不受影响。"
         actions={
           <button
             type="button"
@@ -823,7 +850,7 @@ export function ManagePage() {
                   {renderGrantsList()}
                 </section>
                 <div className="muted small" data-testid="no-delete-note">
-                  系统不提供数据删除入口；文件从接入快照移除后自动隐藏，历史版本与授权保留。
+                  文件不支持单独删除；文件从接入快照移除后自动隐藏，历史版本与授权保留。
                 </div>
               </div>
             ) : detail ? (
@@ -862,6 +889,19 @@ export function ManagePage() {
                         data-testid="edit-project-btn"
                       >
                         编辑项目
+                      </button>
+                    ) : null}
+                    {isOwner(detail, meId) || isAdmin ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => {
+                          setDeleteProjectError(null);
+                          setDeleteProjectOpen(true);
+                        }}
+                        data-testid="delete-project-btn"
+                      >
+                        删除项目
                       </button>
                     ) : null}
                     {canManageProjectGrants ? (
@@ -1031,7 +1071,7 @@ export function ManagePage() {
                   <div className="muted small">文件级授权请在文件详情中查看；项目级授权自动覆盖项目内全部文件。</div>
                 </section>
                 <div className="muted small" data-testid="no-delete-note">
-                  系统不提供数据删除入口；文件从接入快照移除后自动隐藏，历史版本与授权保留。
+                  删除项目只清除中心目录、检索索引与关联授权，不删除连接器上的原始数据；审计记录保留。
                 </div>
               </div>
             ) : null}
@@ -1092,6 +1132,34 @@ export function ManagePage() {
           onCreated={() => {
             if (selection) handleGrantCreated(selection.projectId);
           }}
+        />
+      ) : null}
+
+      {deleteProjectOpen && detail ? (
+        <ConfirmDialog
+          title="确认删除项目"
+          message={
+            <>
+              <p>
+                将从中心删除项目“{detail.project_name}”及其文件、历史版本、检索索引、关联授权与未核销 ticket。
+              </p>
+              <p className="muted small">
+                连接器上的原始数据不会被删除；删除后可重新接入该项目。该操作不可恢复，会写入审计。
+              </p>
+            </>
+          }
+          confirmLabel="确认删除"
+          tone="danger"
+          busy={deleteProjectBusy}
+          error={deleteProjectError}
+          onCancel={() => {
+            if (!deleteProjectBusy) {
+              setDeleteProjectOpen(false);
+              setDeleteProjectError(null);
+            }
+          }}
+          onConfirm={() => void confirmDeleteProject()}
+          testId="delete-project-dialog"
         />
       ) : null}
 

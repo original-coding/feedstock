@@ -42,6 +42,7 @@ const (
 	AuditEventActionPatCreate                 AuditEventAction = "pat.create"
 	AuditEventActionPatExtend                 AuditEventAction = "pat.extend"
 	AuditEventActionPatRevoke                 AuditEventAction = "pat.revoke"
+	AuditEventActionProjectDelete             AuditEventAction = "project.delete"
 	AuditEventActionProjectUpdate             AuditEventAction = "project.update"
 	AuditEventActionProjectView               AuditEventAction = "project.view"
 	AuditEventActionSearchExecute             AuditEventAction = "search.execute"
@@ -339,6 +340,7 @@ const (
 	QueryAuditParamsActionPatCreate                 QueryAuditParamsAction = "pat.create"
 	QueryAuditParamsActionPatExtend                 QueryAuditParamsAction = "pat.extend"
 	QueryAuditParamsActionPatRevoke                 QueryAuditParamsAction = "pat.revoke"
+	QueryAuditParamsActionProjectDelete             QueryAuditParamsAction = "project.delete"
 	QueryAuditParamsActionProjectUpdate             QueryAuditParamsAction = "project.update"
 	QueryAuditParamsActionProjectView               QueryAuditParamsAction = "project.view"
 	QueryAuditParamsActionSearchExecute             QueryAuditParamsAction = "search.execute"
@@ -1182,6 +1184,11 @@ type ExtendPatParams struct {
 // RevokePatParams defines parameters for RevokePat.
 type RevokePatParams struct {
 	PatId PatId `form:"pat_id" json:"pat_id"`
+}
+
+// DeleteProjectParams defines parameters for DeleteProject.
+type DeleteProjectParams struct {
+	ProjectId ProjectId `form:"project_id" json:"project_id"`
 }
 
 // GetProjectParams defines parameters for GetProject.

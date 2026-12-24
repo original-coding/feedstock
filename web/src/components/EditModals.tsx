@@ -298,7 +298,7 @@ export function EditFileModal({
             </select>
           </Field>
         ) : null}
-        <div className="form-note">不提供删除入口；文件从快照移除时由接入流程自动隐藏并保留历史与授权。</div>
+        <div className="form-note">文件不支持单独删除；从接入快照移除时由接入流程自动隐藏并保留历史与授权。</div>
       </form>
     </Modal>
   );

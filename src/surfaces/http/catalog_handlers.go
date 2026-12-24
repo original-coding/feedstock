@@ -70,6 +70,25 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, detail)
 }
 
+// handleProjectDelete 实现 POST /projects/delete?project_id=：
+// 仅项目所有者/管理员可删除；清理中心目录、索引、关联授权与 ticket，不删除连接器原始数据。
+func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
+	actor := s.requireUser(r)
+	if actor == nil {
+		return
+	}
+	projectID, _, aerr := queryUUID(r, "project_id", true)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	if err := s.catalogService().DeleteProject(r.Context(), actor, projectID); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // handleFileUpdate 实现 POST /files/update?file_id=：
 // 严格解码 FilePatch；权限边界、重嵌入与审计由 catalog.Service 处理。
 func (s *Server) handleFileUpdate(w http.ResponseWriter, r *http.Request) {

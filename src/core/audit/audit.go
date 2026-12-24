@@ -48,6 +48,7 @@ const (
 	ActionProjectView               = "project.view"
 	ActionFileView                  = "file.view"
 	ActionProjectUpdate             = "project.update"
+	ActionProjectDelete             = "project.delete"
 	ActionFileUpdate                = "file.update"
 	ActionTicketIssue               = "ticket.issue"
 	ActionTicketRedeem              = "ticket.redeem"
@@ -67,7 +68,7 @@ var KnownActions = map[string]bool{
 	ActionPatCreate: true, ActionPatExtend: true, ActionPatRevoke: true,
 	ActionConnectorCreate: true, ActionConnectorCredReset: true, ActionConnectorCredRevoke: true, ActionConnectorCertificateIssue: true,
 	ActionIngestSubmit: true, ActionSearchExecute: true, ActionProjectView: true, ActionFileView: true,
-	ActionProjectUpdate: true, ActionFileUpdate: true,
+	ActionProjectUpdate: true, ActionProjectDelete: true, ActionFileUpdate: true,
 	ActionTicketIssue: true, ActionTicketRedeem: true,
 	ActionGrantRequest: true, ActionGrantCreate: true, ActionGrantApprove: true, ActionGrantReject: true, ActionGrantRevoke: true, ActionGrantExpire: true,
 }

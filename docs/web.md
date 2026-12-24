@@ -12,7 +12,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 - **不代理原文**：下载走「中心签发一次性 ticket → 浏览器直连连接器取数（`Authorization: Bearer <ticket>`）→ WebCrypto SHA-256 校验 → 保存」，中心与 Web 都不代理文件字节。
 - **不保存 token**：access token 只在内存；refresh token 只在 HttpOnly Cookie；`sessionStorage` 仅暂存 PKCE verifier/state；`localStorage` 不使用。
 - **不展示/不落库凭据明文**：PAT、连接器凭据、用户初始/重置密码只在创建/重置响应中显示一次，关闭即从内存清除；列表与后续查询不显示明文。
-- **无删除入口**：不提供项目/文件/用户/组/连接器的删除操作；文件从快照移除由接入流程隐藏，历史版本与授权保留。
+- **删除边界**：项目所有者/管理员可删除项目在中心的目录记录与检索索引（二次确认；不删除连接器原始数据）；不提供文件、用户、组、连接器与连接器原始数据的删除操作；文件从快照移除由接入流程隐藏，历史版本与授权保留。
 - **移动端不支持**：以桌面浏览器（≥1024px）为主；窄屏仅做基本降级。
 
 ## 2. 页面清单
@@ -27,7 +27,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/change-password` | 改密（强制/主动） | 首次登录或管理员重置后强制改密；密码策略前端预校验 + 服务端 422 字段错误；改密后撤销全部会话，用新密码重新登录并重新走 PKCE；可退出登录 | `POST /auth/password`、`POST /auth/login`、`/oauth/authorize` |
 | `/oauth/callback` | OAuth 回调 | 校验 `state` 与 PKCE verifier、换 access token、调用 `/auth/me`、清理 URL 后进入 `/discover`；失败展示错误并清理一次性状态 | `POST /oauth/token`、`/auth/me` |
 | `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片（连接器、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
-| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；无删除入口；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
+| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
 | `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；未过期令牌原地延期（token 不变，1–3650 天）；撤销；已过期令牌不能延期 | `POST /pats/list|create|extend|revoke` |
@@ -229,7 +229,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | PAT 创建（只显示一次）、多命名/期限、列表不显示明文、未过期原地延期、撤销后 API 立即失效 | `02-pat-connectors` |
 | 连接器创建/重置/撤销（凭据只显示一次与状态）、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
 | 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取 | `03-discover` |
-| 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、无删除入口、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
+| 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、删除项目（owner/admin，仅中心侧，二次确认）、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
 | 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回 | `05-grant-download` |
 | 连接器离线：发现离线标记、下载失败展示 problem（`connector.offline`）且不触发保存、API 409 | `05-grant-download` |
 | 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按 UUID 添加）；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
@@ -289,7 +289,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询候选用户或添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
-- 无删除入口；所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
+- 删除边界同第 1 节：项目删除仅 owner/admin 可在管理页执行，二次确认并提示不删除连接器原始数据；不提供文件、用户、组、连接器与连接器原始数据删除入口。所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
 
 ## 10. 遗留
 

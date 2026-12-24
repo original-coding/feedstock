@@ -636,6 +636,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 删除项目（仅中心目录与检索索引）
+         * @description 仅项目所有者或系统管理员可删除。删除中心的项目记录、文件与版本、向量、关联授权与 ticket， 不调用连接器、不删除连接器中的原始数据；审计事件保留。删除后同一“连接器 + 项目名” 可重新接入并作为新项目建立身份。项目不可见或不存在返回 404，可见但无权返回 403。
+         */
+        post: operations["deleteProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/update": {
         parameters: {
             query?: never;
@@ -1306,7 +1326,7 @@ export interface components {
              * @description 使用 audit-actions.md 中列出的 v1 动作名
              * @enum {string}
              */
-            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+            action: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "project.delete" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
             resource: {
                 /** @enum {string} */
                 type: "user" | "group" | "pat" | "connector" | "project" | "file" | "grant" | "ticket" | "session" | "catalog" | "system";
@@ -2271,6 +2291,27 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    deleteProject: {
+        parameters: {
+            query: {
+                project_id: components["parameters"]["ProjectId"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     patchFile: {
         parameters: {
             query: {
@@ -2505,7 +2546,7 @@ export interface operations {
     queryAudit: {
         parameters: {
             query?: {
-                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
+                action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "project.delete" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
                 actor_id?: string;
                 resource_type?: string;
                 resource_id?: string;

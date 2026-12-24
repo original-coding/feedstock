@@ -463,6 +463,9 @@ export class ApiClient {
   ): Promise<ProjectDetail> {
     return this.post<ProjectDetail>('/projects/update', { query: { project_id: projectId }, body: patch });
   }
+  async deleteProject(projectId: string): Promise<void> {
+    await this.post<void>('/projects/delete', { query: { project_id: projectId } });
+  }
   async updateFile(
     fileId: string,
     patch: { summary?: string; discoverability?: string },

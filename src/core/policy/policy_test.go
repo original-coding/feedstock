@@ -353,6 +353,12 @@ func TestManagementAndUpdate(t *testing.T) {
 	if CanChangeProjectDiscoverability(f.normal, f.proj) || CanChangeFileDiscoverability(f.normal, f.proj) {
 		t.Error("manager must not change discoverability")
 	}
+	if !CanDeleteProject(f.owner, f.proj) || !CanDeleteProject(f.admin, f.proj) {
+		t.Error("owner/admin should delete project")
+	}
+	if CanDeleteProject(f.normal, f.proj) {
+		t.Error("project manager must not delete project")
+	}
 	// 文件级 manage_grants：不能管理项目级授权/更新项目/更新文件摘要；只能管理该文件授权。
 	if CanManageProjectGrants(f.normal, f.proj, fileMG) {
 		t.Error("file manager must not manage project grants")

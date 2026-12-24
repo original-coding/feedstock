@@ -83,6 +83,7 @@
         "project.view",
         "file.view",
         "project.update",
+        "project.delete",
         "file.update",
         "ticket.issue",
         "ticket.redeem",

@@ -464,6 +464,12 @@ func CanUpdateProject(user *model.User, project *model.Project, grants *UserGran
 	return HasActiveGrant(activeGrants(grants), project.ProjectID, nil, model.ActionManageGrants)
 }
 
+// CanDeleteProject 判断调用者是否可以删除项目在中心的目录记录与检索索引：
+// 仅项目 owner 或系统管理员；manage_grants 不包含删除权。删除不触及连接器原始数据。
+func CanDeleteProject(user *model.User, project *model.Project) bool {
+	return user != nil && project != nil && (IsOwner(user, project) || IsAdmin(user))
+}
+
 // CanUpdateFile 判断调用者是否可以更新文件摘要（files/update 的 summary）。
 //
 // 规则（docs/current.md 4/8.4）：仅 owner/admin 或有效**项目级** manage_grants 可以；

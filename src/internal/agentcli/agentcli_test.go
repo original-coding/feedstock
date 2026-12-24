@@ -61,20 +61,33 @@ func setupTestInstance(t *testing.T, kind, centerURL, localAPIURL string, server
 	if err := os.WriteFile(filepath.Join(dataDir, "secrets", "pat.txt"), []byte("pat_test_token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	caPath := filepath.Join(dataDir, "ca.pem")
-	writeCA(t, caPath, servers...)
+	caHostPath := filepath.Join(dataDir, "ca.pem")
+	cfgCACert := caHostPath
+	cfgTLSCert := filepath.Join(dataDir, "connector.crt")
+	cfgTLSKey := filepath.Join(dataDir, "connector.key")
+	cfgStorage := filepath.Join(dataDir, "storage")
+	if kind == "container" {
+		// 容器形态的 connector.json 由容器内 setup 生成，路径是 /data 视图；
+		// agent 工具在宿主机执行，必须按宿主数据目录映射后再读取。
+		caHostPath = filepath.Join(dataDir, "secrets", "ca.crt")
+		cfgCACert = "/data/secrets/ca.crt"
+		cfgTLSCert = "/data/secrets/connector.crt"
+		cfgTLSKey = "/data/secrets/connector.key"
+		cfgStorage = "/data/storages"
+	}
+	writeCA(t, caHostPath, servers...)
 	cfg := map[string]any{
 		"connector_id":          "33333333-3333-4333-8333-333333333333",
 		"credential":            "fsc_test_credential",
 		"center_url":            centerURL,
-		"ca_cert_file":          caPath,
+		"ca_cert_file":          cfgCACert,
 		"listen_host":           "127.0.0.1",
 		"listen_port":           9044,
-		"tls_cert_file":         filepath.Join(dataDir, "connector.crt"),
-		"tls_key_file":          filepath.Join(dataDir, "connector.key"),
+		"tls_cert_file":         cfgTLSCert,
+		"tls_key_file":          cfgTLSKey,
 		"public_fetch_url":      localAPIURL + "/v1/files/content",
 		"local_api_url":         localAPIURL,
-		"storage_dir":           filepath.Join(dataDir, "storage"),
+		"storage_dir":           cfgStorage,
 		"allowed_origins":       []string{},
 		"software_version":      "test",
 		"heartbeat_interval_ms": 15000,
@@ -327,5 +340,33 @@ func TestIngestArgsAcceptLeadingSeparator(t *testing.T) {
 	}
 	if _, fail := parseIngestArgs([]string{"--", "--home", "/tmp/instance"}); fail == nil {
 		t.Fatal("expected --home after -- to be rejected")
+	}
+}
+
+func TestMapContainerDataPath(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	cases := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{raw: "", want: "", ok: true},
+		{raw: "/data", want: dataDir, ok: true},
+		{raw: "/data/secrets/ca.crt", want: filepath.Join(dataDir, "secrets", "ca.crt"), ok: true},
+		{raw: filepath.Join(dataDir, "ca.pem"), want: filepath.Join(dataDir, "ca.pem"), ok: true},
+		{raw: "secrets/ca.crt", want: "secrets/ca.crt", ok: true},
+		{raw: "/data/../etc/passwd", ok: false},
+	}
+	for _, tc := range cases {
+		got, err := mapContainerDataPath(dataDir, tc.raw)
+		if tc.ok {
+			if err != nil || got != tc.want {
+				t.Errorf("mapContainerDataPath(%q)=%q,%v want %q", tc.raw, got, err, tc.want)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("mapContainerDataPath(%q) expected error, got %q", tc.raw, got)
+		}
 	}
 }

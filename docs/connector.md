@@ -452,7 +452,7 @@ feedstock-connector --version
 ### 6.6 Agent CLI 工具（`feedstock-connector-download` / `feedstock-connector-ingest`）
 
 - 两个 agent 工具为 Go 单文件可执行程序，安装到全局 CLI 同目录并加入 PATH（Windows 为 `.exe`）；它们不依赖宿主 Node、Docker 或 shell，只读取本地部署配置与实例数据。统一入口 `feedstock-connector` 的 `download`/`ingest` 使用同目录绝对路径委托它们，并把已解析实例通过 `--home` 传入。
-- 实例解析顺序与统一入口一致：`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录。工具只读取 `install.env`、`connector.json`、PAT 与 CA（只读），不读取请求文件以外的业务数据；不提供 `--pat`/`--pat-file` 或环境变量凭据覆盖，统一入口 `ingest` 的凭据覆盖参数随之移除。
+- 实例解析顺序与统一入口一致：`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录。工具只读取 `install.env`、`connector.json`、PAT 与 CA（只读），不读取请求文件以外的业务数据；不提供 `--pat`/`--pat-file` 或环境变量凭据覆盖，统一入口 `ingest` 的凭据覆盖参数随之移除。容器形态下 `connector.json` 由容器内 setup 生成，路径是 `/data` 视图；工具在宿主机执行时按 `install.env` 的宿主数据目录把 `/data` 下的 CA/TLS/存储路径映射为宿主路径后再读取，不直接访问容器内 `/data`。
 - `feedstock-connector-download`：中心项目详情 → 一次性 ticket → 直连连接器取数 → SHA-256/响应头/大小校验 → 目标目录内临时文件 + `fsync` + 原子重命名；只写显式 `--out`，不写 `data/`、不调用一次性容器。帮助与错误不包含运维命令名；连接器不可用时提示交由运维处理。
 - `feedstock-connector-ingest`：独立包/Windows 把请求中的 `local_disk_path` 原样交给本机连接器 API；容器形态把宿主源文件复制到 `<data>/.ingest-tmp/<任务>/`、把请求路径改写为 `/data/.ingest-tmp/<任务>/<文件>` 后调用常驻连接器本地 API，成功后清理任务目录。容器写入是该工具唯一的 `data/` 写入例外，由调用方沙箱/审批授权；它不调用 Docker。
 - 工具不预检 `status`、不自动 `start`、不轮询 `online`；一次业务尝试失败即返回，由调用方转告用户或运维。帮助仅包含自身命令，不出现 `status`/`start`/`setup` 等运维命令。

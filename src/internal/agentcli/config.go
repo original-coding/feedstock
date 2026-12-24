@@ -50,6 +50,17 @@ func loadConnectorConfig(inst *Instance) (*LoadedConfig, error) {
 		return nil, usageFailure("连接器部署配置缺少必需字段："+configPath, "请交由运维处理。")
 	}
 	configDir := filepath.Dir(configPath)
+	// 容器形态的 connector.json 在容器内生成，路径是 /data 视图；agent 工具在宿主机执行，
+	// 必须把 /data 下的部署路径映射回 install.env 记录的宿主数据目录，不能直接读 /data。
+	if inst.Kind == "container" {
+		for _, field := range []*string{&cfg.CACertFile, &cfg.TLSCertFile, &cfg.TLSKeyFile, &cfg.StorageDir} {
+			mapped, mapErr := mapContainerDataPath(inst.DataDir, *field)
+			if mapErr != nil {
+				return nil, usageFailure(mapErr.Error(), "请交由运维处理。")
+			}
+			*field = mapped
+		}
+	}
 	if cfg.CACertFile != "" && !filepath.IsAbs(cfg.CACertFile) {
 		cfg.CACertFile = filepath.Join(configDir, cfg.CACertFile)
 	}
@@ -68,6 +79,23 @@ func loadConnectorConfig(inst *Instance) (*LoadedConfig, error) {
 		}
 	}
 	return &LoadedConfig{Config: cfg, PAT: pat, CAPEM: caPEM}, nil
+}
+
+// mapContainerDataPath 把容器内 /data 视图的路径映射为宿主机数据目录路径。
+// 只处理绝对路径 /data 与 /data/...；其他路径（宿主路径、相对路径）保持不变。
+// 容器配置由本地部署生成，但仍拒绝通过 .. 逃逸数据目录的路径。
+func mapContainerDataPath(dataDir, raw string) (string, error) {
+	if raw == "" || (raw != "/data" && !strings.HasPrefix(raw, "/data/")) {
+		return raw, nil
+	}
+	rel := strings.TrimPrefix(raw, "/data")
+	rel = strings.TrimPrefix(rel, "/")
+	host := filepath.Join(dataDir, filepath.FromSlash(rel))
+	check, err := filepath.Rel(dataDir, host)
+	if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("连接器部署配置包含越界的数据目录路径：%s", raw)
+	}
+	return host, nil
 }
 
 func readConnectorPAT(path string) (string, error) {

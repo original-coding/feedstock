@@ -503,6 +503,27 @@ make_fake_package() {
   cp "$CLI_HELPER" "$pkg/connector-cli-install.sh"
   cp "$COMPOSE_TEMPLATE" "$pkg/docker/connector-compose.yaml"
   printf 'fake connector image tar\n' >"$pkg/images/connector.tar"
+  write_agent_forward_stub() {
+    local name="$1" tool="$2"
+    cat >"$pkg/$name" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then printf '$name test\n'; exit 0; fi
+home=""
+args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --home) home="\${2:-}"; shift 2 ;;
+    --home=*) home="\${1#--home=}"; shift ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+[ -n "\$home" ] || { echo "missing --home" >&2; exit 2; }
+exec "\$home/connector.sh" "$tool" "\${args[@]}"
+EOF
+    chmod 0755 "$pkg/$name"
+  }
+  write_agent_forward_stub feedstock-connector-download download
+  write_agent_forward_stub feedstock-connector-ingest ingest
   cat >"$pkg/RELEASE-INFO" <<EOF
 name=feedstock-connector
 format=1

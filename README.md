@@ -2,7 +2,7 @@
 
 面向 LLM 与 agent 的数据供给层：原始数据留在本域、受控访问；中心侧只用摘要描述完成集中检索；通过统一接入标准与 SDK（HTTP API、MCP、SKILL）把治理后的数据精确、安全地交给 agent。
 
-当前为 MVP（v1）实现：检索中心、连接器（含内嵌本地 MCP 与 CLI 下载）、Web 管理台、自有 embedding 服务、本地验收栈，以及独立交付的数据治理 SKILL、中心 Linux 安装器、连接器全局 CLI `feedstock-connector` 与 Linux 容器/独立包、Windows 安装包。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
+当前为 MVP（v1）实现：检索中心、连接器（含内嵌本地 MCP 与 agent 下载/接入工具）、Web 管理台、自有 embedding 服务、本地验收栈，以及独立交付的数据治理 SKILL、中心 Linux 安装器、连接器全局 CLI `feedstock-connector` 与 Linux 容器/独立包、Windows 安装包。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 核心概念
 
@@ -11,8 +11,8 @@
 - **目录（Catalog）**：描述符的集中索引与检索面。
 - **连接器（Connector）**：实现接入标准、把数据源注册进目录的适配器。
 - **上下文包（Context Package）**：在授权后交给 LLM 的最终输入，含摘要、片段或引用、出处、时效与权限标记。
-- **本地 MCP 表面**：由本机连接器 HTTPS 服务在 loopback 提供的本地 MCP（`/mcp`），提供检索、项目详情与访问申请；只做协议适配，业务裁决仍在中心；下载由宿主机 CLI `feedstock-connector download` 完成，不提供独立 MCP 进程或远端接入。
-- **Agent SKILL**：独立分发的工作流资源包（数据治理），通过 PATH 中的全局 CLI `feedstock-connector` 完成实例检查与数据接入；检索与申请由本地 MCP 或中心 Web 提供，下载由全局 CLI `download` 完成，不提供检索 SKILL。
+- **本地 MCP 表面**：由本机连接器 HTTPS 服务在 loopback 提供的本地 MCP（`/mcp`），提供检索、项目详情与访问申请；只做协议适配，业务裁决仍在中心；下载由宿主机 agent 工具 `feedstock-connector-download` 完成，不提供独立 MCP 进程或远端接入。
+- **Agent SKILL**：独立分发的工作流资源包（数据治理），通过 PATH 中的 agent 接入/下载工具 `feedstock-connector-ingest`/`feedstock-connector-download` 完成数据接入与下载；不调用运维命令，检索与申请由本地 MCP 或中心 Web 提供，不提供检索 SKILL。
 
 接入标准需要回答的问题（身份与出处、语义摘要、结构、访问、时效、质量）与字段约定见 [docs/design/systems/contract.md](docs/design/systems/contract.md) 与 [spec/README.md](spec/README.md)。
 
@@ -37,8 +37,8 @@ bash scripts/package-skills.sh   # 数据治理 SKILL 独立包 → tmp/skill-pa
 ```bash
 feedstock-connector status --json
 feedstock-connector start
-feedstock-connector ingest --request ./ingest-request.json
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+feedstock-connector-ingest --request ./ingest-request.json
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.md
 feedstock-connector mcp config --json  # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes    # 默认保留 data/；--purge-data --yes 同时删除数据
 ```
@@ -53,7 +53,7 @@ feedstock-connector uninstall --yes    # 默认保留 data/；--purge-data --yes
 ```text
 spec/          接口事实源：OpenAPI、JSON Schema、错误码、审计动作、MCP 契约（spec/mcp/）、固定向量
 src/           中心（cmd/center、core、surfaces/http）、连接器（含内嵌本地 MCP）、SDK 生成物、embedding 服务
-.agents/skills 可分发数据治理 SKILL（独立打包；连接器操作只调用全局 CLI `feedstock-connector`）
+.agents/skills 可分发数据治理 SKILL（独立打包；连接器操作只调用 agent 接入/下载工具）
 web/           React + TypeScript + Vite 管理与发现界面
 docker/        Compose、Center/Embedding 镜像、连接器 CA 覆盖、固定测试 CA
 scripts/       启动/停止、中心与连接器安装器、全局 CLI/控制入口、SKILL 与连接器打包、部署验证、评测、文档检查
@@ -81,7 +81,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 CLI 下载 `feedstock-connector download`、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
+- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用 agent 工具）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
 - 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
 - 尚未完成/未验证：Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`、`mcp config`、`download` 等）待人工执行；系统信任安装成功路径需 root/免密 sudo 环境补测；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

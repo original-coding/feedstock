@@ -26,7 +26,7 @@ feedstock-connector setup --non-interactive <选项...>   # 自动化/测试
 node dist/cli.js setup [选项...]                       # 源码构建产物等价入口
 ```
 
-- 安装后的日常管理使用全局 CLI（`feedstock-connector status/start/stop/restart/logs/ingest/uninstall`）；`setup` 成功后打印的 `feedstock-connector serve --config ...` 与 `feedstock-connector ingest --config ...` 是**包内直接运行方式**，适用于未安装布局或手工排障；安装后请用全局 CLI 的 `start`/`status`/`ingest --request`。全局 CLI 的 `setup --help` 输出中文简版帮助（说明 `--` 透传、常用示例与完整选项入口）；完整选项见本文与包内 `setup --help`。直接调用实例控制入口 `<安装目录>/connector.sh setup --help`（Windows `<InstallDir>\connector.cmd setup --help`）会委托 `dist/cli.js setup --help`（容器形态在 Docker/镜像可用时委托镜像内帮助）。
+- 安装后的日常管理使用全局 CLI（`feedstock-connector status/start/stop/restart/logs/uninstall`）；agent 接入/下载使用 `feedstock-connector-ingest`/`feedstock-connector-download`（统一入口对应命令委托同一实现）；`setup` 成功后打印的 `feedstock-connector serve --config ...` 与 `feedstock-connector ingest --config ...` 是**包内直接运行方式**，适用于未安装布局或手工排障；安装后请用全局 CLI 的 `start`/`status` 与 agent 工具 `feedstock-connector-ingest`。全局 CLI 的 `setup --help` 输出中文简版帮助（说明 `--` 透传、常用示例与完整选项入口）；完整选项见本文与包内 `setup --help`。直接调用实例控制入口 `<安装目录>/connector.sh setup --help`（Windows `<InstallDir>\connector.cmd setup --help`）会委托 `dist/cli.js setup --help`（容器形态在 Docker/镜像可用时委托镜像内帮助）。
 - 交互模式：`--non-interactive` 未设置且 stdin 是 TTY。提示为中文，密码/PAT/连接器凭据提示不回显。
 - 非交互模式：`--non-interactive` 或 stdin 不是 TTY。缺少必需输入直接失败（退出码 2），不会等待输入。
 - 前置条件：中心已启动且可从连接器主机通过 HTTPS 访问；已有中心安装器输出的部署 CA 指纹或 CA 文件（或部署 CA 已安装到系统信任）；连接器所属数据源账户的 PAT 或用户名/密码。
@@ -49,7 +49,7 @@ node dist/cli.js setup [选项...]                       # 源码构建产物等
 
 - 容器形态的控制入口任务临时目录 `<data>/.ingest-tmp/`、`<data>/.download-tmp/` 由实例在运行时按需创建，不放入 `storage/`；不属于 setup 产物。
 
-- `setup` 不安装、不读取任何技能目录；连接器包与安装布局不包含 `skills/`。数据治理 SKILL 独立打包交付（见 [data-governance.md](data-governance.md)），只通过全局 CLI 使用连接器。
+- `setup` 不安装、不读取任何技能目录；连接器包与安装布局不包含 `skills/`。数据治理 SKILL 独立打包交付（见 [data-governance.md](data-governance.md)），只通过 agent 接入/下载工具使用连接器。
 - `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
 - 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
 - 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。
@@ -58,7 +58,7 @@ node dist/cli.js setup [选项...]                       # 源码构建产物等
 ```sh
 feedstock-connector status
 feedstock-connector start
-feedstock-connector ingest --request ./request.json
+feedstock-connector-ingest --request ./request.json
 feedstock-connector mcp config --json   # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
 ```
 
@@ -69,7 +69,7 @@ feedstock-connector serve --config "/abs/path/connector.json"
 feedstock-connector ingest --config "/abs/path/connector.json" --request request.json --pat-file "/abs/path/secrets/pat.txt"
 ```
 
-这两组命令中的 `feedstock-connector` 分别指全局 CLI 与包内 wrapper，命令面不同；安装后请使用全局 CLI 的 `start`/`status`/`ingest --request`（见 [connector.md](connector.md) 第 6 节）。
+这两组命令中的 `feedstock-connector` 分别指全局 CLI 与包内 wrapper，命令面不同；安装后请使用全局 CLI 的 `start`/`status` 与 agent 工具 `feedstock-connector-ingest`（见 [connector.md](connector.md) 第 6 节）。
 
 退出码：`0` 成功；`1` 中心/认证/所有权/CA 信任/TLS 签发失败；`2` 用法、输入、本地路径/端口或已有证书校验错误。
 
@@ -208,21 +208,21 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 ## 7. PAT 文件与 `ingest`
 
 - setup 把 PAT 写入 `<pat-output-file>`（默认 `secrets/pat.txt`，`0600`），内容为单个 token 加换行；`connector.json` 与服务启动配置**不包含 PAT**。PAT 文件位置固定为 `<data>/secrets/pat.txt`（`<data>` 为 `connector.json` 所在目录，不随自定义 `storage_dir` 改变）；读取时跟随符号链接并要求最终为可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）。
-- 安装后的接入通过全局 CLI：`feedstock-connector ingest --request <ingest-request.json>`。实例控制入口读取 `data/connector.json` 与默认 `data/secrets/pat.txt`，无需也无法在命令行传入配置路径；`--pat-file`/`--pat` 仍可在需要时覆盖。
-- 包内 `ingest` 与 `dist/cli.js ingest` 保留 `--config` 与 PAT 读取：优先级 `--pat <PAT>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；`--pat-file` 读取 UTF-8 文件并去除首尾空白，空文件、不可读文件或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
-- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector download` 使用的凭据：`mcp config --client` 把该 PAT 写入可直接粘贴的 `mcpServers` 客户端 JSON（`headers.Authorization`，无 `type`；按设计明文输出，需保护），`--json` 同时提供完整诊断字段，`download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新（重新运行 `feedstock-connector mcp config --client`）。
+- 安装后的接入使用 agent 工具：`feedstock-connector-ingest --request <ingest-request.json>`；统一入口 `feedstock-connector ingest` 委托同一实现，不再提供 `--pat`/`--pat-file` 覆盖。工具读取 `data/connector.json` 与默认 `data/secrets/pat.txt`，无需也无法在命令行传入配置路径。
+- 包内 `ingest` 与 `dist/cli.js ingest`（未安装/手工排障入口）保留 `--config` 与 PAT 读取：优先级 `--pat <PAT>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；`--pat-file` 读取 UTF-8 文件并去除首尾空白，空文件、不可读文件或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
+- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector-download` 使用的凭据：`mcp config --client` 把该 PAT 写入可直接粘贴的 `mcpServers` 客户端 JSON（`headers.Authorization`，无 `type`；按设计明文输出，需保护），`--json` 同时提供完整诊断字段，`feedstock-connector-download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新（重新运行 `feedstock-connector mcp config --client`）。
 - 推荐用法（避免 PAT 进入命令行参数、shell 历史或日志）：
 
   ```sh
   # 安装布局（推荐）：CLI 从实例内部读取配置与 PAT
-  feedstock-connector ingest --request request.json
+  feedstock-connector-ingest --request request.json
 
   # 包内直接运行 / 排障：显式传配置与 PAT 文件
   ./bin/feedstock-connector ingest --config /etc/feedstock/connector/connector.json \
     --request request.json --pat-file /etc/feedstock/connector/secrets/pat.txt
   ```
 
-- 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。`setup` 生成的 PAT 文件由实例控制入口自动读取；包内直接运行时可直接作为 `--pat-file`。
+- 首次接入与后续管理性接入都应使用项目/数据所属账户的 PAT，确保项目所有者正确；共享服务账号不能替代数据所有者完成首次接入。`setup` 生成的 PAT 文件由 agent 接入工具自动读取；包内直接运行时可直接作为 `--pat-file`。
 - `ingest` 的请求文件是连接器主机上的文件；`local_disk_path` 使用连接器主机上的绝对路径（容器形态相对路径按控制入口当前工作目录解析；`/data` 或 `/data/...` 保持原样）。容器形态把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求中的 `local_disk_path` 后经 serve 本地 API 提交，不挂载宿主源文件；独立包/Windows 直接读取宿主路径。详见 [connector.md](connector.md) 第 6.4 节与 [data-governance.md](data-governance.md) 第 7.3 节。
 - **已知限制**：归属要求由流程与 `setup` 的 owner 校验保证；中心 `POST /api/v1/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验。首次接入后应核对项目 `owner`（见 [data-governance.md](data-governance.md) 第 7.1 节）。
 

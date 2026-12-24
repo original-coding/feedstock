@@ -67,7 +67,7 @@ test('initialize matches spec/mcp/server.json and points downloads to the host C
     assert.equal(doc.result.capabilities.tools.listChanged, false);
     for (const tool of TOOL_NAMES) assert.ok(doc.result.instructions.includes(tool), `instructions must mention ${tool}`);
     assert.ok(
-      doc.result.instructions.includes('feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'),
+      doc.result.instructions.includes('feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>'),
       'instructions must point downloads to the host CLI',
     );
     assert.match(doc.result.instructions, /PAT/);
@@ -160,7 +160,7 @@ test('spec/mcp machine-readable files, examples and README are internally consis
     'service.unavailable',
     '2025-11-25',
     '2025-06-18',
-    'feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>',
+    'feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>',
     'loopback',
     ...TOOL_NAMES,
   ]) {

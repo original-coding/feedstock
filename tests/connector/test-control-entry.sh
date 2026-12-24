@@ -96,6 +96,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# 全局 CLI 模板的 download/ingest 会委托同目录 agent 工具；测试用临时 CLI 目录 + 转发 stub，
+# 让原有 download/ingest 集成路径仍由实例控制入口执行。
+GLOBAL_CLI_TMP_DIR="$TMP_ROOT/global-cli"
+mkdir -p "$GLOBAL_CLI_TMP_DIR"
+cp "$ROOT/scripts/connector-cli.sh" "$GLOBAL_CLI_TMP_DIR/feedstock-connector"
+chmod 0755 "$GLOBAL_CLI_TMP_DIR/feedstock-connector"
+write_agent_forward_stub() {
+  local name="$1" tool="$2"
+  cat >"$GLOBAL_CLI_TMP_DIR/$name" <<EOF
+#!/usr/bin/env bash
+set -uo pipefail
+home=""
+args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --home) home="\${2:-}"; shift 2 ;;
+    --home=*) home="\${1#--home=}"; shift ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+[ -n "\$home" ] || { echo "missing --home" >&2; exit 2; }
+exec "\$home/connector.sh" "$tool" "\${args[@]}"
+EOF
+  chmod 0755 "$GLOBAL_CLI_TMP_DIR/$name"
+}
+write_agent_forward_stub feedstock-connector-download download
+write_agent_forward_stub feedstock-connector-ingest ingest
+
 CASE_SEQ=0
 new_case_dir() {
   CASE_SEQ=$((CASE_SEQ + 1))
@@ -1856,7 +1884,7 @@ export PATH
 # ===========================================================================
 # 7b. mcp config 与 download（standalone / container）
 # ===========================================================================
-GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
+GLOBAL_CLI="$GLOBAL_CLI_TMP_DIR/feedstock-connector"
 DL_PID="0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
 DL_FID="9c8b7a65-4321-4fed-8cba-0123456789ab"
 DL_OTHER="11111111-1111-4111-8111-111111111111"
@@ -1917,7 +1945,7 @@ assert_eq "https://127.0.0.1:$MCP_PORT/mcp" "$(json_field "$TMP_ROOT/mcp-config.
 assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config.json" ca_file)" "mcp config ca_file is null without a CA file"
 assert_eq "null" "$(json_field "$TMP_ROOT/mcp-config.json" ca_fingerprint)" "mcp config ca_fingerprint is null without a CA file"
 assert_eq "$ROOT_DIR/data" "$(json_field "$TMP_ROOT/mcp-config.json" data_dir)" "mcp config data_dir is the host data directory"
-assert_eq "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_field "$TMP_ROOT/mcp-config.json" download_command)" "mcp config download_command points at the CLI"
+assert_eq "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_field "$TMP_ROOT/mcp-config.json" download_command)" "mcp config download_command points at the CLI"
 assert_contains "$(json_field "$TMP_ROOT/mcp-config.json" instructions)" "下载" "mcp config instructions mention CLI download"
 assert_contains "$(json_field "$TMP_ROOT/mcp-config.json" instructions)" "同主机" "mcp config instructions restrict to the local host"
 MCP_JSON_CHECK="$("$NODE_BIN" - "$TMP_ROOT/mcp-config.json" "fspat_control_entry_secret_pat_0123456789" <<'NODE_EOF'
@@ -1971,7 +1999,7 @@ assert_contains "$RUN_OUT" "feedstock_mcp" "human mcp config snippet uses the fe
 assert_contains "$RUN_OUT" "feedstock-connector mcp config --client" "human mcp config points at the pasteable --client mode"
 assert_not_contains "$RUN_OUT" '"type"' "human mcp config snippet omits the type field"
 assert_not_contains "$RUN_OUT" '"mcp_servers"' "human mcp config snippet uses mcpServers only"
-assert_contains "$RUN_OUT" "feedstock-connector download" "human mcp config shows the download command"
+assert_contains "$RUN_OUT" "feedstock-connector-download" "human mcp config shows the download command"
 assert_contains "$RUN_OUT" "$ROOT_DIR/data" "human mcp config shows data_dir"
 assert_not_contains "$RUN_OUT" "fsc_control_entry_secret_credential_0123456789" "human mcp config does not leak connector credential"
 
@@ -2585,7 +2613,7 @@ unset FAKE_DOCKER_STATE FAKE_DOCKER_LOG FAKE_CLI_ARGS_LOG 2>/dev/null || true
 # ===========================================================================
 # 8. Global CLI dispatcher + instance control entry integration smoke
 # ===========================================================================
-GLOBAL_CLI="$ROOT/scripts/connector-cli.sh"
+GLOBAL_CLI="$GLOBAL_CLI_TMP_DIR/feedstock-connector"
 if [ -f "$GLOBAL_CLI" ]; then
   DIR="$(new_case_dir)"
   ROOT_DIR="$(make_standalone_install "$DIR")"

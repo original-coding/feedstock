@@ -24,6 +24,8 @@ $VersionPlaceholder = '@FEEDSTOCK_CONNECTOR_VERSION@'
 $DefaultPort = '9045'
 $GlobalCliCmdName = 'feedstock-connector.cmd'
 $GlobalCliHelperName = 'feedstock-connector-cli.ps1'
+$AgentDownloadName = 'feedstock-connector-download.exe'
+$AgentIngestName = 'feedstock-connector-ingest.exe'
 
 function Test-Interactive {
   try { return (-not [Console]::IsInputRedirected) } catch { return $false }
@@ -356,6 +358,55 @@ function Resolve-CliConflicts {
   $replace = Read-Confirm ("以下同名文件不是本项目生成的全局 CLI：" + ($blocked -join '；') + "。是否清空并替换？选择否则不改动")
   if (-not $replace) {
     throw ("已取消全局 CLI 安装：目标位置存在非本项目文件（" + ($blocked -join '；') + "）。请改用 -CliDir <目录>，或确认后加 -ForceCli。")
+  }
+  foreach ($target in $blocked) {
+    if (Test-IsReparsePoint $target) { [System.IO.File]::Delete($target) }
+  }
+}
+
+function Get-AgentToolState {
+  param([string]$Path, [string]$ToolName)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item) { return 'missing' }
+  if ($item.PSIsContainer) { return 'directory' }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return 'reparse' }
+  try {
+    $out = & $Path --version 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $lines = @($out)
+      $first = ''
+      if ($lines.Count -gt 0) { $first = ([string]$lines[0]).Trim() }
+      if ($first.StartsWith($ToolName + ' ', [System.StringComparison]::Ordinal)) { return 'managed' }
+    }
+  } catch {
+  }
+  return 'unknown'
+}
+
+function Resolve-AgentToolConflicts {
+  param([string[]]$ToolPaths, [string[]]$ToolNames, [bool]$AllowOverwrite)
+  $blocked = @()
+  for ($i = 0; $i -lt $ToolPaths.Count; $i++) {
+    $state = Get-AgentToolState -Path $ToolPaths[$i] -ToolName $ToolNames[$i]
+    if ($state -eq 'directory') {
+      throw "agent 工具目标同名路径是目录，无法安装（即使 -ForceCli 也不覆盖）：$($ToolPaths[$i])。请改用 -CliDir <目录> 指定其他目录。"
+    }
+    if ($state -eq 'missing' -or $state -eq 'managed') { continue }
+    $blocked += $ToolPaths[$i]
+  }
+  if ($blocked.Count -eq 0) { return }
+  if ($AllowOverwrite) {
+    foreach ($target in $blocked) {
+      if (Test-IsReparsePoint $target) { [System.IO.File]::Delete($target) }
+    }
+    return
+  }
+  if (-not (Test-Interactive)) {
+    throw ("agent 工具目标位置存在非本项目文件：" + ($blocked -join '；') + "。非交互安装不会覆盖未知文件；请改用 -CliDir <目录>，或确认后加 -ForceCli。")
+  }
+  $replace = Read-Confirm ("以下同名文件不是本项目生成的 agent 工具：" + ($blocked -join '；') + "。是否清空并替换？选择否则不改动")
+  if (-not $replace) {
+    throw ("已取消 agent 工具安装：目标位置存在非本项目文件（" + ($blocked -join '；') + "）。请改用 -CliDir <目录>，或确认后加 -ForceCli。")
   }
   foreach ($target in $blocked) {
     if (Test-IsReparsePoint $target) { [System.IO.File]::Delete($target) }
@@ -706,7 +757,7 @@ try {
   $commit = [string]$buildInfo.commit
   if ([string]::IsNullOrWhiteSpace($commit)) { $commit = 'unknown' }
 
-  foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
+  foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'feedstock-connector-download.exe', 'feedstock-connector-ingest.exe', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDir $requiredEntry) -PathType Leaf)) {
       throw "安装包缺少文件：$requiredEntry。请重新解压完整的连接器包。"
     }
@@ -760,6 +811,9 @@ try {
   $cliCmdPath = Join-Path $resolvedCliDir $GlobalCliCmdName
   $cliHelperPath = Join-Path $resolvedCliDir $GlobalCliHelperName
   Resolve-CliConflicts -CmdPath $cliCmdPath -HelperPath $cliHelperPath -AllowOverwrite ([bool]$ForceCli)
+  $downloadToolPath = Join-Path $resolvedCliDir $AgentDownloadName
+  $ingestToolPath = Join-Path $resolvedCliDir $AgentIngestName
+  Resolve-AgentToolConflicts -ToolPaths @($downloadToolPath, $ingestToolPath) -ToolNames @('feedstock-connector-download', 'feedstock-connector-ingest') -AllowOverwrite ([bool]$ForceCli)
   if (-not (Test-Path -LiteralPath $resolvedCliDir)) {
     New-Item -ItemType Directory -Force -Path $resolvedCliDir | Out-Null
   }
@@ -850,6 +904,10 @@ try {
   Write-Utf8Atomic -Path $cliHelperPath -Content $helperSource -WithBom $true
   if ((Get-ConflictState $cliCmdPath) -ne 'managed') { throw "全局 CLI 主文件写入后缺少所有权 marker：$cliCmdPath" }
   if ((Get-ConflictState $cliHelperPath) -ne 'managed') { throw "全局 CLI 辅助脚本写入后缺少所有权 marker：$cliHelperPath" }
+  Copy-FileAtomic -Source (Join-Path $PackageDir $AgentDownloadName) -Destination $downloadToolPath
+  Copy-FileAtomic -Source (Join-Path $PackageDir $AgentIngestName) -Destination $ingestToolPath
+  if (-not (Test-Path -LiteralPath $downloadToolPath -PathType Leaf)) { throw "agent 下载工具安装失败：$downloadToolPath" }
+  if (-not (Test-Path -LiteralPath $ingestToolPath -PathType Leaf)) { throw "agent 接入工具安装失败：$ingestToolPath" }
 
   $pathResult = Add-CliDirToUserPath -CliDir $resolvedCliDir
   $pathAdded = [bool]$pathResult.Added

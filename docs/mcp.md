@@ -1,10 +1,10 @@
 # 本地 MCP 使用指南（连接器内嵌）
 
-> 面向使用者：为同主机 agent 接入连接器内嵌的本地 MCP，使用 `feedstock-connector mcp config --client` 获取可直接粘贴的客户端配置，调用三个工具，并通过 `feedstock-connector download` 完成原文下载。
+> 面向使用者：为同主机 agent 接入连接器内嵌的本地 MCP，使用 `feedstock-connector mcp config --client` 获取可直接粘贴的客户端配置，调用三个工具，并通过 `feedstock-connector-download` 完成原文下载。
 > 规范正文：[spec/mcp/README.md](../spec/mcp/README.md)（机器可读镜像：[tools.json](../spec/mcp/tools.json)、[server.json](../spec/mcp/server.json)、[errors.json](../spec/mcp/errors.json)、[examples/](../spec/mcp/examples/)）
 > 连接器与安装：[docs/connector.md](connector.md) · [docs/connector-setup.md](connector-setup.md) · [docs/connector-container.md](connector-container.md) · 业务规则：[docs/current.md](current.md) · 架构决策：[ADR-0013](adr/0013-connector-hosted-local-mcp.md)
 
-MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST /mcp` 上提供：与连接器同端口、同 TLS 证书、同 CA，只接受同主机 loopback 连接，使用连接器保存的数据源账户 PAT 认证，提供**检索、项目详情、访问申请**三个工具。文件下载不在 MCP 中提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只做协议适配与参数映射；检索、可见性、密级、审批、ticket 与审计仍由中心与连接器按 [docs/current.md](current.md) 裁决。
+MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST /mcp` 上提供：与连接器同端口、同 TLS 证书、同 CA，只接受同主机 loopback 连接，使用连接器保存的数据源账户 PAT 认证，提供**检索、项目详情、访问申请**三个工具。文件下载不在 MCP 中提供，由连接器主机上的全局 CLI `feedstock-connector-download` 完成。MCP 只做协议适配与参数映射；检索、可见性、密级、审批、ticket 与审计仍由中心与连接器按 [docs/current.md](current.md) 裁决。
 
 ## 1. 能力与边界
 
@@ -15,7 +15,7 @@ MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST
 - **连接器 PAT 认证**：每个请求（含 `initialize` 与 `tools/list`）都必须携带 `Authorization: Bearer <PAT>`；PAT 即连接器 `data/secrets/pat.txt` 中的同一数据源账户 PAT（`data` 为 `connector.json` 所在目录），不另设 MCP PAT。
 - **三个工具**：`feedstock_search_projects`（检索）、`feedstock_get_project`（项目详情）、`feedstock_request_access`（以当前用户身份提交访问申请）；工具列表与顺序固定。
 - **最小披露与溯源**：结果只返回摘要、路径、hash、更新时间/在线状态、密级、可见性与访问状态，不返回原文；日志不记录 PAT、查询词、用途、请求/响应体或原文。
-- **下载走 CLI**：需要原文时在连接器主机执行 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <路径>`；下载按中心签发的一次性 ticket 直连连接器，校验 SHA-256 后原子写入宿主机目标文件。
+- **下载走 CLI**：需要原文时在连接器主机执行 `feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <路径>`；下载按中心签发的一次性 ticket 直连连接器，校验 SHA-256 后原子写入宿主机目标文件。
 
 明确不做：
 
@@ -30,9 +30,9 @@ MCP 由本机运行中的 **feedstock 连接器**在现有 HTTPS 服务的 `POST
 
 ## 2. 前置条件
 
-1. **连接器已安装、完成 setup 并运行中**：`feedstock-connector status --json` 的 `process_state` 为 `running`；未运行时 `feedstock-connector start` 启动。安装、配置与 CA/证书见 [docs/connector-setup.md](connector-setup.md) 与 [docs/connector-container.md](connector-container.md)。
+1. **连接器已安装、完成 setup 并运行中**；运行状态由运维管理。安装、配置与 CA/证书见 [docs/connector-setup.md](connector-setup.md) 与 [docs/connector-container.md](connector-container.md)。
 2. **监听地址覆盖 loopback**：连接器默认监听 `0.0.0.0`（容器/独立包）或本机配置地址；若 `listen_host` 只绑定非 loopback 地址，本地 MCP 不可用，需调整为覆盖 loopback 的监听地址。
-3. **连接器 PAT 已写入**：`data/secrets/pat.txt` 由 `setup` 写入（与数据接入使用同一数据源账户 PAT）。PAT 路径以 `connector.json` 所在目录为准（`<data>/secrets/pat.txt`，不随自定义 `storage_dir` 改变）；读取时跟随符号链接，最终目标必须是可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）；悬空链接、指向目录、不可读、为空或格式非法均按未配置处理：`/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示先完成 setup。
+3. **连接器 PAT 已写入**：`data/secrets/pat.txt` 由部署/配置环节写入（与数据接入使用同一数据源账户 PAT）。PAT 路径以 `connector.json` 所在目录为准（`<data>/secrets/pat.txt`，不随自定义 `storage_dir` 改变）；读取时跟随符号链接，最终目标必须是可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）；悬空链接、指向目录、不可读、为空或格式非法均按未配置处理：`/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示由运维处理。
 4. **CA 信任**：调用方必须信任连接器的部署 CA（或组织 CA）。`mcp config --json` 输出 `ca_file`（配置了文件型 CA 且存在时）与 `ca_fingerprint`，用于核对与配置 CA 信任；系统信任模式下 `ca_file` 为 `null`。`--client` 只输出客户端 JSON（`mcpServers`），不含 CA 字段，CA 需按客户端支持的方式另行配置。首次信任应核对指纹，不使用跳过 TLS 校验的客户端选项。部署 CA 获取与指纹核对见 [docs/connector-setup.md](connector-setup.md) 第 5 节。
 5. **MCP 客户端**：支持初始化握手的 MCP 修订（`2025-11-25` 或 `2025-06-18`）的 Streamable HTTP 客户端；仅支持 `2026-07-28` 的客户端不能接入。
 
@@ -51,7 +51,7 @@ feedstock-connector mcp --help            # 子命令帮助
 - **`--json`（诊断/自动化）**：输出完整诊断字段（见下表），便于脚本读取 URL、PAT、CA、数据目录与下载命令；不保证整段可直接粘贴为客户端配置。
 - 离线可用：从安装目录读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA 文件；不要求连接器、Docker 或中心在线（容器形态也不启动容器）。
 - `--home <安装目录>` 或 `FEEDSTOCK_CONNECTOR_HOME` 选择其他实例，输出对应实例的 URL、PAT 与 CA；多实例各自使用自己的端口、配置、PAT 与 CA。
-- 未安装/未完成 setup 退出 2；PAT 缺失、不可读、为空或格式非法退出 2 并提示先完成 `feedstock-connector setup`。PAT 过期或撤销无法离线判断，配置仍会输出，工具调用时由中心报错。
+- 未配置退出 2；PAT 缺失、不可读、为空或格式非法退出 2 并提示由运维处理。PAT 过期或撤销无法离线判断，配置仍会输出，工具调用时由中心报错。
 - **`listen_host` 提示**：若 `connector.json` 的 `listen_host` 仅绑定非 loopback 地址（不是 `0.0.0.0`/`::`/`127.0.0.1`/`::1`/`localhost`），本地 MCP 不可用；`mcp config` 仍在 stderr 输出中文提示，并把该说明附加到 `--json` 的 `instructions`（JSON 字段与顺序不变）；`--client` 的 stdout 仍只有客户端 JSON，提示只写 stderr。`mcp --help` 同样提示该限制。
 - **输出含 PAT 明文**（按设计）；把人读输出、`--client` 或 `--json` 写入日志、票据、仓库或共享位置会造成凭据泄露。自动化应只把配置传给本机客户端，不打印整段输出。
 
@@ -80,7 +80,7 @@ feedstock-connector mcp --help            # 子命令帮助
 | `ca_file` | 配置了文件型 CA 且文件存在时为宿主机路径（容器形态把 `/data` 映射为宿主数据目录）；系统信任模式或 CA 文件不可用时为 `null` |
 | `ca_fingerprint` | CA 首张证书 DER 编码 SHA-256 小写十六进制；无法计算时为 `null` |
 | `data_dir` | 连接器数据目录的宿主路径（容器内挂载为 `/data`） |
-| `download_command` | 下载命令示例 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>` |
+| `download_command` | 下载命令示例 `feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>` |
 | `mcpServers` | 与 `--client` 同构的 `mcpServers` 结构：服务 key 为 `feedstock_mcp`，条目仅 `url` 与 `headers`（无 `type`） |
 | `instructions` | 简短使用说明（检索/详情/申请走 MCP；下载走宿主机 CLI；仅同主机本地使用；`listen_host` 仅非 loopback 时附加本地 MCP 不可用提示） |
 
@@ -96,7 +96,7 @@ feedstock-connector mcp --help            # 子命令帮助
   "ca_file": "/opt/feedstock-connector/data/secrets/ca.crt",
   "ca_fingerprint": "<64位小写hex>",
   "data_dir": "/opt/feedstock-connector/data",
-  "download_command": "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>",
+  "download_command": "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>",
   "mcpServers": {
     "feedstock_mcp": {
       "url": "https://127.0.0.1:9044/mcp",
@@ -105,7 +105,7 @@ feedstock-connector mcp --help            # 子命令帮助
       }
     }
   },
-  "instructions": "本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。"
+  "instructions": "本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；仅同主机本地使用。"
 }
 ```
 
@@ -170,10 +170,10 @@ curl -sS https://127.0.0.1:9044/mcp \
 
 | 状态 / 现象 | 原因与处理 |
 | --- | --- |
-| 连接失败/超时 | 连接器未运行、`listen_host` 未覆盖 loopback、端口不是实例 `CONNECTOR_PORT`；`feedstock-connector status`/`start`，核对 `mcp config --client` 的 `url` |
+| 连接失败/超时 | 连接器未运行、`listen_host` 未覆盖 loopback、端口不是实例 `CONNECTOR_PORT`；由运维确认连接器状态，核对 `mcp config --client` 的 `url` |
 | `403 access.denied` | 请求来自非 loopback 地址，或带有 `Origin` 头；改用 `127.0.0.1`/`::1`，移除 `Origin`，不经过反向代理 |
 | `401 auth.login_required` / `401 auth.token_invalid` + `WWW-Authenticate` | 缺少/格式错误 `Authorization`，或 PAT 与 `data/secrets/pat.txt` 不匹配；重新执行 `mcp config --client` 核对 PAT |
-| `503 service.unavailable` | PAT 文件缺失、不可读、为空或格式非法；完成 `feedstock-connector setup` 并确认 `data/secrets/pat.txt` 可读 |
+| `503 service.unavailable` | PAT 文件缺失、不可读、为空或格式非法；由运维确认配置与 `data/secrets/pat.txt` 可读 |
 | `405` + `Allow: POST` | 使用了 `GET`/`DELETE`/`OPTIONS` 等；MCP 只接受 `POST /mcp`，无 SSE、无会话 |
 | `404 resource.not_found` | 路径不是精确 `/mcp`（如 `/mcp/`） |
 | `406 mcp.not_acceptable` | `Accept` 未接受 `application/json`；使用 `Accept: application/json, text/event-stream` |
@@ -294,21 +294,21 @@ curl -sS https://127.0.0.1:9044/mcp \
 - 中心请求使用 15 秒总超时（从发出到读完响应；慢滴流响应同样按总时限中止并映射 `mcp.center_unreachable`）；客户端断开连接时取消进行中的中心请求，不写 JSON-RPC 响应。
 - 常见处理：`resource.not_found` 检查项目/文件可见性与 `project_id`；`access.denied`/`grant.*` 按 `access_status` 申请并等待审批；`connector.offline` 检查连接器状态；`auth.*` 检查 PAT 是否过期/撤销；`mcp.center_unreachable` 检查连接器到中心的可达性、`center_url` 与 CA。
 
-## 7. 下载闭环：`feedstock-connector download`
+## 7. 下载闭环：`feedstock-connector-download`
 
 MCP 不提供下载工具。拿到 `project_id`、`file_id` 与 `access_status` 后，在连接器主机执行：
 
 ```bash
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.pdf
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.pdf --force --json
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.pdf
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.pdf --force --json
 ```
 
 - **参数**：`--project-id`、`--file-id`（UUID，必填；`file_id` 必须属于该项目且当前账户有权取数）、`--out`（目标文件路径，必填；相对路径按当前工作目录解析，父目录不存在时创建）、`--force`（覆盖已存在目标）、`--json`（stdout 仅 JSON）。支持全局 `--home` 选择实例。
-- **前提**：连接器必须正在运行（ticket 由本机连接器核销并取数）；未运行退出 1 并提示 `feedstock-connector start`；未完成 setup/PAT 缺失退出 2 并提示 `feedstock-connector setup`。
+- **前提**：连接器必须正在运行（ticket 由本机连接器核销并取数）；未运行退出 1 并提示由运维处理；未完成配置/PAT 缺失退出 2 并提示由运维处理。
 - **流程**：用当前实例的 `connector.json`、CA 与 `<data>/secrets/pat.txt`（`<data>` 为 `connector.json` 所在目录；PAT 读取规则与 `/mcp` 一致：跟随符号链接、最终须为可读普通文件、单令牌无空白/控制字符且 ≤4096 字节）→ 中心项目详情校验并确认文件属于项目 → 向中心申请一次性 ticket → 凭 ticket 直连连接器取数（PAT 不发送给取数请求）→ 校验响应头、大小与 SHA-256 → 原子写入 `--out`。不新增中心 API；原文不经过中心。
 - **目标路径规则**：`--out` 必须是非空文件路径；目标为目录失败；目标已存在（普通文件或符号链接）且未传 `--force` 失败；`--force` 只替换目标文件本身，不写穿符号链接；写入使用目标同目录唯一临时文件 + 流式 SHA-256 + `fsync` + 原子重命名；失败清理临时文件、不破坏既有目标，不留下半成品。
 - **大小上限**：单个文件最多 1 GiB（`1,073,741,824` 字节）；`Content-Length` 或实际流式字节超过上限时以 `mcp.download_too_large` 失败，不写目标并清理临时文件。
-- **容器形态**：宿主机在 `<data>/.download-tmp/<任务ID>/` 创建任务临时目录，一次性容器取数到容器内 `/data/.download-tmp/<任务ID>/payload`；宿主机校验 SHA-256/大小后原子复制到 `--out` 并清理任务目录；不把目标目录挂载进容器。独立包/Windows 直接由运行时写入宿主目标路径。
+- **容器形态**：agent 下载工具直接由宿主机执行取数与原子写入，只写 `--out`；不调用一次性容器、不写 `<data>/.download-tmp`、不依赖 Docker。实例控制入口直接调用的 `download` 仍保留旧的任务临时目录流程，供运维使用。
 - **输出与错误格式**：`--json` 为单行 JSON，字段精确为 `file_id`、`project_id`、`path`（最终宿主目标路径）、`bytes`、`sha256`、`content_hash`（`sha256` 与 `content_hash` 相等）；人读为中文摘要。失败时 stderr 输出 `错误：<说明>（错误码：<code>[；请求 ID：<id>]）` 与 `下一步：…`，stdout 不输出结果。不打印 PAT、连接器凭据、ticket 或 `connector_url`。
 - **退出码与错误码契约**：`0` 成功；`1` 运行期/目标/中心/连接器/校验/写入/连接器未运行错误；`2` 用法/配置/PAT/CA 错误。CLI 本地错误码、复用 `mcp.*` 的下载/传输码、1 GiB 上限与退出码的正式定义见 [spec/errors.md](../spec/errors.md) 第 3.2 节；`spec/mcp/errors.json` 仅包含 `/mcp` 端点与工具错误码，不包含 CLI 下载码。
 
@@ -329,9 +329,9 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report
 | `mcp.connector_unreachable` | 连接器主机无法连接中心返回的取数地址，或 TLS 校验失败；检查 `public_fetch_url`、证书 SAN、防火墙与 CA 信任 |
 | `mcp.connector_invalid_response` | 直连连接器取数返回非预期状态/响应头/响应体；检查连接器日志与网络，失败不会留下最终文件 |
 | `ticket.expired` / `ticket.used` | ticket 过期或已核销；重新执行下载命令获取新 ticket |
-| 其他中心/连接器 problem（`auth.*`、`validation.failed`、`service.unavailable` 等） | 按透传的稳定错误码与安全说明处理；`auth.*` 重新运行 `feedstock-connector setup` |
-| 连接器未运行（退出 1） | 启动连接器：`feedstock-connector start` |
-| PAT 缺失/无效或未 setup（退出 2） | `feedstock-connector setup` 或写入 `<data>/secrets/pat.txt` 后重试 |
+| 其他中心/连接器 problem（`auth.*`、`validation.failed`、`service.unavailable` 等） | 按透传的稳定错误码与安全说明处理；`auth.*` 由运维确认连接器使用的 PAT/凭据 |
+| 连接器未运行（退出 1） | 由运维启动连接器后重试 |
+| PAT 缺失/无效或未配置（退出 2） | 由运维确认配置与 `<data>/secrets/pat.txt` 后重试 |
 
 下载成功后，调用方可再次核对 `path` 文件的大小与 SHA-256，并保留 `connector_id`/`path`/`content_hash`/`updated_at`/`access_status` 等溯源字段（来自检索或详情工具结果）。下载审计由中心 `ticket.issue` 与连接器核销 `ticket.redeem` 记录，连接器不回传下载成功/失败。
 
@@ -351,7 +351,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report
 - **单用户连接器 PAT**：不提供多用户/多租户隔离或每用户独立 MCP PAT；共享同一连接器的调用方共享同一数据源账户身份与 `mcp config` 输出中的 PAT。
 - **协议边界**：仅 `2025-11-25`（默认）与 `2025-06-18`；不支持 `2026-07-28` 无握手修订；无 SSE/会话/服务端请求/通知式工具变更；工具集合与 schema 随连接器版本固定，`serverInfo.version` 变化后客户端应重新读取 `tools/list`。
 - **不支持治理 MCP 与管理操作**：不提供接入/快照/描述符修改、discoverability 修改、用户/用户组/连接器管理，也不提供审批、拒绝、撤销、`manage_grants`、代他人申请或自报角色/权限；不提供检索 CLI 或检索 SKILL。
-- **下载与规模**：只下载单个完整文件，单文件上限 1 GiB（`1,073,741,824` 字节）；不支持项目 ZIP、HTTP Range、断点续传、进度或取消；容器形态经任务临时目录复制，受磁盘空间与 `data/` 清理策略约束；`start`/`setup` 清理超过 1 小时的陈旧 `.ingest-tmp`/`.download-tmp` 残留。
+- **下载与规模**：只下载单个完整文件，单文件上限 1 GiB（`1,073,741,824` 字节）；不支持项目 ZIP、HTTP Range、断点续传、进度或取消；agent 下载工具不写 `data/`、不调用 Docker。容器接入工具的任务临时目录与陈旧残留由连接器生命周期清理。
 - **Windows**：`/mcp`、`mcp config` 与 `download` 的 Windows 原生运行需按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 实机验收，自动化只做静态检查；系统信任安装成功路径需 root/免密 sudo 环境补测。
 
 ## 10. 相关文档

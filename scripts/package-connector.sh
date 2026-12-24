@@ -124,9 +124,10 @@ TOP="$(find "$UNPACK_DIR" -mindepth 1 -maxdepth 1 -type d | head -n1 || true)"
 [ -n "$TOP" ] || TOP="$UNPACK_DIR"
 
 # 独立包顶层必须带安装器、实例控制入口与全局 CLI 模板（Linux 包；Windows 包不带）。
-for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh; do
+for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh feedstock-connector-download feedstock-connector-ingest; do
   [ -f "$TOP/$f" ] || die "解压后的 Linux 包缺少顶层 $f"
 done
+[ -x "$TOP/feedstock-connector-download" ] && [ -x "$TOP/feedstock-connector-ingest" ] || die "解压后的 Linux 包 agent CLI 不可执行"
 [ -x "$TOP/install-connector.sh" ] || die "解压后的 Linux 包 install-connector.sh 不可执行"
 INSTALLER_HELP_OUT="$(bash "$TOP/install-connector.sh" --help 2>&1)" || die "包内 install-connector.sh --help 失败: ${INSTALLER_HELP_OUT:0:300}"
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--install-dir' || die "install-connector.sh --help 未列出 --install-dir"
@@ -186,6 +187,8 @@ required = [
     'connector.ps1',
     'feedstock-connector-cli.cmd',
     'feedstock-connector-cli.ps1',
+    'feedstock-connector-download.exe',
+    'feedstock-connector-ingest.exe',
     'bin/feedstock-connector.cjs',
     'runtime/node.exe',
     'runtime/LICENSE',

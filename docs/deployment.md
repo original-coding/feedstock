@@ -338,7 +338,7 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 
 ### 7.3 启动、管理与接入
 
-安装后的主流程（Linux 与 Windows 一致，实例选择与配置/PAT 由 CLI 内部处理）：
+安装后的主流程（Linux 与 Windows 一致，实例选择由统一入口处理，配置/PAT 由 agent 工具读取）：
 
 ```bash
 feedstock-connector status                  # 安装信息、进程/容器状态与中心在线状态
@@ -346,8 +346,8 @@ feedstock-connector status --json           # 固定 8 字段 JSON（无秘密�
 feedstock-connector info --json             # 安装摘要 JSON（含 source_version）
 feedstock-connector start                   # 启动（独立包后台 serve / 容器 compose / Windows 托盘）
 feedstock-connector logs --lines 100        # 查看日志
-feedstock-connector ingest --request ./ingest-request.json   # 提交本机接入
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md   # 下载已获授权文件
+feedstock-connector-ingest --request ./ingest-request.json   # 提交本机接入
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.md   # 下载已获授权文件
 feedstock-connector mcp config --client     # 可直接粘贴到本机 MCP 客户端的完整 JSON（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector mcp config --json       # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes         # 卸载并保留 data/
@@ -410,7 +410,7 @@ bash install-connector.sh
 - 包顶层 4 个脚本：`install-connector.sh`（安装/升级）、`connector-control.sh`（实例控制入口模板）、`connector-cli.sh`（全局 CLI 模板）、`connector-cli-install.sh`（全局 CLI 安装辅助）；`package-info.txt` 的 `contents` 为 `installer-control-cli-and-image`；包内不含 `skills/`。
 - 安装器默认交互式（询问安装目录、Compose 项目、端口；已有安装询问升级复用现有配置/升级重新运行 setup/取消；`--non-interactive` 用于自动化），支持 `--cli-dir`/`--force-cli` 与 `--reconfigure`。包内置连接器镜像，目标机不需要 Node/npm；首次安装通过一次性容器执行 `setup`，随后启动常驻容器，数据目录为 `<安装目录>/data`（挂载到容器 `/data`）。
 - 容器使用 host 网络，直接监听宿主 `9044`（或 `--port` 指定端口）；升级时对原安装目录重跑安装脚本，保留 `data/`、连接器身份、PAT、证书与原文存储；`--reconfigure` 会停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器）；同一目录不能切换为独立包/Windows 形态。
-- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|download|mcp config|uninstall|help`），并由全局 CLI 转发；`ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经一次性容器走 serve 本地 API（不挂载宿主源文件；`/data/...` 直接使用）；`download` 经 `.download-tmp` 任务临时目录取数后由宿主校验复制；`mcp config --client` 离线输出可直接粘贴的客户端 JSON，`mcp config --json` 输出完整诊断字段。
+- 管理入口为 `<安装目录>/connector.sh`（`status|info|start|stop|restart|logs|setup|ingest|download|mcp config|uninstall|help`）；全局 CLI 的 `ingest`/`download` 委托同目录 agent 工具（不调用 Docker），其余命令转发实例控制入口。控制入口直接调用的 `ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经一次性容器走 serve 本地 API（不挂载宿主源文件；`/data/...` 直接使用）；控制入口直接调用的 `download` 经 `.download-tmp` 任务临时目录取数后由宿主校验复制；`mcp config --client` 离线输出可直接粘贴的客户端 JSON，`mcp config --json` 输出完整诊断字段。
 - 与自带 Node 运行时的独立连接器包共用 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP、实例控制命令面与全局 CLI；完整步骤、目录布局、`ingest`/`download` 任务临时目录规则与限制见 [connector-container.md](connector-container.md)。
 
 ---
@@ -573,7 +573,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
   1. 连接器 `public_fetch_url` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443/v1/files/content`）；
   2. 连接器证书 SAN 包含该 IP/DNS：优先在 `setup` 中使用独立连接器主机名（部署域名子域）或允许 CIDR 内的主机 IP 由中心自动签发（`CONNECTOR_CERT_ALLOWED_DOMAINS`/`CONNECTOR_CERT_ALLOWED_CIDRS`），或使用组织 CA 预签证书；开发/验收证书用 `EXTRA_SAN_IPS` 或重签证书；调用方信任部署 CA/组织 CA；
   3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
-  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；宿主机 CLI `feedstock-connector download` 同样直连连接器并校验 SHA-256 后写入宿主目标。
+  4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；宿主机 agent 工具 `feedstock-connector-download`（统一入口 `feedstock-connector download` 委托）同样直连连接器并校验 SHA-256 后写入宿主目标。
 - 反向代理/TLS 终止：当前不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
 - 连接器 IP 白名单不在当前范围；互联网暴露时请自行加网络层访问控制。
 
@@ -610,8 +610,8 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | 粘贴 `mcp config` 输出到客户端报 JSON 解析错误 | 粘贴了 `--json` 的完整诊断 JSON（含多个顶层字段）或人读输出，而非纯客户端 JSON | 改用 `feedstock-connector mcp config --client`，stdout 仅完整 `mcpServers` JSON，可直接粘贴；`--json` 用于诊断/自动化 |
 | 本地 MCP 返回 `400` + `-32602` | 非 `initialize` 请求缺少或使用了不支持的 `MCP-Protocol-Version` | 发送 `MCP-Protocol-Version: 2025-11-25`（或 `2025-06-18`） |
 | `feedstock-connector mcp config` 退出 2 | 未完成 setup、配置缺失、PAT 缺失/为空或含非法字符，或同时使用 `--client` 与 `--json` | 先完成 `feedstock-connector setup` 并写入 `data/secrets/pat.txt`；`--client` 与 `--json` 只选其一；注意输出含敏感 PAT，勿写入日志/仓库 |
-| `feedstock-connector download` 退出 1 且提示 start | 连接器未运行（下载需要本机连接器核销 ticket 并取数） | 运行 `feedstock-connector start` 后重试；若提示 `connector.offline` 检查中心在线状态 |
-| `feedstock-connector download` 报目标已存在/目录/符号链接 | `--out` 已存在且未传 `--force`、指向目录或非普通文件；`--force` 只替换目标本身不写穿符号链接 | 确认目标路径并加 `--force`，或换用新的 `--out` 文件名 |
+| `feedstock-connector-download` 退出 1 且提示连接器不可用 | 连接器未运行（下载需要本机连接器核销 ticket 并取数） | 由运维运行 `feedstock-connector start` 后重试；若提示 `connector.offline` 检查中心在线状态 |
+| `feedstock-connector-download` 报目标已存在/目录/符号链接 | `--out` 已存在且未传 `--force`、指向目录或非普通文件；`--force` 只替换目标本身不写穿符号链接 | 确认目标路径并加 `--force`，或换用新的 `--out` 文件名 |
 | 卸载提示保留全局 CLI/指针 | 当前指针缺失、指向其他安装或指针无效 | 先用 `feedstock-connector use <安装目录>` 指向要卸载的实例，或核对归属后手动清理 |
 | Windows 终端中 `feedstock-connector` 不可用 | HKCU `Path` 已追加但当前终端未刷新 | 重新打开终端；仍不可用时检查 `%LOCALAPPDATA%\Microsoft\WindowsApps` 或 `<InstallDir>\bin` 是否在用户 PATH |
 
@@ -626,7 +626,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 - **账户**：无自注册、SSO、MFA、登录失败锁定；access token 为无状态 JWT（TTL 约 30 分钟），停用通过每次请求查库与撤销 session/refresh/PAT 实现即时失效，不维护 JWT 黑名单；改密撤销全部 session/refresh 并过期 cookie（旧会话立即失效，已签发 access token 在 TTL 内仍可能有效，PAT 不因改密撤销）。
 - **数据**：无删除入口、无备份恢复、无自动清理；真实业务语料检索验收（L5）未完成，`docs/embedding-eval.md` 仅公开/回归集评测，公开集（EcomRetrieval、NFCorpus）与演示/挑战/留出集评测见 [design/semantic-recall.md](design/semantic-recall.md)、[semantic-recall.md](semantic-recall.md) 与 [tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
 - **语义召回**：仅中文语义（`bge-small-zh-v1.5`），不承诺英文语义召回；采用确定性词法归一化、多 token 覆盖与摘要关键词 CJK 二元 n-gram + BM25，不做词典/统计中文分词；不默认引入 rerank/LLM 重排、查询改写或新 embedding 模型；不做正文 chunk；无匹配原因字段（`matched_by` 沿用 keyword/semantic/both，`matched_files` 可为空）；请求参数不写审计。公开集以 EcomRetrieval 为主，NFCorpus 仅作背景与权重敏感性；元数据通道与真实业务语料（L5）仍需验收，默认权重/k/floors 需按真实语料重标定；当前版本不保留旧版本/旧数据兼容，不提供回填或重建工具，换模型或向量方案变化时重置数据卷并重新接入，不提供在线双版本并行。
-- **Agent 接入**：连接器内嵌本地 MCP 仅提供检索、项目详情、访问申请三个工具；仅接受同主机 loopback、使用连接器 PAT、单用户使用，不提供 stdio、远端 MCP/远端文件系统/远端下载交付或共享 HTTP 多用户部署；不支持 `2026-07-28` 无握手协议修订。下载统一由宿主机 CLI `feedstock-connector download` 完成；`mcp config` 离线输出配置（含敏感 PAT）。不提供数据治理 MCP、检索 CLI、检索 SKILL、审批/拒绝/撤销/管理权操作或代他人申请。数据治理 SKILL 独立打包为 `feedstock-data-governance.zip`，只调用 PATH 中的全局 CLI `feedstock-connector`（`status`/`start`/`ingest`）；CLI 缺失或实例未完成 `setup` 时停止并提示先安装连接器、完成 `setup`，不读取或索要配置/PAT；SKILL 不改变权限或审批规则。检索与访问申请通过本地 MCP 或中心 Web 完成；Windows 下本地 MCP/`mcp config`/`download` 未实机验证。
+- **Agent 接入**：连接器内嵌本地 MCP 仅提供检索、项目详情、访问申请三个工具；仅接受同主机 loopback、使用连接器 PAT、单用户使用，不提供 stdio、远端 MCP/远端文件系统/远端下载交付或共享 HTTP 多用户部署；不支持 `2026-07-28` 无握手协议修订。下载统一由宿主机 agent 工具 `feedstock-connector-download`（统一入口 `feedstock-connector download` 委托）完成；`mcp config` 离线输出配置（含敏感 PAT）。不提供数据治理 MCP、检索 CLI、检索 SKILL、审批/拒绝/撤销/管理权操作或代他人申请。数据治理 SKILL 独立打包为 `feedstock-data-governance.zip`，只调用 PATH 中的 `feedstock-connector-ingest`；工具缺失或实例不可用时停止并提示由运维处理，不读取或索要配置/PAT，不包含运维命令；SKILL 不改变权限或审批规则。检索与访问申请通过本地 MCP 或中心 Web 完成；Windows 下本地 MCP/`mcp config`/`download` 未实机验证。
 - **范围外**：数据检索 CLI、数据治理 MCP、独立 MCP 进程/stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付、systemd/Windows Service、项目 ZIP、断点续传、Range、取数回执、字段级脱敏、L3/L4 支持、连接器 IP 白名单、CRL/OCSP、备份恢复、登录失败锁定、SSO/MFA、系统配置管理 API/界面。
 - **验收记录**：构建/运行耗时、用例统计与日志扫描结果见 [acceptance-record.md](acceptance-record.md)。
 
@@ -664,8 +664,8 @@ bash scripts/test-db.sh                    # 临时 pgvector + go test
 # 连接器安装后的全局 CLI 示例（当前实例由指针/--home 选择）
 feedstock-connector status --json
 feedstock-connector start
-feedstock-connector ingest --request ./ingest-request.json
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md
+feedstock-connector-ingest --request ./ingest-request.json
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.md
 feedstock-connector mcp config --client    # 可直接粘贴到本机 MCP 客户端的完整 JSON（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector mcp config --json      # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall --yes        # 默认保留 data/；--purge-data --yes 同时删除数据

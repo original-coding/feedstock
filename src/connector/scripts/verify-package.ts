@@ -79,6 +79,8 @@ const COMMON_REQUIRED = [
 const LINUX_REQUIRED = [
   ...COMMON_REQUIRED,
   ...LINUX_INSTALLER_FILES,
+  'feedstock-connector-download',
+  'feedstock-connector-ingest',
   'bin/feedstock-connector',
   'dist/instance.js',
   'runtime/bin/node',
@@ -92,6 +94,8 @@ const WINDOWS_REQUIRED = [
   'connector.ps1',
   'feedstock-connector-cli.cmd',
   'feedstock-connector-cli.ps1',
+  'feedstock-connector-download.exe',
+  'feedstock-connector-ingest.exe',
   'feedstock-connector-tray.cmd',
   'feedstock-connector-tray.ps1',
   'install-connector-windows.cmd',
@@ -108,6 +112,7 @@ const WINDOWS_SKIPPED_ON_LINUX = [
   'feedstock-connector.ps1/connector.ps1/feedstock-connector-cli.ps1 execution (requires Windows PowerShell 5.1)',
   'tray app (WinForms NotifyIcon), installer/update script and startup shortcut (requires Windows PowerShell)',
   'runtime/node.exe execution (Windows PE runtime)',
+  'feedstock-connector-download.exe/feedstock-connector-ingest.exe execution (Windows PE binaries)',
   'Windows certificate store / system trust installation (certutil)',
   'interactive setup TTY prompts and Windows path behavior',
   'global CLI target selection (WindowsApps/user PATH), HKCU Path update, -CliDir/-ForceCli conflict prompts (requires Windows PowerShell)',
@@ -493,6 +498,27 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   const wrapper = join(packageDir, 'bin', 'feedstock-connector');
   if ((statSync(wrapper).mode & 0o111) === 0) throw new Error('Linux package wrapper is not executable');
   const env = cleanEnv();
+
+  for (const [tool, expected] of [
+    ['feedstock-connector-download', ['--project-id', '--file-id', '--out']],
+    ['feedstock-connector-ingest', ['--request']],
+  ] as const) {
+    const toolPath = join(packageDir, tool);
+    if ((statSync(toolPath).mode & 0o111) === 0) throw new Error(`Linux package ${tool} is not executable`);
+    const toolVersion = await runCapture(toolPath, ['--version'], { cwd: packageDir, env });
+    if (toolVersion.status !== 0 || !toolVersion.stdout.startsWith(tool)) {
+      throw new Error(`packaged ${tool} --version failed: ${tail(toolVersion.stdout)} ${tail(toolVersion.stderr)}`);
+    }
+    const toolHelp = await runCapture(toolPath, ['--help'], { cwd: packageDir, env });
+    if (toolHelp.status !== 0) throw new Error(`packaged ${tool} --help failed: status=${toolHelp.status} ${tail(toolHelp.stderr)}`);
+    for (const option of expected) {
+      if (!toolHelp.stdout.includes(option)) throw new Error(`packaged ${tool} --help missing ${option}`);
+    }
+    if (toolHelp.stdout.includes('feedstock-connector status') || toolHelp.stdout.includes('feedstock-connector start')) {
+      throw new Error(`packaged ${tool} --help must not expose operator commands`);
+    }
+  }
+  log('[linux] agent CLIs ok (download/ingest executables, help and version)');
 
   // --- wrapper CLI surface and config-reading failures (paths contain spaces)
   const help = await runCapture(wrapper, ['--help'], { cwd: packageDir, env });
@@ -935,6 +961,13 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     if (!readFileSync(cli, 'utf8').includes('# feedstock-connector-managed: v1')) {
       throw new Error('installed global CLI is missing the ownership marker');
     }
+    const installedCliDir = dirname(cli);
+    const installedDownload = join(installedCliDir, 'feedstock-connector-download');
+    const installedIngest = join(installedCliDir, 'feedstock-connector-ingest');
+    for (const tool of [installedDownload, installedIngest]) {
+      if (!existsSync(tool)) throw new Error(`installer did not install agent tool ${tool}`);
+      if ((statSync(tool).mode & 0o111) === 0) throw new Error(`installed agent tool is not executable: ${tool}`);
+    }
     if (!existsSync(pointer) || readFileSync(pointer, 'utf8').trim() !== installDir) {
       throw new Error('installer did not update the current instance pointer');
     }
@@ -1064,6 +1097,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     }
     if (existsSync(cli) || existsSync(pointer)) {
       throw new Error('installer uninstall did not remove its global CLI and current pointer');
+    }
+    if (existsSync(installedDownload) || existsSync(installedIngest)) {
+      throw new Error('installer uninstall did not remove its agent tools');
     }
     installerPid = 0;
     log('[linux] installer uninstall ok (data/ preserved; app/control entry/CLI/pointer removed)');
@@ -1284,6 +1320,8 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     '--json',
     'use',
     'uninstall',
+    'feedstock-connector-download.exe',
+    'feedstock-connector-ingest.exe',
   ]) {
     if (!cliPs1.text.includes(required)) throw new Error(`Windows feedstock-connector-cli.ps1 missing ${required}`);
   }

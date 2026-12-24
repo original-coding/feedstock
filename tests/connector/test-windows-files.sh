@@ -261,6 +261,12 @@ function main() {
     'use',
     'uninstall',
   ], 'feedstock-connector-cli.ps1: 实例选择/指针/校验/命令面');
+  checkContains(cliPs1.text, [
+    "$script:AgentDownloadName = 'feedstock-connector-download.exe'",
+    "$script:AgentIngestName = 'feedstock-connector-ingest.exe'",
+    "@('--home', $res.Dir)",
+    '& $tool @toolArgs',
+  ], 'feedstock-connector-cli.ps1: download/ingest 委托同目录 agent .exe 并传实例');
   checkNoSecrets(cliPs1.text, 'feedstock-connector-cli.ps1: 无秘密');
 
   // -------------------------------------------------------------------------
@@ -409,6 +415,13 @@ function main() {
     'Get-LegacyCliDir -OldEnv $oldEnv',
   ], 'install: 升级未传 -CliDir 时沿用旧 marker CLI 位置（显式 -CliDir 优先）');
   checkRegex(installPs1.text, /Select-CliDir -Requested \$CliDir -InstallDir \$InstallDir -LegacyDir \$legacyCliDir/, 'install: Select-CliDir 接收旧 CLI 位置并保持显式 -CliDir 优先');
+  checkContains(installPs1.text, [
+    "$AgentDownloadName = 'feedstock-connector-download.exe'",
+    "$AgentIngestName = 'feedstock-connector-ingest.exe'",
+    'Resolve-AgentToolConflicts',
+    'Copy-FileAtomic -Source (Join-Path $PackageDir $AgentDownloadName)',
+    'Copy-FileAtomic -Source (Join-Path $PackageDir $AgentIngestName)',
+  ], 'install: 安装 agent 下载/接入工具并做归属冲突检查');
   checkNoSecrets(installPs1.text, 'install: 无秘密');
 
   checkContains(installCmd.text, ['%~dp0install-connector-windows.ps1', '%*', 'powershell.exe', 'ERRORLEVEL'], 'install-connector-windows.cmd: 透传参数与退出码');
@@ -530,6 +543,11 @@ function main() {
     'sc.exe',
     '--volumes',
   ], 'uninstall: 无 SKILL/Service/setx/旧数据卷逻辑');
+  checkContains(uninstallPs1.text, [
+    'Test-ManagedAgentTool',
+    "feedstock-connector-download.exe",
+    "feedstock-connector-ingest.exe",
+  ], 'uninstall: 按归属移除 agent 下载/接入工具');
   checkNoSecrets(uninstallPs1.text, 'uninstall: 无秘密');
 
   checkContains(uninstallCmd.text, ['%~dp0uninstall-connector-windows.ps1', '%*', 'powershell.exe', 'ERRORLEVEL'], 'uninstall-connector-windows.cmd: 透传参数与退出码');

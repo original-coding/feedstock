@@ -102,13 +102,13 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 连接器离线时取数失败；恢复后状态正确。
 - 连接器包内 CLI 只提供本机接入（`ingest`）、终端 `setup` 与服务入口（`serve`）；安装后的实例控制入口/全局 CLI 提供 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`use`/`uninstall`，不提供取数或远程管理；`status --json` 字段固定且无秘密、`online` 为 true/false/unknown；`start`/`stop`/`restart` 不删除数据；卸载默认保留 `data/`；连接器写入具备原子性。
 - Web 下载走中心 ticket + 连接器取数，属于独立 Web 界面验收；Chrome 自动化、Edge 人工；不作为后端闭环的依赖。
-- 本地 MCP 与下载：连接器内嵌 `/mcp` 三工具（检索/详情/申请）实栈可用；`mcp config` 输出 URL/PAT/CA/数据目录/下载命令/`mcpServers`；`feedstock-connector download` 经真实 ticket 直连连接器、校验 SHA-256 并原子落盘（目标存在/覆盖/目录/符号链接/失败清理）；无/错 PAT、非 loopback、`Origin`、越权、不可见资源、hash 不符、截断/过大响应与连接器离线被拒绝；`mcp config`/`download`/MCP 输出与日志 0 敏感命中（`mcp config` 按设计输出 PAT 除外）。
+- 本地 MCP 与下载：连接器内嵌 `/mcp` 三工具（检索/详情/申请）实栈可用；`mcp config` 输出 URL/PAT/CA/数据目录/下载命令/`mcpServers`；`feedstock-connector-download` 经真实 ticket 直连连接器、校验 SHA-256 并原子落盘（目标存在/覆盖/目录/符号链接/失败清理）；无/错 PAT、非 loopback、`Origin`、越权、不可见资源、hash 不符、截断/过大响应与连接器离线被拒绝；`mcp config`/`download`/MCP 输出与日志 0 敏感命中（`mcp config` 按设计输出 PAT 除外）。
 - 检索冻结门禁：演示集 `--min-recall 1.0 --max-negative-hits 2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）；Ecom 既有离线脚本校准 RRF 基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 不回退（不经过中心新词法；新代码对 Ecom 的直接影响未做 live 重测）。
 - 部署安装：从中心发布包在临时目录/独立 Compose 项目/端口完成安装与健康检查；部署 CA 指纹与 `/api/v1/ca` 一致；启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；重跑保留数据；组织 CA 切换可用；日志与配置 0 敏感命中。
 
 ### 4.2 范围口径
 
-- 当前版本验收包含：连接器内嵌本地 MCP（检索/详情/申请）与宿主机 CLI 下载 `feedstock-connector download`、数据治理 SKILL（独立交付，连接器操作只调用全局 CLI）、中心 Linux 安装器与部署 CA/连接器证书签发、连接器终端 `setup`、连接器 Linux 容器/独立包与 Windows 安装包（含全局 CLI、实例控制入口、卸载）、确定性中文词法/BM25 检索质量改进。
+- 当前版本验收包含：连接器内嵌本地 MCP（检索/详情/申请）与宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`、数据治理 SKILL（独立交付，连接器操作只调用 agent 工具）、中心 Linux 安装器与部署 CA/连接器证书签发、连接器终端 `setup`、连接器 Linux 容器/独立包与 Windows 安装包（含全局 CLI、实例控制入口、卸载）、确定性中文词法/BM25 检索质量改进。
 - 当前版本不验收/不包含：数据检索 CLI、数据治理 MCP、独立 MCP 进程/stdio/远端 MCP/远端文件系统/远端下载交付、共享 HTTP 多用户部署、systemd/Windows Service、L3/L4、项目 ZIP/HTTP Range/断点续传、取数回执、字段级脱敏、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型；系统配置 API 尚未定义，不验收系统配置管理。
 - Windows 连接器实机验收按人工清单执行，未完成前不写“Windows 已验证”；系统信任安装成功路径需 root/免密 sudo 环境补测。
 - 真实业务语料验收（L5）延后；公开基准、合成演示集与回归用例不能冒充领域验收。

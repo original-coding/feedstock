@@ -29,6 +29,8 @@ $script:VersionPlaceholder = '@FEEDSTOCK_CONNECTOR' + '_VERSION@'
 $script:Marker = '# feedstock-connector-managed: v1'
 $script:ValidKinds = @('container', 'standalone', 'windows')
 $script:KnownCommands = @('status', 'info', 'setup', 'start', 'stop', 'restart', 'ingest', 'download', 'mcp', 'logs', 'use', 'uninstall', 'help')
+$script:AgentDownloadName = 'feedstock-connector-download.exe'
+$script:AgentIngestName = 'feedstock-connector-ingest.exe'
 
 # ---------------------------------------------------------------------------
 # 基础输出
@@ -86,8 +88,9 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   start                               启动当前实例（复用托盘/连接器进程）
   stop                                停止当前实例（保留 data\）
   restart                             重启当前实例（保留 data\）
-  ingest --request <文件> [参数...]   提交本机接入请求（参数透传给实例控制入口）
+  ingest --request <文件> [参数...]   提交本机接入请求（委托 agent 接入工具）
   download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
+                                      下载已授权文件（委托 agent 下载工具）
                                       下载已获授权的文件到本机路径（需要连接器运行中）
   mcp config [--client|--json]        输出本地 MCP 配置（--client 可直接粘贴到本机客户端；离线可用）
   logs [--lines N] [-f]               查看当前实例日志
@@ -109,7 +112,7 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   --version           显示版本
 
 说明:
-  - 全局 CLI 只负责选择实例并转发命令；配置、PAT 与数据由实例目录内的 connector.cmd 处理，不在此读取或打印。
+  - 全局 CLI 只负责选择实例；download/ingest 委托同目录 agent 工具，其他命令由实例目录内的 connector.cmd 处理。
   - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（含敏感 PAT，按设计输出，勿写入日志或仓库）。
   - 安装目录须含 install.env（INSTALL_FORMAT=1、合法 INSTALL_KIND）与 connector.cmd 实例控制入口。
   - 退出码: 帮助/版本为 0；未知命令、非法参数或实例校验失败为 2；命令退出码由实例控制入口透传。
@@ -240,22 +243,19 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
       Write-Out @'
 用法: feedstock-connector ingest --request <文件> [ingest 参数...] [--home <安装目录>]
 
-通过当前实例提交本机接入请求（ingest）。
-ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd ingest ...）；
--- 及其后的参数也原样透传。
+通过当前实例提交本机接入请求（ingest）。该命令委托给同目录的 feedstock-connector-ingest.exe；
+参数与错误由 agent 接入工具给出。全局 CLI 不再提供 --pat/--pat-file 覆盖，PAT 由实例配置读取。
 
 选项:
-  --request <文件>    接入请求 JSON 文件（必填；由实例控制入口校验）
+  --request <文件>    接入请求 JSON 文件（必填）
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
-  其他 ingest 参数（如 --pat-file <路径>）原样透传
 
 示例:
   feedstock-connector ingest --request .\ingest-request.json
-  feedstock-connector ingest --request .\ingest-request.json --pat-file .\secrets\pat.txt
   feedstock-connector --home "D:\feedstock-connector" ingest --request .\ingest-request.json
 
 说明:
-  - 全局 CLI 不读取请求文件、配置或 PAT；退出码与错误信息由实例控制入口给出。
+  - 全局 CLI 只负责选择实例；请求文件、配置与 PAT 由 agent 接入工具读取。
   - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config 支持。
 '@
     }
@@ -263,8 +263,8 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
       Write-Out @'
 用法: feedstock-connector download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--home <安装目录>]
 
-下载已获授权的文件到本机指定路径：经中心校验并申请一次性 ticket，直连连接器取数并校验 SHA-256 后原子落盘。
-参数与错误由实例控制入口/连接器运行时处理；需要连接器正在运行。
+下载已获授权的文件到本机指定路径。该命令委托给同目录的 feedstock-connector-download.exe；
+参数与错误由 agent 下载工具给出；需要连接器正在运行。
 
 选项:
   --project-id <uuid>  项目 ID（必填）
@@ -281,7 +281,8 @@ ingest 参数原样透传给实例控制入口（<安装目录>\connector.cmd in
 
 说明:
   - 目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不破坏旧目标。
-  - 输出不包含 PAT、连接器凭据或 ticket；未 setup/未运行会给出下一步提示。
+  - 只写 --out；不写连接器 data/，不调用一次性容器或 Docker。
+  - 输出不包含 PAT、连接器凭据或 ticket；未就绪会给出 agent 工具的错误。
   - 全局参数: --home <安装目录> 临时选择实例；--json 适用于 status、info、download、mcp config。
 '@
     }
@@ -1087,6 +1088,32 @@ try {
   $res = Resolve-Instance -Quiet $false -HomeOpt $optHome -HomeSet $optHomeSet
   if (-not $res.Ok) {
     exit 2
+  }
+
+  if ($cmd -eq 'download') {
+    $tool = Join-Path $PSScriptRoot $script:AgentDownloadName
+    if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+      Write-Err ("缺少 agent 下载工具：" + $tool)
+      exit 1
+    }
+    $toolArgs = @('--home', $res.Dir) + $cmdArgs
+    if ($optJson) { $toolArgs += '--json' }
+    & $tool @toolArgs
+    $toolExit = $LASTEXITCODE
+    if ($null -eq $toolExit) { $toolExit = 0 }
+    exit $toolExit
+  }
+  if ($cmd -eq 'ingest') {
+    $tool = Join-Path $PSScriptRoot $script:AgentIngestName
+    if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+      Write-Err ("缺少 agent 接入工具：" + $tool)
+      exit 1
+    }
+    $toolArgs = @('--home', $res.Dir) + $cmdArgs
+    & $tool @toolArgs
+    $toolExit = $LASTEXITCODE
+    if ($null -eq $toolExit) { $toolExit = 0 }
+    exit $toolExit
   }
 
   $forward = @()

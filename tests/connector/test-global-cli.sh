@@ -193,6 +193,20 @@ copy_template() {
   chmod 0755 "$dest"
 }
 
+# 在 CLI 目录写入 agent 工具 stub；全局 CLI 的 download/ingest 必须委托同目录工具。
+write_agent_stub() {
+  local dir="$1" name="$2" tool="$3"
+  mkdir -p "$dir"
+  cat >"$dir/$name" <<EOF
+#!/usr/bin/env bash
+printf 'AGENT_TOOL=%s\n' "$tool"
+i=0
+for a in "\$@"; do printf 'AGENT_ARG[%s]=<%s>\n' "\$i" "\$a"; i=\$((i + 1)); done
+exit 0
+EOF
+  chmod 0755 "$dir/$name"
+}
+
 CMD_LIST=(status info setup start stop restart ingest download mcp logs use uninstall help)
 
 reset_env
@@ -201,6 +215,10 @@ CLI_UNREPLACED="$CLI_DIR/feedstock-connector"
 CLI_VERSIONED="$TMP/cli-versioned/feedstock-connector"
 copy_template "$CLI_UNREPLACED"
 copy_template "$CLI_VERSIONED" "1.2.3"
+write_agent_stub "$TMP/cli" feedstock-connector-download download
+write_agent_stub "$TMP/cli" feedstock-connector-ingest ingest
+write_agent_stub "$TMP/cli-versioned" feedstock-connector-download download
+write_agent_stub "$TMP/cli-versioned" feedstock-connector-ingest ingest
 
 # ---------------------------------------------------------------------------
 section "帮助 / 版本 / 退出码"
@@ -803,13 +821,13 @@ assert_contains "命令后 --home 选中 alpha" "$OUT" "CONTROL_INSTALL=alpha"
 assert_contains "命令后 --home 后的选项被转发" "$OUT" "CONTROL_ARG[1]=<--center-url>"
 assert_not_contains "--home 本身不透传给控制入口" "$OUT" "<--home>"
 
-run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" ingest --request "$TMP/req file.json" --pat-file "$TMP/pat file.txt"
+run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" ingest --request "$TMP/req file.json"
 assert_rc "ingest 参数转发退出 0" 0
-assert_contains "ingest 转发命令" "$OUT" "CONTROL_ARG[0]=<ingest>"
-assert_contains "ingest 转发表" "$OUT" "CONTROL_ARG[1]=<--request>"
-assert_contains "ingest 保留含空格请求路径" "$OUT" "CONTROL_ARG[2]=<$TMP/req file.json>"
-assert_contains "ingest 转发 pat-file" "$OUT" "CONTROL_ARG[3]=<--pat-file>"
-assert_contains "ingest 保留含空格 pat 路径" "$OUT" "CONTROL_ARG[4]=<$TMP/pat file.txt>"
+assert_contains "ingest 委托 agent 工具" "$OUT" "AGENT_TOOL=ingest"
+assert_contains "ingest 传实例 --home" "$OUT" "AGENT_ARG[0]=<--home>"
+assert_contains "ingest 实例值" "$OUT" "AGENT_ARG[1]=<$A_INST>"
+assert_contains "ingest 转发表" "$OUT" "AGENT_ARG[2]=<--request>"
+assert_contains "ingest 保留含空格请求路径" "$OUT" "AGENT_ARG[3]=<$TMP/req file.json>"
 
 run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" logs --lines 20 -f
 assert_rc "logs 参数转发退出 0" 0
@@ -891,33 +909,32 @@ assert_contains "help mcp 含用法" "$OUT" "用法: feedstock-connector mcp"
 assert_contains "help mcp 含 --client" "$OUT" "--client"
 assert_contains "help mcp 提示 listen_host 必须覆盖 loopback" "$OUT" "listen_host 必须覆盖 loopback"
 
-# download 转发：参数与 --json 透传，--home 只选实例。
+# download 委托：参数与 --json 透传，实例通过 --home 显式传给 agent 工具。
 run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$TMP/out file.md" --force --json
 assert_rc "download 转发退出 0" 0
-assert_contains "download 选中 --home 实例" "$OUT" "CONTROL_INSTALL=alpha"
-assert_contains "download 转发命令" "$OUT" "CONTROL_ARG[0]=<download>"
-assert_contains "download 转发 --project-id" "$OUT" "CONTROL_ARG[1]=<--project-id>"
-assert_contains "download 转发项目 ID" "$OUT" "CONTROL_ARG[2]=<$DL_PID>"
-assert_contains "download 转发 --file-id" "$OUT" "CONTROL_ARG[3]=<--file-id>"
-assert_contains "download 转发文件 ID" "$OUT" "CONTROL_ARG[4]=<$DL_FID>"
-assert_contains "download 转发 --out" "$OUT" "CONTROL_ARG[5]=<--out>"
-assert_contains "download 保留含空格目标路径" "$OUT" "CONTROL_ARG[6]=<$TMP/out file.md>"
-assert_contains "download 转发 --force" "$OUT" "CONTROL_ARG[7]=<--force>"
-assert_contains "download 转发 --json" "$OUT" "CONTROL_ARG[8]=<--json>"
-assert_not_contains "download 不把 --home 透传给控制入口" "$OUT" "<--home>"
+assert_contains "download 委托 agent 工具" "$OUT" "AGENT_TOOL=download"
+assert_contains "download 传实例 --home" "$OUT" "AGENT_ARG[0]=<--home>"
+assert_contains "download 实例值" "$OUT" "AGENT_ARG[1]=<$A_INST>"
+assert_contains "download 转发 --project-id" "$OUT" "AGENT_ARG[2]=<--project-id>"
+assert_contains "download 转发项目 ID" "$OUT" "AGENT_ARG[3]=<$DL_PID>"
+assert_contains "download 转发 --file-id" "$OUT" "AGENT_ARG[4]=<--file-id>"
+assert_contains "download 转发文件 ID" "$OUT" "AGENT_ARG[5]=<$DL_FID>"
+assert_contains "download 转发 --out" "$OUT" "AGENT_ARG[6]=<--out>"
+assert_contains "download 保留含空格目标路径" "$OUT" "AGENT_ARG[7]=<$TMP/out file.md>"
+assert_contains "download 转发 --force" "$OUT" "AGENT_ARG[8]=<--force>"
+assert_contains "download 转发 --json" "$OUT" "AGENT_ARG[9]=<--json>"
 
 # 命令后的 --home 与 --json 同样生效；不带 --json 时不追加。
 run_cli "$T_WORK" "$CLI_UNREPLACED" download --project-id "$DL_PID" --file-id "$DL_FID" --out "$TMP/out.md" --home "$A_INST"
 assert_rc "download 无 --json 转发退出 0" 0
-assert_contains "download 命令后 --home 选中实例" "$OUT" "CONTROL_INSTALL=alpha"
-assert_contains "download 无 --json 转发 --out" "$OUT" "CONTROL_ARG[5]=<--out>"
-assert_not_contains "download 无 --json 时不追加 --json" "$OUT" "<--json>"
-assert_not_contains "download 不转发 --home" "$OUT" "<--home>"
+assert_contains "download 命令后 --home 选中实例" "$OUT" "AGENT_ARG[1]=<$A_INST>"
+assert_contains "download 无 --json 转发 --out" "$OUT" "AGENT_ARG[7]=<$TMP/out.md>"
+assert_not_contains "download 无 --json 时不追加 --json" "$OUT" "AGENT_ARG[8]=<--json>"
 
 run_cli "$T_WORK" "$CLI_UNREPLACED" --json download --project-id="$DL_PID" --file-id="$DL_FID" --out="$TMP/eq.md"
 assert_rc "download = 形式与全局 --json 退出 0" 0
-assert_contains "download = 形式转发项目 ID" "$OUT" "CONTROL_ARG[1]=<--project-id=$DL_PID>"
-assert_contains "download 全局 --json 转发" "$OUT" "CONTROL_ARG[4]=<--json>"
+assert_contains "download = 形式转发项目 ID" "$OUT" "AGENT_ARG[2]=<--project-id=$DL_PID>"
+assert_contains "download 全局 --json 转发" "$OUT" "AGENT_ARG[5]=<--json>"
 
 # mcp config 转发：mcp config [--json]。
 run_cli "$T_WORK" "$CLI_UNREPLACED" --home "$A_INST" mcp config --json
@@ -1635,8 +1652,10 @@ assert_contains ".ps1 mcp 帮助提示 listen_host 必须覆盖 loopback" "$WIN_
 assert_contains ".ps1 含 Test-DownloadArgs" "$WIN_PS1_TEXT" "function Test-DownloadArgs"
 assert_contains ".ps1 含 Test-McpArgs" "$WIN_PS1_TEXT" "function Test-McpArgs"
 assert_contains ".ps1 download/mcp 加入 KnownCommands" "$WIN_PS1_TEXT" "'ingest', 'download', 'mcp', 'logs'"
-assert_contains ".ps1 download 转发 --json" "$WIN_PS1_TEXT" '($cmd -eq '"'"'download'"'"' -or $cmd -eq '"'"'mcp'"'"')'
-assert_contains ".ps1 download 转发到实例控制入口" "$WIN_PS1_TEXT" '$forward += $cmd'
+assert_contains ".ps1 download 委托 agent 工具" "$WIN_PS1_TEXT" '$script:AgentDownloadName'
+assert_contains ".ps1 ingest 委托 agent 工具" "$WIN_PS1_TEXT" '$script:AgentIngestName'
+assert_contains ".ps1 download 传 --home" "$WIN_PS1_TEXT" "@('--home', \$res.Dir)"
+assert_contains ".ps1 download 追加 --json" "$WIN_PS1_TEXT" '$toolArgs += '"'"'--json'"'"''
 assert_contains ".ps1 --home 解析覆盖（命令前/后）" "$WIN_PS1_TEXT" "Resolve-Instance -Quiet \$false -HomeOpt \$optHome -HomeSet \$optHomeSet"
 assert_contains ".ps1 -- 之后参数原样透传" "$WIN_PS1_TEXT" '$literal = $true'
 assert_contains ".ps1 setup/ingest 透传参数" "$WIN_PS1_TEXT" '$forward += $cmd'

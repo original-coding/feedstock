@@ -2,7 +2,7 @@
 
 [返回文档索引](README.md) · [连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [中心 Linux 安装](center-install.md) · [部署与验收手册](deployment.md)
 
-本文说明 Linux 上以 Docker 容器运行连接器的离线安装/更新包：包内携带预构建镜像与安装器，解压后执行顶层 `install-connector.sh` 完成首次安装或同目录升级；安装器同时生成实例控制入口、安装全局 CLI `feedstock-connector` 并写入当前实例指针。数据目录持久化在安装目录 `data/` 下。
+本文说明 Linux 上以 Docker 容器运行连接器的离线安装/更新包：包内携带预构建镜像与安装器，解压后执行顶层 `install-connector.sh` 完成首次安装或同目录升级；安装器同时生成实例控制入口、安装全局 CLI `feedstock-connector` 与两个 agent 工具并写入当前实例指针。数据目录持久化在安装目录 `data/` 下。
 
 > 适用范围：Linux + Docker Compose + 离线镜像包；Windows 连接器使用自带 Node 运行时的安装包与托盘应用（见 [windows-connector-acceptance.md](windows-connector-acceptance.md)），Linux 无 Docker 场景使用独立包（见 [connector.md](connector.md) 第 7 节）。
 
@@ -13,7 +13,7 @@ bash scripts/package-connector-container.sh
 ```
 
 - 从已提交 git 快照取安装器、实例控制入口模板、全局 CLI 模板/安装辅助、Compose 文件与连接器源码构建镜像 `feedstock-connector:<version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
-- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。
+- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`feedstock-connector-download`、`feedstock-connector-ingest`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。
 - `package-info.txt` 记录 `contents: installer-control-cli-and-image`、版本、commit、架构、镜像、包大小与 SHA-256。
 - 产物：`tmp/connector-container-package/feedstock-connector-<version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前 HEAD 版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
@@ -56,7 +56,7 @@ bash install-connector.sh --non-interactive \
 
 - 数据目录固定挂载到容器 `/data`；安装器拒绝 `--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 等会破坏布局的 setup 参数；`--install-system-ca` 在容器内不可用，会提示并忽略（请用 `--ca-fingerprint`/`--ca-file` 并在调用方/浏览器另行信任部署 CA）。
 - 首次安装必须完成 `setup`；已有安装默认只替换镜像与 `app/` 并重启，保留 `data/` 中的连接器身份、PAT、TLS 证书、CA 与原文存储。证书续期、更换 CA 或修改配置时，可在交互菜单选择“升级并重新运行 setup”，或非交互加 `--reconfigure`（安装器先停服，再重跑 setup；setup 从 `data/` 中的原有 `connector.json`、`secrets/pat.txt` 与 `secrets/ca.crt` 读取默认值，默认复用已有连接器身份和 PAT）。
-- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。升级时若未传 `--cli-dir` 且 `install.env` 记录了 `GLOBAL_CLI_PATH`，安装器沿用原 CLI 目录；`--cli-dir` 显式指向新位置时原位置由本项目安装的 CLI 不会自动删除。镜像标签随版本变化时 `compose up -d` 重建容器；同版本升级若镜像未变化则可能保持同一容器，但数据、入口、全局 CLI 与指针仍按当前安装更新（不保证同版本升级重建容器）。
+- 升级：解压新版本安装包，对原 `--install-dir` 重跑 `install-connector.sh`；`CONNECTOR_DATA_DIR`、连接器 ID、凭据与项目不受影响。升级时若未传 `--cli-dir` 且 `install.env` 记录了 `GLOBAL_CLI_PATH`，安装器沿用原 CLI 目录；`--cli-dir` 显式指向新位置时原位置由本项目安装的 CLI 不会自动删除。镜像标签随版本变化时 `compose up -d` 重建容器；同版本升级若镜像未变化则可能保持同一容器，但数据、入口、全局 CLI、agent 工具与指针仍按当前安装更新（不保证同版本升级重建容器）。
 - 同目录形态切换：已有安装的 `INSTALL_KIND` 不是 `container`（例如独立包或 Windows 安装）时拒绝并提示改用新目录或对应安装器；非空目录、缺少/非法 `INSTALL_FORMAT`、`INSTALL_DIR` 不一致、`app`/`data` 为符号链接等会被拒绝。
 - 升级时清理安装目录与 `data/` 下残留的 `skills/` 目录与临时残留；安装器不安装、不更新任何技能目录。
 
@@ -68,7 +68,7 @@ bash install-connector.sh --non-interactive \
 
 ### 2.2 全局 CLI、PATH 与当前实例指针
 
-- 安装器调用 `connector-cli-install.sh` 安装/更新全局 CLI `feedstock-connector`：root 默认 `/usr/local/bin/feedstock-connector`，普通用户默认 `$HOME/.local/bin/feedstock-connector`，`--cli-dir` 覆盖；安装后在 `install.env` 写入 `GLOBAL_CLI_PATH`。
+- 安装器调用 `connector-cli-install.sh` 安装/更新全局 CLI `feedstock-connector` 与同目录 agent 工具：root 默认 `/usr/local/bin/feedstock-connector`，普通用户默认 `$HOME/.local/bin/feedstock-connector`，`--cli-dir` 覆盖；安装后在 `install.env` 写入 `GLOBAL_CLI_PATH`。
 - 目标不存在时安装；目标为本项目 marker（`# feedstock-connector-managed: v1`）文件时自动更新；目标为其他程序时交互询问“清空并替换 / 取消并改用 `--cli-dir`”（默认取消），非交互拒绝并退出 3、提示 `--cli-dir`/`--force-cli`；目录一律拒绝；符号链接不写穿。安装器在 CLI 冲突时保留已安装好的连接器本体，按提示加 `--force-cli` 或改用 `--cli-dir` 重跑即可完成 CLI 与指针。
 - 当前实例指针：`${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`（目录 0700、文件 0600、单行绝对安装目录）；安装/升级成功后自动更新。`--home`/`FEEDSTOCK_CONNECTOR_HOME` 只临时选择实例，不修改指针；`feedstock-connector use <目录>` 校验后更新指针。
 - 全局 CLI 目录不在当前 `PATH` 时，安装器只打印 `export PATH=...` 与写入 `~/.bashrc`/`~/.profile` 的配置示例，不自动修改 profile。重新打开终端或按提示配置后即可在任意目录执行 `feedstock-connector status` 等命令。
@@ -117,23 +117,25 @@ bash install-connector.sh --non-interactive \
 | `restart [--timeout <秒>]` | 停止后重新启动并等待健康；不删除数据 |
 | `logs [--lines <n>] [-f]` | 查看连接器日志（Compose 日志；默认 100 行） |
 | `setup [setup 参数...]` | 停服后运行一次性容器 `setup --install-dir /data --listen-port <端口>`，成功后重启 |
-| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 复制/改写任务临时目录后经一次性容器提交本机接入；默认使用 `/data/secrets/pat.txt` |
-| `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 经 `.download-tmp` 任务临时目录 + 一次性容器取数，宿主校验后原子复制到目标路径 |
+| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 控制入口直接调用：复制/改写任务临时目录后经一次性容器提交本机接入；默认使用 `/data/secrets/pat.txt` |
+| `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 控制入口直接调用：经 `.download-tmp` 任务临时目录 + 一次性容器取数，宿主校验后原子复制到目标路径；全局 CLI 的 `download` 委托 agent 工具，不走此路径 |
 | `mcp config [--client\|--json]` | 离线输出本地 MCP 配置（`--client` 可直接粘贴到本机客户端且无 `type`；不调用 Docker；含敏感 PAT） |
-| `uninstall [--purge-data] [--yes]` | 停止并移除容器，移除安装文件；仅当前指针指向自身时移除本项目全局 CLI 与指针；默认保留 `data/` |
+| `uninstall [--purge-data] [--yes]` | 停止并移除容器，移除安装文件；仅当前指针指向自身时移除本项目全局 CLI、agent 工具与指针；默认保留 `data/` |
 | `help [命令]` | 显示帮助 |
+
+agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest` 与全局 CLI 一并安装；它们只读部署配置/PAT，不调用 Docker，容器 `ingest` 只写 `<data>/.ingest-tmp`（由调用方沙箱授权），下载只写 `--out`。下表与后续 `.download-tmp` 说明描述实例控制入口直接调用的运维路径。
 
 - 全局 CLI 的 `start`/`stop`/`restart` 不接受参数；直接调用 `connector.sh` 时 `start`/`restart` 支持 `--timeout`。`setup`/`ingest` 的参数校验和退出码与其它形态一致。
 - **`status --json` / `info --json`**：固定字段与 `online` 三态语义见 [connector.md](connector.md) 第 6.4 节。容器形态下控制入口通过一次性容器运行 `dist/instance.js` 读取 `/data` 并在输出中显示宿主 `config_path`/`pat_file`；Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。安装不完整或尚未完成 setup 时退出 2 且不输出 JSON。
 - **容器 `ingest` 与 `local_disk_path`**：宿主机解析请求中 `files[].local_disk_path` 与校验请求；`/data` 或 `/data/...` 保持原样（`data/` 已挂载到 `/data`），相对路径按控制入口当前工作目录解析，其余宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 下的唯一临时文件（序号前缀避免重名；符号链接解析为真实普通文件内容，悬空链接按缺失、指向目录按目录报错），并生成请求临时副本把对应路径改写为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`；随后经一次性容器 `ingest --config /data/connector.json --request -`（stdin 传入改写后请求）走常驻 serve 本地 API。不挂载任何宿主源文件，不使用 `--direct`，项目并发由 serve 进程内锁保证（409 `connector.conflict`）；复制只要求当前用户可读，不依赖宿主挂载权限。缺失/不可读退出 1；目录/非普通文件/非规范路径（`.`/`..`/`//`/尾部 `/`）/控制字符/非法 JSON 退出 2；磁盘空间不足或复制失败在启动 ingest 容器前报错并清理，不启动容器。任务目录 `0700`、复制文件 `0600`；root 安装时复制文件 `chown` 为容器运行 UID（默认 10001）保证可读。成功/失败/中断清理任务目录；`start`/`setup` 清理超过 1 小时且无存活持有进程的陈旧 `.ingest-tmp` 残留（空根目录保留）。错误均为中文并含下一步。
 - **容器 `download` 与任务临时目录**：控制入口创建 `<data>/.download-tmp/<任务ID>/`，一次性容器运行 `download --config /data/connector.json ... --out /data/.download-tmp/<任务ID>/payload --json`（仅挂载 `data:/data`，不挂载 `--out` 目标目录/文件）；宿主机校验 `payload` 为普通文件且 SHA-256/大小与运行时结果一致，再在宿主目标目录用临时文件 + `cp` + `chmod 0600` + `sync` + SHA-256 复核 + 原子重命名写入 `--out`（`--force` 只替换目标本身，不写穿符号链接；目标已存在/目录/非普通文件按规则失败并保留旧目标），成功/失败/中断清理任务目录与宿主临时文件；`start`/`setup` 按与 `.ingest-tmp` 相同策略清理陈旧 `.download-tmp` 残留。下载需要连接器运行中；未运行退出 1 并提示 `start`。`--json` 输出宿主目标 `path` 与 `file_id`、`project_id`、`bytes`、`sha256`、`content_hash`，不含容器临时路径。
 - **`mcp config`**：离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA，不调用 Docker、不启动容器、不访问中心。`--client` 在 stdout 只输出可直接粘贴到本机 MCP 客户端的完整 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅 `url`/`headers`，无 `type`）；`--json` 输出 `transport`、`url`（`https://127.0.0.1:<CONNECTOR_PORT>/mcp`）、`headers`、`ca_file`（容器 `/data` 映射为宿主路径）、`ca_fingerprint`、`data_dir`（宿主路径，`instructions` 注明容器内 `/data`）、`download_command`、`mcpServers` 与 `instructions`（诊断/自动化，不保证整段可直接粘贴）；`--client` 与 `--json` 互斥。PAT 缺失/为空/未 setup 退出 2 并提示先完成 setup；`listen_host` 仅绑定非 loopback 地址时 stderr 给出中文提示且 `--json` 的 `instructions` 标明本地 MCP 不可用（JSON 字段不变；`--client` 的 stdout 仍只有 JSON）；输出含敏感 PAT，勿写入日志或仓库。
-- **卸载**：默认保留 `data/`；`--purge-data` 才删除数据（交互模式二次确认，默认否）；`--yes` 跳过确认，非交互未传 `--yes` 退出 2 且不做修改。停止并移除容器（不删卷）后移除 `app/`、日志、`.docker-config`、`connector.sh`、`connector.env`、`install.env`、`install-info.txt` 与残留目录；当前指针缺失、指向其他安装或无效时保留全局 CLI 与指针并提示；仅当指针指向自身时删除全局 CLI 与指针；递归删除前校验目标位于安装目录内，`--purge-data` 拒绝安装目录外的数据目录。卸载不移除已加载到本机 Docker 的镜像。
+- **卸载**：默认保留 `data/`；`--purge-data` 才删除数据（交互模式二次确认，默认否）；`--yes` 跳过确认，非交互未传 `--yes` 退出 2 且不做修改。停止并移除容器（不删卷）后移除 `app/`、日志、`.docker-config`、`connector.sh`、`connector.env`、`install.env`、`install-info.txt` 与残留目录；当前指针缺失、指向其他安装或无效时保留全局 CLI 与指针并提示；仅当指针指向自身时删除全局 CLI、agent 工具与指针；递归删除前校验目标位于安装目录内，`--purge-data` 拒绝安装目录外的数据目录。卸载不移除已加载到本机 Docker 的镜像。
 - 也可以用原始 `docker compose -p <project> --env-file <安装目录>/connector.env -f <安装目录>/app/docker/connector-compose.yaml ...` 管理，但推荐通过 `connector.sh` 或全局 CLI。
 
 ## 5. 与独立连接器包的关系
 
-- 本文的容器包用于 Linux 运维安装/升级；`scripts/package-connector.sh` 产出的自带 Node 运行时独立包用于不走容器的 Linux/Windows 场景，同样提供顶层 `install-connector.sh`、`connector.sh`、全局 CLI 与卸载。
+- 本文的容器包用于 Linux 运维安装/升级；`scripts/package-connector.sh` 产出的自带 Node 运行时独立包用于不走容器的 Linux/Windows 场景，同样提供顶层 `install-connector.sh`、`connector.sh`、全局 CLI、agent 工具与卸载。
 - 两个包共用同一套连接器 `setup`/`serve`/`ingest`/`download`/`mcp config` 行为、内嵌本地 MCP（`/mcp`）、实例控制命令面、全局 CLI 与配置格式；差别只在运行载体、安装布局、持久化目录与网络方式。
 - 连接器实现、权限与取数规则不变；见 [connector.md](connector.md) 与 [current.md](current.md)。
 

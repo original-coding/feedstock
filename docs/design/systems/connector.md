@@ -13,21 +13,21 @@
 - 按一次性 ticket 核销结果流式返回单个完整文件。
 - 在本地执行项目级串行化和原子快照切换。
 - 提供包内的本机接入 CLI 与终端 `setup`（身份/PAT/连接器/CA/TLS/端口配置）。
-- 在现有 HTTPS 服务上内嵌本地 MCP 表面（`POST /mcp`，仅 loopback、连接器 PAT、检索/项目详情/访问申请三工具），并支持宿主机 CLI 下载 `feedstock-connector download`。
+- 在现有 HTTPS 服务上内嵌本地 MCP 表面（`POST /mcp`，仅 loopback、连接器 PAT、检索/项目详情/访问申请三工具），并支持宿主机 agent 下载工具 `feedstock-connector-download`（统一入口 `feedstock-connector download` 委托）。
 - 提供安装后的实例控制入口与全局 CLI `feedstock-connector`：实例选择、`status`/`info`、`start`/`stop`/`restart`、`logs`、`setup`、`ingest`、`download`、`mcp config`、`use`、`uninstall`；安装/升级由各形态安装器负责并保留 `data/`。
 
 连接器不决定全局授权；ticket 是否有效、用户是否仍有权、文件是否仍是所请求版本，由中心在核销时裁决。连接器凭据不能用来搜索、授权或绕过 ticket 读取原文。
 
 ## 2. 已确认实现
 
-- 连接器用 TypeScript/Node 实现，在 Linux 与 Windows 上以零运行时依赖的自包含安装包交付（Linux 另提供容器离线包）；安装包内置官方 Node LTS 运行时或连接器镜像，不要求单文件可执行。三种安装形态统一提供实例控制入口与全局 CLI `feedstock-connector`，安装/升级保留 `data/`，卸载默认保留数据；连接器包不含 `skills/`，数据治理 SKILL 独立打包，连接器操作只调用全局 CLI。连接器读取本地磁盘文件，不直接下载远端系统数据；macOS 不提供包。
+- 连接器用 TypeScript/Node 实现，在 Linux 与 Windows 上以零运行时依赖的自包含安装包交付（Linux 另提供容器离线包）；安装包内置官方 Node LTS 运行时或连接器镜像，不要求单文件可执行。三种安装形态统一提供实例控制入口与全局 CLI `feedstock-connector`，安装/升级保留 `data/`，卸载默认保留数据；连接器包不含 `skills/`，数据治理 SKILL 独立打包，连接器操作只调用 agent 接入/下载工具。连接器读取本地磁盘文件，不直接下载远端系统数据；macOS 不提供包。
 - 只使用一个对外 HTTPS 监听端口承载接入、取数和本地 MCP（`POST /mcp`）；接入与 `/mcp` 只接受本机回环来源，跨设备取数必须持有效 ticket。证书由部署 CA 或组织 CA 签发（启用签发时由中心自动签发连接器短期证书），调用方（浏览器、CLI 或本地 agent）本机信任该 CA；不支持回环 HTTP。
 - 终端 `setup` 以连接器所属数据源账户登录创建/复用 PAT 与连接器，核对部署 CA 指纹后保存配置与证书，并可把 CA 安装到系统信任（尽力而为，失败明确提示）；`setup` 不启动服务、不转移所有权、不保存用户密码。
 - 接入请求同时携带用户 PAT 和连接器凭据；连接器把两者提交中心分别验证，不能用连接器凭据代替用户身份。接入接口直接检查 TCP 对端地址，不信任代理头。
 - 本地原文使用内容寻址 blob 加不可变快照清单：文件按内容 hash 存放，清单记录路径到 hash/摘要/密级的映射；切换快照只改变当前清单指针。写入先写临时文件、校验 hash 后原子重命名；不自动清理历史内容。
-- 同一项目并发接入立即返回可重试冲突，不建立无界队列；同一项目串行执行（serve 进程内项目锁）；不同项目不互相阻塞。容器 `ingest` 由控制入口把宿主源文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经 serve 本地 API 提交，不挂载宿主源文件。
+- 同一项目并发接入立即返回可重试冲突，不建立无界队列；同一项目串行执行（serve 进程内项目锁）；不同项目不互相阻塞。容器 `ingest` 由接入路径（agent 工具 `feedstock-connector-ingest` 或控制入口直接调用）把宿主源文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写请求后经 serve 本地 API 提交，不挂载宿主源文件。
 - 接入失败、L3/L4、空文件列表、密级变更、内容 hash 不匹配或出现高于项目最高密级时整次失败，上一版快照和授权保持不变。相同快照的重复提交按中心幂等规则处理。
-- 包内 CLI 提供 `setup`（终端配置）、`ingest`（调用本机接入接口）与 `serve`（服务入口）；安装后的全局 CLI/实例控制入口提供 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`，不提供远程管理；`status --json` 固定字段且不含秘密，`online` 为 true/false/unknown，启停不删除数据，卸载默认保留 `data/`。文件下载由 `download` 按一次性 ticket 直连本连接器完成；跨设备取数由 Web/API 调用方与宿主机 CLI `feedstock-connector download` 完成。本地 MCP 只提供检索、项目详情与访问申请，不提供下载工具。
+- 包内 CLI 提供 `setup`（终端配置）、`ingest`（调用本机接入接口）与 `serve`（服务入口）；安装后的全局 CLI/实例控制入口提供 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`，不提供远程管理；`status --json` 固定字段且不含秘密，`online` 为 true/false/unknown，启停不删除数据，卸载默认保留 `data/`。文件下载由 `download` 按一次性 ticket 直连本连接器完成；跨设备取数由 Web/API 调用方与宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成。本地 MCP 只提供检索、项目详情与访问申请，不提供下载工具。
 - 连接器凭据用于状态上报、接入提交和 ticket 核销；不用于搜索、授权、审批，也不能单独作为取数授权。下载结束后不回传结果，不保存取数回执。
 - 状态每 15 秒上报，包含取数地址、软件版本、工作目录所在磁盘容量和当前占用；超过 1 分钟未上报即离线。中心按收到心跳的时间判断离线。
 
@@ -61,7 +61,7 @@
 - 本地 blob 被篡改或删除后取数失败；连接器不向中心发送下载成功/失败回执。
 - 包内 CLI 提供 `setup`、`ingest` 与 `serve`；远程管理不存在；安装后的实例控制入口/全局 CLI 提供 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`use`/`uninstall`，`status --json` 字段固定且无秘密，启停不删除数据，卸载默认保留 `data/`。
 - 本地 MCP：连接器同一 HTTPS 端口 `POST /mcp`；非 loopback、带 `Origin` 返回 `403`；非 POST 返回 `405`；无/错 PAT、PAT 文件缺失按契约返回 `401`/`503`；`initialize`/`tools/list` 也认证；三工具结果与 `spec/mcp` 一致且无下载工具；日志不含 PAT、查询词、用途、请求/响应体或原文。
-- CLI 下载：`feedstock-connector download ... --out <路径>` 需要运行中的连接器，按 ticket 取数并校验 SHA-256；`--force`/目标目录/已存在/原子写/失败清理符合契约；容器形态经 `.download-tmp` 任务目录与宿主校验复制，不挂载目标目录。
+- agent 下载工具 `feedstock-connector-download ... --out <路径>` 需要运行中的连接器，按 ticket 取数并校验 SHA-256；`--force`/目标目录/已存在/原子写/失败清理符合契约；只写 `--out`，不写 `data/`、不调用 Docker。实例控制入口直接调用的 `download` 保留原 `.download-tmp` 任务目录与宿主校验复制流程，供运维使用。
 - `setup`：数据源账户登录与强制改密、创建/复用 PAT 与连接器、非所有者/管理员复用被拒绝且无副作用、CA 指纹核对（缺失/不符/响应头不一致中止）、自动签发与 503/SAN 拒绝提示、已有证书校验、产物 `0600`、`connector.json` 不含 PAT/密码/私钥、输出与日志无秘密；`ingest --pat-file` 可直接使用 `setup` 生成的 PAT 文件。
 - 日志、错误和审计辅助信息中不出现明文 PAT、连接器凭据、私钥、原文或未脱敏个人信息。
 

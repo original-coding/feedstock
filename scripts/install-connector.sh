@@ -198,6 +198,8 @@ docker info >/dev/null 2>&1 || die "无法连接 Docker daemon；请确认 Docke
 [ -f "$SCRIPT_DIR/connector-control.sh" ] || die "发布包缺少实例控制入口模板 connector-control.sh"
 [ -f "$SCRIPT_DIR/connector-cli.sh" ] || die "发布包缺少全局 CLI 模板 connector-cli.sh"
 [ -f "$SCRIPT_DIR/connector-cli-install.sh" ] || die "发布包缺少全局 CLI 安装辅助 connector-cli-install.sh"
+[ -f "$SCRIPT_DIR/feedstock-connector-download" ] || die "发布包缺少 agent 下载工具 feedstock-connector-download"
+[ -f "$SCRIPT_DIR/feedstock-connector-ingest" ] || die "发布包缺少 agent 接入工具 feedstock-connector-ingest"
 
 SOURCE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
 SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
@@ -577,7 +579,7 @@ current_pointer_path() {
 log "安装全局 CLI feedstock-connector ..."
 CLI_PATH=""
 CLI_RC=0
-CLI_ARGS=(install --template "$SCRIPT_DIR/connector-cli.sh" --install-dir "$TARGET" --version "$SOURCE_VERSION")
+CLI_ARGS=(install --template "$SCRIPT_DIR/connector-cli.sh" --install-dir "$TARGET" --version "$SOURCE_VERSION" --download-tool "$SCRIPT_DIR/feedstock-connector-download" --ingest-tool "$SCRIPT_DIR/feedstock-connector-ingest")
 if [ "$SET_CLI_DIR" -eq 1 ]; then
   CLI_ARGS+=(--cli-dir "$CLI_CLI_DIR")
 elif [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_GLOBAL_CLI_PATH" ]; then

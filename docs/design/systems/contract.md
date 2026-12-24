@@ -24,7 +24,7 @@
 - 连接器凭据动作：状态上报、接入提交、ticket 核销；不能用于搜索、授权、审批或单独读取原文。
 - 实现期补充（已落定）：`User.is_admin`、`FileDetail.access_status`、审计动作 `project.update`/`file.update`、中心 `GET /api/v1/health`、embedding 内部契约（`spec/openapi/embedding-v1.yaml`，仅内部网络、无认证）以及 `X-Request-Id` 约定；明细见 `spec/README.md` 第 8 节。
 - 部署 CA 与连接器证书签发：公开 `GET /api/v1/ca`、受认证 `POST /api/v1/connectors/certificate/issue`、错误码 `connector.certificate_unavailable`/`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与证书请求/响应 schema（[ADR-0011](../../adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/README.md](../../../spec/README.md) 第 8 节）。
-- 本地 MCP：连接器内嵌 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、连接器 PAT）的协议契约位于 `spec/mcp/`；三工具（检索/项目详情/访问申请）、`mcp.*` 错误与安全边界；下载由宿主机 CLI `feedstock-connector download` 完成，不属于 MCP 工具。只复用中心现有 API，不新增中心业务字段、权限或审计动作（[ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)）。
+- 本地 MCP：连接器内嵌 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、连接器 PAT）的协议契约位于 `spec/mcp/`；三工具（检索/项目详情/访问申请）、`mcp.*` 错误与安全边界；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成，不属于 MCP 工具。只复用中心现有 API，不新增中心业务字段、权限或审计动作（[ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)）。
 
 详见 [ADR-0006](../../adr/0006-contract-and-descriptor-scope.md) 和 [ADR-0005](../../adr/0005-fetch-audit-and-connector-credentials.md)。
 

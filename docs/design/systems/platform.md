@@ -36,7 +36,7 @@
 | 干净部署 | 从干净 checkout 按文档启动 Compose；或从发布包运行中心安装器（独立目录/项目/端口）；中心、embedding 和数据库健康；迁移完成；admin 首次登录改密 |
 | TLS 与部署 CA | 通过 HTTPS 访问中心；中心证书 SAN 与访问主机一致；CA 指纹与 `/api/v1/ca` 响应头/响应体一致；数据库、内部服务端口不对外暴露 |
 | 连接器证书签发 | 启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；组织 CA 切换可用；SAN 越界/中心身份/保留名被拒绝并写审计 |
-| 连接器安装 | 在数据源机器运行对应安装器（Linux 容器/独立包或 Windows 安装包），首次执行 `setup` 后由全局 CLI `feedstock-connector status/start/ingest/download/mcp config` 驱动；中心 15 秒内显示 online；`ingest` 与 ticket 取数、本地 `/mcp` 三工具、`mcp config` 与 `download` 可用；升级保留 `data/`；卸载默认保留数据；停止后无残留进程；Windows 实机按人工清单验收 |
+| 连接器安装 | 在数据源机器运行对应安装器（Linux 容器/独立包或 Windows 安装包），首次执行 `setup` 后由全局 CLI `feedstock-connector status/start/download/mcp config` 与 agent 工具 `feedstock-connector-download`/`feedstock-connector-ingest` 驱动；中心 15 秒内显示 online；`ingest` 与 ticket 取数、本地 `/mcp` 三工具、`mcp config` 与 `download` 可用；升级保留 `data/`；卸载默认保留数据；停止后无残留进程；Windows 实机按人工清单验收 |
 | 跨设备取数 | 从另一台设备/测试调用方通过 HTTPS 和 ticket 取数；连接器离线时失败；真实多机/NAT 验收待完成。同主机本地 MCP 仅接受 loopback，非本机访问被拒绝 |
 | 平台验证 | Linux 上本地脚本完整跑通（含 `tests/deploy` 安装器验证、`tests/connector` 全局 CLI/控制入口/安装器/SKILL 包测试、`src/connector/test/mcp*.test.ts`/`download.test.ts` 与部署 MCP/下载实栈门禁）；Windows 连接器实机人工验收；macOS 不在交付范围 |
 | 日志与密钥 | 搜索安装器/setup/serve/ingest/download/mcp config/本地 MCP 输出与日志，确认没有原文、PAT（`mcp config` 按设计输出 PAT 除外）、连接器凭据、ticket、初始 admin 密码、私钥或未脱敏个人信息 |

@@ -202,6 +202,22 @@ function Test-ManagedCliFile {
   return ($hasFirst -and ($text.IndexOf($CliMarker, [System.StringComparison]::Ordinal) -ge 0))
 }
 
+function Test-ManagedAgentTool {
+  param([string]$Path, [string]$ToolName)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item -or $item.PSIsContainer) { return $false }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+  try {
+    $out = & $Path --version 2>$null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $lines = @($out)
+    if ($lines.Count -eq 0) { return $false }
+    return ([string]$lines[0]).Trim().StartsWith($ToolName + ' ', [System.StringComparison]::Ordinal)
+  } catch {
+    return $false
+  }
+}
+
 function Get-PointerState {
   $local = $env:LOCALAPPDATA
   if ([string]::IsNullOrEmpty($local)) {
@@ -549,6 +565,20 @@ try {
           if (-not (Test-Path -LiteralPath $helper)) { Write-Host "已移除全局 CLI 辅助脚本：$helper" }
         } elseif (Test-Path -LiteralPath $helper) {
           Write-Host "保留非本项目生成的全局 CLI 辅助脚本：$helper"
+        }
+        $agentTools = @(
+          @{ Name = 'feedstock-connector-download.exe'; Tool = 'feedstock-connector-download' },
+          @{ Name = 'feedstock-connector-ingest.exe'; Tool = 'feedstock-connector-ingest' }
+        )
+        foreach ($agentTool in $agentTools) {
+          $toolPath = Join-Path $parent $agentTool.Name
+          if (-not (Test-Path -LiteralPath $toolPath)) { continue }
+          if (Test-ManagedAgentTool -Path $toolPath -ToolName $agentTool.Tool) {
+            Remove-Item -LiteralPath $toolPath -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path -LiteralPath $toolPath)) { Write-Host "已移除 agent 工具：$toolPath" }
+          } else {
+            Write-Host "保留非本项目生成的 agent 工具：$toolPath"
+          }
         }
         if ((Test-PathInsideDir -Parent $InstallDir -Child $parent) -and (Test-Path -LiteralPath $parent -PathType Container)) {
           $remaining = @(Get-ChildItem -LiteralPath $parent -Force -ErrorAction SilentlyContinue)

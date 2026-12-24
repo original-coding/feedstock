@@ -39,6 +39,8 @@ CONNECTOR_CLI_MARKER='# feedstock-connector-managed: v1'
 # 拆开书写，避免安装器替换版本占位符时改坏本辅助的判断值。
 CONNECTOR_CLI_PLACEHOLDER='@FEEDSTOCK_CONNECTOR''_VERSION@'
 CONNECTOR_CLI_NAME='feedstock-connector'
+CONNECTOR_AGENT_DOWNLOAD_NAME='feedstock-connector-download'
+CONNECTOR_AGENT_INGEST_NAME='feedstock-connector-ingest'
 CONNECTOR_CLI_VALID_KINDS='container standalone windows'
 
 # 输出/结果变量（避免依赖动态作用域）。
@@ -74,7 +76,9 @@ feedstock 连接器全局 CLI 安装辅助
 用法:
   connector-cli-install.sh install --template <模板> --install-dir <安装目录>
                                    [--version <版本>] [--cli-dir <目录>] [--force-cli] [--non-interactive]
+                                   [--download-tool <文件> --ingest-tool <文件>]
   connector-cli-install.sh check   --template <模板> [--cli-dir <目录>] [--force-cli]
+                                   [--download-tool <文件> --ingest-tool <文件>]
   connector-cli-install.sh path    [--cli-dir <目录>]
   connector-cli-install.sh write-pointer <安装目录>
   connector-cli-install.sh path-hint <CLI 目录>
@@ -91,6 +95,8 @@ feedstock 连接器全局 CLI 安装辅助
 
 选项:
   --template <文件>      全局 CLI 模板（connector-cli.sh，含所有权 marker；必需）
+  --download-tool <文件>  agent 下载工具（feedstock-connector-download；与 --ingest-tool 一起提供）
+  --ingest-tool <文件>    agent 接入工具（feedstock-connector-ingest；与 --download-tool 一起提供）
   --install-dir <目录>   连接器安装目录（含 install.env 与 connector.sh；install 必需）
   --version <版本>       替换模板中的 @FEEDSTOCK_CONNECTOR_VERSION@；省略时读取 install.env 的 SOURCE_VERSION
   --cli-dir <目录>       覆盖全局 CLI 目标目录（默认 root: /usr/local/bin；普通用户: ~/.local/bin）
@@ -633,10 +639,76 @@ connector_cli_conflict_canceled() {
 }
 
 # ---------------------------------------------------------------------------
+# agent 工具（Go 二进制）安装：按 --version 输出确认归属，避免覆盖未知文件
+# ---------------------------------------------------------------------------
+connector_cli_tool_target_state() { # target tool-name force
+  local target="$1" tool="$2" force="${3:-0}" out
+  CONNECTOR_CLI_STATE=''
+  CONNECTOR_CLI_ERROR=''
+  CONNECTOR_CLI_HINT=''
+  if [ -L "$target" ]; then
+    if [ "$force" = "1" ]; then CONNECTOR_CLI_STATE='force'; else CONNECTOR_CLI_STATE='conflict'; fi
+    return 0
+  fi
+  if [ -d "$target" ]; then
+    CONNECTOR_CLI_STATE='blocked'
+    CONNECTOR_CLI_ERROR="目标路径是目录，无法安装 agent 工具: $target"
+    CONNECTOR_CLI_HINT="请检查该路径，或改用 --cli-dir <目录> 安装到其他位置"
+    return 1
+  fi
+  if [ ! -e "$target" ]; then
+    CONNECTOR_CLI_STATE='absent'
+    return 0
+  fi
+  if [ -f "$target" ] && [ -x "$target" ]; then
+    out="$("$target" --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
+    case "$out" in
+      "$tool "*) CONNECTOR_CLI_STATE='managed'; return 0 ;;
+    esac
+  fi
+  if [ "$force" = "1" ]; then CONNECTOR_CLI_STATE='force'; else CONNECTOR_CLI_STATE='conflict'; fi
+  return 0
+}
+
+connector_cli_tool_source_valid() { # path label
+  local path="$1" label="$2"
+  if [ -z "$path" ]; then return 0; fi
+  if [ ! -f "$path" ] || [ ! -r "$path" ]; then
+    connector_cli_err "agent 工具源文件不存在或不可读（$label）: $path" "请确认发布包完整，或重新解压连接器发布包"
+    return 2
+  fi
+  return 0
+}
+
+connector_cli_install_tool() { # source target tool-name
+  local src="$1" target="$2" tool="$3" tmp
+  tmp="$(umask 022; mktemp "$CONNECTOR_CLI_DIR/.feedstock-agent.XXXXXX" 2>/dev/null)" || {
+    connector_cli_print_error "无法在 CLI 目录创建临时文件: $CONNECTOR_CLI_DIR" "请检查目录权限与磁盘空间"
+    return 1
+  }
+  if ! cp -- "$src" "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    connector_cli_print_error "复制 agent 工具失败: $src → $target" "请检查源文件与目标目录权限"
+    return 1
+  fi
+  if ! chmod 0755 "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    connector_cli_print_error "无法设置 agent 工具权限为 0755: $target" "请检查目录权限"
+    return 1
+  fi
+  if ! mv -f "$tmp" "$target" 2>/dev/null; then
+    rm -f "$tmp"
+    connector_cli_print_error "安装 agent 工具失败: $target" "请检查目标目录权限后重试"
+    return 1
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------------------
 # install 子命令核心（也可被安装器 source 后直接调用）
 # ---------------------------------------------------------------------------
 connector_cli_install() {
-  local template='' install_dir='' version='' cli_dir=''
+  local template='' install_dir='' version='' cli_dir='' download_tool='' ingest_tool=''
   local force=0 non_interactive=0 state source_version existing envf tmp
   CONNECTOR_CLI_PATH=''
   CONNECTOR_CLI_TARGET=''
@@ -650,6 +722,14 @@ connector_cli_install() {
         if [ "$#" -lt 2 ]; then connector_cli_err "--template 需要模板路径" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
         template="$2"; shift 2 ;;
       --template=*) template="${1#--template=}"; shift ;;
+      --download-tool)
+        if [ "$#" -lt 2 ]; then connector_cli_err "--download-tool 需要文件路径" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
+        download_tool="$2"; shift 2 ;;
+      --download-tool=*) download_tool="${1#--download-tool=}"; shift ;;
+      --ingest-tool)
+        if [ "$#" -lt 2 ]; then connector_cli_err "--ingest-tool 需要文件路径" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
+        ingest_tool="$2"; shift 2 ;;
+      --ingest-tool=*) ingest_tool="${1#--ingest-tool=}"; shift ;;
       --install-dir)
         if [ "$#" -lt 2 ]; then connector_cli_err "--install-dir 需要安装目录" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
         install_dir="$2"; shift 2 ;;
@@ -676,6 +756,12 @@ connector_cli_install() {
 
   # 1. 模板与安装目录校验（在创建任何文件前完成）。
   connector_cli_template_valid "$template" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
+  if { [ -n "$download_tool" ] && [ -z "$ingest_tool" ]; } || { [ -z "$download_tool" ] && [ -n "$ingest_tool" ]; }; then
+    connector_cli_err "agent 工具必须同时提供 --download-tool 与 --ingest-tool" "请同时传入两个工具路径，或都不传"
+    return 2
+  fi
+  connector_cli_tool_source_valid "$download_tool" download || return 2
+  connector_cli_tool_source_valid "$ingest_tool" ingest || return 2
   if [ -z "$install_dir" ]; then
     connector_cli_err "缺少 --install-dir <安装目录>" "请先完成连接器安装，再调用本辅助安装全局 CLI（例如 --install-dir \"\$HOME/.local/share/feedstock-connector\"）"
     return 2
@@ -719,6 +805,36 @@ connector_cli_install() {
     fi
   fi
 
+  local download_target='' ingest_target='' tool_state
+  if [ -n "$download_tool" ]; then
+    download_target="$CONNECTOR_CLI_DIR/$CONNECTOR_AGENT_DOWNLOAD_NAME"
+    ingest_target="$CONNECTOR_CLI_DIR/$CONNECTOR_AGENT_INGEST_NAME"
+    connector_cli_tool_target_state "$download_target" "$CONNECTOR_AGENT_DOWNLOAD_NAME" "$force" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
+    tool_state="$CONNECTOR_CLI_STATE"
+    if [ "$tool_state" = "conflict" ]; then
+      if [ "$non_interactive" = "1" ] || [ ! -t 0 ]; then
+        connector_cli_conflict_noninteractive "$download_target"
+        return 3
+      fi
+      if ! connector_cli_prompt_replace "$download_target"; then
+        connector_cli_conflict_canceled "$download_target"
+        return 3
+      fi
+    fi
+    connector_cli_tool_target_state "$ingest_target" "$CONNECTOR_AGENT_INGEST_NAME" "$force" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
+    tool_state="$CONNECTOR_CLI_STATE"
+    if [ "$tool_state" = "conflict" ]; then
+      if [ "$non_interactive" = "1" ] || [ ! -t 0 ]; then
+        connector_cli_conflict_noninteractive "$ingest_target"
+        return 3
+      fi
+      if ! connector_cli_prompt_replace "$ingest_target"; then
+        connector_cli_conflict_canceled "$ingest_target"
+        return 3
+      fi
+    fi
+  fi
+
   # 4. 写入前预检：指针可写、install.env 可记录 GLOBAL_CLI_PATH。
   if ! connector_cli_pointer_precheck; then
     connector_cli_print_error "$CONNECTOR_CLI_POINTER_ERROR" "请修复当前实例指针位置（或设置 XDG_CONFIG_HOME / HOME）后重试；未修改任何文件"
@@ -756,6 +872,12 @@ connector_cli_install() {
     return 1
   fi
 
+  # 5b. 安装 agent 工具到同一 CLI 目录。
+  if [ -n "$download_tool" ]; then
+    connector_cli_install_tool "$download_tool" "$download_target" "$CONNECTOR_AGENT_DOWNLOAD_NAME" || return 1
+    connector_cli_install_tool "$ingest_tool" "$ingest_target" "$CONNECTOR_AGENT_INGEST_NAME" || return 1
+  fi
+
   # 6. 记录 GLOBAL_CLI_PATH（已与目标一致且不可写时可跳过）。
   if [ "$existing" != "$CONNECTOR_CLI_TARGET" ]; then
     if ! connector_cli_update_install_env "$envf" GLOBAL_CLI_PATH "$CONNECTOR_CLI_TARGET"; then
@@ -790,7 +912,7 @@ connector_cli_install() {
 # check / path / write-pointer / path-hint 子命令
 # ---------------------------------------------------------------------------
 connector_cli_check() {
-  local template='' cli_dir='' force=0
+  local template='' cli_dir='' force=0 download_tool='' ingest_tool=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --template)
@@ -805,6 +927,14 @@ connector_cli_check() {
         cli_dir="${1#--cli-dir=}"
         if [ -z "$cli_dir" ]; then connector_cli_err "--cli-dir 不能为空" "例如: --cli-dir=\"\$HOME/.local/bin\""; return 2; fi
         shift ;;
+      --download-tool)
+        if [ "$#" -lt 2 ]; then connector_cli_err "--download-tool 需要文件路径" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
+        download_tool="$2"; shift 2 ;;
+      --download-tool=*) download_tool="${1#--download-tool=}"; shift ;;
+      --ingest-tool)
+        if [ "$#" -lt 2 ]; then connector_cli_err "--ingest-tool 需要文件路径" "运行 connector-cli-install.sh --help 查看用法"; return 2; fi
+        ingest_tool="$2"; shift 2 ;;
+      --ingest-tool=*) ingest_tool="${1#--ingest-tool=}"; shift ;;
       --force-cli) force=1; shift ;;
       --non-interactive) shift ;;
       --help|-h) connector_cli_print_help; return 0 ;;
@@ -814,6 +944,30 @@ connector_cli_check() {
   connector_cli_template_valid "$template" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
   connector_cli_resolve_target "$cli_dir" check || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
   connector_cli_target_state "$CONNECTOR_CLI_TARGET" "$force" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
+  local global_state="$CONNECTOR_CLI_STATE"
+  if { [ -n "$download_tool" ] && [ -z "$ingest_tool" ]; } || { [ -z "$download_tool" ] && [ -n "$ingest_tool" ]; }; then
+    connector_cli_err "agent 工具必须同时提供 --download-tool 与 --ingest-tool" "请同时传入两个工具路径，或都不传"
+    return 2
+  fi
+  connector_cli_tool_source_valid "$download_tool" download || return 2
+  connector_cli_tool_source_valid "$ingest_tool" ingest || return 2
+  if [ -n "$download_tool" ]; then
+    local tool_target
+    for tool_target in "$CONNECTOR_CLI_DIR/$CONNECTOR_AGENT_DOWNLOAD_NAME" "$CONNECTOR_CLI_DIR/$CONNECTOR_AGENT_INGEST_NAME"; do
+      local tool_name
+      case "$tool_target" in
+        */"$CONNECTOR_AGENT_DOWNLOAD_NAME") tool_name="$CONNECTOR_AGENT_DOWNLOAD_NAME" ;;
+        *) tool_name="$CONNECTOR_AGENT_INGEST_NAME" ;;
+      esac
+      connector_cli_tool_target_state "$tool_target" "$tool_name" "$force" || { connector_cli_print_error "$CONNECTOR_CLI_ERROR" "$CONNECTOR_CLI_HINT"; return 2; }
+      if [ "$CONNECTOR_CLI_STATE" = "conflict" ]; then
+        printf '目标位置已存在非本项目生成的 agent 工具: %s\n' "$tool_target" >&2
+        printf '下一步: 改用其他目录（--cli-dir <目录>），或确认覆盖后加 --force-cli 重试。\n' >&2
+        return 3
+      fi
+    done
+  fi
+  CONNECTOR_CLI_STATE="$global_state"
   printf '%s\n' "$CONNECTOR_CLI_STATE"
   if [ "$CONNECTOR_CLI_STATE" = "conflict" ]; then
     printf '目标位置已存在非本项目生成的文件: %s\n' "$CONNECTOR_CLI_TARGET" >&2

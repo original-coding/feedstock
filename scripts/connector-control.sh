@@ -1695,10 +1695,10 @@ cmd_mcp() { # json_flag args...
       ca_fp="$(mcp_config_ca_fingerprint "$ca_host" 2>/dev/null || true)"
     fi
   fi
-  local download_cmd='feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
-  local instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  local download_cmd='feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>'
+  local instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；仅同主机本地使用。'
   if [ "$INSTALL_KIND" = "container" ]; then
-    instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用；容器内数据目录为 /data。'
+    instructions='本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；仅同主机本地使用；容器内数据目录为 /data。'
   fi
   local listen_host
   listen_host="$(mcp_config_json_string "$cfg" listen_host)"
@@ -2116,6 +2116,18 @@ is_managed_cli() {
   grep -qxF -- "$MANAGED_MARKER" "$path" 2>/dev/null
 }
 
+is_managed_agent_tool() { # path tool-name
+  local path="$1" tool="$2" out
+  [ -f "$path" ] || return 1
+  [ -L "$path" ] && return 1
+  [ -x "$path" ] || return 1
+  out="$("$path" --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
+  case "$out" in
+    "$tool "*) return 0 ;;
+  esac
+  return 1
+}
+
 data_path_safe() {
   local install_real data_real
   install_real="$(cd "$INSTALL_DIR" 2>/dev/null && pwd -P || printf '%s' "$INSTALL_DIR")"
@@ -2272,8 +2284,19 @@ cmd_uninstall() {
         if is_managed_cli "$candidate"; then
           rm -f -- "$candidate"
           printf '已移除全局 CLI：%s\n' "$candidate"
-          local cli_dir
+          local cli_dir tool_name tool_path
           cli_dir="$(dirname "$candidate")"
+          for tool_name in feedstock-connector-download feedstock-connector-ingest; do
+            tool_path="$cli_dir/$tool_name"
+            if [ -e "$tool_path" ] || [ -L "$tool_path" ]; then
+              if is_managed_agent_tool "$tool_path" "$tool_name"; then
+                rm -f -- "$tool_path"
+                printf '已移除 agent 工具：%s\n' "$tool_path"
+              else
+                printf '保留非本项目生成的 agent 工具：%s\n' "$tool_path"
+              fi
+            fi
+          done
           case "$cli_dir" in
             "$INSTALL_DIR"/*) rmdir "$cli_dir" 2>/dev/null || true ;;
           esac

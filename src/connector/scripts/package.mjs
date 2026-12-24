@@ -623,6 +623,23 @@ async function finalizePackage({ stagingDir, stagingParent, platform, runtime, c
   return { info, top };
 }
 
+function buildAgentCLI(stagingDir, goos, version) {
+  const script = join(repoRoot, 'scripts', 'build-agent-cli.sh');
+  if (!existsSync(script)) fail('missing scripts/build-agent-cli.sh');
+  const result = spawnSync('bash', [script, '--out-dir', stagingDir, '--goos', goos, '--version', version], {
+    encoding: 'utf8',
+  });
+  if (result.error || result.status !== 0) {
+    fail(`unable to build agent CLI (${goos}): ${tail(result.error ? result.error.message : result.stderr || result.stdout)}`);
+  }
+  const suffix = goos === 'windows' ? '.exe' : '';
+  for (const name of ['feedstock-connector-download', 'feedstock-connector-ingest']) {
+    const file = join(stagingDir, name + suffix);
+    if (!existsSync(file)) fail(`agent CLI build did not create ${name}${suffix}`);
+    chmodSync(file, 0o755);
+  }
+}
+
 async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extractRoot }) {
   const packageName = `feedstock-connector-${pkg.version}-linux-x64`;
   const stagingDir = join(stagingParent, packageName);
@@ -673,6 +690,7 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
     copyFileSync(source, join(stagingDir, name));
     chmodSync(join(stagingDir, name), 0o755);
   }
+  buildAgentCLI(stagingDir, 'linux', pkg.version);
 
   const { info } = await finalizePackage({
     stagingDir,
@@ -735,6 +753,7 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
     writeFileSync(join(stagingDir, name), content);
     chmodSync(join(stagingDir, name), 0o644);
   }
+  buildAgentCLI(stagingDir, 'windows', pkg.version);
 
   const { info } = await finalizePackage({
     stagingDir,

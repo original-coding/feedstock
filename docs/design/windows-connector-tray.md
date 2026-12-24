@@ -14,7 +14,7 @@ Windows 连接器以普通用户桌面上的后台应用交付，并与其他安
 - 配置、PAT、TLS 证书、CA 与原文存储在安装目录的 `data\` 下，升级时保留；
 - `setup`、`ingest`、`serve`、`download` 与 `mcp config` 仍复用现有 CLI 与配置格式；连接器 HTTPS 服务同时提供本地 MCP（`/mcp`，仅 loopback、连接器 PAT、三工具），中心、连接器协议和业务规则不变；
 - 不要求安装 Node/npm，包内自带官方 Node 运行时；不注册 Windows Service，开机自启动为可选项；
-- 连接器包不含 `skills\`；Agent 数据治理 SKILL 独立打包交付，连接器操作只通过全局 CLI 进行。下载由 `feedstock-connector download` 完成，本地 MCP 配置由 `feedstock-connector mcp config` 离线输出。
+- 连接器包不含 `skills\`；Agent 数据治理 SKILL 独立打包交付，连接器操作只通过 agent 接入/下载工具进行。下载由 `feedstock-connector-download` 完成（统一入口 `feedstock-connector download` 委托），本地 MCP 配置由 `feedstock-connector mcp config` 离线输出。
 
 ## 2. 目录与文件布局
 

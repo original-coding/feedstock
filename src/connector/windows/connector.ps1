@@ -716,8 +716,8 @@ function Invoke-McpConfig {
   }
 
   $dataDir = $script:DataDir
-  $downloadCommand = 'feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>'
-  $instructions = '本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector download；仅同主机本地使用。'
+  $downloadCommand = 'feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>'
+  $instructions = '本地 MCP：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；仅同主机本地使用。'
   $loopbackHosts = @('0.0.0.0', '::', '127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1')
   $listenHost = ''
   if ($null -ne $cfg.listen_host) { $listenHost = ([string]$cfg.listen_host).Trim() }

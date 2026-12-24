@@ -18,7 +18,7 @@
 | 业务规则、权限、审批、审计、当前范围 | [docs/current.md](docs/current.md)（唯一业务规则来源） |
 | 接口、字段、错误码、审计动作、版本边界 | [spec/README.md](spec/README.md)；改契约先改 `spec/`，再改 core/表面/SDK |
 | 本地 MCP 契约、配置、三工具与安全边界 | [spec/mcp/README.md](spec/mcp/README.md) · [docs/mcp.md](docs/mcp.md) · [docs/connector.md](docs/connector.md) · [tests/connector/README.md](tests/connector/README.md) |
-| 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI） |
+| 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance.zip`；连接器操作只调用 agent 接入/下载工具） |
 | 系统划分、技术基线、ADR、已确认取舍 | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | 语义召回行为、权重、查询参数、数据生命周期 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/catalog-search.md](docs/catalog-search.md) |
 | 召回评测、查询集与冻结门禁 | [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
@@ -34,7 +34,7 @@
 
 1. 判断改动落在哪层：契约、核心、表面（HTTP/MCP）、SDK、Web、连接器、文档或平台。
 2. 契约变更先改 `spec/`（OpenAPI / JSON Schema / 错误码 / 审计动作；本地 MCP 改 `spec/mcp/` 并同步连接器内嵌契约镜像/测试与 `docs/mcp.md`），再改 core，最后改表面与 SDK 生成物。
-3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。本地 MCP 内嵌于连接器，只调用中心 API，不直连数据库；下载由宿主机 CLI 按 ticket 直连连接器完成。
+3. 新增表面时复用 core，只写协议适配与参数映射；不把业务裁决复制到表面或客户端。本地 MCP 内嵌于连接器，只调用中心 API，不直连数据库；下载由宿主机 agent 工具按 ticket 直连连接器完成。
 4. 与改动相关的测试和文档同批完成；全量门禁、异常边界和完整 HTTP 检索在集成节点或全量验收时执行，不随每次常规迭代全量运行。
 
 完成标准：相关测试通过，且新增或变更行为在 `docs/`（及必要的 `spec/`）有对应说明；全量验收时 `bash scripts/e2e.sh --with-gates` 全绿，连接器本地 MCP/下载与安装器分项门禁按下方命令执行。
@@ -81,7 +81,7 @@ bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 �
 
 ## 范围边界（不承诺）
 
-当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 CLI 下载 `feedstock-connector download`、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用全局 CLI）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；仅同主机 loopback、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 agent 下载/接入工具 `feedstock-connector-download`、`feedstock-connector-ingest`（统一入口 `feedstock-connector` 委托同一实现）、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作不调用运维命令）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
 
 当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`/`mcp config`/`download` 等）待人工执行，系统信任安装成功路径未在无 root 环境实测。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 

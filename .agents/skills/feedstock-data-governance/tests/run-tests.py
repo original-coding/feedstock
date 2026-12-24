@@ -21,32 +21,29 @@ SKILL_DIR = TESTS_DIR.parent
 EXAMPLE = SKILL_DIR / "assets" / "ingest-request.example.json"
 HELPER = SKILL_DIR / "scripts" / "check_ingest_request.py"
 
-# CLI-only 文档要求：只通过 PATH 中的全局 CLI 完成 status/start/ingest，不接触安装目录/连接器配置/PAT 路径。
+# Agent 文档要求：只通过 PATH 中的 agent 接入/下载工具完成业务操作；不出现运维命令或运维状态字段。
 CLI_ONLY_REQUIRED = {
     "SKILL.md": [
-        "feedstock-connector status --json",
-        "feedstock-connector start",
-        "feedstock-connector ingest --request",
-        "command -v feedstock-connector",
-        "setup",
-        "先安装连接器",
+        "feedstock-connector-ingest --request",
+        "command -v feedstock-connector-ingest",
+        "feedstock-connector-download",
         "停止",
         "绝对路径",
         "check_ingest_request.py",
         "discoverability",
         "完成条件",
+        "不读取",
+        "运维",
     ],
     "references/commit-checklist.md": [
-        "feedstock-connector status --json",
-        "feedstock-connector start",
-        "feedstock-connector ingest --request",
-        "setup",
-        "先安装连接器",
+        "feedstock-connector-ingest --request",
+        "command -v feedstock-connector-ingest",
         "停止",
         "绝对路径",
         "check_ingest_request.py",
         "content_hash",
         "discoverability",
+        "不检查连接器状态",
     ],
     "assets/README.md": ["local_disk_path", "绝对"],
 }
@@ -61,6 +58,8 @@ FORBIDDEN_DOC_PATTERNS = [
     ("通过技能路径定位安装目录", re.compile(r"readlink\s+-f|SKILL_REAL|CONNECTOR_HOME|CONNECTOR_CONFIG|PAT_FILE")),
     ("安装目录/默认目录引用", re.compile(r"\.local/share/feedstock-connector|LOCALAPPDATA[^\n]{0,60}feedstock-connector|连接器安装目录|安装目录", re.IGNORECASE)),
     ("旧连接器启动/配置命令", re.compile(r"feedstock-connector\s+serve\b|(?<![A-Za-z0-9_-])--config(?![A-Za-z0-9_-])")),
+    ("旧统一入口运维/业务命令", re.compile(r"feedstock-connector\s+(?:status|start|stop|restart|setup|logs|uninstall|ingest|download)\b")),
+    ("运维状态字段或 setup 命令", re.compile(r"\bstatus --json\b|\bprocess_state\b|\bonline=true\b|\bsetup\b")),
     ("PAT 命令行/赋值用法", re.compile(r"PAT\s*=|--pat(?:-file)?\b")),
     ("连接器运行时/控制入口引用", re.compile(r"connector-control|feedstock-connector-tray|WindowsApps|\b(?:server|cli)\.js\b|\bnode\.exe\b|\.cjs\b")),
     ("PAT 形态", re.compile(r"fspat_[A-Za-z0-9_-]{12,}")),

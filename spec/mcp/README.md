@@ -5,7 +5,7 @@
 > 基础契约：[spec/README.md](../README.md) · [中心 API](../openapi/center-v1.yaml) · [连接器 API](../openapi/connector-v1.yaml) · [错误模型](../errors.md) · [认证](../auth.md)
 > 架构决策：[docs/adr/0013-connector-hosted-local-mcp.md](../../docs/adr/0013-connector-hosted-local-mcp.md) · [docs/adr/](../../docs/adr/)
 
-本文定义**连接器 HTTPS 服务内建的本地 MCP 表面**：连接器在现有 HTTPS 端口上提供 `POST /mcp`，只接受同一主机上的回环连接，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。文件下载不通过 MCP 提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
+本文定义**连接器 HTTPS 服务内建的本地 MCP 表面**：连接器在现有 HTTPS 端口上提供 `POST /mcp`，只接受同一主机上的回环连接，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。文件下载不通过 MCP 提供，由连接器主机上的全局 CLI `feedstock-connector-download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
 
 本文是规范正文；[server.json](server.json)、[tools.json](tools.json)、[errors.json](errors.json)、[schemas/tool-error.json](schemas/tool-error.json) 与 [examples/](examples/) 是本文的机器可读镜像。工具名称、描述、输入/输出 schema 以 `tools.json` 为准，错误码表以 `errors.json` 为准；两者与本文必须同步更新。
 
@@ -17,7 +17,7 @@
 - **本地限制**：仅接受直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）的请求；不接受任何带 `Origin` 头的请求。
 - **身份**：每个 `/mcp` 请求（包括 `initialize` 与 `tools/list`）必须携带 `Authorization: Bearer <connector PAT>`；PAT 来自连接器 `<data>/secrets/pat.txt`，与连接器数据接入使用的是同一数据源账户 PAT。PAT 所属用户即调用用户。
 - **工具**：`feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`。MCP 不提供下载工具。
-- **下载**：需要原文时由调用方在连接器主机执行 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>`；MCP 结果提供 `project_id`、`file_id`、`path`、`access_status` 等选择与溯源信息。
+- **下载**：需要原文时由调用方在连接器主机执行 `feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>`；MCP 结果提供 `project_id`、`file_id`、`path`、`access_status` 等选择与溯源信息。
 - **溯源**：所有结果保留连接器、路径、hash、更新时间/在线状态、密级、可见性与访问状态。
 
 ### 1.2 明确不做
@@ -98,7 +98,7 @@
 - 工具列表在每个连接器版本内固定：名称、顺序、描述与输入/输出 schema 必须与 [tools.json](tools.json) 完全一致；不随用户、角色或连接状态变化，不分页，不返回 `nextCursor`。工具集合变化必须发布新的连接器版本并同批更新 `spec/mcp/`。
 - 每用户可见的工具集合相同；某个用户能检索/申请哪些资源完全由中心裁决，不由工具列表表达。
 - 结果契约版本：所有成功工具结果包含 `schema_version: "1"`。新增可选输出字段可作为同版本增量；删除/改义字段、改变必填性或错误语义属于破坏性变更，需要新的契约主版本。
-- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器版本（`src/connector/package.json` 的 `version`，当前 `0.1.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致，并明确说明下载需在连接器主机执行 `feedstock-connector download`。
+- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器版本（`src/connector/package.json` 的 `version`，当前 `0.1.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致，并明确说明下载需在连接器主机执行 `feedstock-connector-download`。
 
 ### 4.3 Streamable HTTP 传输
 
@@ -372,7 +372,7 @@ MCP-Protocol-Version: 2025-11-25
 MCP 不提供任何下载/取数工具，也不接受目标路径。需要原文时，调用方使用检索（`feedstock_search_projects`）或详情（`feedstock_get_project`）结果中的 `project_id`、`file_id` 与 `access_status`，在连接器主机执行：
 
 ```text
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
+feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
 ```
 
 - 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
@@ -392,7 +392,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [
 
 - `request_id` 关联中心日志/审计与连接器日志；不把 `q`、`purpose`、`tags` 或查询参数回显到结果中。
 - 检索结果的项目卡片即使 `matched_files` 为空也保留连接器、项目级时效/在线状态、密级与访问汇总；文件级溯源来自文件自身通道命中项。未提供 `q` 时卡片不含文件级 locator/hash，文件级信息通过 `feedstock_get_project` 或带 `q` 的检索命中项获得（与中心检索语义一致）。
-- 工具调用不新增审计动作：检索按中心规则写 `search.execute`，项目详情写 `project.view`/`file.view`，申请写 `grant.request`（或中心规则判定的 `grant.create`）；下载审计由 `feedstock-connector download` 触发的 `ticket.issue` 与连接器核销 `ticket.redeem` 记录。
+- 工具调用不新增审计动作：检索按中心规则写 `search.execute`，项目详情写 `project.view`/`file.view`，申请写 `grant.request`（或中心规则判定的 `grant.create`）；下载审计由 `feedstock-connector-download` 触发的 `ticket.issue` 与连接器核销 `ticket.redeem` 记录。
 
 ## 8. 版本策略汇总
 

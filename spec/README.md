@@ -74,7 +74,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 
 ## 6. 范围边界
 
-- 当前契约覆盖中心/连接器/embedding HTTP API 与连接器内嵌本地 MCP（`spec/mcp/`）；本地 MCP 只复用既有中心 API，下载由宿主机 CLI `feedstock-connector download` 按既有 ticket 流程完成；不新增中心业务字段、权限或审计动作，也不提供远端 MCP/远端下载交付。
+- 当前契约覆盖中心/连接器/embedding HTTP API 与连接器内嵌本地 MCP（`spec/mcp/`）；本地 MCP 只复用既有中心 API，下载由宿主机 CLI `feedstock-connector-download` 按既有 ticket 流程完成；不新增中心业务字段、权限或审计动作，也不提供远端 MCP/远端下载交付。
 - 当前不定义：数据检索 CLI、数据治理 MCP、备份恢复、登录失败锁定、CRL/OCSP、systemd/Windows Service。连接器包内的本机接入 CLI 与 `setup` 是 `connector-v1.yaml` 与中心 API 的客户端封装，不是检索表面；数据治理通过 `setup`/`ingest` 与 SKILL 完成。
 - 部署 CA 与连接器证书签发已进入 v1 契约：`GET /api/v1/ca`、`POST /api/v1/connectors/certificate/issue`、`connector.certificate_unavailable`、`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与对应 schema（详见 [ADR-0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md)）。
 
@@ -100,4 +100,4 @@ MVP 实现期在 v1 草案上确认了以下增量；不新增业务错误码：
 - 中心健康检查 `GET /api/v1/health` 与 embedding 内部契约（`openapi/embedding-v1.yaml`）纳入契约与测试。
 - `X-Request-Id` 请求/响应约定（见第 2 节）。
 - 部署 CA 与连接器证书签发：`GET /api/v1/ca`（公开、`application/pem-certificate-chain`、`X-Feedstock-CA-SHA256`、`Cache-Control: no-store`）、`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`（仅所有者或管理员；请求 `connector-certificate-request.json`、响应 `connector-certificate-response.json`）、错误码 `connector.certificate_unavailable` 与 `connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue`（详见 [ADR-0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md) 与 [errors.md](errors.md)）。
-- 本地 MCP：连接器内嵌 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、连接器 PAT）的三工具输入/输出、`mcp.*` 错误与安全边界，见 [mcp/README.md](mcp/README.md)；下载由宿主机 CLI `feedstock-connector download` 完成（不新增中心端点）。
+- 本地 MCP：连接器内嵌 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、连接器 PAT）的三工具输入/输出、`mcp.*` 错误与安全边界，见 [mcp/README.md](mcp/README.md)；下载由宿主机 CLI `feedstock-connector-download` 完成（不新增中心端点）。

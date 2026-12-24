@@ -7,7 +7,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     "name": "feedstock_search_projects",
     "title": "检索 feedstock 项目",
-    "description": "检索当前用户可见的 feedstock 项目。提供 q 时按中心混合检索排序；省略 q（或 q 去空白后为空）时按项目更新时间倒序浏览。返回项目卡片与命中文件，保留连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态等溯源字段，不返回原文。可见性、权限与访问状态完全由中心服务端裁决；不暴露 RRF 常数、候选深度、向量下限或权重等诊断参数。分页使用 page 与 top_k。MCP 不提供下载工具；需要原文时由调用方在本机执行 feedstock-connector download。",
+    "description": "检索当前用户可见的 feedstock 项目。提供 q 时按中心混合检索排序；省略 q（或 q 去空白后为空）时按项目更新时间倒序浏览。返回项目卡片与命中文件，保留连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态等溯源字段，不返回原文。可见性、权限与访问状态完全由中心服务端裁决；不暴露 RRF 常数、候选深度、向量下限或权重等诊断参数。分页使用 page 与 top_k。MCP 不提供下载工具；需要原文时由调用方在本机执行 feedstock-connector-download。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -147,7 +147,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
                 "type": "string",
                 "format": "uuid",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "项目 ID；查看详情、申请访问或在本机执行 feedstock-connector download 时使用。"
+                "description": "项目 ID；查看详情、申请访问或在本机执行 feedstock-connector-download 时使用。"
               },
               "connector_id": {
                 "type": "string",
@@ -231,7 +231,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
                       "type": "string",
                       "format": "uuid",
                       "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                      "description": "文件 ID；查看项目详情、申请访问或在本机执行 feedstock-connector download 时与 project_id 一起使用。"
+                      "description": "文件 ID；查看项目详情、申请访问或在本机执行 feedstock-connector-download 时与 project_id 一起使用。"
                     },
                     "path": {
                       "type": "string",
@@ -334,7 +334,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
   {
     "name": "feedstock_get_project",
     "title": "查看 feedstock 项目详情",
-    "description": "按 project_id 返回当前用户可见的项目详情与可见文件列表，包含连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态。项目或文件不可见时按中心规则返回 resource.not_found，不泄露其存在性；权限与访问状态由中心服务端裁决。本工具不返回原文，也不下载文件；需要原文时由调用方在本机执行 feedstock-connector download。",
+    "description": "按 project_id 返回当前用户可见的项目详情与可见文件列表，包含连接器、路径、hash、更新时间、连接器在线状态、密级、可见性与访问状态。项目或文件不可见时按中心规则返回 resource.not_found，不泄露其存在性；权限与访问状态由中心服务端裁决。本工具不返回原文，也不下载文件；需要原文时由调用方在本机执行 feedstock-connector-download。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -474,7 +474,7 @@ export const MCP_TOOLS: ToolDefinition[] = [
                 "type": "string",
                 "format": "uuid",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "文件 ID；申请访问或在本机执行 feedstock-connector download 时与 project_id 一起使用。"
+                "description": "文件 ID；申请访问或在本机执行 feedstock-connector-download 时与 project_id 一起使用。"
               },
               "path": {
                 "type": "string",

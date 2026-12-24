@@ -332,6 +332,7 @@ setup_arg_present() {
 require_source_package() {
   local missing=() path
   for path in BUILD-INFO.json connector-control.sh connector-cli.sh connector-cli-install.sh \
+    feedstock-connector-download feedstock-connector-ingest \
     dist/cli.js dist/server.js dist/instance.js runtime/bin/node bin/feedstock-connector; do
     if [ ! -f "$SOURCE_ROOT/$path" ] && [ ! -x "$SOURCE_ROOT/$path" ]; then
       missing+=("$path")
@@ -552,7 +553,7 @@ prompt_interactive() {
 # ---------------------------------------------------------------------------
 
 preflight_global_cli() {
-  local -a args=(check --template "$SOURCE_ROOT/connector-cli.sh")
+  local -a args=(check --template "$SOURCE_ROOT/connector-cli.sh" --download-tool "$SOURCE_ROOT/feedstock-connector-download" --ingest-tool "$SOURCE_ROOT/feedstock-connector-ingest")
   [ -n "$RAW_CLI_DIR" ] && args+=(--cli-dir "$RAW_CLI_DIR")
   [ "$FORCE_CLI" -eq 1 ] && args+=(--force-cli)
   local out="" rc=0
@@ -568,7 +569,7 @@ preflight_global_cli() {
 }
 
 install_global_cli() {
-  local -a args=(install --template "$SOURCE_ROOT/connector-cli.sh" --install-dir "$TARGET" --version "$SOURCE_VERSION")
+  local -a args=(install --template "$SOURCE_ROOT/connector-cli.sh" --install-dir "$TARGET" --version "$SOURCE_VERSION" --download-tool "$SOURCE_ROOT/feedstock-connector-download" --ingest-tool "$SOURCE_ROOT/feedstock-connector-ingest")
   [ -n "$RAW_CLI_DIR" ] && args+=(--cli-dir "$RAW_CLI_DIR")
   [ "$FORCE_CLI" -eq 1 ] && args+=(--force-cli)
   [ "$NON_INTERACTIVE" -eq 1 ] && args+=(--non-interactive)

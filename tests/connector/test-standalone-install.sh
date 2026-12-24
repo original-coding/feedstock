@@ -445,6 +445,27 @@ DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 exec "$DIR/runtime/bin/node" "$DIR/dist/cli.js" "$@"
 WRAPPER_EOF
   chmod 0755 "$pkg/bin/feedstock-connector"
+  write_agent_forward_stub() {
+    local name="$1" tool="$2"
+    cat >"$pkg/$name" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then printf '$name test\n'; exit 0; fi
+home=""
+args=()
+while [ "\$#" -gt 0 ]; do
+  case "\$1" in
+    --home) home="\${2:-}"; shift 2 ;;
+    --home=*) home="\${1#--home=}"; shift ;;
+    *) args+=("\$1"); shift ;;
+  esac
+done
+[ -n "\$home" ] || { echo "missing --home" >&2; exit 2; }
+exec "\$home/connector.sh" "$tool" "\${args[@]}"
+EOF
+    chmod 0755 "$pkg/$name"
+  }
+  write_agent_forward_stub feedstock-connector-download download
+  write_agent_forward_stub feedstock-connector-ingest ingest
   write_stub_cli "$pkg/dist/cli.js"
   write_stub_server "$pkg/dist/server.js"
   write_stub_instance "$pkg/dist/instance.js"
@@ -695,7 +716,7 @@ assert_eq "mcp config transport" "streamable-http" "$(json_get "$TMP/mcp-config.
 assert_eq "mcp config data_dir" "$C_INSTALL/data" "$(json_get "$TMP/mcp-config.json" 'data.data_dir')"
 assert_eq "mcp config ca_file 为宿主 CA 路径" "$C_INSTALL/data/secrets/ca.crt" "$(json_get "$TMP/mcp-config.json" 'data.ca_file')"
 assert_eq "mcp config ca_fingerprint 对非 PEM CA 为 null" "null" "$(json_get "$TMP/mcp-config.json" 'data.ca_fingerprint')"
-assert_eq "mcp config download_command" "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_get "$TMP/mcp-config.json" 'data.download_command')"
+assert_eq "mcp config download_command" "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>" "$(json_get "$TMP/mcp-config.json" 'data.download_command')"
 assert_eq "mcp config Authorization 使用数据源 PAT" "Bearer fspat_stub_pat_do_not_leak" "$(json_get "$TMP/mcp-config.json" 'data.headers.Authorization')"
 assert_eq "mcp config 字段含 mcpServers 且无 mcp_servers" "transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(Object.keys(j).join(","));' "$TMP/mcp-config.json")"
 assert_eq "mcp config mcpServers 仅含 url/headers（无 type）" "url,headers|https://127.0.0.1:$PORT/mcp|Bearer fspat_stub_pat_do_not_leak" "$("$NODE_BIN" -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const s=j.mcpServers.feedstock_mcp;process.stdout.write(Object.keys(s).join(",")+"|"+s.url+"|"+s.headers.Authorization);' "$TMP/mcp-config.json")"

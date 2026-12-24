@@ -9,7 +9,8 @@
 #     与连接器源码构建镜像；
 #   - 产出 feedstock-connector 镜像（标签 feedstock-connector:<version>），docker save 到 images/；
 #   - 最终包含安装/运行所需文件：一级目录 install-connector.sh、connector-control.sh、
-#     connector-cli.sh、connector-cli-install.sh、docker/connector-compose.yaml、安装文档、
+#     connector-cli.sh、connector-cli-install.sh、feedstock-connector-download、feedstock-connector-ingest、
+#     docker/connector-compose.yaml、安装文档、
 #     RELEASE-INFO、images/manifest.env 与 images/connector.tar；
 #     不含连接器源码、config.example.json、README/AGENTS、SKILL 或镜像构建文件；
 #   - 目标机解压后执行 install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
@@ -51,6 +52,9 @@ while [ $# -gt 0 ]; do
 done
 
 require_cmd git tar sha256sum stat bash python3
+if [ ! -x "$ROOT/tmp/.toolchain/go/bin/go" ] && ! command -v go >/dev/null 2>&1; then
+  die "缺少 Go 工具链（先运行 bash scripts/setup-env.sh）"
+fi
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
@@ -136,6 +140,21 @@ rmdir "$PKG/scripts" 2>/dev/null || true
 [ -f "$PKG/connector-cli-install.sh" ] || die "发布包缺少 connector-cli-install.sh"
 [ -f "$PKG/docker/connector-compose.yaml" ] || die "发布包缺少 docker/connector-compose.yaml"
 
+# 从同一 commit 构建 agent CLI 到包顶层（安装器与全局 CLI 使用；与镜像同源）。
+AGENT_SRC="$WORK/agent-src"
+mkdir -p "$AGENT_SRC"
+git -C "$ROOT" archive --format=tar "$COMMIT" -- \
+  scripts/build-agent-cli.sh go.mod go.sum \
+  src/cmd/feedstock-connector-download src/cmd/feedstock-connector-ingest src/internal/agentcli \
+  | tar -xf - -C "$AGENT_SRC" || die "复制 agent CLI 源码失败"
+AGENT_GO_BIN="$ROOT/tmp/.toolchain/go/bin/go"
+if [ ! -x "$AGENT_GO_BIN" ]; then AGENT_GO_BIN="$(command -v go 2>/dev/null || true)"; fi
+FEEDSTOCK_GO_BIN="$AGENT_GO_BIN" bash "$AGENT_SRC/scripts/build-agent-cli.sh" \
+  --out-dir "$PKG" --goos linux --goarch "$ARCH" --version "$VERSION"
+for tool in feedstock-connector-download feedstock-connector-ingest; do
+  [ -x "$PKG/$tool" ] || die "agent 工具构建失败: $tool"
+done
+
 # Agent SKILL 独立打包交付（scripts/package-skills.sh），不再随连接器包分发或安装。
 
 CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -173,6 +192,7 @@ for s in install-connector.sh connector-control.sh connector-cli.sh connector-cl
   bash -n "$VTOP/$s" || die "发布包内 $s 语法错误"
 done
 for f in install-connector.sh connector-control.sh connector-cli.sh connector-cli-install.sh \
+  feedstock-connector-download feedstock-connector-ingest \
   docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"
 done

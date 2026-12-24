@@ -13,15 +13,15 @@
 
 - **契约**：OpenAPI、JSON Schema、快照与协议、错误码、示例、MCP 工具契约和契约测试。
 - **检索中心**：账号与登录、用户组、项目/文件模型、接入处理、索引检索、授权审批、策略裁决、ticket、审计、连接器管理与部署 CA/连接器证书签发。
-- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销、受控取数、内嵌本地 MCP 表面（`POST /mcp`）与宿主机 CLI 下载 `feedstock-connector download`，以及安装后的实例控制入口与全局 CLI `feedstock-connector`（安装/升级/启停/状态/卸载）；Linux 以容器或独立包后台运行，Windows 以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md) 与 [connector.md](../connector.md)。
+- **连接器**：数据源一侧的本机组件，负责项目快照、本地原文、接入 CLI、终端 `setup`、状态上报、ticket 核销、受控取数、内嵌本地 MCP 表面（`POST /mcp`）与宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`，以及安装后的实例控制入口与全局 CLI `feedstock-connector`（安装/升级/启停/状态/卸载）；Linux 以容器或独立包后台运行，Windows 以托盘应用后台运行，设计见 [windows-connector-tray.md](windows-connector-tray.md) 与 [connector.md](../connector.md)。
 - **Embedding**：feedstock 自有的语义向量推理服务。
 - **Web**：数据发现、数据管理、审批、账户管理和审计查询界面。
-- **MCP 与 Agent 接入资产**：连接器内嵌本地 MCP（同端口 `POST /mcp`、仅 loopback、连接器 PAT、检索/项目详情/访问申请三工具；下载由宿主机 CLI `feedstock-connector download` 完成）与独立分发的数据治理 SKILL（连接器操作只调用全局 CLI；不提供检索 SKILL）。
+- **MCP 与 Agent 接入资产**：连接器内嵌本地 MCP（同端口 `POST /mcp`、仅 loopback、连接器 PAT、检索/项目详情/访问申请三工具；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成）与独立分发的数据治理 SKILL（连接器操作只调用 agent 接入/下载工具；不提供检索 SKILL）。
 - **平台与部署**：Docker Compose、本地验证脚本、端到端测试环境、中心 Linux 安装器与发布包、连接器 Linux 容器/独立包与 Windows 安装包、部署说明。
 
 整体解决方案中的数据质量评估、流程编排、模型网关、Agent 资产管理和其他业务系统接入不在本轮范围。
 
-当前版本包含连接器内嵌本地 MCP、数据治理 SKILL（独立交付）、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、连接器 Linux 容器/独立包与 Windows 安装包（含全局 CLI、实例控制入口与卸载）、Linux 离线安装/更新包、Windows 连接器托盘后台应用；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
+当前版本包含连接器内嵌本地 MCP、agent 下载/接入工具（`feedstock-connector-download`/`feedstock-connector-ingest`，统一入口委托）、数据治理 SKILL（独立交付）、中心 Linux 安装器、部署 CA 与连接器证书签发、连接器终端 `setup`、连接器 Linux 容器/独立包与 Windows 安装包（含全局 CLI、实例控制入口与卸载）、Linux 离线安装/更新包、Windows 连接器托盘后台应用；不含检索 CLI、数据治理 MCP、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](../adr/0014-agent-cli-boundary.md)、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
 
 ## 2. 系统划分与依赖
 
@@ -48,7 +48,7 @@ flowchart LR
   K -->|"本地快照与原文"| S[("数据源本机存储")]
 ```
 
-中心、连接器、Web 与本地 agent 之间的执行边界：中心不保存原文；连接器只读取数据源本机文件；取数由调用方（Web、API 或宿主机 CLI `feedstock-connector download`）凭中心签发的 ticket 直连连接器完成；连接器在开始取数前向中心核销 ticket。本地 MCP 由连接器内嵌提供（同端口 `POST /mcp`，仅 loopback、连接器 PAT），只做协议适配、参数映射与中心调用，不复制业务裁决；下载不由 MCP 提供。
+中心、连接器、Web 与本地 agent 之间的执行边界：中心不保存原文；连接器只读取数据源本机文件；取数由调用方（Web、API 或宿主机 agent 工具 `feedstock-connector-download`，统一入口委托）凭中心签发的 ticket 直连连接器完成；连接器在开始取数前向中心核销 ticket。本地 MCP 由连接器内嵌提供（同端口 `POST /mcp`，仅 loopback、连接器 PAT），只做协议适配、参数映射与中心调用，不复制业务裁决；下载不由 MCP 提供。
 
 ## 3. 已确认基线
 
@@ -64,7 +64,8 @@ flowchart LR
 | Embedding | feedstock 自有 Python 服务，同 Compose 独立容器；模型先对比再定 | [ADR-0008](../adr/0008-feedstock-own-embedding-service.md) |
 | 语义召回 | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
 | 混合检索质量 | 确定性中文词法归一化与多 token 覆盖；摘要关键词字段隔离 + CJK 二元 n-gram 覆盖 + BM25（`k1=1.2`、`b=0`）；默认参数保持；三集冻结门禁；Ecom 公开集仅既有离线脚本校准复跑（不经过中心新词法，新代码未在 Ecom live 重测） | [ADR-0012](../adr/0012-hybrid-retrieval-quality.md)、[召回评测](../semantic-recall.md) |
-| 本地 MCP | 连接器内嵌、同端口 `POST /mcp`、仅 loopback、连接器 PAT、无状态 Streamable HTTP；三工具（检索/详情/申请）；下载由宿主机 CLI `feedstock-connector download` 完成；中心不代理原文；不做治理 MCP | [ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[MCP 接入指南](../mcp.md) |
+| 本地 MCP | 连接器内嵌、同端口 `POST /mcp`、仅 loopback、连接器 PAT、无状态 Streamable HTTP；三工具（检索/详情/申请）；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成；中心不代理原文；不做治理 MCP | [ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[MCP 接入指南](../mcp.md) |
+| Agent CLI 边界 | 两个 Go 自包含 download/ingest 工具；统一入口委托；无运维命令、无 Docker/Node 依赖；仅容器 ingest 可写 data 任务临时目录；MCP/SKILL 只引用 agent 工具 | [ADR-0014](../adr/0014-agent-cli-boundary.md) |
 | 部署 CA 与证书签发 | 自签部署 CA 或组织 CA；中心受认证签发连接器短期 TLS 证书；公开 `GET /api/v1/ca` 与指纹核对；SAN 受限策略；无 CRL/OCSP | [ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、[中心安装](../center-install.md) |
 
 ## 4. 尚未定稿的技术事项

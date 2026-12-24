@@ -2,7 +2,7 @@
 
 > 本文为 `.scratch/mcp-http-ca-trust` 的实施规划，目标读者是实现该功能的 coding agent；记录已通过 grilling 与用户确认的设计结论、接口/行为约束、任务拆分与验收标准。
 >
-> 当前状态：设计已确认，待实施。
+> 当前状态：已实施于 `main`。任务 01–03 按第 4 节完成；代码评审修复见 04；验收结果、门禁与人工项见 [docs/acceptance-record.md](../../docs/acceptance-record.md)。
 >
 > 基线：`main@bd5140a`（连接器内嵌本地 MCP 于 HTTPS 端口、`mcp config --client`、CLI `download`、容器 ingest `.ingest-tmp` 等已在此提交）。此前 CA Web 页面/安装器信任改动已全部撤销，不在本方案范围内。
 

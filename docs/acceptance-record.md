@@ -34,6 +34,8 @@
 
 最终 HEAD 复跑（验收记录/题单文字提交 `fdb2daf`，不改变包输入、测试行为或业务规则）：`bash scripts/e2e-installers.sh` 通过（8 个连接器脚本全部通过；29/29 用例，验证 75.3s；最终连接器包 Linux `d0be6211…` / Windows `cd4c96d5…` 与现场构建的中心发布包 `c1092816…`；敏感扫描 167 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；9143/9644/9645 空闲）；`bash scripts/check-docs.sh` OK、`cd src/connector && npm test` 274/274、`npm run typecheck` 通过、`git -c core.whitespace=cr-at-eol diff --check` 通过。
 
+合并集成分支（`integration/mcp-http-ca-trust` 合并提交 `b54a88f`，代码与 `1aa9f0e` 一致）后复跑：`cd src/connector && npm test` 274/274、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK、`git -c core.whitespace=cr-at-eol diff --check` 通过；`bash scripts/e2e-installers.sh` 通过（8 个连接器脚本；29/29 用例，验证 74.9s；基于该提交重建的连接器包 Linux `dcba4ef6…` / Windows `78f0aaf8…` 与中心发布包 `30c2f5ec…`；敏感扫描 167 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；9143/9644/9645 空闲）。
+
 `e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与自定义 MCP 端口、旧 `skills/` 清理、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复与 MCP 端口沿用）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 
 ### 1.1 本轮产物摘要

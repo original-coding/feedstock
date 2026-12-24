@@ -116,3 +116,5 @@ Write scope: `src/connector/src/**`、`src/connector/test/**`、`src/connector/w
 - Linux 真实 root/免密 sudo 写入系统信任成功路径、交互式 sudo 密码输入仍留目标主机人工；自动化以 fake root、fake UID、fake 命令与守卫验证已信任/失败/无权限/跳过/EOF/手工命令。
 - 中心安装器 `--trust-system-ca` 成功/失败/无权限/交互/EOF 由隔离信任函数单测覆盖；真实安装流程仍只跑跳过、fake root 已信任与组织 CA env0（未在实栈执行 `--trust-system-ca` 写入真实/fake root 的完整安装）。
 - 语义召回冻结门禁/公开集评测未重跑（本轮未改检索/embedding）；人工验收环境 `feedstock-demo` 未更新；远端 MCP/远端文件系统/远端下载交付不属于设计，不列为待办。
+
+**集成节点复跑（合并提交 `b54a88f`）**：`cd src/connector && npm test` 274/274、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK、`git -c core.whitespace=cr-at-eol diff --check` 通过；`bash scripts/e2e-installers.sh` 通过（8 个连接器脚本；29/29 用例，验证 74.9s；连接器包 Linux `dcba4ef6…` / Windows `78f0aaf8…`、中心发布包 `30c2f5ec…`；敏感扫描 167 目标 → 0 命中；端口空闲）。

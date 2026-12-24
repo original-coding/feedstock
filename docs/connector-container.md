@@ -133,7 +133,7 @@ bash install-connector.sh --non-interactive \
 | `uninstall [--purge-data] [--yes]` | 停止并移除容器，移除安装文件；仅当前指针指向自身时移除本项目全局 CLI、agent 工具与指针；默认保留 `data/` |
 | `help [命令]` | 显示帮助 |
 
-agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest` 与全局 CLI 一并安装；它们只读部署配置/PAT，不调用 Docker，容器 `ingest` 只写 `<data>/.ingest-tmp`（接入流程正常写入），下载只写 `--out`。工具在宿主机执行时把 `connector.json` 中容器 `/data` 视图下的 CA/TLS/存储路径映射为 `install.env` 记录的宿主数据目录，不直接读取容器内 `/data`。下表与后续 `.download-tmp` 说明描述实例控制入口直接调用的运维路径。
+agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest` 与全局 CLI 一并安装；它们只读部署配置/PAT，不调用 Docker，容器 `ingest` 只写 `<data>/.ingest-tmp`（接入流程正常写入，需要该目录写权限），下载只写 `--out`。工具在宿主机执行时把 `connector.json` 中容器 `/data` 视图下的 CA/TLS/存储路径映射为 `install.env` 记录的宿主数据目录，不直接读取容器内 `/data`。下表与后续 `.download-tmp` 说明描述实例控制入口直接调用的运维路径。
 
 - 全局 CLI 的 `start`/`stop`/`restart` 不接受参数；直接调用 `connector.sh` 时 `start`/`restart` 支持 `--timeout`。`setup`/`ingest` 的参数校验和退出码与其它形态一致。
 - **`status --json` / `info --json`**：固定字段与 `online` 三态语义见 [connector.md](connector.md) 第 6.4 节。容器形态下控制入口通过一次性容器运行 `dist/instance.js` 读取 `/data` 并在输出中显示宿主 `config_path`/`pat_file`；Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。安装不完整或尚未完成 setup 时退出 2 且不输出 JSON。

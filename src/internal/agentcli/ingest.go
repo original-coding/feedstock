@@ -34,7 +34,7 @@ const ingestHelp = `用法:
 
 说明:
   - 只读取部署配置、PAT 与请求源文件；不读取或修改其他连接器数据。
-  - 容器安装形态允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入是接入流程的正常步骤。
+  - 容器安装形态允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入是接入流程的正常步骤，需要该目录写权限。
   - 不提供 PAT/配置覆盖参数；不包含任何运维命令。
   - 需要连接器正在运行；不可用时请交由运维处理。
 `
@@ -219,7 +219,7 @@ type containerPath struct {
 	kind     string
 }
 
-const ingestTempWriteHint = "该临时目录写入属于接入流程正常步骤；请重试。"
+const ingestTempWriteHint = "请检查该目录的写权限。"
 
 func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(), *Failure) {
 	var root map[string]any

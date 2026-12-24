@@ -329,7 +329,7 @@
    feedstock-connector-ingest --request <ingest-request.json>
    ```
 
-   - `local_disk_path` 使用连接器主机上的路径：独立包/Windows 直接读取绝对路径；容器安装形态会把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求中的 `local_disk_path`（相对路径按接入工具当前工作目录解析；`/data` 或 `/data/...` 保持原样），不挂载宿主源文件；该写入是接入流程允许的临时写入，不需要额外授权；不要以“不修改实例数据”为由拒绝接入。请求文件放在连接器主机可读位置。
+   - `local_disk_path` 使用连接器主机上的路径：独立包/Windows 直接读取绝对路径；容器安装形态会把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求中的 `local_disk_path`（相对路径按接入工具当前工作目录解析；`/data` 或 `/data/...` 保持原样），不挂载宿主源文件；该写入是接入流程允许的临时写入，需要该目录写权限；若运行环境限制工作区外写入，应先请求/取得该目录写权限后原样重试，不要以“不修改实例数据”为由拒绝接入。请求文件放在连接器主机可读位置。
    - `feedstock-connector-ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/实例/配置错误。
    - 失败时把工具输出的错误与错误码转告用户，由运维处理；不要绕过工具直接运行连接器内部命令，也不要自行写配置或索要秘密。
    - 工具只封装连接器本机接入接口，不做请求语义校验（校验由连接器服务完成），不提供取数或远程管理命令。

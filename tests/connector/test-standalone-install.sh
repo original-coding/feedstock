@@ -971,6 +971,9 @@ if wait_pid_gone "$PID5"; then pass "卸载停止后台进程"; else fail "卸�
 # 重新安装（缺少 install.env、已有 data/ 与旧 connector.json），随后 --purge-data 卸载。
 run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$NEW_PORT" --cli-dir "$CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
 assert_rc "保留 data/ 后重新安装退出 0" 0
+assert_eq "重装未传 --mcp-port 时沿用 connector.json 的 MCP 端口" "$NEW_MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_eq "重装沿用 connector.json mcp_listen_port" "$NEW_MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_contains "重装向 setup 传入沿用的 --mcp-port" "$(cat "$C_STUB_LOG")" "\"--mcp-port\",\"$NEW_MCP_PORT\""
 run_case - feedstock-connector uninstall --purge-data --yes
 assert_rc "uninstall --purge-data --yes 退出 0" 0
 assert_no_file "purge 移除 data/connector.json" "$C_INSTALL/data/connector.json"

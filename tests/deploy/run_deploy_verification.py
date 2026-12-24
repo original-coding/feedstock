@@ -1351,11 +1351,12 @@ def assert_info_json(ctx: DeployCtx, label: str, *, install_dir: Path, kind: str
 
 def wait_connector_state(ctx: DeployCtx, *, install_dir: Path, want_state: str, want_online,
                          timeout: float = 45, overrides: dict[str, str] | None = None) -> dict:
-    """轮询 status --json 直到进程/在线状态满足期望（轮询不写入扫描目标）。"""
+    """轮询指定安装目录的 status --json，直到进程/在线状态满足期望（不依赖当前指针；不写入扫描目标）。"""
     deadline = time.time() + timeout
     last = "未开始"
     while time.time() < deadline:
-        proc = connector_cli(ctx, "connector:status-poll", ["status", "--json"], scan=False, overrides=overrides)
+        proc = connector_cli(ctx, "connector:status-poll", ["--home", str(install_dir), "status", "--json"],
+                             scan=False, overrides=overrides)
         if proc.returncode == 0:
             try:
                 data = json.loads((proc.stdout or "").strip())
@@ -1563,7 +1564,9 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(state.get("CONNECTOR_PORT"), str(ctx.connector_port), "install.env CONNECTOR_PORT")
         expect_eq(state.get("MCP_PORT"), str(ctx.connector_mcp_port), "install.env MCP_PORT 默认应为连接器端口 + 1")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "install.env CA_TRUST_STATE（--no-trust-system-ca）")
-        expect_eq(state.get("CA_TRUST_STORE", ""), "", "install.env CA_TRUST_STORE 跳过后应为空")
+        store_skip = state.get("CA_TRUST_STORE", "")
+        expect(store_skip == "" or store_skip.endswith("feedstock-connector-ca.crt"),
+               "跳过时 CA_TRUST_STORE 应为空或锚文件路径（不应记录已安装）")
         expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_VERSION")
         expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
@@ -2602,8 +2605,9 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(human_proc.returncode, 0, "mcp config 人读退出码")
         expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
         htext = human_proc.stdout or ""
-        for token in (f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp", f"MCP 端口:      {ctx.connector_mcp_port}",
-                      "Host 白名单", "明文 HTTP 回环，无需 CA", ctx.alice_pat, "敏感", "勿写入日志",
+        for token in (f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp", "MCP 端口:",
+                      f"{ctx.connector_mcp_port}（仅 127.0.0.1", "Host 白名单", "明文 HTTP 回环，无需 CA",
+                      ctx.alice_pat, "敏感", "勿写入日志",
                       str(ctx.connector_ca), str(ctx.connector_data), M.MCP_DOWNLOAD_COMMAND,
                       "mcpServers", "mcp config --client", "仅同主机", "ca trust"):
             expect(token in htext, f"mcp config 人读输出缺少 {token!r}")

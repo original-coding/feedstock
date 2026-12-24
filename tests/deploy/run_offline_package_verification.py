@@ -1184,8 +1184,9 @@ def main() -> int:
         assert_rc(human_proc, 0, "mcp config 人读退出码")
         expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
         htext = human_proc.stdout or ""
-        for token in (f"http://127.0.0.1:{args.mcp_port}/mcp", f"MCP 端口:      {args.mcp_port}",
-                      "Host 白名单", "明文 HTTP 回环，无需 CA", alice_pat, "敏感", "勿写入日志",
+        for token in (f"http://127.0.0.1:{args.mcp_port}/mcp", "MCP 端口:",
+                      f"{args.mcp_port}（仅 127.0.0.1", "Host 白名单", "明文 HTTP 回环，无需 CA",
+                      alice_pat, "敏感", "勿写入日志",
                       str(connector_ca), str(connector_data), "/data", M.MCP_DOWNLOAD_COMMAND,
                       "mcpServers", "mcp config --client", "仅同主机", "ca trust"):
             expect(token in htext, f"容器 mcp config 人读输出缺少 {token!r}")

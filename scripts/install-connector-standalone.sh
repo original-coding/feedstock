@@ -623,7 +623,7 @@ derive_existing_mcp_port() { # sets EXISTING_MCP_PORT (empty when not derivable)
 }
 
 compute_effective_mcp_port() {
-  local candidate=""
+  local candidate="" cfg_mcp=""
   derive_existing_mcp_port
   if [ "$SET_MCP_PORT" -eq 1 ]; then
     candidate="$RAW_MCP_PORT"
@@ -631,6 +631,13 @@ compute_effective_mcp_port() {
     candidate="${CONNECTOR_MCP_PORT}"
   elif [ "$HAD_EXISTING" -eq 1 ]; then
     candidate="$EXISTING_MCP_PORT"
+  elif [ -f "$DATA_DIR/connector.json" ]; then
+    # 从保留的 data/ 重装（install.env 已随卸载移除但 connector.json 仍在）：沿用已保存的 MCP 端口，
+    # 避免静默回落到 listen_port + 1。显式 --mcp-port / CONNECTOR_MCP_PORT 优先。
+    cfg_mcp="$(sed -n 's/.*"mcp_listen_port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$DATA_DIR/connector.json" 2>/dev/null | head -n1)"
+    if [ -n "$cfg_mcp" ] && validate_port "$cfg_mcp" && [ "$cfg_mcp" != "$EFFECTIVE_PORT" ]; then
+      candidate="$cfg_mcp"
+    fi
   fi
   if [ -z "$candidate" ]; then
     if [ "$EFFECTIVE_PORT" -lt 65535 ]; then

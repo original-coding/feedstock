@@ -143,11 +143,33 @@ json_get() { # file expr
 }
 
 free_port() {
+  local seqfile="${TMP:-/tmp}/.free-port-seq" seq=0
+  [ -f "$seqfile" ] && seq="$(cat "$seqfile" 2>/dev/null || true)"
+  case "$seq" in ''|*[!0-9]*) seq=0 ;; esac
+  seq=$((seq + 1))
+  printf '%s\n' "$seq" >"$seqfile"
   "$NODE_BIN" -e '
     const net = require("node:net");
-    const s = net.createServer();
-    s.listen(0, "127.0.0.1", () => { process.stdout.write(String(s.address().port)); s.close(); });
-  '
+    const base = 20000 + (Number(process.argv[1]) % 20) * 1000;
+    const seq = Number(process.argv[2]);
+    const canBind = (port) => new Promise((resolve) => {
+      const s = net.createServer();
+      s.once("error", () => resolve(false));
+      s.listen(port, "127.0.0.1", () => s.close(() => resolve(true)));
+    });
+    (async () => {
+      for (let i = 0; i < 20; i++) {
+        const p = base + ((seq + i) % 100) * 10;
+        let ok = true;
+        for (let d = 0; d <= 4; d++) ok = ok && (await canBind(p + d));
+        if (ok) {
+          process.stdout.write(String(p));
+          return;
+        }
+      }
+      process.exit(1);
+    })();
+  ' "$$" "$seq"
 }
 
 port_open() { # port
@@ -971,6 +993,9 @@ if wait_pid_gone "$PID5"; then pass "卸载停止后台进程"; else fail "卸�
 # 重新安装（缺少 install.env、已有 data/ 与旧 connector.json），随后 --purge-data 卸载。
 run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$NEW_PORT" --cli-dir "$CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
 assert_rc "保留 data/ 后重新安装退出 0" 0
+assert_eq "重装未传 --mcp-port 时沿用 connector.json 的 MCP 端口" "$NEW_MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+assert_eq "重装沿用 connector.json mcp_listen_port" "$NEW_MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+assert_contains "重装向 setup 传入沿用的 --mcp-port" "$(cat "$C_STUB_LOG")" "\"--mcp-port\",\"$NEW_MCP_PORT\""
 run_case - feedstock-connector uninstall --purge-data --yes
 assert_rc "uninstall --purge-data --yes 退出 0" 0
 assert_no_file "purge 移除 data/connector.json" "$C_INSTALL/data/connector.json"

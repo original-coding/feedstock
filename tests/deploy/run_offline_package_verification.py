@@ -3,15 +3,20 @@
 
 流程：
   1. 用 scripts/package-center-offline.sh 与 scripts/package-connector-container.sh 从 HEAD 生成离线包；
-  2. 解压并检查中心/连接器容器包内容（连接器包顶层 4 脚本、无 skills/源码/测试；package-info contents）；
+  2. 解压并检查中心/连接器容器包内容（连接器包顶层 5 脚本（含 connector-ca-trust.sh）、无 skills/源码/测试；package-info contents）；
   3. 在临时安装目录安装中心（离线镜像、自签部署 CA、启用连接器证书签发）；
   4. 创建数据源用户 alice，用隔离 HOME/XDG/CLI 目录安装容器化连接器（setup 在一次性容器内执行、
-     自动签发证书、host 网络），验证 install.env/全局 CLI/当前指针/容器挂载；
+     自动签发证书、host 网络、自定义 `--mcp-port`），验证 install.env/全局 CLI/当前指针/容器挂载；
+     非交互安装显式跳过宿主系统信任（`--no-trust-system-ca` / `CONNECTOR_INSTALL_TRUST_CA=0`），
+     升级/fake root 已信任/reinstall 分支安全验证信任状态；
   5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；
-  6. 本地 MCP 实栈：loopback `/mcp` 的 initialize/tools/list（与 spec/mcp 精确一致、三工具、无下载工具、
-     instructions 指引 CLI 下载）、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、非 loopback 403；
-     PAT 缺失 503 与轮换即时生效；`mcp config` `--client` 可直接粘贴并以其 url/headers 驱动 `/mcp`、
-     `--json` 字段/离线（停止时）/人读敏感提示/--home/未 setup；
+  6. 本地 MCP 实栈：HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list（与 spec/mcp
+     精确一致、三工具、无下载工具、instructions 指引 CLI 下载与 `ca trust`）、无/错 PAT 401、Origin/方法/
+     媒体类型/协议版本拒绝、Host 白名单、MCP 端口不提供 `/v1/*`/`/health`、旧 HTTPS `/mcp` 404、仅回环监听
+     （host 网络容器；宿主可访问 MCP HTTP、无额外端口映射）；PAT 缺失 503 与轮换即时生效；`mcp config`
+     `--client`（HTTP URL）可直接粘贴并以其 url/headers 驱动 `/mcp`、`--json` 字段/离线（停止时）/人读敏感
+     提示/--home/未 setup；`ca download`（实例/中心获取、--out/--force/--json）与 `ca trust`（非 TTY 退出 2、
+     fake root 已信任/失败退出 1+手工命令、--home/未配置实例、连接器停止时可用、容器不启动）；
   7. 经全局 CLI ingest（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/重名；宿主文件复制到
      `.ingest-tmp` 并改写请求、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→ 检索 →
      ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector download` 真实
@@ -67,7 +72,7 @@ STATUS_JSON_FIELDS = [
 ]
 INFO_JSON_FIELDS = [
     "install_format", "install_kind", "install_dir", "config_path",
-    "pat_file", "center_url", "control_entry", "source_version",
+    "pat_file", "center_url", "control_entry", "source_version", "mcp_url",
 ]
 DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
 CONNECTOR_PACKAGE_FILES = {
@@ -75,6 +80,7 @@ CONNECTOR_PACKAGE_FILES = {
     "connector-control.sh",
     "connector-cli.sh",
     "connector-cli-install.sh",
+    "connector-ca-trust.sh",
     "docker/connector-compose.yaml",
     "docs/connector.md",
     "docs/connector-setup.md",
@@ -118,6 +124,10 @@ def docker_env() -> dict[str, str]:
     env = os.environ.copy()
     if not env.get("DOCKER_CONFIG"):
         env["DOCKER_CONFIG"] = str(ROOT / "tmp" / "docker-config")
+    # 不继承外部宿主信任/端口覆盖变量；需要时由测试显式注入 fake root/fake sudo。
+    for k in ("CONNECTOR_CA_TRUST_ROOT", "CONNECTOR_CA_TRUST_EUID", "CONNECTOR_INSTALL_TRUST_CA",
+              "CENTER_INSTALL_TRUST_CA", "CONNECTOR_MCP_PORT"):
+        env.pop(k, None)
     # compose 以 shell 环境覆盖 env 文件中的默认值；验收栈使用短离线阈值验证 online=false。
     env["CONNECTOR_OFFLINE_AFTER"] = CONNECTOR_OFFLINE_AFTER
     return env
@@ -238,6 +248,8 @@ def main() -> int:
                         help="强制重新构建镜像与离线包（默认自动复用当前 HEAD 已有包/镜像）")
     parser.add_argument("--center-port", type=int, default=9153)
     parser.add_argument("--connector-port", type=int, default=9654)
+    parser.add_argument("--mcp-port", type=int, default=9665,
+                        help="自定义 MCP HTTP 回环端口（默认 9665；须空闲且不同于中心/连接器端口）")
     parser.add_argument("--work-dir", type=Path, default=None)
     args = parser.parse_args()
 
@@ -245,8 +257,11 @@ def main() -> int:
         raise FatalError("中心/连接器端口为保留端口，请改用其他端口")
     if args.center_port == args.connector_port:
         raise FatalError("中心端口与连接器端口不能相同")
-    if not H.port_is_free(args.center_port) or not H.port_is_free(args.connector_port):
-        raise FatalError("目标端口已被占用，请改用空闲端口")
+    if args.mcp_port in (args.center_port, args.connector_port, args.connector_port + 1):
+        raise FatalError("MCP 端口须为与中心/连接器端口不同的自定义空闲端口（默认 9665）")
+    for _p, _name in ((args.center_port, "中心"), (args.connector_port, "连接器"), (args.mcp_port, "MCP")):
+        if not H.port_is_free(_p):
+            raise FatalError(f"{_name}目标端口 {_p} 已被占用，请改用空闲端口")
 
     work = args.work_dir if args.work_dir else ROOT / "tmp" / "offline-e2e" / f"run-{uuid.uuid4().hex[:10]}"
     work = work.resolve()
@@ -281,7 +296,8 @@ def main() -> int:
             "FEEDSTOCK_CONNECTOR_HOME", "FEEDSTOCK_PAT", "FEEDSTOCK_PAT_FILE", "FEEDSTOCK_USERNAME",
             "CONNECTOR_INSTALL_DIR", "CONNECTOR_INSTALL_PROJECT", "CONNECTOR_INSTALL_PORT",
             "CONNECTOR_INSTALL_NON_INTERACTIVE", "CONNECTOR_INSTALL_CLI_DIR", "CONNECTOR_INSTALL_FORCE_CLI",
-            "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+            "CONNECTOR_CA_TRUST_ROOT", "CONNECTOR_CA_TRUST_EUID", "CONNECTOR_INSTALL_TRUST_CA",
+            "CONNECTOR_MCP_PORT", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
         ):
             env.pop(k, None)
         env["HOME"] = str(home)
@@ -319,17 +335,28 @@ def main() -> int:
         return proc
 
     def run_connector_installer(label: str, install_dir: Path, *, port: int, cli_dir_arg: Path | None,
-                                setup_args: list[str], timeout: float = 600) -> subprocess.CompletedProcess:
+                                setup_args: list[str], timeout: float = 600,
+                                mcp_port: int | None = None, trust: str = "no",
+                                env_overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         cmd = [
             "bash", str(connector_pkg / "install-connector.sh"), "--non-interactive",
             "--install-dir", str(install_dir), "--port", str(port),
             "--project-name", connector_project,
         ]
+        if mcp_port is not None:
+            cmd += ["--mcp-port", str(mcp_port)]
+        if trust == "no":
+            cmd += ["--no-trust-system-ca"]
+        elif trust == "yes":
+            cmd += ["--trust-system-ca"]
         if cli_dir_arg is not None:
             cmd += ["--cli-dir", str(cli_dir_arg)]
         if setup_args:
             cmd += ["--", *setup_args]
-        proc = run(cmd, cwd=connector_pkg, timeout=timeout, check=False, env=conn_env())
+        overrides = dict(env_overrides or {})
+        if trust == "env0":
+            overrides["CONNECTOR_INSTALL_TRUST_CA"] = "0"
+        proc = run(cmd, cwd=connector_pkg, timeout=timeout, check=False, env=conn_env(overrides))
         capture_proc(label, proc)
         return proc
 
@@ -355,12 +382,9 @@ def main() -> int:
         expect(isinstance(data, dict), f"{label} 输出不是 JSON 对象")
         return data
 
-    def mcp_probe(port: int, pat: str, ca, *, lan: bool = False) -> M.McpProbe:
-        if lan:
-            ip = M.lan_ipv4()
-            expect(ip is not None, "本机无可用非 loopback IPv4，无法验证非 loopback 拒绝")
-            return M.McpProbe(f"https://{ip}:{port}/mcp", pat, None, label="container-lan")
-        return M.McpProbe(f"https://127.0.0.1:{port}/mcp", pat, ca, label="container")
+    def mcp_probe(pat: str, *, label: str = "container") -> M.McpProbe:
+        """本地 MCP HTTP 回环客户端（容器 host 网络：宿主 127.0.0.1 直达容器内 MCP 监听）。"""
+        return M.McpProbe(f"http://127.0.0.1:{args.mcp_port}/mcp", pat, None, label=label)
 
     def capture_connector_logs(label: str, lines: int = 200) -> str:
         proc = run_cli(["logs", "--lines", str(lines)], label=label, timeout=120)
@@ -405,6 +429,7 @@ def main() -> int:
         expect_eq(data.get("control_entry"), str(install_dir / "connector.sh"), "info control_entry")
         expect_eq(data.get("center_url"), center_url, "info center_url")
         expect_eq(data.get("source_version"), version, "info source_version")
+        expect_eq(data.get("mcp_url"), f"http://127.0.0.1:{args.mcp_port}/mcp", "info mcp_url")
 
     def wait_cli_state(*, install_dir: Path, want_state: str, want_online,
                        prefix: list[str] | None = None, timeout: float = 45) -> dict:
@@ -491,7 +516,7 @@ def main() -> int:
     mcp_report: dict = {}
     download_report: dict = {}
     mcp_config_report: dict = {}
-    non_loopback_verified = False
+    ca_report: dict = {}
     try:
         log(f"检查离线包（HEAD {head_version}；当前版本已有包/镜像则复用）")
         build_args = ["--rebuild"] if args.rebuild else []
@@ -510,10 +535,11 @@ def main() -> int:
         expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
         expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
 
-        # 容器包内容：顶层 4 脚本 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
+        # 容器包内容：顶层 5 脚本 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
         actual_files = {str(p.relative_to(connector_pkg)) for p in connector_pkg.rglob("*") if p.is_file()}
-        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 4 脚本、无 skills/源码）")
-        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh"):
+        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 5 脚本、无 skills/源码）")
+        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
+                     "connector-ca-trust.sh"):
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
         expect(not (connector_pkg / "skills").exists(), "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
         expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
@@ -523,8 +549,8 @@ def main() -> int:
         expect(not any("feedstock-mcp" in f or "mcp-server" in f for f in actual_files),
                "连接器容器包不应包含旧独立 MCP 文件")
         ctl_text = (connector_pkg / "connector-control.sh").read_text(encoding="utf-8")
-        for token in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "mcp_config_host_path",
-                      "feedstock-connector download --project-id <uuid>"):
+        for token in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "cmd_ca", "mcp_config_host_path",
+                      "connector-ca-trust.sh", "feedstock-connector download --project-id <uuid>"):
             expect(token in ctl_text, f"容器包 connector-control.sh 缺少当前 MCP/download/ingest 实现 {token!r}")
         pinfo = load_package_info(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
         expect_eq(pinfo.get("contents"), "installer-control-cli-and-image", "连接器容器包 package-info contents")
@@ -549,10 +575,16 @@ def main() -> int:
         log("安装中心（离线镜像、自签部署 CA、启用连接器证书签发）")
         c_install = run(["bash", str(center_pkg / "install-center.sh"), "--non-interactive",
                          "--install-dir", str(center_install), "--host", "127.0.0.1", "--port", str(args.center_port),
-                         "--project-name", center_project, "--tls-mode", "self-signed", "--issuance", "on"],
+                         "--project-name", center_project, "--tls-mode", "self-signed", "--issuance", "on",
+                         "--no-trust-system-ca"],
                         timeout=1500, check=False)
         capture_proc("center:install", c_install)
         assert_rc(c_install, 0, "中心安装")
+        c_out = (c_install.stdout or "") + "\n" + (c_install.stderr or "")
+        expect("系统信任" in c_out and "跳过" in c_out, "中心安装输出应说明系统信任已跳过（--no-trust-system-ca）")
+        center_state = H.load_env_file(center_install / "install.env")
+        expect_eq(center_state.get("CA_TRUST_STATE"), "skipped", "中心离线安装 CA_TRUST_STATE")
+        expect_eq(center_state.get("CA_TRUST_INSTALLED"), "0", "中心离线安装 CA_TRUST_INSTALLED")
         c_status = run(["bash", str(center_install / "center.sh"), "status"], check=False)
         capture_proc("center:status", c_status)
         assert_rc(c_status, 0, "center.sh status")
@@ -612,11 +644,15 @@ def main() -> int:
             "--heartbeat-interval-ms", CONNECTOR_HEARTBEAT_MS,
         ]
         install_proc = run_connector_installer("connector:install", connector_install, port=args.connector_port,
-                                               cli_dir_arg=cli_dir, setup_args=setup_args)
+                                               cli_dir_arg=cli_dir, setup_args=setup_args,
+                                               mcp_port=args.mcp_port, trust="no")
         assert_rc(install_proc, 0, "连接器容器安装")
         iout = (install_proc.stdout or "") + "\n" + (install_proc.stderr or "")
         expect("Setup 完成" in iout, "安装输出未显示 Setup 完成")
         expect("connector.json" in iout and "pat.txt" in iout, "安装输出未给出 connector.json/PAT 位置")
+        expect("系统信任" in iout and "跳过" in iout, "容器安装输出应说明系统信任已跳过（--no-trust-system-ca）")
+        expect("ca trust" in iout, "容器安装跳过系统信任时应提示可运行 feedstock-connector ca trust")
+        expect(f"http://127.0.0.1:{args.mcp_port}/mcp" in iout, "容器安装输出应显示自定义 MCP 地址")
 
         # 布局、install.env、install-info、控制入口、无 skills
         for rel, want_mode in (
@@ -640,6 +676,9 @@ def main() -> int:
         expect(os.access(connector_install / "connector.sh", os.X_OK), "connector.sh 不可执行")
         expect_eq(H.sha256_file(connector_install / "connector.sh"),
                   H.sha256_file(connector_pkg / "connector-control.sh"), "connector.sh 应为包内模板副本")
+        expect((connector_install / "connector-ca-trust.sh").is_file(), "容器安装目录缺少 connector-ca-trust.sh")
+        expect_eq(H.sha256_file(connector_install / "connector-ca-trust.sh"),
+                  H.sha256_file(connector_pkg / "connector-ca-trust.sh"), "CA 信任辅助库应为包内副本")
         for rel in ("skills", "data/skills"):
             expect(not (connector_install / rel).exists(), f"连接器安装目录不应包含 {rel}")
         state = H.load_env_file(connector_install / "install.env")
@@ -648,6 +687,8 @@ def main() -> int:
         expect_eq(state.get("INSTALL_DIR"), str(connector_install), "install.env INSTALL_DIR")
         expect_eq(state.get("PROJECT_NAME"), connector_project, "install.env PROJECT_NAME")
         expect_eq(state.get("CONNECTOR_PORT"), str(args.connector_port), "install.env CONNECTOR_PORT")
+        expect_eq(state.get("MCP_PORT"), str(args.mcp_port), "install.env MCP_PORT 应为自定义端口")
+        expect_eq(state.get("CA_TRUST_STATE"), "skipped", "容器安装 install.env CA_TRUST_STATE")
         expect_eq(state.get("CONNECTOR_DATA_DIR"), str(connector_data), "install.env CONNECTOR_DATA_DIR")
         expect_eq(state.get("SOURCE_VERSION"), head_version, "install.env SOURCE_VERSION")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
@@ -675,6 +716,8 @@ def main() -> int:
         connector_cfg = json.loads(connector_cfg_text)
         connector_id = connector_cfg.get("connector_id") or ""
         expect(bool(connector_id) and re.match(r"^[0-9a-f-]{36}$", connector_id), "connector.json connector_id 非法")
+        expect_eq(connector_cfg.get("listen_port"), args.connector_port, "connector.json listen_port")
+        expect_eq(connector_cfg.get("mcp_listen_port"), args.mcp_port, "connector.json mcp_listen_port 应为自定义端口")
         connector_credential = connector_cfg.get("credential") or ""
         expect(connector_credential.startswith("fsc_") and len(connector_credential) >= 20,
                "connector.json credential 格式异常")
@@ -694,7 +737,8 @@ def main() -> int:
             assert_rc(p, 0, f"feedstock-connector {' '.join(cli_args)}")
         hp = run_cli(["--help"], label="connector:cli-help")
         hout = (hp.stdout or "") + (hp.stderr or "")
-        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例"):
+        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例",
+                      "ca download", "ca trust"):
             expect(token in hout, f"全局 CLI 帮助缺少 {token}")
         vp = run_cli(["--version"], label="connector:cli-version")
         vtxt = (vp.stdout or "").strip()
@@ -756,7 +800,7 @@ def main() -> int:
         stopped_cfg_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-stopped")
         stopped_cfg = parse_mcp_config("connector:mcp-config-stopped", stopped_cfg_proc)
         M.assert_mcp_config_data(
-            stopped_cfg, label="connector:mcp-config-stopped", port=args.connector_port, pat=alice_pat,
+            stopped_cfg, label="connector:mcp-config-stopped", mcp_port=args.mcp_port, pat=alice_pat,
             data_dir=connector_data, ca_file=connector_ca, install_kind="container",
         )
         expect_eq(container_id(connector_project, "connector"), "", "停止时 mcp config 不应启动连接器容器")
@@ -782,25 +826,27 @@ def main() -> int:
         expect_eq(connector_pat.read_bytes(), pat_bytes, "PAT 文件恢复后内容应一致")
         ok("status/info、online 三态、启停重启、logs 与挂载通过")
 
-        log("验证本地 MCP 端点（loopback /mcp、认证/Origin/方法/媒体类型/协议版本、非 loopback 403、PAT 缺失与轮换）")
-        probe = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        log("验证本地 MCP 端点（HTTP 回环、Host 白名单、认证/Origin/方法/媒体类型/协议版本、旧 HTTPS /mcp 404、仅回环监听、PAT 缺失与轮换）")
+        probe = mcp_probe(alice_pat)
         mcp_summary = M.expect_mcp_endpoint_contract(
             probe, mcp_spec, label="容器", expected_version=connector_app_version,
             forbidden=[alice_pat, connector_credential],
         )
+        M.expect_mcp_host_allowlist(args.mcp_port, alice_pat, mcp_spec, label="容器")
+        M.expect_mcp_local_surface(args.mcp_port, alice_pat, mcp_spec, label="容器")
+        M.expect_mcp_https_endpoint_gone(args.connector_port, ca_path, alice_pat, mcp_spec, label="容器")
         lan_ip = M.lan_ipv4()
-        if lan_ip is not None:
-            lan_probe = mcp_probe(args.connector_port, alice_pat, None, lan=True)
-            try:
-                M.expect_mcp_non_loopback(lan_probe, mcp_spec, label="容器 LAN")
-            except AssertionError:
-                raise
-            except Exception as exc:  # noqa: BLE001
-                raise AssertionError(f"非 loopback 请求未能到达连接器（{type(exc).__name__}）")
-            non_loopback_verified = True
-            log(f"  非 loopback 拒绝通过（{lan_ip} → 403 access.denied）")
-        else:
-            log("  WARN 本机无非 loopback IPv4；跳过非 loopback 实栈拒绝（连接器单测覆盖分类）")
+        M.expect_mcp_loopback_only(args.mcp_port, lan_ip, label="容器")
+        # 容器 host 网络：宿主可直接访问 MCP HTTP；容器无额外端口映射，仅挂载 /data。
+        conn_cid_mcp = container_id(connector_project, "connector")
+        expect(bool(conn_cid_mcp), "未找到运行中的连接器容器")
+        net_mode = run(["docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", conn_cid_mcp], check=False).stdout.strip()
+        expect_eq(net_mode, "host", "连接器容器应使用 host 网络（MCP HTTP 直接监听宿主回环）")
+        published = run(["docker", "port", conn_cid_mcp], check=False).stdout.strip()
+        expect_eq(published, "", "连接器容器不应发布额外端口映射（host 网络）")
+        expect_eq(container_mounts(connector_project, "connector"), ["/data"], "MCP 运行期间连接器仍只挂载 /data")
+        loopback_only_verified = True
+        log(f"  宿主可访问 http://127.0.0.1:{args.mcp_port}/mcp；仅回环监听（ss=127.0.0.1:{args.mcp_port}）；旧 HTTPS /mcp 404")
         # PAT 缺失：/mcp 503、mcp config 退出 2 并提示 setup；恢复后正常。
         pat_bytes = connector_pat.read_bytes()
         pat_mode = H.mode_of(connector_pat)
@@ -845,13 +891,25 @@ def main() -> int:
         M.expect_mcp_initialize(probe, mcp_spec, label="容器 PAT 恢复后", req_id=27)
         wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
         mcp_report.update({
-            "endpoint": "https://127.0.0.1:%d/mcp" % args.connector_port,
+            "endpoint": "http://127.0.0.1:%d/mcp" % args.mcp_port,
+            "mcp_port": args.mcp_port,
+            "https_endpoint": "removed (404 resource.not_found)",
             "server": mcp_summary.get("server"),
             "tools": mcp_summary.get("tools"),
-            "non_loopback_403": non_loopback_verified,
+            "host_allowlist": {
+                "allowed": [f"127.0.0.1:{args.mcp_port}", f"localhost:{args.mcp_port}",
+                            f"[::1]:{args.mcp_port}"],
+                "rejected": ["missing", "evil.example", "other-port", "no-port", "duplicate"],
+            },
+            "mcp_port_other_paths_404": ["/health", "/v1/projects/ingest", "/v1/files/content", "/", "/mcp/", "/MCP"],
+            "loopback_only": {"ss_listen": f"127.0.0.1:{args.mcp_port}",
+                              "lan_tcp_connect": "refused" if lan_ip else "not-tested"},
+            "container_network_mode": "host",
+            "published_ports": [],
+            "host_reaches_mcp_http": True,
             "pat_lifecycle": {"missing_503": True, "rotation_immediate": True, "config_exit_2": True},
         })
-        ok("本地 MCP 端点（loopback/认证/Origin/方法/媒体类型/协议版本/非 loopback/PAT 生命周期）通过")
+        ok("本地 MCP 端点（HTTP 回环/Host 白名单/认证/Origin/方法/媒体类型/协议版本/旧 HTTPS 404/仅回环/PAT 生命周期）通过")
 
         # 控制入口 ingest 帮助不再描述宿主只读挂载/--direct；说明 .ingest-tmp 复制改写与相对路径。
         ingest_help = run(["bash", str(connector_install / "connector.sh"), "ingest", "--help"], env=conn_env(), check=False)
@@ -1104,11 +1162,11 @@ def main() -> int:
         })
         ok("MCP 搜索/详情/访问申请错误映射、溯源字段与日志脱敏通过")
 
-        log("验证 mcp config（--client 可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA/指纹/data_dir/下载命令/mcpServers、--home、人读敏感提示、未 setup）")
+        log("验证 mcp config（--client HTTP URL 可直接粘贴并驱动 /mcp、--json 字段/URL/PAT/CA 保留/指纹/data_dir/下载命令/mcpServers、--home、人读敏感提示、未 setup）")
         cfg_proc = run_mcp_config(["mcp", "config", "--json"], label="connector:mcp-config-json")
         cfg_data = parse_mcp_config("connector:mcp-config-json", cfg_proc)
         M.assert_mcp_config_data(
-            cfg_data, label="connector:mcp-config-json", port=args.connector_port, pat=alice_pat,
+            cfg_data, label="connector:mcp-config-json", mcp_port=args.mcp_port, pat=alice_pat,
             data_dir=connector_data, ca_file=connector_ca, install_kind="container",
         )
         home_proc = run_mcp_config(
@@ -1117,7 +1175,7 @@ def main() -> int:
         )
         home_data = parse_mcp_config("connector:mcp-config-home-json", home_proc)
         M.assert_mcp_config_data(
-            home_data, label="connector:mcp-config-home-json", port=args.connector_port, pat=alice_pat,
+            home_data, label="connector:mcp-config-home-json", mcp_port=args.mcp_port, pat=alice_pat,
             data_dir=connector_data, ca_file=connector_ca, install_kind="container",
         )
         human_proc = run_mcp_config(
@@ -1126,10 +1184,13 @@ def main() -> int:
         assert_rc(human_proc, 0, "mcp config 人读退出码")
         expect_eq((human_proc.stderr or "").strip(), "", "mcp config 人读 stderr 应为空")
         htext = human_proc.stdout or ""
-        for token in (f"https://127.0.0.1:{args.connector_port}/mcp", alice_pat, "敏感", "勿写入日志",
+        for token in (f"http://127.0.0.1:{args.mcp_port}/mcp", "MCP 端口:",
+                      f"{args.mcp_port}（仅 127.0.0.1", "Host 白名单", "明文 HTTP 回环，无需 CA",
+                      alice_pat, "敏感", "勿写入日志",
                       str(connector_ca), str(connector_data), "/data", M.MCP_DOWNLOAD_COMMAND,
-                      "mcpServers", "mcp config --client", "仅同主机"):
+                      "mcpServers", "mcp config --client", "仅同主机", "ca trust"):
             expect(token in htext, f"容器 mcp config 人读输出缺少 {token!r}")
+        expect("https://127.0.0.1" not in htext, "容器 mcp config 人读输出不应再出现 HTTPS MCP URL")
         for forbidden in (connector_credential, "PRIVATE KEY", fixture_marker, host_marker, rel_marker,
                           dup_a_marker, dup_b_marker):
             expect(forbidden not in htext, "容器 mcp config 人读输出不应包含连接器凭据/私钥/原文")
@@ -1146,13 +1207,13 @@ def main() -> int:
         except Exception:  # noqa: BLE001
             raise AssertionError("mcp config --client 输出不是合法 JSON")
         client_entry = M.assert_mcp_client_config_data(
-            client_data, label="connector:mcp-config-client", port=args.connector_port, pat=alice_pat,
+            client_data, label="connector:mcp-config-client", mcp_port=args.mcp_port, pat=alice_pat,
         )
         expect_eq(client_entry, (cfg_data.get("mcpServers") or {}).get("feedstock_mcp"),
                   "mcp config --client 的 feedstock_mcp 应与 --json mcpServers 条目一致")
         expect("feedstock 本地 MCP 配置" not in (client_proc.stdout or ""),
                "mcp config --client stdout 不应混入人读文本")
-        client_probe = M.McpProbe.from_client_config(client_data, connector_ca, label="container-client-config")
+        client_probe = M.McpProbe.from_client_config(client_data, label="container-client-config")  # HTTP 回环，无需 CA
         M.expect_mcp_initialize(client_probe, mcp_spec, label="按 --client 配置", req_id=40,
                                 forbidden=mcp_forbidden)
         M.expect_mcp_tools_list(client_probe, mcp_spec, label="按 --client 配置", req_id=41,
@@ -1368,7 +1429,190 @@ def main() -> int:
         })
         ok("容器 download（.download-tmp、宿主校验/原子复制/清理、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
 
-        log("升级路径：同目录重跑安装器并验证 data/ 保留与旧 skills 清理")
+        log("验证容器宿主侧 ca download/ca trust（不调用 Docker、连接器停止时可用、不修改系统信任）")
+        ca_dir = work / "ca-cli"
+        ca_cwd = ca_dir / "cwd-default"
+        ca_cwd.mkdir(parents=True, exist_ok=True)
+        trusted_root = H.make_fake_trust_root(work / "trust-roots" / "container-trusted", connector_ca, trusted=True)
+        untrusted_root = H.make_fake_trust_root(work / "trust-roots" / "container-untrusted", connector_ca, trusted=False)
+        fake_bin = ca_dir / "fake-bin"
+        H.make_fake_sudo(fake_bin)
+        env_untrusted = {
+            "CONNECTOR_CA_TRUST_ROOT": str(untrusted_root),
+            "CONNECTOR_CA_TRUST_EUID": "1000",
+            "PATH": f"{fake_bin}:{conn_env()['PATH']}",
+        }
+        env_trusted = {"CONNECTOR_CA_TRUST_ROOT": str(trusted_root), "CONNECTOR_CA_TRUST_EUID": "1000"}
+        fake_anchor = untrusted_root / "usr" / "local" / "share" / "ca-certificates" / "feedstock-connector-ca.crt"
+        trusted_anchor = trusted_root / "usr" / "local" / "share" / "ca-certificates" / "feedstock-connector-ca.crt"
+        ca_bytes = connector_ca.read_bytes()
+        ca_cli_fp = H.cert_fingerprint(connector_ca)
+        env_before_ca = (connector_install / "install.env").read_bytes()
+
+        # 停止连接器：ca 命令不要求连接器运行，也不得启动容器或调用 Docker。
+        st_ca = run_cli(["stop"], label="ca:stop-connector", timeout=180)
+        assert_rc(st_ca, 0, "ca 测试前 stop 连接器")
+        wait_cli_state(install_dir=connector_install, want_state="stopped", want_online=False)
+        expect_eq(container_id(connector_project, "connector"), "", "ca 测试前连接器容器应已停止")
+
+        # ca download 默认写当前目录；只落文件，不改系统信任/实例 CA/install.env。
+        dl_default = run_cli(["--home", str(connector_install), "ca", "download"], label="ca:download-default",
+                             cwd=ca_cwd)
+        assert_rc(dl_default, 0, "ca download 默认")
+        default_file = ca_cwd / "feedstock-deployment-ca.crt"
+        expect(default_file.is_file(), "ca download 默认应写当前目录 feedstock-deployment-ca.crt")
+        expect_eq(default_file.read_bytes(), ca_bytes, "ca download 默认内容应与实例 CA 一致")
+        expect_eq(H.mode_of(default_file), 0o644, "ca download 目标文件权限")
+        dout = (dl_default.stdout or "") + "\n" + (dl_default.stderr or "")
+        for token in ("已导出部署 CA 到", str(default_file), "SHA-256", ca_cli_fp, "来源", "实例 CA",
+                      "未修改系统信任", "feedstock-connector ca trust"):
+            expect(token in dout, f"容器 ca download 人读输出缺少 {token!r}")
+        expect(not fake_anchor.exists(), "ca download 不应写入系统信任锚文件")
+        expect_eq((connector_install / "install.env").read_bytes(), env_before_ca, "ca download 不应修改 install.env")
+        expect_eq(connector_ca.read_bytes(), ca_bytes, "ca download 不应修改实例 CA")
+        expect_eq(container_id(connector_project, "connector"), "", "ca download 不应启动连接器容器")
+
+        # 已存在未 --force；--force --json；--out 嵌套。
+        stale = b"stale-container-ca-target\n"
+        default_file.write_bytes(stale)
+        dl_exists = run_cli(["--home", str(connector_install), "ca", "download"], label="ca:download-exists",
+                            cwd=ca_cwd)
+        assert_rc(dl_exists, 1, "ca download 目标已存在")
+        expect_eq((dl_exists.stdout or "").strip(), "", "ca download 目标已存在时 stdout 应为空")
+        expect("目标文件已存在" in (dl_exists.stderr or "") and "--force" in (dl_exists.stderr or ""),
+               "ca download 已存在诊断应说明目标已存在与 --force")
+        expect_eq(default_file.read_bytes(), stale, "ca download 未 --force 不应覆盖旧目标")
+        dl_force = run_cli(["--home", str(connector_install), "ca", "download", "--force", "--json"],
+                           label="ca:download-force-json", cwd=ca_cwd)
+        assert_rc(dl_force, 0, "ca download --force --json")
+        expect_eq((dl_force.stderr or "").strip(), "", "ca download --force --json stderr 应为空")
+        fdata = last_json_line(dl_force.stdout)
+        H.assert_ca_download_json(fdata, label="容器 ca download --force --json", ca_file=default_file,
+                                  sha256=ca_cli_fp, source="instance", bytes_=len(ca_bytes))
+        expect_eq(default_file.read_bytes(), ca_bytes, "ca download --force 应恢复正确 CA 内容")
+        out_nested = ca_dir / "nested" / "certs" / "deploy-ca.crt"
+        dl_out = run_cli(["--home", str(connector_install), "ca", "download", "--out", str(out_nested), "--json"],
+                         label="ca:download-out-json")
+        assert_rc(dl_out, 0, "ca download --out --json")
+        odata = last_json_line(dl_out.stdout)
+        H.assert_ca_download_json(odata, label="容器 ca download --out --json", ca_file=out_nested,
+                                  sha256=ca_cli_fp, source="instance", bytes_=len(ca_bytes))
+        expect_eq(out_nested.read_bytes(), ca_bytes, "ca download --out 内容应与实例 CA 一致")
+        expect_eq(H.mode_of(out_nested), 0o644, "ca download --out 文件权限")
+
+        # 中心获取：宿主侧临时移走本地 CA，并把实例 TLS 校验指向副本；ca download 经中心 /api/v1/ca 获取。
+        center_target = ca_dir / "from-center.crt"
+        ca_tls_copy = connector_secrets / "ca-tls-copy.crt"
+        ca_tls_copy.write_bytes(ca_bytes)
+        cfg_bytes_before = connector_config.read_bytes()
+        cfg_mode = H.mode_of(connector_config)
+        cfg_live = json.loads(cfg_bytes_before.decode("utf-8"))
+        cfg_live["ca_cert_file"] = "/data/secrets/ca-tls-copy.crt"
+        local_ca_backup = ca_dir / "local-ca-backup.crt"
+        os.replace(connector_ca, local_ca_backup)
+        try:
+            connector_config.write_text(json.dumps(cfg_live, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(connector_config, cfg_mode)
+            dl_center = run_cli(
+                ["--home", str(connector_install), "ca", "download", "--out", str(center_target), "--json"],
+                label="ca:download-from-center",
+            )
+            assert_rc(dl_center, 0, "ca download 本地 CA 缺失时应从中心获取")
+            cdata = last_json_line(dl_center.stdout)
+            H.assert_ca_download_json(cdata, label="容器 ca download 中心获取", ca_file=center_target,
+                                      sha256=ca_cli_fp, source="center", bytes_=len(ca_bytes))
+            expect_eq(center_target.read_bytes(), ca_bytes, "中心获取的 CA 内容应与部署 CA 一致")
+            expect(not connector_ca.exists(), "ca download 中心获取不应重建实例 secrets/ca.crt")
+        finally:
+            connector_config.write_bytes(cfg_bytes_before)
+            os.chmod(connector_config, cfg_mode)
+            os.replace(local_ca_backup, connector_ca)
+            try:
+                ca_tls_copy.unlink()
+            except OSError:
+                pass
+
+        # ca trust 非 TTY 未 --yes：退出 2；--yes 失败：退出 1 + 手工命令；fake root 已信任：退出 0。
+        t_notty = run_cli(["--home", str(connector_install), "ca", "trust", "--json"],
+                          label="ca:trust-notty-json", overrides=env_untrusted, timeout=60)
+        assert_rc(t_notty, 2, "ca trust 非 TTY 未 --yes")
+        expect_eq((t_notty.stderr or "").strip(), "", "ca trust 非 TTY --json stderr 应为空")
+        tdata = last_json_line(t_notty.stdout)
+        H.assert_ca_trust_json(tdata, label="容器 ca trust 非 TTY", ca_file=connector_ca, ca_fingerprint=ca_cli_fp,
+                               trusted=False, action="failed", manual_required=True, message_contains=("--yes", "终端"))
+        expect(not fake_anchor.exists(), "ca trust 非 TTY 不应写入 fake root 锚文件")
+        t_yes = run_cli(["--home", str(connector_install), "ca", "trust", "--yes", "--json"],
+                        label="ca:trust-yes-fail-json", overrides=env_untrusted, timeout=60)
+        assert_rc(t_yes, 1, "ca trust --yes 失败")
+        expect_eq((t_yes.stderr or "").strip(), "", "ca trust --yes --json stderr 应为空")
+        ydata = last_json_line(t_yes.stdout)
+        H.assert_ca_trust_json(ydata, label="容器 ca trust --yes 失败", ca_file=connector_ca,
+                               ca_fingerprint=ca_cli_fp, trusted=False, action="failed", manual_required=True,
+                               message_contains=("未安装",))
+        expect("sudo install" in (ydata.get("manual_command") or ""), "ca trust 失败手工命令应包含 sudo install")
+        expect(not fake_anchor.exists(), "ca trust --yes 失败不得写入 fake root 锚文件")
+        expect_eq(H.env_get(connector_install / "install.env", "CA_TRUST_STATE"), "not_installed",
+                  "ca trust 失败后 install.env CA_TRUST_STATE 应为 not_installed")
+        t_trusted = run_cli(["--home", str(connector_install), "ca", "trust", "--json"],
+                            label="ca:trust-already-json", overrides=env_trusted, timeout=60)
+        assert_rc(t_trusted, 0, "ca trust 已信任 --json")
+        adata = last_json_line(t_trusted.stdout)
+        H.assert_ca_trust_json(adata, label="容器 ca trust 已信任", ca_file=connector_ca,
+                               ca_fingerprint=ca_cli_fp, trusted=True, action="already_trusted",
+                               store=str(trusted_anchor))
+        expect_eq(H.env_get(connector_install / "install.env", "CA_TRUST_STATE"), "trusted",
+                  "ca trust 已信任后 install.env CA_TRUST_STATE 应为 trusted")
+        t_human = run_cli(["--home", str(connector_install), "ca", "trust"], label="ca:trust-already-human",
+                          overrides=env_trusted, timeout=60)
+        assert_rc(t_human, 0, "ca trust 已信任人读")
+        thout = (t_human.stdout or "") + (t_human.stderr or "")
+        expect("已受系统信任" in thout and "无需安装" in thout, "ca trust 已信任人读输出应说明已信任/无需安装")
+        expect("是否将部署 CA" not in thout, "已信任时不应再询问确认")
+
+        # --home 未配置实例：退出 2、stdout 空、提示安装；ca 帮助；不提供 ca status。
+        ca_empty = ca_dir / "empty-instance"
+        ca_empty.mkdir(parents=True, exist_ok=True)
+        for label, cli_args in (
+            ("ca:download-not-installed", ["--home", str(ca_empty), "ca", "download", "--json"]),
+            ("ca:trust-not-installed", ["--home", str(ca_empty), "ca", "trust", "--json"]),
+        ):
+            bad = run_cli(cli_args, label=label, timeout=60)
+            assert_rc(bad, 2, f"{label} 未配置实例")
+            expect_eq((bad.stdout or "").strip(), "", f"{label} 未配置实例 stdout 应为空")
+            expect("install.env" in (bad.stderr or "") or "安装" in (bad.stderr or ""),
+                   f"{label} 未配置实例错误应说明缺少安装/install.env")
+            expect("fspat_" not in (bad.stderr or ""), f"{label} 未配置实例错误不应包含 PAT 字面量")
+        ca_help = run_cli(["ca", "--help"], label="ca:help")
+        assert_rc(ca_help, 0, "ca --help")
+        chelp = (ca_help.stdout or "") + (ca_help.stderr or "")
+        for token in ("ca download", "ca trust", "--out", "--force", "--yes", "退出码"):
+            expect(token in chelp, f"容器 ca 帮助缺少 {token!r}")
+        ca_status = run_cli(["ca", "status"], label="ca:status-unknown")
+        assert_rc(ca_status, 2, "ca status 未提供")
+        expect("未知子命令" in (ca_status.stderr or ""), "ca status 应提示未知子命令")
+
+        # 全部 ca 命令在宿主侧执行：连接器仍停止、未启动容器。
+        expect_eq(container_id(connector_project, "connector"), "", "ca 命令不应启动连接器容器")
+        ca_report = {
+            "download_json_fields": H.CA_DOWNLOAD_JSON_FIELDS,
+            "trust_json_fields": H.CA_TRUST_JSON_FIELDS,
+            "host_side_execution": True,
+            "connector_stopped_ok": True,
+            "container_not_started": True,
+            "download": {"default_cwd": True, "out_nested": True, "force": True, "exists_fails": True,
+                         "source_instance": True, "source_center": True, "only_writes_file": True},
+            "trust": {"non_tty_exit_2": True, "yes_failure_exit_1_manual": True,
+                      "fake_root_already_trusted": True, "home_unconfigured_exit_2": True},
+            "system_trust_untouched": True,
+        }
+        # 恢复连接器运行，继续升级/重装。
+        start_ca = run_cli(["start"], label="ca:start-connector", timeout=180)
+        assert_rc(start_ca, 0, "ca 测试后 start 连接器")
+        wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
+        M.expect_mcp_initialize(mcp_probe(alice_pat, label="ca 后"), mcp_spec, label="ca 测试后", req_id=27)
+        ok("容器宿主侧 ca download/ca trust（实例/中心、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令、容器未启动）通过")
+
+        log("升级路径：同目录重跑安装器并验证 data/ 保留、自定义 MCP 端口保留与旧 skills 清理")
         for rel in ("skills/legacy", "data/skills/legacy"):
             d = connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
@@ -1380,17 +1624,21 @@ def main() -> int:
         before = data_marker(connector_install, upgrade_rels)
         installed_at = H.env_get(connector_install / "install.env", "INSTALLED_AT")
         upgrade_proc = run_connector_installer("connector:upgrade", connector_install, port=args.connector_port,
-                                               cli_dir_arg=None, setup_args=[])
+                                               cli_dir_arg=None, setup_args=[], trust="env0")
         assert_rc(upgrade_proc, 0, "连接器容器升级")
         uout = (upgrade_proc.stdout or "") + "\n" + (upgrade_proc.stderr or "")
         expect("安装完成" in uout, "升级输出未显示完成摘要")
         expect("数据目录" in uout, "升级输出未说明数据目录")
+        expect("系统信任" in uout and "跳过" in uout, "升级（CONNECTOR_INSTALL_TRUST_CA=0）应报告系统信任跳过")
+        expect(f"http://127.0.0.1:{args.mcp_port}/mcp" in uout, "升级输出应显示保留的自定义 MCP 地址")
         expect_eq(data_marker(connector_install, upgrade_rels), before, "升级后 data/ 与存储应保留")
         expect(not (connector_install / "skills").exists(), "升级后旧 skills/ 应清理")
         expect(not (connector_data / "skills").exists(), "升级后 data/skills 应清理")
         state = H.load_env_file(connector_install / "install.env")
         expect_eq(state.get("INSTALLED_AT"), installed_at, "升级应保留 INSTALLED_AT")
         expect_eq(state.get("INSTALL_KIND"), "container", "升级后 INSTALL_KIND")
+        expect_eq(state.get("MCP_PORT"), str(args.mcp_port), "升级未传 --mcp-port 应保留自定义 MCP 端口")
+        expect_eq(state.get("CA_TRUST_STATE"), "skipped", "升级（CONNECTOR_INSTALL_TRUST_CA=0）CA_TRUST_STATE")
         expect_eq(state.get("SOURCE_VERSION"), head_version, "升级后 SOURCE_VERSION")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(cli_path), "升级未显式 --cli-dir 时应保留全局 CLI 位置")
         expect(cli_path.is_file() and os.access(cli_path, os.X_OK), "升级后全局 CLI 应仍在原位置且可执行")
@@ -1410,8 +1658,10 @@ def main() -> int:
                "升级后 .ingest-tmp 不应残留任务目录")
         expect(not (connector_data / ".download-tmp").exists() or not any((connector_data / ".download-tmp").iterdir()),
                "升级后 .download-tmp 不应残留任务目录")
+        cfg_up = json.loads(connector_config.read_text(encoding="utf-8"))
+        expect_eq(cfg_up.get("mcp_listen_port"), args.mcp_port, "升级后 connector.json mcp_listen_port 应保留自定义端口")
         # 升级后 MCP 随新连接器容器恢复：initialize/tools/list/search。
-        probe_up = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        probe_up = mcp_probe(alice_pat, label="容器升级后")
         M.expect_mcp_initialize(probe_up, mcp_spec, label="容器升级后", req_id=30)
         M.expect_mcp_tools_list(probe_up, mcp_spec, label="容器升级后", req_id=31)
         r_up = probe_up.call_tool(
@@ -1475,8 +1725,15 @@ def main() -> int:
         ]
         reinstall_proc = run_connector_installer("connector:reinstall-from-data", connector_install,
                                                  port=args.connector_port, cli_dir_arg=cli_dir,
-                                                 setup_args=reinstall_args)
+                                                 setup_args=reinstall_args, trust="none",
+                                                 env_overrides={"CONNECTOR_CA_TRUST_ROOT": str(trusted_root)})
         assert_rc(reinstall_proc, 0, "从保留 data/ 重装")
+        rout = (reinstall_proc.stdout or "") + "\n" + (reinstall_proc.stderr or "")
+        expect("系统信任" in rout and "已信任" in rout, "重装（fake root 已信任）应报告系统信任已信任")
+        expect_eq(H.env_get(connector_install / "install.env", "CA_TRUST_STATE"), "trusted",
+                  "重装（fake root 已信任）CA_TRUST_STATE 应为 trusted")
+        expect_eq(H.env_get(connector_install / "install.env", "MCP_PORT"), str(args.mcp_port),
+                  "重装应保留自定义 MCP 端口")
         wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
         _, reinstalled = cli_json(["status", "--json"], label="connector:status-reinstalled")
         check_status(reinstalled, install_dir=connector_install, process_state="running", online=True, center_url=center_url)
@@ -1487,7 +1744,7 @@ def main() -> int:
         expect_eq(data_marker(connector_install, upgrade_rels), before, "重装后 data/ 与存储应保留")
         search_project(alice, project_name)
         # 从保留 data/ 重装后 MCP 立即恢复（同一 PAT/连接器身份）。
-        probe_re = mcp_probe(args.connector_port, alice_pat, connector_ca)
+        probe_re = mcp_probe(alice_pat, label="重装后")
         M.expect_mcp_initialize(probe_re, mcp_spec, label="重装后", req_id=33)
         r_re = probe_re.call_tool(
             "feedstock_search_projects", {"q": uniq_tag, "search_mode": "keyword", "top_k": 5}, req_id=34
@@ -1510,6 +1767,8 @@ def main() -> int:
         expect(not pointer_path.exists(), "指针指向自身卸载后应移除当前指针")
         expect(other_dir.is_dir(), "卸载不应删除其他实例目录")
         expect_eq(container_id(connector_project, "connector"), "", "彻底卸载后不应残留连接器容器")
+        expect(H.port_is_free(args.mcp_port), "彻底卸载后自定义 MCP 端口应释放")
+        expect(H.port_is_free(args.connector_port), "彻底卸载后连接器 HTTPS 端口应释放")
         # 5) 安装后采集的 connector.json 合法包含自身连接器凭据、不含 PAT/私钥/原文标记。
         expect(bool(connector_credential) and connector_credential in connector_cfg_text,
                "connector.json 应包含自身连接器凭据")
@@ -1551,11 +1810,14 @@ def main() -> int:
         ok("敏感扫描通过（输出/日志/安装信息无秘密）")
 
         print(f"  MCP: endpoint={mcp_report.get('endpoint')} tools={mcp_report.get('tools')} "
-              f"non_loopback_403={mcp_report.get('non_loopback_403')} "
+              f"https_endpoint={mcp_report.get('https_endpoint')} loopback_only={mcp_report.get('loopback_only')} "
               f"l2_request_access={mcp_report.get('request_access_pending')}", flush=True)
         print(f"  mcp config: fields={len(mcp_config_report.get('json_fields') or [])} "
               f"offline_when_stopped={mcp_config_report.get('offline_when_stopped')} "
               f"ca_fingerprint_matches={mcp_config_report.get('ca_fingerprint_matches')}", flush=True)
+        print(f"  ca CLI: host_side={ca_report.get('host_side_execution')} "
+              f"connector_stopped_ok={ca_report.get('connector_stopped_ok')} "
+              f"trust={ca_report.get('trust')}", flush=True)
         print(f"  download: bytes={download_report.get('bytes')} sha256={download_report.get('sha256')} "
               f"download_tmp_cleaned={download_report.get('download_tmp_cleaned')}", flush=True)
         success = True

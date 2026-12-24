@@ -17,7 +17,7 @@
 | 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
 | 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 | 项目工具由 `bash scripts/setup-env.sh` 安装到 `tmp/.toolchain`（已 gitignore）；`--full` 只安装缺失的系统依赖，不覆盖已有安装 |
 | 网络 | 首次构建需访问：`golang.google.cn`（Go 工具链）、`goproxy.cn`（Go 模块）、`registry.npmjs.org` 或 `registry.npmmirror.com`（npm）、`pypi.org`（Python 依赖）、`hf-mirror.com`（embedding 模型） | 全部可通过构建参数/环境变量覆盖；Docker Hub 直连不可达时使用本机已有基础镜像 |
-| 端口 | 宿主机仅需 `8443`（center）与 `9443`（连接器）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口（连接器仍为 9443） |
+| 端口 | 宿主机仅需 `8443`（center）、演示连接器 `9443,9444`（HTTPS）与 `9445,9446`（本地 MCP HTTP 回环）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口；演示连接器 HTTPS/MCP 端口由 `DEMO_CONNECTOR_PORTS`/`DEMO_CONNECTOR_MCP_PORTS` 覆盖 |
 | 浏览器（Web 验收） | Chrome/Edge + 信任组织 CA（见第 3 节） | 自动化用 Playwright + `ignoreHTTPSErrors`（仅测试） |
 
 ### 1.1 项目工具链与干净 Ubuntu 22.04
@@ -37,8 +37,8 @@
 
 | 环境 / 形态 | Compose 项目 | 中心端口 | 连接器端口（HTTPS / MCP HTTP） |
 | --- | --- | --- | --- |
-| 开发/自动化验收 | `feedstock` | 8443 | 9443,9444（连接器 9443；MCP 端口按实例 `mcp_listen_port` 单独分配） |
-| 人工验收 | `feedstock-demo` | 8543 | 9543,9544（连接器 9543；MCP 端口按实例 `mcp_listen_port` 单独分配） |
+| 开发/自动化验收 | `feedstock` | 8443 | 9443,9444 / **9445,9446**（MCP HTTP 回环，显式配置） |
+| 人工验收 | `feedstock-demo` | 8543 | 9543,9544 / **9545,9546**（MCP HTTP 回环，显式配置） |
 | 生产安装（中心/连接器容器包） | `feedstock-center` / `feedstock-connector` | 9043 | 9044 / 9045 |
 | Windows 生产连接器（托盘/独立包） | — | — | 9045 / 9046 |
 
@@ -514,8 +514,8 @@ cd web && npm run check                 # typecheck + 单测 + build
 # 本地 MCP/下载：由连接器单测（src/connector/test/mcp*.test.ts、download.test.ts）与下方连接器测试/部署实栈门禁覆盖
 
 # 部署与安装：中心 Linux 安装器/发布包 + 连接器独立包/容器包端到端
-bash scripts/e2e-installers.sh          # 先跑仓库根 6 个连接器测试（含 download/mcp config）；再用独立项目 feedstock-eval-17、端口 9143/9644 验证中心安装器 + 连接器独立包安装/升级/卸载与全局 CLI
-bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载、ingest/download 任务临时目录与本地 MCP
+bash scripts/e2e-installers.sh          # 先跑仓库根 7 个连接器测试（含 CA 信任库、download/mcp config/ca）；再用独立项目 feedstock-eval-17、端口 9143/9644（MCP 9645）验证中心安装器 + 连接器独立包安装/升级/卸载、MCP HTTP、CA 信任与 CLI ca
+bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载、ingest/download 任务临时目录、MCP HTTP 回环、CA 信任与 CLI ca
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
 bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/

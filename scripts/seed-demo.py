@@ -73,10 +73,13 @@ GROUPS = [
 ]
 
 # 连接器端口可由 DEMO_CONNECTOR_PORTS / --connector-ports 覆盖（按顺序对应 zhangwei、wangqiang）；
+# 本地 MCP HTTP 回环端口可由 DEMO_CONNECTOR_MCP_PORTS / --connector-mcp-ports 覆盖（默认 9445,9446；
+# 独立演示默认 9545,9546，见 scripts/demo.sh）。两个连接器的 MCP 端口必须显式分配：否则默认
+# `listen_port + 1` 会让第一个连接器的 MCP 端口与第二个连接器的 HTTPS 端口冲突。
 # 容器名前缀可由 CONNECTOR_CONTAINER_PREFIX / --connector-prefix 覆盖，用于隔离开发演示与独立部署演示。
 CONNECTORS = [
-    {"key": "zhangwei", "owner": "zhangwei", "port": 9443, "label": "张伟的本机连接器"},
-    {"key": "wangqiang", "owner": "wangqiang", "port": 9444, "label": "王强的本机连接器"},
+    {"key": "zhangwei", "owner": "zhangwei", "port": 9443, "mcp_port": 9445, "label": "张伟的本机连接器"},
+    {"key": "wangqiang", "owner": "wangqiang", "port": 9444, "mcp_port": 9446, "label": "王强的本机连接器"},
 ]
 DEFAULT_CONNECTOR_PREFIX = "feedstock-dev-demo-connector"
 
@@ -506,7 +509,8 @@ def establish_api(base: str, origin: str, ca: str, username: str, candidates: li
     return api, {"pat": pat, "user": me.data}
 
 
-def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, connector_id: str, credential: str, owner_key: str, port: int) -> Path:
+def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, connector_id: str, credential: str,
+                           owner_key: str, port: int, mcp_port: int) -> Path:
     cfg = {
         "connector_id": connector_id,
         "credential": credential,
@@ -514,6 +518,7 @@ def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, conne
         "ca_cert_file": str(certs_dir / "ca.crt"),
         "listen_host": "0.0.0.0",
         "listen_port": port,
+        "mcp_listen_port": mcp_port,
         "tls_cert_file": str(certs_dir / "connector.crt"),
         "tls_key_file": str(certs_dir / "connector.key"),
         "public_fetch_url": f"https://localhost:{port}/v1/files/content",
@@ -597,6 +602,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--ca-cert", default="")
     ap.add_argument("--center-port", default="")
     ap.add_argument("--connector-ports", default="", help="两个连接器宿主机端口，逗号分隔，默认 9443,9444（或 DEMO_CONNECTOR_PORTS）")
+    ap.add_argument("--connector-mcp-ports", default="", help="两个连接器本地 MCP HTTP 回环端口，逗号分隔，默认 9445,9446（或 DEMO_CONNECTOR_MCP_PORTS）")
     ap.add_argument("--connector-prefix", default="", help="连接器容器名前缀（或 CONNECTOR_CONTAINER_PREFIX）")
     args = ap.parse_args(argv)
 
@@ -624,7 +630,29 @@ def main(argv: list[str]) -> int:
     for port in connector_ports:
         if not 1 <= port <= 65535:
             raise RuntimeError(f"连接器端口超出范围: {port}")
-    connector_specs = [{**cspec, "port": p} for cspec, p in zip(CONNECTORS, connector_ports)]
+    connector_mcp_ports_raw = (
+        args.connector_mcp_ports
+        or os.environ.get("DEMO_CONNECTOR_MCP_PORTS")
+        or env.get("DEMO_CONNECTOR_MCP_PORTS")
+        or ",".join(str(c["mcp_port"]) for c in CONNECTORS)
+    )
+    try:
+        connector_mcp_ports = [int(x.strip()) for x in connector_mcp_ports_raw.split(",") if x.strip()]
+    except ValueError as exc:
+        raise RuntimeError(f"连接器 MCP 端口配置非法: DEMO_CONNECTOR_MCP_PORTS={connector_mcp_ports_raw!r}") from exc
+    if len(connector_mcp_ports) != len(CONNECTORS):
+        raise RuntimeError(f"DEMO_CONNECTOR_MCP_PORTS 需要 {len(CONNECTORS)} 个端口，实际: {connector_mcp_ports_raw!r}")
+    for port in connector_mcp_ports:
+        if not 1 <= port <= 65535:
+            raise RuntimeError(f"连接器 MCP 端口超出范围: {port}")
+    all_reserved = [center_port_int, *connector_ports]
+    if len(set(connector_mcp_ports)) != len(connector_mcp_ports) or any(p in all_reserved for p in connector_mcp_ports):
+        raise RuntimeError(
+            f"连接器 MCP 端口必须互不相同且不同于中心/连接器端口（MCP={connector_mcp_ports}，"
+            f"中心={center_port_int}，连接器={connector_ports}）"
+        )
+    connector_specs = [{**cspec, "port": p, "mcp_port": mp}
+                       for cspec, p, mp in zip(CONNECTORS, connector_ports, connector_mcp_ports)]
     connector_prefix = args.connector_prefix or env.get("CONNECTOR_CONTAINER_PREFIX") or DEFAULT_CONNECTOR_PREFIX
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", connector_prefix):
         raise RuntimeError(f"连接器容器名前缀非法: {connector_prefix!r}")
@@ -729,7 +757,7 @@ def main(argv: list[str]) -> int:
         groups[gspec["key"]] = {"group_id": g["group_id"], "name": g["name"], "owner": gspec["owner"], "members": gspec["members"]}
 
     connectors: dict[str, dict] = {}
-    log("创建并启动演示连接器（" + " / ".join(f"{c['owner']} {c['port']}" for c in connector_specs) + "）")
+    log("创建并启动演示连接器（" + " / ".join(f"{c['owner']} HTTPS {c['port']} MCP {c['mcp_port']}" for c in connector_specs) + "）")
     for cspec in connector_specs:
         owner = users[cspec["owner"]]
         r = owner["api"].call("POST", "/connectors/create")
@@ -738,7 +766,8 @@ def main(argv: list[str]) -> int:
         conn = r.data["connector"]
         credential = r.data["credential"]
         cfg_path = write_connector_config(
-            demo_dir, certs_dir, base_url, conn["connector_id"], credential, cspec["key"], cspec["port"]
+            demo_dir, certs_dir, base_url, conn["connector_id"], credential, cspec["key"],
+            cspec["port"], cspec["mcp_port"],
         )
         container = start_connector(repo_root, demo_dir, cspec["key"], cfg_path, connector_prefix)
         detail = wait_connector_online(admin, conn["connector_id"], cspec["key"])
@@ -746,6 +775,7 @@ def main(argv: list[str]) -> int:
             "connector_id": conn["connector_id"],
             "owner": cspec["owner"],
             "port": cspec["port"],
+            "mcp_port": cspec["mcp_port"],
             "label": cspec["label"],
             "config_path": str(cfg_path),
             "container": container,
@@ -1132,6 +1162,7 @@ def main(argv: list[str]) -> int:
                 "connector_id": v["connector_id"],
                 "owner": v["owner"],
                 "port": v["port"],
+                "mcp_port": v["mcp_port"],
                 "label": v["label"],
                 "fetch_url": v["fetch_url"],
                 "config_path": v["config_path"],

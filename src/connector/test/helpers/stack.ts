@@ -22,32 +22,46 @@ export function sha256(data: string | Buffer): string {
   return createHash('sha256').update(data).digest('hex');
 }
 
+let freePortCounter = 0;
+
 export function getFreePort(host = '0.0.0.0'): Promise<number> {
-  // Pick a random port from a non-ephemeral range instead of asking the OS for port 0:
-  // sequential ephemeral allocation would hand out port+1 to the next call, colliding with
-  // default MCP ports (listen_port + 1) in parallel test files.
-  return new Promise((resolvePromise, reject) => {
-    let attempts = 0;
-    const tryOnce = (): void => {
-      attempts += 1;
-      const candidate = 20_000 + Math.floor(Math.random() * 40_000);
+  // Allocate ports deterministically per test process so parallel test files never share a
+  // port+1 (the default MCP port), while still verifying the port and its successor are bindable.
+  // pid bucket (0..199) * 200 gives each process a disjoint 200-port range in 20000..59999.
+  const probeHost = host === '0.0.0.0' ? '0.0.0.0' : host;
+  const bucket = process.pid % 200;
+  const canBind = (port: number): Promise<boolean> =>
+    new Promise((resolvePromise) => {
       const srv = createServer();
       const onError = (): void => {
         srv.off('listening', onListening);
-        if (attempts >= 200) reject(new Error('unable to allocate a free port'));
-        else tryOnce();
+        resolvePromise(false);
       };
       const onListening = (): void => {
         srv.off('error', onError);
-        srv.close(() => resolvePromise(candidate));
+        srv.close(() => resolvePromise(true));
       };
       srv.once('error', onError);
       srv.once('listening', onListening);
-      srv.listen(candidate, host);
+      srv.listen(port, probeHost);
+    });
+  return new Promise((resolvePromise, reject) => {
+    const tryOnce = (): void => {
+      freePortCounter += 1;
+      if (freePortCounter > 100) {
+        reject(new Error('unable to allocate a free port'));
+        return;
+      }
+      const candidate = 20_000 + bucket * 200 + (freePortCounter - 1) * 2;
+      void (async () => {
+        if ((await canBind(candidate)) && (await canBind(candidate + 1))) resolvePromise(candidate);
+        else tryOnce();
+      })();
     };
     tryOnce();
   });
 }
+
 export interface SnapshotFileSpec {
   path: string;
   content: string | Buffer;

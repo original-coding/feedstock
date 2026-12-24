@@ -11,8 +11,9 @@
 #   - 默认构建 center/embedding 镜像；--no-build 使用已有镜像（更快）。
 #   - 构建连接器 dist（缺失时用 Docker node 镜像构建，不要求宿主机 Node/npm；--skip-connector-build 时跳过）。
 #   - 调用 scripts/seed-demo.py 通过公开 API 写入固定演示账号、12 个演示项目、授权与审计；
-#     以 Docker 容器启动两个连接器（前缀/端口由 compose.env 的 CONNECTOR_CONTAINER_PREFIX / DEMO_CONNECTOR_PORTS 决定，
-#     开发演示默认 feedstock-dev-demo-connector-* / 9443,9444；独立部署见 docs/demo-deploy.md）并保持运行，供浏览器取数。
+#     以 Docker 容器启动两个连接器（前缀/端口由 compose.env 的 CONNECTOR_CONTAINER_PREFIX / DEMO_CONNECTOR_PORTS /
+#     DEMO_CONNECTOR_MCP_PORTS 决定，开发演示默认 feedstock-dev-demo-connector-* / 9443,9444，MCP HTTP 回环 9445,9446；
+#     独立部署见 docs/demo-deploy.md）并保持运行，供浏览器取数。
 #   - 结束后演示栈与连接器保持运行；演示账号、URL 与数据摘要写入 tmp/demo/DEMO-SUMMARY.md。
 #   - 隔离：独立演示部署通过 COMPOSE_PROJECT_NAME/COMPOSE_NETWORK/CENTER_PORT/CENTER_IMAGE/EMBEDDING_IMAGE
 #     等环境变量与开发栈并存；本脚本自身不写死项目名/端口/容器名。
@@ -91,8 +92,10 @@ python3 "$SCRIPT_DIR/seed-demo.py" --repo-root "$ROOT" --demo-dir "$ROOT/tmp/dem
 port="$(center_port)"
 sum="$ROOT/tmp/demo/DEMO-SUMMARY.md"
 conn_ports="$(env_get DEMO_CONNECTOR_PORTS || true)"; conn_ports="${conn_ports:-9443,9444}"
+conn_mcp_ports="$(env_get DEMO_CONNECTOR_MCP_PORTS || true)"; conn_mcp_ports="${conn_mcp_ports:-9445,9446}"
 conn_prefix="$(env_get CONNECTOR_CONTAINER_PREFIX || true)"; conn_prefix="${conn_prefix:-feedstock-dev-demo-connector}"
 IFS=',' read -r conn_port_1 conn_port_2 _rest <<< "$conn_ports"
+IFS=',' read -r conn_mcp_port_1 conn_mcp_port_2 _mcp_rest <<< "$conn_mcp_ports"
 project="$(compose_project_name)"
 if [ -f "$ROOT/../deploy.env" ] || [ "${FEEDSTOCK_DEPLOYED:-0}" = "1" ]; then
   reset_hint="$(cd "$ROOT/.." && pwd)/demo.sh up"
@@ -113,7 +116,7 @@ feedstock 演示环境已就绪：
              wangqiang / DemoUser123（王强，研发负责人 / 资源所有者）
              chenjing / DemoUser123（陈静，市场专员 / 普通用户）
   演示数据   12 个项目、2 个在线连接器、2 个用户组、pending/active/rejected/revoked 授权与审计记录
-  连接器     由 Docker 容器 ${conn_prefix}-zhangwei / ${conn_prefix}-wangqiang 运行（host 网络，${conn_port_1}/${conn_port_2}）
+  连接器     由 Docker 容器 ${conn_prefix}-zhangwei / ${conn_prefix}-wangqiang 运行（host 网络，HTTPS ${conn_port_1}/${conn_port_2}；本地 MCP HTTP 回环 ${conn_mcp_port_1}/${conn_mcp_port_2}）
   说明文档   ${sum#$ROOT/}
   演示动线   docs/demo.md
   重置数据   ${reset_hint}

@@ -25,6 +25,7 @@ CONNECTOR_PACKAGE_INPUT_PATHS = (
     "scripts/connector-control.sh",
     "scripts/connector-cli.sh",
     "scripts/connector-cli-install.sh",
+    "scripts/connector-ca-trust.sh",
     "scripts/package-connector.sh",
     "docs/connector.md",
     "docs/connector-setup.md",
@@ -42,6 +43,7 @@ CONTAINER_PACKAGE_INPUT_PATHS = (
     "scripts/connector-control.sh",
     "scripts/connector-cli.sh",
     "scripts/connector-cli-install.sh",
+    "scripts/connector-ca-trust.sh",
     "scripts/package-connector-container.sh",
     "docs/connector.md",
     "docs/connector-setup.md",
@@ -361,3 +363,90 @@ def inspect_zip(path: Path | str, required: list[str]) -> dict:
 
 def valid_package_commit(commit: str) -> bool:
     return bool(re.match(r"^[0-9a-f]{40}$", (commit or "").lower()))
+
+
+# ---------------------------------------------------------------------------
+# CLI ca / 系统信任测试辅助（fake root 与 fake 命令，不触碰宿主信任）
+# ---------------------------------------------------------------------------
+CA_DOWNLOAD_JSON_FIELDS = ["ca_file", "sha256", "source", "bytes"]
+CA_TRUST_JSON_FIELDS = [
+    "ca_file", "ca_fingerprint", "platform", "trusted", "action", "store", "manual_command", "message",
+]
+FAKE_TRUST_OS_RELEASE = 'PRETTY_NAME="Fake Trust Test OS"\nID=ubuntu\nID_LIKE=debian\n'
+
+
+def make_fake_trust_root(base: Path | str, ca_path: Path | str | None, *, trusted: bool,
+                         os_id: str = "ubuntu") -> Path:
+    """在测试工作目录构造 fake 系统根：`/etc/os-release`、CA bundle 与锚目录（不写真实 `/etc`）。
+
+    trusted=True 时 bundle 含部署 CA（`openssl verify` 判定已信任）；False 时 bundle 为空。
+    配合 `CONNECTOR_CA_TRUST_ROOT` 让辅助库/安装器/CLI 在隔离根上检查信任，不改宿主信任。
+    """
+    root = Path(base)
+    (root / "etc" / "ssl" / "certs").mkdir(parents=True, exist_ok=True)
+    (root / "usr" / "local" / "share" / "ca-certificates").mkdir(parents=True, exist_ok=True)
+    (root / "etc" / "os-release").write_text(
+        FAKE_TRUST_OS_RELEASE.replace("ubuntu", os_id), encoding="utf-8"
+    )
+    bundle = root / "etc" / "ssl" / "certs" / "ca-certificates.crt"
+    if trusted and ca_path is not None:
+        bundle.write_bytes(Path(ca_path).read_bytes())
+    else:
+        bundle.write_text("", encoding="utf-8")
+    return root
+
+
+def make_fake_sudo(bin_dir: Path | str) -> Path:
+    """在 fake PATH 目录写一个必定失败的 `sudo`（非免密 sudo 场景，不触达真实提权）。"""
+    d = Path(bin_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    sudo = d / "sudo"
+    sudo.write_text("#!/usr/bin/env bash\necho 'sudo: a password is required' >&2\nexit 1\n", encoding="utf-8")
+    os.chmod(sudo, 0o755)
+    return sudo
+
+
+def assert_ca_download_json(data: dict, *, label: str, ca_file: Path | str, sha256: str, source: str,
+                            bytes_: int) -> None:
+    fields = list(data.keys())
+    if fields != CA_DOWNLOAD_JSON_FIELDS:
+        raise AssertionError(f"{label} ca download --json 字段/顺序不一致: {fields}")
+    if data.get("ca_file") != str(ca_file):
+        raise AssertionError(f"{label} ca_file 不一致: {data.get('ca_file')!r}")
+    if data.get("sha256") != sha256:
+        raise AssertionError(f"{label} sha256 与 CA 指纹不一致")
+    if data.get("source") != source:
+        raise AssertionError(f"{label} source 期望 {source}，实际 {data.get('source')!r}")
+    if data.get("bytes") != bytes_:
+        raise AssertionError(f"{label} bytes 期望 {bytes_}，实际 {data.get('bytes')!r}")
+
+
+def assert_ca_trust_json(data: dict, *, label: str, ca_file: Path | str, ca_fingerprint: str,
+                         trusted: bool, action: str, store: str | None = None,
+                         manual_required: bool = False, message_contains: tuple[str, ...] = ()) -> None:
+    fields = list(data.keys())
+    if fields != CA_TRUST_JSON_FIELDS:
+        raise AssertionError(f"{label} ca trust --json 字段/顺序不一致: {fields}")
+    if data.get("ca_file") != str(ca_file):
+        raise AssertionError(f"{label} ca_file 不一致: {data.get('ca_file')!r}")
+    if data.get("ca_fingerprint") != ca_fingerprint:
+        raise AssertionError(f"{label} ca_fingerprint 与 CA 指纹不一致")
+    if data.get("platform") != "linux":
+        raise AssertionError(f"{label} platform 期望 linux，实际 {data.get('platform')!r}")
+    if data.get("trusted") is not trusted:
+        raise AssertionError(f"{label} trusted 期望 {trusted}，实际 {data.get('trusted')!r}")
+    if data.get("action") != action:
+        raise AssertionError(f"{label} action 期望 {action}，实际 {data.get('action')!r}")
+    if store is not None and data.get("store") != store:
+        raise AssertionError(f"{label} store 期望 {store!r}，实际 {data.get('store')!r}")
+    manual = data.get("manual_command")
+    if manual_required and not (isinstance(manual, str) and len(manual) > 0):
+        raise AssertionError(f"{label} manual_command 应给出非空手工命令")
+    if not manual_required and action == "already_trusted" and manual is not None:
+        raise AssertionError(f"{label} already_trusted 时 manual_command 应为 null")
+    message = data.get("message") or ""
+    if not isinstance(message, str) or not message:
+        raise AssertionError(f"{label} message 为空")
+    for token in message_contains:
+        if token not in message:
+            raise AssertionError(f"{label} message 缺少 {token!r}")

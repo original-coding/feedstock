@@ -80,3 +80,19 @@ Write scope: `tests/deploy/**`、`scripts/e2e-installers.sh`、`scripts/e2e-offl
 - 中心离线包：`feedstock-center-24f5cf2c1-linux-amd64.tar.gz` 10 文件、390,990,412 字节、sha256 `01c455b3…`；容器离线包：`feedstock-connector-24f5cf2c1-linux-amd64.tar.gz` 12 文件、70,656,452 字节、sha256 `d7ff5110…`（`image_tar_sha256=8af16c47…`）。
 - 未覆盖/人工项：Windows 原生安装/托盘/CLI PATH/指针 ACL/卸载、Windows 本地 HTTP `/mcp`/`mcp config`/`download`/`ca`/证书存储（静态与单测）；Linux 真实 root/免密 sudo 写入系统信任成功路径（fake root/fake sudo 覆盖已信任/失败/跳过）；交互式 sudo 密码输入；真实多机/NAT、浏览器人工信任、CRL/OCSP、systemd/Windows Service；L5 真实业务语料；人工验收环境 `feedstock-demo` 未更新。
 - 评审要点：`mcp_checks.py` 的 Host 断言使用原始 `http.client`（不自动补 Host）与 `ss -ltnH`；`ca` 测试全部落在 fake root + fake sudo + `CONNECTOR_CA_TRUST_EUID=1000`，不读写真实 `/etc`/`/usr`；`e2e-installers` 验证包与最终包因构建时间戳不同哈希不同但同 commit/输入；`npm test` 与 `contract-check` 的随机端口抖动来自测试 `getFreePort` 在并行文件间被抢占，非本次改动引入，重跑与 `e2e.sh` 内均通过。
+
+### 最终复核（实现提交 `7f20540a9`；在端口分配加固后全量重跑，取代上文 `24f5cf2c1` 的包摘要与耗时）
+
+- 追加提交：`24f41bf`（状态轮询固定目标实例与跳过信任断言修正）、`0ed3839`（从保留 `data/` 重装沿用已保存 MCP 端口的产品最小修复）、`24f5cf2`（standalone 重装断言）、`7f20540`（测试端口分配加固：`src/connector/test/helpers/stack.ts` 的 `getFreePort` 按进程分配互不重叠端口段并校验 `+1`；`test-standalone-install.sh`/`test-control-entry.sh` 的 `free_port` 校验 `+1..+4` 并持久化序号）；随后仅验收记录/题单文字提交。
+- 最终门禁（均退出码 0，实现提交 `7f20540`）：
+  - `cd src/connector && npm test`：273/273（加固后连续 3 次运行通过；`e2e.sh` 内 contract-check 再通过）；`npm run typecheck` 通过。
+  - 7 个 shell 脚本：ca 75、control 1018、global 858、container 619、standalone 489、windows 117、skill 38/38 均通过（e2e-installers 内 7/7 通过）。
+  - `bash scripts/package-skills.sh`：9 文件、53,080 字节、sha256 `24a3ae2b…`。
+  - `bash scripts/package-connector.sh`：22s 通过；`bash scripts/package-connector-container.sh`：11s 通过。
+  - `bash scripts/e2e-installers.sh`：157s（验证 74.9s）；29/29；敏感扫描 167 目标/16 秘密/5 模式 → 0 命中；端口 9143/9644/9645 空闲；验证包 Linux `6daadca4…` / Windows `de8dee4e…`、中心包 `f3705695…`。
+  - `bash scripts/e2e-offline-packages.sh --rebuild`：189s；通过；85 目标（mcp config 12 仅 PAT 例外）/15 秘密/5 模式 → 0 命中；端口 9153/9654/9665 空闲。
+  - `bash scripts/contract-check.sh`：21s 通过；`bash scripts/e2e.sh --with-gates`：269s 全绿（reset 2s、dev-up 16s、后端 60/60 49s、连接器包+smoke 24s、Web 80s、日志扫描 0 命中、docs 1s、Go 69s、contract 21s、embedding 2s、web check 3s）。
+  - `bash scripts/check-docs.sh`：OK（79 Markdown/794 链接；README 87/120、AGENTS 101/180）；`git -c core.whitespace=cr-at-eol diff --check` 通过。
+- 最终包摘要（`7f20540`）：连接器 Linux 43 文件、44,146,888 字节、sha256 `a3cd0fcf1eb1c27dbcabe2ca8bb09d7adc59fd955ed1a411a5f31675d6d29c17`（`e2e.sh` 最终重建；`6daadca4…` 用于验证）；Windows 50 文件、33,441,106 字节、sha256 `045affb107c07aa0dcc1a899d1df4afd82d140b1422b2aa1ed9726f8729c66b1`（`de8dee4e…` 用于验证）；中心源码包 `feedstock-center-7f20540a9.tar.gz` 348 文件、6,072,937 字节、sha256 `87d46de1…`；中心离线包 `feedstock-center-7f20540a9-linux-amd64.tar.gz` 10 文件、390,990,315 字节、sha256 `ee64c151…`；容器离线包 `feedstock-connector-7f20540a9-linux-amd64.tar.gz` 12 文件、70,656,181 字节、sha256 `1facd510…`（`image_tar_sha256=1853fcf0…`）。
+- 最终 HEAD 复跑（验收记录/题单文字提交）：复用 `tmp/center-package/feedstock-center-7f20540a9.tar.gz` 与最终连接器包执行 `bash scripts/e2e-installers.sh --no-build` 通过；`bash scripts/check-docs.sh`、`cd src/connector && npm test`、`npm run typecheck`、`git -c core.whitespace=cr-at-eol diff --check` 均通过。
+- 说明：上文章节中 `24f5cf2c1` 的包摘要/耗时已被本节 `7f20540` 重跑结果取代；产品行为、测试断言与文档口径一致。

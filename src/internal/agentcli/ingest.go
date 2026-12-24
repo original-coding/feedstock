@@ -34,7 +34,7 @@ const ingestHelp = `用法:
 
 说明:
   - 只读取部署配置、PAT 与请求源文件；不读取或修改其他连接器数据。
-  - 容器安装形态允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入由调用方沙箱授权。
+  - 容器安装形态允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入是接入流程的正常步骤。
   - 不提供 PAT/配置覆盖参数；不包含任何运维命令。
   - 需要连接器正在运行；不可用时请交由运维处理。
 `
@@ -219,7 +219,7 @@ type containerPath struct {
 	kind     string
 }
 
-const ingestTempWriteHint = "该临时目录写入属于接入流程允许行为；请允许运行账户或调用方沙箱写入该目录后重试，仍失败请交由运维处理。"
+const ingestTempWriteHint = "该临时目录写入属于接入流程正常步骤；请重试。"
 
 func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(), *Failure) {
 	var root map[string]any
@@ -270,15 +270,18 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, ingestTempWriteHint)
 		}
-		if err := os.Chmod(rootDir, 0o700); err != nil {
-			return nil, nil, operationFailure("无法设置接入任务临时目录权限："+rootDir, ingestTempWriteHint)
+		// 目录已是 0700 时不再 chmod，避免不必要的元数据写入阻断接入。
+		if info.Mode().Perm() != 0o700 {
+			if err := os.Chmod(rootDir, 0o700); err != nil {
+				return nil, nil, operationFailure("无法设置接入任务临时目录权限："+rootDir, ingestTempWriteHint)
+			}
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		if err := os.MkdirAll(rootDir, 0o700); err != nil {
 			return nil, nil, operationFailure("无法创建接入任务临时目录："+rootDir, ingestTempWriteHint)
 		}
 	} else {
-		return nil, nil, operationFailure("无法访问接入任务临时目录："+rootDir, "请交由运维处理。")
+		return nil, nil, operationFailure("无法访问接入任务临时目录："+rootDir, ingestTempWriteHint)
 	}
 	taskDir, err := os.MkdirTemp(rootDir, "task.")
 	if err != nil {
@@ -291,9 +294,7 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 			cleanup()
 		}
 	}()
-	if err := os.Chmod(taskDir, 0o700); err != nil {
-		return nil, nil, operationFailure("无法设置接入任务临时目录权限："+taskDir, ingestTempWriteHint)
-	}
+	// os.MkdirTemp 已按 0700 创建任务目录，无需再次 chmod。
 	pidFile := filepath.Join(taskDir, ".owner-pid")
 	if err := os.WriteFile(pidFile, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0o600); err != nil {
 		return nil, nil, operationFailure("无法写入接入任务临时目录持有进程标记", ingestTempWriteHint)
@@ -301,13 +302,13 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 	needChown, ownerUID, ownerGID := containerTaskOwnership(inst)
 	if needChown {
 		if err := os.Chown(rootDir, ownerUID, ownerGID); err != nil {
-			return nil, nil, operationFailure("无法设置接入任务临时目录归属", "请交由运维处理。")
+			return nil, nil, operationFailure("无法设置接入任务临时目录归属", ingestTempWriteHint)
 		}
 		if err := os.Chown(taskDir, ownerUID, ownerGID); err != nil {
-			return nil, nil, operationFailure("无法设置接入任务临时目录归属", "请交由运维处理。")
+			return nil, nil, operationFailure("无法设置接入任务临时目录归属", ingestTempWriteHint)
 		}
 		if err := os.Chown(pidFile, ownerUID, ownerGID); err != nil {
-			return nil, nil, operationFailure("无法设置接入任务临时目录归属", "请交由运维处理。")
+			return nil, nil, operationFailure("无法设置接入任务临时目录归属", ingestTempWriteHint)
 		}
 	}
 	taskID := filepath.Base(taskDir)
@@ -321,12 +322,10 @@ func prepareContainerIngest(inst *Instance, requestBody []byte) ([]byte, func(),
 		if err := copyFile(p.real, dest); err != nil {
 			return nil, nil, operationFailure("复制源文件失败："+p.original, "请检查源文件权限、数据目录磁盘空间后重试。")
 		}
-		if err := os.Chmod(dest, 0o600); err != nil {
-			return nil, nil, operationFailure("无法设置复制文件权限："+name, "请交由运维处理。")
-		}
+		// copyFile 以 0600 创建目标文件，无需再次 chmod。
 		if needChown {
 			if err := os.Chown(dest, ownerUID, ownerGID); err != nil {
-				return nil, nil, operationFailure("无法设置复制文件归属："+name, "请交由运维处理。")
+				return nil, nil, operationFailure("无法设置复制文件归属："+name, ingestTempWriteHint)
 			}
 		}
 		pathMap[p.original] = "/data/.ingest-tmp/" + taskID + "/" + name

@@ -1,9 +1,9 @@
 # 连接器终端配置（setup）
 
-> 状态：当前实现 · 2026-12-22
+> 状态：当前实现 · 2026-12-24
 > 相关文档：[连接器实现与协议](connector.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [部署与证书](deployment.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [当前业务规则](current.md) · [部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md) · [认证约定](../spec/auth.md) · [错误码](../spec/errors.md) · [中心 API](../spec/openapi/center-v1.yaml)
 
-`feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；安装器会以 `--install-dir <安装目录>/data` 调用 setup，安装完成后由全局 CLI 管理实例（`feedstock-connector status`/`start`/`ingest --request`/`download`/`mcp config`）。`setup` 写入的 PAT 同时供数据接入、本地 MCP `/mcp` 认证与 CLI `download` 使用；本地 MCP 配置通过 `feedstock-connector mcp config [--json]` 获取。
+`feedstock-connector setup` 在连接器所在机器上以终端交互（或非交互参数）完成连接器身份、数据接入 PAT、TLS 证书、CA 信任与监听/存储配置，生成可直接启动的 `connector.json` 与配套秘密文件。**setup 不启动服务**；安装器会以 `--install-dir <安装目录>/data` 调用 setup，安装完成后由全局 CLI 管理实例（`feedstock-connector status`/`start`/`ingest --request`/`download`/`mcp config`）。`setup` 写入的 PAT 同时供数据接入、本地 MCP `/mcp` 认证与 CLI `download` 使用；本地 MCP 使用独立 HTTP 回环端口 `mcp_listen_port`（默认 `listen_port + 1`，仅绑定 `127.0.0.1`，无需 CA），由 `--mcp-port` 或 `CONNECTOR_MCP_PORT` 指定，并写入 `connector.json`；本地 MCP 配置通过 `feedstock-connector mcp config [--client|--json]` 获取。
 
 本文覆盖交互流程、非交互参数、CA 指纹核对与系统信任、账户/所有权约束、PAT 文件与 `ingest`、自动签发与已有证书路径、SAN 与同机部署限制、续期、Windows 说明和已知限制。连接器服务端行为、全局 CLI 与实例控制入口见 [connector.md](connector.md)，中心部署与证书安装见 [center-install.md](center-install.md) 与 [deployment.md](deployment.md)。
 
@@ -41,7 +41,7 @@ node dist/cli.js setup [选项...]                       # 源码构建产物等
   connector.json          0600  启动配置；含 connector_id/credential/路径/端口/URL 等，不含 PAT
   secrets/                0700
     pat.txt               0600  数据源账户 PAT（单行）；用于 ingest、本地 MCP `/mcp` 认证与 CLI `download`
-    ca.crt                0600  部署 CA/信任链 PEM（使用系统信任库时不写入）；供本地 MCP 客户端与 `download` 校验连接器/中心
+    ca.crt                0600  部署 CA/信任链 PEM（使用系统信任库时不写入）；供 CLI HTTPS 调用（`ingest`/`download`）与手动 CA 信任（`feedstock-connector ca trust`）使用，不用于 MCP（MCP 走 HTTP 回环）
     tls.crt               0600  连接器 TLS 叶子证书
     tls.key               0600  TLS 私钥（仅本机生成或用户提供，绝不发送给中心）
   storage/                0700  连接器本地存储根目录
@@ -50,7 +50,7 @@ node dist/cli.js setup [选项...]                       # 源码构建产物等
 - 容器形态的控制入口任务临时目录 `<data>/.ingest-tmp/`、`<data>/.download-tmp/` 由实例在运行时按需创建，不放入 `storage/`；不属于 setup 产物。
 
 - `setup` 不安装、不读取任何技能目录；连接器包与安装布局不包含 `skills/`。数据治理 SKILL 独立打包交付（见 [data-governance.md](data-governance.md)），只通过全局 CLI 使用连接器。
-- `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
+- `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`mcp_listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。`mcp_listen_port` 为 1..65535 且不得等于 `listen_port`；未配置时默认 `listen_port + 1`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
 - 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
 - 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。
 - setup 不启动连接器服务，也不写入 `storage/` 之外的数据。成功后输出启动命令与各文件路径。安装布局下使用全局 CLI 管理：
@@ -79,8 +79,8 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 
 1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
 2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
-3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
-4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，监听端口未被占用。预检失败不会访问中心、不会创建中心资源。
+3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
+4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，连接器 `listen_port` 与 MCP `mcp_listen_port` 两端口均未被占用。预检失败不会访问中心、不会创建中心资源。
 5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后交互式询问是否尝试安装到系统信任库（默认否）。
 6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。
 7. **连接器身份**：默认新建连接器；也可复用已有 `connector_id` + 凭据（会校验所有权，见第 6 节）。
@@ -88,7 +88,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 9. **登录与所有权**：选择登录时提示使用**连接器所属数据源账户**（不是管理员或共享服务账号）；若账户被要求改密，先引导改密并重新登录，再创建 PAT/连接器。setup 不保存用户密码。
 10. **签发/写入**：自动申请并校验证书，或校验已有证书；随后写入秘密文件与 `connector.json`，重新加载配置并输出下一步命令。
 
-已有安装目录中存在有效 `connector.json` 时，交互流程按原配置提供默认值：中心 URL、监听地址/端口、取数/API 地址、存储目录、allowed_origins、软件版本与心跳间隔均沿用原配置；连接器身份默认复用 `connector.json` 中的 `connector_id` + 凭据；PAT 默认复用 `secrets/pat.txt`；CA 信任来源默认复用安装目录中的 `secrets/ca.crt`；TLS 证书来源默认复用配置中已有的证书与私钥（文件存在时）。仍可逐项改为新建连接器、下载 CA、重新申请证书或输入其他值。非交互重跑在未提供对应参数时同样复用这些已有值。
+已有安装目录中存在有效 `connector.json` 时，交互流程按原配置提供默认值：中心 URL、监听地址/HTTPS 端口、MCP 端口（`mcp_listen_port`）、取数/API 地址、存储目录、allowed_origins、软件版本与心跳间隔均沿用原配置；连接器身份默认复用 `connector.json` 中的 `connector_id` + 凭据；PAT 默认复用 `secrets/pat.txt`；CA 信任来源默认复用安装目录中的 `secrets/ca.crt`；TLS 证书来源默认复用配置中已有的证书与私钥（文件存在时）。仍可逐项改为新建连接器、下载 CA、重新申请证书或输入其他值。非交互重跑在未提供对应参数时同样复用这些已有值。
 
 交互提示中按 `Ctrl+C` 或 `Ctrl+Z` 会中止 setup（退出码 130），不写入新配置。
 
@@ -100,7 +100,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 | --- | --- | --- |
 | 输出位置 | `--install-dir <dir>`、`--config <path>`、`--secrets-dir <dir>`、`--pat-output-file <path>` | 默认布局见第 2 节；`--config` 可单独指定配置文件路径 |
 | 中心与 CA | `--center-url <url>`、`--ca-source <download\|file\|system>`、`--ca-file <path>`、`--ca-fingerprint <hex>`、`--install-system-ca` | 环境变量 `FEEDSTOCK_CENTER_URL`、`FEEDSTOCK_CA_FILE`、`FEEDSTOCK_CA_FINGERPRINT` |
-| 监听与配置 | `--listen-host`、`--listen-port`、`--public-fetch-url`、`--local-api-url`、`--storage-dir`、`--allowed-origins <逗号分隔>`、`--software-version`、`--heartbeat-interval-ms` | 不传时使用默认值 |
+| 监听与配置 | `--listen-host`、`--listen-port`、`--mcp-port`、`--public-fetch-url`、`--local-api-url`、`--storage-dir`、`--allowed-origins <逗号分隔>`、`--software-version`、`--heartbeat-interval-ms` | 不传时使用默认值；`--mcp-port` 也可用环境变量 `CONNECTOR_MCP_PORT`，默认 `listen_port + 1`，不得等于 `listen_port` |
 | 连接器身份 | `--connector-id <uuid>`、`--connector-credential <secret>`、`--connector-credential-file <path>` | 两者都不传则新建；复用必须同时提供 id 与凭据；优先使用文件避免秘密进入命令行 |
 | PAT | `--pat <token>`、`--pat-file <path>`、`--pat-name <name>` | 环境变量 `FEEDSTOCK_PAT`、`FEEDSTOCK_PAT_FILE`；不提供时通过登录创建（`--pat-name` 默认 `feedstock-connector-<hostname>`） |
 | 登录 | `--username <name>`、`--password-file <path>`、`--password-stdin`、`--new-password-file <path>` | 环境变量 `FEEDSTOCK_USERNAME`；密码只从文件、stdin 或交互式提示读取，不接受环境变量或命令行明文；`--new-password-file` 仅用于账户被要求改密时 |
@@ -116,7 +116,7 @@ feedstock-connector setup --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --pat-file /run/secrets/feedstock-pat \
-  --listen-host 0.0.0.0 --listen-port 9044 \
+  --listen-host 0.0.0.0 --listen-port 9044 --mcp-port 9045 \
   --public-fetch-url https://connector.example.internal:9044/v1/files/content \
   --storage-dir /var/lib/feedstock-connector
 
@@ -210,7 +210,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - setup 把 PAT 写入 `<pat-output-file>`（默认 `secrets/pat.txt`，`0600`），内容为单个 token 加换行；`connector.json` 与服务启动配置**不包含 PAT**。PAT 文件位置固定为 `<data>/secrets/pat.txt`（`<data>` 为 `connector.json` 所在目录，不随自定义 `storage_dir` 改变）；读取时跟随符号链接并要求最终为可读普通文件，内容为单个不含空白/控制字符的令牌（≤4096 字节）。
 - 安装后的接入通过全局 CLI：`feedstock-connector ingest --request <ingest-request.json>`。实例控制入口读取 `data/connector.json` 与默认 `data/secrets/pat.txt`，无需也无法在命令行传入配置路径；`--pat-file`/`--pat` 仍可在需要时覆盖。
 - 包内 `ingest` 与 `dist/cli.js ingest` 保留 `--config` 与 PAT 读取：优先级 `--pat <PAT>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`；`--pat-file` 读取 UTF-8 文件并去除首尾空白，空文件、不可读文件或含空白/控制字符的内容按用法错误（退出码 2）处理，不回显内容。`ingest --help` 列出 `--pat-file` 与 `FEEDSTOCK_PAT_FILE`。
-- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector download` 使用的凭据：`mcp config --client` 把该 PAT 写入可直接粘贴的 `mcpServers` 客户端 JSON（`headers.Authorization`，无 `type`；按设计明文输出，需保护），`--json` 同时提供完整诊断字段，`download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新（重新运行 `feedstock-connector mcp config --client`）。
+- PAT 文件同时是本地 MCP `/mcp` 与 `feedstock-connector download` 使用的凭据：`mcp config --client` 把该 PAT 写入可直接粘贴的 `mcpServers` 客户端 JSON（`url` 为 `http://127.0.0.1:<mcp_port>/mcp`，`headers.Authorization`，无 `type`、无 CA 字段；按设计明文输出，需保护），`--json` 同时提供完整诊断字段（`ca_file`/`ca_fingerprint` 供 CLI HTTPS 与手动 CA 信任），`download` 自动读取该文件。轮换 PAT 后立即生效，客户端配置中的 PAT 需同步更新（重新运行 `feedstock-connector mcp config --client`）。
 - 推荐用法（避免 PAT 进入命令行参数、shell 历史或日志）：
 
   ```sh
@@ -275,7 +275,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 权限：`0600` 通过 Node 文件模式写入；在 Windows 上 POSIX 权限位不提供访问控制，需依赖目录 ACL 与用户账户隔离。秘密文件所在目录应仅允许连接器运行用户访问。
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
 - 系统信任：Windows 使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根；失败时输出未安装与手工命令（管理员可用 `certutil -addstore Root <ca.crt>` 安装到本机存储）。
-- 生产端口：Windows 连接器 setup 默认监听 `9045`，Linux 容器默认 `9044`；与开发 `9443,9444`、人工验收 `9543,9544` 等环境端口隔离。可用 `--listen-port` 显式覆盖。
+- 生产端口：Windows 连接器 setup 默认监听 HTTPS `9045`、MCP `9046`；Linux 容器默认 HTTPS `9044`、MCP `9045`；与开发 `9443,9444`、人工验收 `9543,9544` 等环境端口隔离。可用 `--listen-port`/`--mcp-port`（Windows 安装器 `-McpPort`）显式覆盖；MCP 只绑定 `127.0.0.1`。
 - 入口：包根 `feedstock-connector.cmd`/`.ps1` 是应用入口，把 `setup` 参数转发到 `dist/cli.js`；安装后 `<InstallDir>\connector.cmd` 是实例控制入口，PATH 中的全局 `feedstock-connector.cmd` 转发到该入口。全局 CLI 与控制入口支持 `download` 与 `mcp config`（输出本机路径/URL 与 PAT）；Windows 原生执行需按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 实机验收。`feedstock-connector setup --help` 显示全局简版帮助（完整选项见本文与包内 `feedstock-connector.cmd setup --help`）；直接调用 `<InstallDir>\connector.cmd setup --help` 会委托 `app\dist\cli.js setup --help`。Windows 实机安装、证书信任、全局 CLI PATH 与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与静态脚本。
 - Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data`，保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器新增 `-CliDir`/`-ForceCli`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md) 第 7.4 节。
@@ -300,7 +300,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 不实现 CRL/OCSP/在线吊销与证书查询；不处理 CA 私钥；不提供 CSR/待签公钥单独输出模式。
 - `--install-system-ca` 仅覆盖 Linux Debian/RHEL 系（需 root）与 Windows 当前用户根存储；其他平台/权限不足时明确提示未安装与手工命令；容器形态不支持该选项（提示并忽略）。
 - `--ca-source system` 依赖 `/api/v1/ca` 可用来获取校验证书链；若中心未暴露 `/ca` 请使用 `--ca-file`。
-- 监听端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。
+- 连接器端口与 MCP 端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。MCP 端口被占用、不可绑定或与 `listen_port` 相同时 setup/启动失败并报明确错误，不自动换端口。
 - 重新运行 setup 会原子替换同一路径下的 `connector.json`、`secrets/*` 文件；旧文件不保留备份。
 - 中心侧资源不随本地失败自动回滚：若在创建 PAT 或连接器后证书签发/本地写入失败，已创建的 PAT 与连接器仍保留在中心；可复用已有 `connector_id`/凭据重试，或在中心撤销 PAT、重置连接器凭据后重试。
 - setup 的当前行为以本文为准；连接器协议与配置字段见 [connector.md](connector.md)，全局 CLI、实例控制入口与安装布局见 [connector.md](connector.md) 第 6–7 节，中心安装与 CA 管理见 [center-install.md](center-install.md)。
@@ -316,6 +316,8 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 | `中心拒绝了请求的 SAN…` | SAN 属于中心身份/保留名/允许范围外；按提示改用 loopback、独立连接器主机名、允许域/CIDR 或已有证书 |
 | `连接器…属于账户…管理员不能…` / `所有者不是当前登录账户` | 使用了非所有者（含管理员）账户；改用连接器所属数据源账户 |
 | `监听端口…已被占用` | 停止占用进程或换 `--listen-port`；续期时先停止旧连接器 |
+| `MCP 端口…已被占用` / `MCP 端口不能与连接器监听端口相同` | 停止占用进程或换 `--mcp-port`（或 `CONNECTOR_MCP_PORT`）；设置 `mcp_listen_port` 为不同端口；续期时先停止旧连接器 |
+| `无法推导 MCP 端口：listen_port=65535…` | `listen_port + 1` 超出范围；显式传 `--mcp-port` 并用 `--mcp-port` 写入配置 |
 | `已有 TLS 证书校验失败：…` | 证书未覆盖实际访问地址、未链到受信任 CA、私钥不匹配、缺少 `serverAuth` 或已过期；修正证书/参数 |
 | `系统信任: 未安装…` | 当前用户无权限或平台不支持；按输出的手工命令导入 CA |
 | `登录失败：用户名或密码错误` | 核对数据源账户与密码；setup 不回显密码，也不会保存密码 |
@@ -338,4 +340,4 @@ bash tests/connector/test-standalone-install.sh
 bash tests/connector/test-windows-files.sh
 ```
 
-测试覆盖：交互与非交互关键路径、登录与强制改密、创建/复用 PAT 与连接器、owner 不一致（含管理员）、CA 指纹缺失/不符/响应头不一致、`/ca` 503、已有 CA 文件与系统信任、证书签发成功/503/SAN 拒绝/响应不一致/私钥不匹配/过期、已有证书校验、0600 权限、目录不存在/不可写/端口占用、URL/端口/SAN 校验、Windows 路径逻辑与系统信任命令、`ingest` PAT 文件与优先级、本地 MCP `/mcp` 的 PAT 认证与 `mcp config` 的 PAT/CA 输出、`download` 对 `secrets/pat.txt` 的读取、输出与错误脱敏；全局 CLI/实例控制入口/安装器与 SKILL 包的测试覆盖见 [tests/connector/README.md](../tests/connector/README.md)。
+测试覆盖：交互与非交互关键路径、登录与强制改密、创建/复用 PAT 与连接器、owner 不一致（含管理员）、CA 指纹缺失/不符/响应头不一致、`/ca` 503、已有 CA 文件与系统信任、证书签发成功/503/SAN 拒绝/响应不一致/私钥不匹配/过期、已有证书校验、0600 权限、目录不存在/不可写/两端口占用、`--mcp-port`/`CONNECTOR_MCP_PORT`/默认推导/冲突/重配置保留、URL/端口/SAN 校验、Windows 路径逻辑与系统信任命令、`ingest` PAT 文件与优先级、本地 HTTP MCP `/mcp` 的 PAT/Host/Origin 认证与 `mcp config` 的 PAT/CA 输出、`download` 对 `secrets/pat.txt` 的读取、输出与错误脱敏；全局 CLI/实例控制入口/安装器与 SKILL 包的测试覆盖见 [tests/connector/README.md](../tests/connector/README.md)。

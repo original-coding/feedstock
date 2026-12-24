@@ -3,8 +3,7 @@
 
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import https from 'node:https';
-import { readFileSync } from 'node:fs';
+import http from 'node:http';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { FakeCenter } from './helpers/fake-center';
 import { expectJsonRpc, postMcp } from './helpers/mcp-client';
@@ -122,14 +121,13 @@ test('MCP client disconnect cancels the in-flight center request and leaves the 
       method: 'tools/call',
       params: { name: 'feedstock_search_projects', arguments: { q: 'x' } },
     });
-    const req = https.request(
+    const req = http.request(
       {
         hostname: '127.0.0.1',
-        port: stack.port,
+        port: stack.mcpPort,
         path: '/mcp',
         method: 'POST',
         agent: false,
-        ca: readFileSync(certs.caCert),
         headers: {
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',

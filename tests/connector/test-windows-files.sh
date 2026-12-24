@@ -208,11 +208,14 @@ function main() {
     'streamable-http', 'mcpServers', 'feedstock_mcp', 'ca_fingerprint', 'download_command',
     'PAT（敏感）', '勿写入日志',
     'feedstock-connector start',
-    'listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用',
+    'HTTP 回环', 'Host 白名单', 'mcp_listen_port', 'ca trust', '无需 CA',
+    '127.0.0.1/localhost/[::1]',
     'ReadAllBytes', 'UTF8Encoding($false, $true)', '令牌超过 4096 字节', 'IsWhiteSpace',
   ], 'connector.ps1: download 与 mcp config 命令映射/帮助/敏感提示/--json 白名单');
   checkRegex(connectorPs1.text, /try \{\s*\$pem = \[System\.IO\.File\]::ReadAllText\(\$caHost[\s\S]{0,160}?\$caFile = \$caHost[\s\S]{0,160}?\} catch \{[\s\S]{0,120}?\$caFile = \$null/, 'connector.ps1: mcp config 仅在 CA 文件可读时输出 ca_file，读取失败回落 null');
-  checkRegex(connectorPs1.text, /\$loopbackHosts = @\('0\.0\.0\.0', '::', '127\.0\.0\.1', '::1', 'localhost', '::ffff:127\.0\.0\.1'\)[\s\S]{0,600}?\[Console\]::Error\.WriteLine\("注意：connector\.json 的 listen_host=/, 'connector.ps1: mcp config 对非 loopback listen_host 在 stderr 提示');
+  checkRegex(connectorPs1.text, /\$mcpPort = \$port \+ 1[\s\S]{0,200}?\$url = "http:\/\/127\.0\.0\.1:\$mcpPort\/mcp"/, 'connector.ps1: mcp config 默认按 listen_port + 1 推导并输出 HTTP 回环 URL');
+  checkRegex(connectorPs1.text, /\$cfg\.mcp_listen_port[\s\S]{0,900}?mcp_listen_port 不能与 listen_port 相同/, 'connector.ps1: mcp config 校验 mcp_listen_port 且不得与 listen_port 相同');
+  checkAbsent(connectorPs1.text, ['listen_host 必须覆盖 loopback', '未覆盖 loopback', '本地 MCP 不可用', 'loopbackHosts'], 'connector.ps1: mcp config 不再输出 listen_host 覆盖 loopback 警告');
   checkRegex(connectorPs1.text, /function Invoke-Download[\s\S]{0,7000}?\$downloadArgs = @\(\$script:CliJs, 'download', '--config', \$script:ConfigPath, '--project-id', \$projectId, '--file-id', \$fileId, '--out', \$target\)/, 'connector.ps1: Invoke-Download 调用 app dist/cli.js download 到宿主目标');
   checkRegex(connectorPs1.text, /function Invoke-McpConfig[\s\S]{0,9000}?ConvertTo-Json -Depth 8/, 'connector.ps1: Invoke-McpConfig 离线输出 JSON（含敏感 PAT 按设计）');
   // --client：顶层 mcpServers，feedstock_mcp 仅 url/headers（无 type）；--json 字段为 mcpServers 且无 mcp_servers。
@@ -236,8 +239,9 @@ function main() {
     "($cmd -eq 'download' -or $cmd -eq 'mcp')",
     'download 需要 --project-id <uuid>',
     'mcp 需要子命令 config',
-    'listen_host 必须覆盖 loopback',
+    'HTTP 回环', 'Host', 'mcp_listen_port', 'ca trust', '无需 CA', '旧 HTTPS /mcp 已移除',
   ], 'feedstock-connector-cli.ps1: download/mcp config 帮助、参数校验、--json 白名单、--client 与转发');
+  checkAbsent(cliPs1.text, ['listen_host 必须覆盖 loopback', '未覆盖 loopback'], 'feedstock-connector-cli.ps1: 帮助不再要求 listen_host 覆盖 loopback');
   checkAbsent(cliPs1.text, ['mcp_servers'], 'feedstock-connector-cli.ps1: 帮助不再出现 mcp_servers');
 
   const cliCmdLines = cliCmd.text.split('\r\n');
@@ -269,6 +273,7 @@ function main() {
   checkContains(installPs1.text, [
     '[string]$InstallDir',
     '[string]$CliDir',
+    '[string]$McpPort',
     '[switch]$ForceCli',
     '[switch]$AutoStart',
     '[switch]$NoAutoStart',
@@ -292,6 +297,7 @@ function main() {
     'DATA_DIR=',
     'CONNECTOR_DATA_DIR=',
     'CONNECTOR_PORT=',
+    'MCP_PORT=',
     'CONTROL_ENTRY=',
     'SOURCE_VERSION=',
     'SOURCE_COMMIT=',
@@ -301,7 +307,7 @@ function main() {
     'CLI_DIR=',
     'PATH_ENTRY_ADDED=',
   ], 'install: install.env 写入 INSTALL_KIND=windows/GLOBAL_CLI_PATH/CLI_DIR/PATH_ENTRY_ADDED/端口等字段');
-  checkContains(installPs1.text, ['9045', 'CONNECTOR_PORT='], 'install: Windows 生产默认端口 9045');
+  checkContains(installPs1.text, ['9045', 'CONNECTOR_PORT=', 'MCP_PORT=', '--mcp-port', 'CONNECTOR_MCP_PORT', '本地 MCP HTTP 回环端口', 'MCP 地址'], 'install: Windows 生产默认端口 9045/9046 与 MCP 端口传递/记录');
   checkOrder(installPs1.text, "'INSTALL_FORMAT=1'", 'Write-Pointer -InstallDir', 'install: 先写 install.env 再更新当前实例指针');
 
   checkContains(installPs1.text, [

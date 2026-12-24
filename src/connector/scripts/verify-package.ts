@@ -115,6 +115,14 @@ const WINDOWS_SKIPPED_ON_LINUX = [
   'uninstall confirmation, -Yes/-PurgeData semantics, PATH/CLI/pointer cleanup and shortcut/registry ownership checks (requires Windows PowerShell)',
 ];
 
+async function getDistinctFreePort(exclude: number[] = []): Promise<number> {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const candidate = await getFreePort('127.0.0.1');
+    if (!exclude.includes(candidate)) return candidate;
+  }
+  throw new Error('unable to allocate a distinct free port');
+}
+
 const USAGE = `Usage: node --import tsx scripts/verify-package.ts [--linux-only|--windows-only] [tar.gz] [zip]
 
 Verifies connector packages produced by scripts/package.mjs.
@@ -599,6 +607,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     const patFile = join(patDir, 'alice pat.txt');
     writeFileSync(patFile, `${setupPat}\n`, { mode: 0o600 });
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
     // Simulate an upgrade from the old layout where skills/ lived next to connector.json.
     mkdirSync(join(installDir, 'skills', 'feedstock-retrieval'), { recursive: true });
@@ -621,6 +630,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         '127.0.0.1',
         '--listen-port',
         String(port),
+        '--mcp-port',
+        String(mcpPort),
         '--software-version',
         '0.1.0-package-verify',
       ],
@@ -660,7 +671,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     if (cfg.connector_id !== connector.connector_id || cfg.credential !== connector.credential) {
       throw new Error('generated connector.json does not match the center-created connector');
     }
-    if (cfg.center_url !== setupCenter.url || cfg.listen_port !== port || cfg.software_version !== '0.1.0-package-verify') {
+    if (cfg.center_url !== setupCenter.url || cfg.listen_port !== port || cfg.mcp_listen_port !== mcpPort || cfg.software_version !== '0.1.0-package-verify') {
       throw new Error('generated connector.json does not reflect the setup options');
     }
     log('[linux] non-interactive setup ok (0600 artifacts, PAT file, generated config loads; no secret output)');
@@ -731,6 +742,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   try {
     await center.start();
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const configDir = join(fetchBase, 'config dir with spaces');
     mkdirSync(configDir, { recursive: true });
     const storageDir = join(fetchBase, 'storage dir');
@@ -743,6 +755,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       ca_cert_file: certs.caCert,
       listen_host: '127.0.0.1',
       listen_port: port,
+      mcp_listen_port: mcpPort,
       tls_cert_file: certs.connectorCert,
       tls_key_file: certs.connectorKey,
       public_fetch_url: `https://localhost:${port}/v1/files/content`,
@@ -861,6 +874,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     installerInstallDir = installDir;
     const dataDir = join(installDir, 'data');
     const port = await getFreePort('127.0.0.1');
+    const mcpPort = await getDistinctFreePort([port]);
     const caFingerprint = certificateFingerprint(readFileSync(certs.caCert, 'utf8'));
     const installerEnv = cleanEnv({
       HOME: home,
@@ -881,6 +895,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         installDir,
         '--port',
         String(port),
+        '--mcp-port',
+        String(mcpPort),
         '--cli-dir',
         cliDir,
         '--',
@@ -926,6 +942,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       'INSTALL_FORMAT=1',
       'INSTALL_KIND=standalone',
       `CONNECTOR_PORT=${port}`,
+      `MCP_PORT=${mcpPort}`,
       `SOURCE_VERSION=${pkg.version}`,
       `GLOBAL_CLI_PATH=${cli}`,
     ]) {
@@ -978,7 +995,11 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       throw new Error(`installer info --json failed: status=${infoRes.status} stderr=${tail(infoRes.stderr)}`);
     }
     const installerInfo = JSON.parse(infoRes.stdout) as any;
-    if (installerInfo.install_kind !== 'standalone' || installerInfo.source_version !== pkg.version) {
+    if (
+      installerInfo.install_kind !== 'standalone' ||
+      installerInfo.source_version !== pkg.version ||
+      installerInfo.mcp_url !== `http://127.0.0.1:${mcpPort}/mcp`
+    ) {
       throw new Error(`installer info --json unexpected: ${tail(infoRes.stdout)}`);
     }
     log('[linux] installer status/info --json ok (running, online true, no secrets)');
@@ -1031,6 +1052,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     }
     if (readFileSync(join(dataDir, 'connector.json'), 'utf8') !== configBefore) {
       throw new Error('installer upgrade changed data/connector.json instead of reusing the existing config');
+    }
+    if (!readFileSync(join(installDir, 'install.env'), 'utf8').includes(`MCP_PORT=${mcpPort}`)) {
+      throw new Error('installer upgrade did not preserve MCP_PORT in install.env');
     }
     if (existsSync(join(installDir, 'skills')) || existsSync(join(dataDir, 'skills'))) {
       throw new Error('installer upgrade kept legacy skills directories');
@@ -1343,6 +1367,10 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'DATA_DIR=',
     'CONNECTOR_DATA_DIR=',
     'CONNECTOR_PORT=',
+    'MCP_PORT=',
+    '[string]$McpPort',
+    '--mcp-port',
+    'CONNECTOR_MCP_PORT',
     'CONTROL_ENTRY=',
     'SOURCE_VERSION=',
     'SOURCE_COMMIT=',

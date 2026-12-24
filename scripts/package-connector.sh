@@ -132,6 +132,7 @@ INSTALLER_HELP_OUT="$(bash "$TOP/install-connector.sh" --help 2>&1)" || die "包
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--install-dir' || die "install-connector.sh --help 未列出 --install-dir"
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--cli-dir' || die "install-connector.sh --help 未列出 --cli-dir"
 echo "$INSTALLER_HELP_OUT" | grep -q -- '--force-cli' || die "install-connector.sh --help 未列出 --force-cli"
+echo "$INSTALLER_HELP_OUT" | grep -q -- '--mcp-port' || die "install-connector.sh --help 未列出 --mcp-port"
 echo "$INSTALLER_HELP_OUT" | grep -q -- 'feedstock-connector' || die "install-connector.sh --help 未说明全局 CLI"
 echo "$INSTALLER_HELP_OUT" | grep -q -- 'uninstall' || die "install-connector.sh --help 未说明卸载"
 if echo "$INSTALLER_HELP_OUT" | grep -qE 'skills|技能'; then die "install-connector.sh --help 不应出现技能目录"; fi
@@ -267,11 +268,23 @@ if [ "$SMOKE" -eq 1 ]; then
   rm -rf "$SMOKE_STORAGE"
   SMOKE_CFG="$OUT_DIR/connector-smoke.json"
   python3 - "$E2E_DIR/connector.json" "$SMOKE_CFG" "$SMOKE_STORAGE" <<'PY'
-import json, os, sys
+import json, os, socket, sys
 src, dst, storage = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(src, "r", encoding="utf-8") as f:
     cfg = json.load(f)
 cfg["storage_dir"] = storage
+if not isinstance(cfg.get("mcp_listen_port"), int) or cfg.get("mcp_listen_port") == cfg.get("listen_port"):
+    # 冒烟栈的默认端口可能被其他本机服务占用（如 embedding），为 MCP 选一个空闲回环端口。
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    mcp_port = s.getsockname()[1]
+    s.close()
+    while mcp_port == cfg.get("listen_port") or mcp_port >= 65535:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.bind(("127.0.0.1", 0))
+        mcp_port = s.getsockname()[1]
+        s.close()
+    cfg["mcp_listen_port"] = mcp_port
 with open(dst, "w", encoding="utf-8") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
 os.chmod(dst, 0o600)

@@ -1,4 +1,4 @@
-// Test helpers for the connector-hosted local MCP endpoint (POST /mcp).
+// Test helpers for the connector-hosted local MCP endpoint (POST /mcp on the HTTP loopback port).
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -39,8 +39,10 @@ export interface McpPostOptions {
   contentType?: string | null;
   headers?: Record<string, string>;
   method?: string;
-  /** Connect/URL host override (default 127.0.0.1). */
+  /** Exact Host header override (default 127.0.0.1:<mcp_port>). */
   host?: string;
+  /** Omit the Host header entirely. */
+  omitHost?: boolean;
   rawBody?: string | Buffer;
   /** Send the body with chunked transfer encoding. */
   chunked?: boolean;
@@ -77,12 +79,13 @@ export async function postMcp(
   } else if (payload !== undefined) {
     body = JSON.stringify(payload);
   }
-  return stack.request(MCP_PATH, {
+  return stack.mcpRequest(MCP_PATH, {
     method: options.method ?? 'POST',
     headers,
     body,
     host: options.host,
     chunked: options.chunked,
+    omitHost: options.omitHost,
   });
 }
 

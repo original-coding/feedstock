@@ -1,11 +1,11 @@
 # feedstock 本地 MCP 表面契约 v1
 
-> 状态：连接器内嵌本地 MCP 实现契约 · 2026-12-23
+> 状态：连接器内嵌本地 MCP 实现契约 · 2026-12-24
 > 业务规则：[docs/current.md](../../docs/current.md)（唯一业务规则来源）
 > 基础契约：[spec/README.md](../README.md) · [中心 API](../openapi/center-v1.yaml) · [连接器 API](../openapi/connector-v1.yaml) · [错误模型](../errors.md) · [认证](../auth.md)
 > 架构决策：[docs/adr/0013-connector-hosted-local-mcp.md](../../docs/adr/0013-connector-hosted-local-mcp.md) · [docs/adr/](../../docs/adr/)
 
-本文定义**连接器 HTTPS 服务内建的本地 MCP 表面**：连接器在现有 HTTPS 端口上提供 `POST /mcp`，只接受同一主机上的回环连接，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。文件下载不通过 MCP 提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
+本文定义**连接器进程内建的本地 MCP 表面**：连接器在独立的明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 上提供 `POST /mcp`，只接受同一主机上的回环连接与允许的 `Host`，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。MCP 不依赖 TLS/部署 CA；连接器既有 HTTPS 端口（`/v1/*` 与浏览器下载）不提供 `/mcp`。文件下载不通过 MCP 提供，由连接器主机上的全局 CLI `feedstock-connector download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
 
 本文是规范正文；[server.json](server.json)、[tools.json](tools.json)、[errors.json](errors.json)、[schemas/tool-error.json](schemas/tool-error.json) 与 [examples/](examples/) 是本文的机器可读镜像。工具名称、描述、输入/输出 schema 以 `tools.json` 为准，错误码表以 `errors.json` 为准；两者与本文必须同步更新。
 
@@ -13,8 +13,8 @@
 
 ### 1.1 提供的能力
 
-- **传输**：连接器现有 HTTPS 服务的 `POST /mcp`（与 `/v1/*` 同端口、同 TLS 证书、同 CA）；Streamable HTTP，无状态、无会话、无 SSE、无 CORS。
-- **本地限制**：仅接受直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）的请求；不接受任何带 `Origin` 头的请求。
+- **传输**：独立的明文 HTTP 回环端口 `POST http://127.0.0.1:<mcp_listen_port>/mcp`（与连接器 HTTPS 端口分离；仅监听 IPv4 回环，无 TLS、无 CA）；Streamable HTTP，无状态、无会话、无 SSE、无 CORS。
+- **本地限制**：仅接受直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）且 `Host` 属于白名单（`127.0.0.1:<mcp_port>`、`localhost:<mcp_port>`、`[::1]:<mcp_port>`）的请求；不接受任何带 `Origin` 头的请求。
 - **身份**：每个 `/mcp` 请求（包括 `initialize` 与 `tools/list`）必须携带 `Authorization: Bearer <connector PAT>`；PAT 来自连接器 `<data>/secrets/pat.txt`，与连接器数据接入使用的是同一数据源账户 PAT。PAT 所属用户即调用用户。
 - **工具**：`feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`。MCP 不提供下载工具。
 - **下载**：需要原文时由调用方在连接器主机执行 `feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>`；MCP 结果提供 `project_id`、`file_id`、`path`、`access_status` 等选择与溯源信息。
@@ -22,24 +22,25 @@
 
 ### 1.2 明确不做
 
-- **不提供独立 MCP 进程、独立端口、stdio 或共享 HTTP 部署**：MCP 随连接器进程启动/停止，不读取额外 MCP 配置文件，也不需要 systemd/Windows Service。
-- **不提供远程 MCP、远端文件系统描述或远端文件下载交付**：仅同主机本地 agent/CLI 使用；容器形态依赖 host 网络，宿主 agent 访问 `127.0.0.1:<CONNECTOR_PORT>`，其他网络命名空间、其他主机或其他容器不在支持范围。
+- **不提供独立 MCP 进程、独立容器/端口映射、stdio 或共享 HTTP 部署**：MCP 随连接器进程启动/停止，由连接器同进程监听独立的 HTTP 回环端口；不读取额外 MCP 配置文件，也不需要 systemd/Windows Service。
+- **不提供远程 MCP、远端文件系统描述或远端文件下载交付**：仅同主机本地 agent/CLI 使用；容器形态依赖 host 网络，宿主 agent 访问 `127.0.0.1:<mcp_listen_port>`，其他网络命名空间、其他主机或其他容器不在支持范围。
 - **不提供下载工具**：MCP 不接收目标路径、不写本地文件、不申请取数 ticket；原文下载由宿主机 CLI 完成。
 - **不做数据治理 MCP**：不提供接入、快照提交、项目/文件更新、discoverability 修改、连接器或用户管理工具。数据治理由连接器接入流程（`ingest`）与数据治理规范/SKILL 承担。
 - **不做检索 CLI 或检索 SKILL**：MCP 不是命令行检索工具。
 - **不代他人操作**：不提供代他人申请、主动给他人/用户组授权、审批、拒绝、撤销或 `manage_grants` 入口；`feedstock_request_access` 的受益人固定为当前 PAT 所属用户。
 - **不接受客户端自报角色或权限**：不接收 role、permissions、owner、actor、subject、user_id 等身份参数；任何权限、密级、可见性与访问状态都由服务端按当前数据裁决。
 - **不新增中心 API、权限、角色或审计动作**：只调用现有中心端点；审计仍由中心按 [audit-actions.md](../audit-actions.md) 记录。
-- **不默认跳过 TLS 校验**：出站到中心必须 HTTPS 并校验证书链与主机名；没有关闭校验的参数、环境变量或默认回退路径。
+- **MCP 回环端口不提供 TLS 或 CA 信任**：MCP 仅绑定 `127.0.0.1` 的明文 HTTP，不需要也不使用部署 CA；其他 HTTPS 接口仍由 CLI 按实例 CA 或系统信任校验。出站到中心必须 HTTPS 并校验证书链与主机名；没有关闭校验的参数、环境变量或默认回退路径。
 - **不实现治理/管理类 MCP 协议特性**：不使用服务端发起请求、sampling、elicitation、roots、tasks、logging、progress、subscriptions 或 `listChanged` 通知；不实现 SSE 响应流、GET 流或会话。
 - **不支持浏览器 CORS 预检**：不返回 CORS 响应头；任何带 `Origin` 的请求直接拒绝；`OPTIONS` 返回 `405`。
+- **不在连接器 HTTPS 端口提供 `/mcp`**：旧 HTTPS 端点已移除；HTTPS 端口上的 `/mcp` 返回 `404 resource.not_found`，不保留双端点。MCP 端口也不提供 `/v1/*`、`/health` 或 CORS。
 - **不支持 MCP `2026-07-28` 无握手修订**：见 4.1 节版本策略。
 
 ### 1.3 与现有契约的关系
 
 - 业务规则以 [docs/current.md](../../docs/current.md) 为准；本契约不改变权限、可见性、密级、审批、ticket 或审计语义。
 - 中心与连接器的字段、错误码沿用 [spec/README.md](../README.md)、[errors.md](../errors.md)、[auth.md](../auth.md) 与两份 OpenAPI；MCP 只新增传输/协议适配、`mcp.*` 本地错误码和结果封装。
-- 连接器既有 `/v1/projects/ingest` 与 `/v1/files/content` 的路径、认证与语义不因 `/mcp` 改变。
+- 连接器既有 `/v1/projects/ingest` 与 `/v1/files/content` 的路径、认证、CORS 与浏览器下载语义不因 MCP 独立端口改变；两者仍在连接器 HTTPS 端口，`/mcp` 已从该端口移除。
 
 ## 2. 机器可读文件与示例
 
@@ -59,9 +60,10 @@
 
 ### 3.1 端点与本地限制
 
-- **端点**：`https://<连接器监听地址>:<CONNECTOR_PORT>/mcp`，`POST`。连接器默认监听 `0.0.0.0`（容器/独立包）或本机配置地址；宿主 agent 使用 `https://127.0.0.1:<CONNECTOR_PORT>/mcp`。
-- **单端点**：路径必须精确为 `/mcp`（`/mcp/` 等其他路径为 `404 resource.not_found`）；查询字符串不使用。
-- **仅 loopback**：仅当直接 TCP 对端地址为 `127.0.0.1`、`::1` 或 IPv4-mapped `::ffff:127.0.0.1` 时接受；其他对端返回 `403 access.denied`。不信任 `X-Forwarded-For`、`Forwarded` 等代理头。若 `listen_host` 只绑定非 loopback 地址，本地 MCP 不可用，需改为覆盖 loopback 的监听地址或通过宿主 loopback 转发。
+- **端点**：`http://127.0.0.1:<mcp_listen_port>/mcp`，`POST`；明文 HTTP、无 TLS/CA。MCP 监听器只绑定 IPv4 回环 `127.0.0.1`，不随 `listen_host` 改变，也不绑定 `0.0.0.0`；容器/独立包/Windows 形态一致。`mcp_listen_port` 来自 `connector.json`（可选字段，1..65535），未配置时默认 `listen_port + 1`（Linux 默认 9044→9045，Windows 默认 9045→9046），且不得等于 `listen_port`。
+- **单端点**：路径必须精确为 `/mcp`（`/mcp/`、`/mcp/extra` 等其他路径为 `404 resource.not_found`）；查询字符串不使用。MCP 端口不提供 `/v1/*`、`/health` 或 CORS；连接器 HTTPS 端口不提供 `/mcp`（`404 resource.not_found`）。
+- **仅 loopback**：仅当直接 TCP 对端地址为 `127.0.0.1`、`::1` 或 IPv4-mapped `::ffff:127.0.0.1` 时接受；其他对端返回 `403 access.denied`。不信任 `X-Forwarded-For`、`Forwarded` 等代理头。
+- **Host 白名单**：`Host` 必须存在且恰为 `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>` 之一（大小写不敏感；端口必须精确等于当前 `mcp_listen_port`，不接受缺端口、前导零、其他端口、其他主机或重复/缺失 `Host`）；否则返回 `403 access.denied`。`[::1]` 仅为客户端兼容列入白名单，实际监听仍为 `127.0.0.1`。
 - **仅 POST**：`GET`、`DELETE`、`OPTIONS`、`PUT`、`HEAD` 等非 `POST` 方法返回 `405 mcp.method_not_allowed` + `Allow: POST`。
 - **拒绝 Origin**：任何携带 `Origin` 请求头的请求（含 `Origin: null`、重复 Origin 或空值）返回 `403 access.denied`；不实现 CORS、不返回 `Access-Control-*` 响应头。
 - **无状态、无会话**：不签发 `Mcp-Session-Id`；请求中的 `Mcp-Session-Id`、`Last-Event-ID` 忽略。不维护连接级或会话级状态；每个 POST 独立认证与处理。重复 `initialize` 或未先 `initialize` 就调用 `tools/list`/`tools/call` 均可处理（客户端仍应先 `initialize` 并发送协商后的 `MCP-Protocol-Version`）。
@@ -79,9 +81,9 @@
 
 ### 3.3 运行前提与配置
 
-- `/mcp` 随连接器运行；连接器未运行或 `listen_host` 未覆盖 loopback 时不可用。无需额外端口、进程或配置文件。
-- 本地 MCP 的客户端配置由全局 CLI `feedstock-connector mcp config [--client | --json]` 输出：`--client` 在 stdout 输出可直接粘贴的完整客户端 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅含 `url` 与 `headers`，默认不输出 `type`）；`--json` 输出完整诊断字段（URL、`Authorization`、CA、数据目录、下载命令、`mcpServers` 与 `instructions`），用于诊断/自动化；两者互斥。该命令离线读取安装目录与 PAT 文件，不要求连接器或中心在线。
-- **出站 TLS/CA**：工具调用中心沿用连接器配置的 `center_url` 与 `ca_cert_file`（未配置时为系统信任根）；校验证书链与主机名，最低 TLS 1.2；不跟随重定向、不读取代理环境变量。中心不可达返回工具错误 `mcp.center_unreachable`，不泄露 URL 或网络细节。
+- `/mcp` 随连接器运行；连接器未运行时不可用。MCP 监听器绑定 `127.0.0.1:<mcp_listen_port>`，不依赖 `listen_host` 覆盖 loopback。MCP 端口被占用、不可绑定或与 `listen_port` 相同时连接器启动失败并给出明确错误，不自动换端口、不降级为仅 HTTPS。
+- 本地 MCP 的客户端配置由全局 CLI `feedstock-connector mcp config [--client | --json]` 输出：`--client` 在 stdout 输出可直接粘贴的完整客户端 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅含 `url`（`http://127.0.0.1:<mcp_port>/mcp`）与 `headers`，默认不输出 `type`、无 CA 字段）；`--json` 输出完整诊断字段（`transport`、`url`、`headers`、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcpServers` 与 `instructions`），用于诊断/自动化；两者互斥。`ca_file`/`ca_fingerprint` 不属于 MCP 传输，供 CLI HTTPS 调用与手动 CA 信任（`feedstock-connector ca trust`）使用。该命令离线读取安装目录与 PAT 文件，不要求连接器或中心在线；旧配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导。
+- **出站 TLS/CA**：工具调用中心沿用连接器配置的 `center_url` 与 `ca_cert_file`（未配置时为系统信任根）；校验证书链与主机名，最低 TLS 1.2；不跟随重定向、不读取代理环境变量。中心不可达返回工具错误 `mcp.center_unreachable`，不泄露 URL 或网络细节。MCP 回环传输本身不需要 TLS/CA；如需浏览器或其他 HTTPS 客户端信任部署 CA，可运行 `feedstock-connector ca trust`。
 
 ## 4. 协议、传输与版本
 
@@ -114,12 +116,13 @@
 | `Accept` | 必须 | 必须使 `application/json` 可接受（通常为 `application/json, text/event-stream`）；否则 `406` |
 | `Authorization` | 每个请求必须 | `Bearer <connector PAT>`；缺失或格式非法 → `401` |
 | `MCP-Protocol-Version` | 非 `initialize` 请求必须；`initialize` 可选 | 值必须是受支持修订；见 4.4 |
+| `Host` | 必须 | `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>`；其他/缺失/非法 → `403 access.denied` |
 | `Origin` | 禁止 | 存在即 `403 access.denied` |
 | `Mcp-Session-Id` / `Last-Event-ID` | 不使用 | 忽略；不签发、不回显 |
 | `Mcp-Method` / `Mcp-Name` | 不使用 | 不是本修订要求；忽略 |
 
 - 请求 ID 沿用连接器 `X-Request-Id` 规则：客户端可发送匹配 `^[A-Za-z0-9_.-]{1,128}$` 的 `X-Request-Id`，否则由连接器生成 `req_<32 位十六进制>`；服务端在响应头 `X-Request-Id` 返回传输请求 ID（见第 5 节）。
-- 处理顺序固定为：路径 `/mcp`（否则 `404`）→ 直接对端 loopback 校验（否则 `403 access.denied`）→ 方法 `POST`（否则 `405 mcp.method_not_allowed` + `Allow: POST`）→ `Origin`（存在即 `403 access.denied`）→ `Content-Type`/`Accept`/`Content-Encoding`（`415`/`406`/`415`）→ `Content-Length` 超限检查（`413`）→ `Authorization` 头存在与格式（`401`）→ PAT 文件可用性（`503`）→ PAT 比较（`401`）→ 读取请求体（分块读取超限 `413`）与 JSON 解析/JSON-RPC 信封（`400`）→ `MCP-Protocol-Version`（`400`）→ 方法分发。
+- 处理顺序固定为：路径 `/mcp`（否则 `404`）→ 直接对端 loopback 校验（否则 `403 access.denied`）→ `Host` 白名单（否则 `403 access.denied`）→ 方法 `POST`（否则 `405 mcp.method_not_allowed` + `Allow: POST`）→ `Origin`（存在即 `403 access.denied`）→ `Content-Type`/`Accept`/`Content-Encoding`（`415`/`406`/`415`）→ `Content-Length` 超限检查（`413`）→ `Authorization` 头存在与格式（`401`）→ PAT 文件可用性（`503`）→ PAT 比较（`401`）→ 读取请求体（分块读取超限 `413`）与 JSON 解析/JSON-RPC 信封（`400`）→ `MCP-Protocol-Version`（`400`）→ 方法分发。
 - 所有 HTTP 响应（含 problem、`202` 与 JSON-RPC 响应）带 `X-Request-Id` 与 `Cache-Control: no-store`；传输 problem 还带 `request_id`。
 - problem 的 `type` 为 `urn:feedstock:error:<code>`，`instance` 等于 `request_id`；不返回原始异常、堆栈或上游响应体。
 - 不支持 CORS：不返回 CORS 响应头，`OPTIONS` 返回 `405`。
@@ -134,21 +137,21 @@
 | 非法 JSON / 非法 UTF-8 | `400` | JSON-RPC 错误 `-32700`，`id: null` |
 | 非法 JSON-RPC 信封、批处理、非法 `id` | `400` | JSON-RPC 错误 `-32600`；可确定时回显 `id`，否则 `null` |
 | 非 `initialize` 请求缺少/使用不支持的 `MCP-Protocol-Version`；`initialize` 携带不支持的该头 | `400` | JSON-RPC 错误 `-32602`，`data: {"supported":[...],"requested":...}`；`id` 为请求 `id` 或 `null` |
-| 非 loopback 对端；任何带 `Origin` 的请求 | `403` | problem `access.denied` |
+| 非 loopback 对端；`Host` 缺失/不在白名单；任何带 `Origin` 的请求 | `403` | problem `access.denied` |
 | 缺少/非法 `Authorization`；PAT 不匹配 | `401` | problem `auth.login_required` / `auth.token_invalid` + `WWW-Authenticate` |
 | PAT 文件缺失/不可读/为空/格式非法 | `503` | problem `service.unavailable` |
 | `Accept` 不可接受 | `406` | problem `mcp.not_acceptable` |
 | `Content-Type`/`Content-Encoding` 不支持 | `415` | problem `mcp.unsupported_media_type` |
 | 请求体超过 1 MiB | `413` | problem `mcp.request_too_large` |
 | 路径为 `/mcp` 且方法非 `POST`（含 `GET`/`DELETE`/`OPTIONS`） | `405` | problem `mcp.method_not_allowed` + `Allow: POST` |
-| 路径不是 `/mcp` | `404` | problem `resource.not_found` |
+| 路径不是 `/mcp`（含 MCP 端口上的 `/v1/*`、`/health`） | `404` | problem `resource.not_found` |
 | 传输层未预期错误 | `500` | problem `internal.error` |
 
 请求示例（`<PAT>` 为实际令牌占位；`initialize` 上 `MCP-Protocol-Version` 可省略）：
 
 ```http
 POST /mcp HTTP/1.1
-Host: 127.0.0.1:9044
+Host: 127.0.0.1:9045
 Content-Type: application/json
 Accept: application/json, text/event-stream
 Authorization: Bearer <PAT>
@@ -158,7 +161,7 @@ Authorization: Bearer <PAT>
 
 ```http
 POST /mcp HTTP/1.1
-Host: 127.0.0.1:9044
+Host: 127.0.0.1:9045
 Content-Type: application/json
 Accept: application/json, text/event-stream
 Authorization: Bearer <PAT>
@@ -166,6 +169,8 @@ MCP-Protocol-Version: 2025-11-25
 
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"feedstock_search_projects","arguments":{"q":"年度报告","top_k":5}}}
 ```
+
+- 以上示例使用 Linux 默认 MCP 端口 `9045`（`listen_port 9044 + 1`）；实际端口以实例的 `mcp_listen_port` 为准，`Host` 必须与之精确匹配。
 
 - 上述两个请求分别返回 `200` + JSON-RPC（无 `Mcp-Session-Id`）；后续请求必须带 `MCP-Protocol-Version`。通知（如 `notifications/initialized`）返回 `202` 空响应体。
 
@@ -226,7 +231,7 @@ MCP-Protocol-Version: 2025-11-25
 | JSON-RPC 消息 / HTTP 请求体上限 | 1 MiB |
 | 中心 API 单次请求总超时 | 15 秒（从发出到读完响应的总时限；慢滴流响应同样在超时后中止并映射 `mcp.center_unreachable`） |
 | 中心响应体读取上限 | 64 MiB |
-| 入站连接/读写超时 | 沿用连接器 HTTPS 服务配置 |
+| 入站连接/读写超时 | 沿用连接器服务默认设置 |
 
 ## 5. 请求 ID、结果封装与错误映射
 
@@ -269,7 +274,7 @@ MCP-Protocol-Version: 2025-11-25
 - 错误结果**不含** `structuredContent`，不按工具 `outputSchema` 校验；`content` 恰有一个 `text` 块，其内容是符合 [schemas/tool-error.json](schemas/tool-error.json) 的 JSON 对象，字段恰为 `code`、`message`、`request_id`。
 - `code` 使用中心返回的稳定错误码，或 [errors.json](errors.json) 的 `mcp.*` 本地码；不新增中心错误码。
 - `message` 为安全说明，≤512 字符，不含参数值、凭据、ticket、原文或原始响应体。中心 problem 优先使用其 `detail`，否则 `title`，否则固定安全说明；本地校验使用 `invalid arguments: <field>: <reason>[; ...]`。
-- 工具错误仍是 HTTP `200` 的 JSON-RPC 响应（`result.isError=true`）；只有传输层失败（非 loopback、Origin、鉴权、媒体类型、版本头、请求体过大、方法/路径）使用非 200 或 problem。
+- 工具错误仍是 HTTP `200` 的 JSON-RPC 响应（`result.isError=true`）；只有传输层失败（非 loopback、Host、Origin、鉴权、媒体类型、版本头、请求体过大、方法/路径）使用非 200 或 problem。
 
 ### 5.4 中心 problem 映射
 
@@ -376,7 +381,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [
 ```
 
 - 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
-- `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（无 `type`）；`--json` 输出 `download_command` 与同构 `mcpServers` 片段及诊断字段，供本地客户端与调用方配置。
+- `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（URL 为 `http://127.0.0.1:<mcp_port>/mcp`，无 `type`、无 CA 字段）；`--json` 输出 `download_command` 与同构 `mcpServers` 片段及诊断字段（`ca_file`/`ca_fingerprint` 保留供 CLI HTTPS 与手动 CA 信任），供本地客户端与调用方配置。
 
 ## 7. 溯源字段
 
@@ -408,7 +413,7 @@ feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path> [
 2. 将实时 `tools/list` 的 `result.tools` 与 `tools.json` 的 `tools` 做 JSON 深度相等比较（含名称、顺序、标题、描述、输入/输出 schema、annotations），且只含三个工具、无下载工具。
 3. `initialize` 结果按 [server.json](server.json) 的 `initialize_result` 校验 `protocolVersion`、`capabilities`、`serverInfo`、`instructions`；`serverInfo.version` 与连接器版本一致；协商逻辑按 4.4 节覆盖 `2025-11-25`、`2025-06-18` 与不支持版本。
 4. 对每个工具：用 `examples/<tool>.request.json` 的 `params.arguments` 校验 `inputSchema`；用 `examples/<tool>.result.json` 的 `structuredContent` 校验 `outputSchema` 并确认 `content[0].text` 解析后等于 `structuredContent`；错误示例的文本校验 `schemas/tool-error.json`，且错误结果无 `structuredContent`。
-5. 端点：loopback 允许；非 loopback 对端 `403 access.denied`；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` `404`。
+5. 端点：`http://127.0.0.1:<mcp_port>/mcp` loopback 允许；非 loopback 对端 `403 access.denied`；`Host` 白名单（大小写不敏感、端口精确）允许 `127.0.0.1:<mcp_port>`/`localhost:<mcp_port>`/`[::1]:<mcp_port>`，缺失/其他/非法 `403 access.denied`；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` 与 MCP 端口上其他路径 `404`；连接器 HTTPS 端口 `/mcp` 为 `404`；MCP 端口不提供 `/v1/*`、`/health` 与 CORS；`mcp_listen_port` 默认 `listen_port + 1`、不得与 `listen_port` 相同、端口不可绑定时启动失败。
 6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读（含悬空/目录符号链接）、为空或格式非法 `503 service.unavailable`；指向可读普通文件的符号链接可用；自定义 `storage_dir` 时仍按 `connector.json` 目录读取 `<data>/secrets/pat.txt`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
 7. 协议：`Accept`/`Content-Type`/`Content-Encoding` 与大小/媒体类型顺序；不支持或缺失 `MCP-Protocol-Version` → `400` + `-32602` + `data.supported`；通知 → `202`；工具错误为 HTTP `200` + `isError:true`；所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`、无 SSE、无 CORS 头。
 8. 工具：三工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。

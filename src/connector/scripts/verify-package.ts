@@ -613,11 +613,14 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     mkdirSync(join(installDir, 'skills', 'feedstock-retrieval'), { recursive: true });
     writeFileSync(join(installDir, 'skills', 'feedstock-retrieval', 'SKILL.md'), 'legacy skill\n');
 
+    // 显式跳过系统信任并指向隔离 fake root：包校验不得在 root/免密 sudo 环境改写宿主信任。
+    const setupEnv = { ...env, CONNECTOR_CA_TRUST_ROOT: join(setupBase, 'fake-trust-root') };
     const setup = await runCapture(
       wrapper,
       [
         'setup',
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         installDir,
         '--center-url',
@@ -635,13 +638,19 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
         '--software-version',
         '0.1.0-package-verify',
       ],
-      { cwd: packageDir, env, timeoutMs: 60_000 },
+      { cwd: packageDir, env: setupEnv, timeoutMs: 60_000 },
     );
     if (setup.status !== 0) {
       throw new Error(`packaged setup failed: status=${setup.status} stderr=${tail(setup.stderr)}`);
     }
     if (setup.stderr.trim().length > 0) throw new Error(`packaged setup wrote to stderr: ${tail(setup.stderr)}`);
     if (!setup.stdout.includes('Setup 完成')) throw new Error('packaged setup did not print its completion summary');
+    if (!/系统信任:\s+已跳过 — 已跳过系统信任检查与安装（--no-install-system-ca）/.test(setup.stdout)) {
+      throw new Error('packaged setup must skip system trust checks/installation when --no-install-system-ca is passed');
+    }
+    if (setup.stdout.includes('系统信任:    已信任') || setup.stdout.includes('系统信任:    已安装')) {
+      throw new Error('packaged setup must not report trusted/installed when system trust is skipped');
+    }
     if (setupCenter.heartbeats.length !== 0) throw new Error('packaged setup must not start the connector service');
     const connectors = [...setupCenter.connectors.values()];
     if (connectors.length !== 1) throw new Error(`packaged setup should create one connector, got ${connectors.length}`);
@@ -880,6 +889,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       HOME: home,
       XDG_CONFIG_HOME: xdg,
       PATH: `${cliDir}:${process.env.PATH ?? ''}`,
+      // 隔离 fake root：即使 --no-trust-system-ca 回归或未来默认行为变化，也不触碰宿主信任。
+      CONNECTOR_CA_TRUST_ROOT: join(installerBase, 'fake-trust-root'),
     });
     const cli = join(cliDir, 'feedstock-connector');
     const control = join(installDir, 'connector.sh');
@@ -917,6 +928,10 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     if (installRes.status !== 0) {
       throw new Error(`packaged installer failed: status=${installRes.status} stderr=${tail(installRes.stderr)} stdout=${tail(installRes.stdout)}`);
     }
+    const installOut = `${installRes.stdout}\n${installRes.stderr}`;
+    if (!installOut.includes('系统信任') || !installOut.includes('跳过') || !installOut.includes('--no-trust-system-ca')) {
+      throw new Error('packaged installer must report skipped system trust when --no-trust-system-ca is passed');
+    }
     for (const secret of [installerPat, 'fspat_', 'BEGIN PRIVATE KEY', 'BEGIN RSA PRIVATE KEY']) {
       if (installRes.stdout.includes(secret) || installRes.stderr.includes(secret)) {
         throw new Error('packaged installer output leaked a secret');
@@ -946,6 +961,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       `MCP_PORT=${mcpPort}`,
       `SOURCE_VERSION=${pkg.version}`,
       `GLOBAL_CLI_PATH=${cli}`,
+      'CA_TRUST_STATE=skipped',
     ]) {
       if (!envText.includes(needle)) throw new Error(`installer install.env missing ${needle}`);
     }
@@ -1210,6 +1226,9 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   };
   for (const name of [...WINDOWS_EXTRA_ENTRIES, 'feedstock-connector.cmd', 'feedstock-connector.ps1']) {
     const { raw, text, hasBom } = windowsEntry(name);
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(raw)) {
+      throw new Error(`Windows ${name} contains C0 control characters other than TAB/CR/LF`);
+    }
     if (!raw.includes('\r\n') || /[\r\n]/.test(raw.replace(/\r\n/g, ''))) {
       throw new Error(`Windows ${name} must use CRLF line endings only`);
     }
@@ -1379,15 +1398,18 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'CONNECTOR_DATA_DIR=',
     'CONNECTOR_PORT=',
     'MCP_PORT=',
+    '[string]$ListenPort',
     '[string]$McpPort',
+    '--listen-port',
     '--mcp-port',
+    'Test-PortAvailable',
+    'setup 后回读 connector.json 校准实际端口',
     'CONNECTOR_MCP_PORT',
     '[switch]$TrustSystemCa',
     '[switch]$NoTrustSystemCa',
     'CONNECTOR_INSTALL_TRUST_CA',
     'CA_TRUST_STATE=',
-    'CA_TRUST_INSTALLED=',
-    'CA_TRUST_FILE=',
+    'CA_TRUST_STORE=',
     '--no-install-system-ca',
     'certutil.exe',
     'CurrentUser\\Root',

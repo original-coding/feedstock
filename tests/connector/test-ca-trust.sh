@@ -260,6 +260,22 @@ run_apply() {
   APPLY_RC=$rc
 }
 
+# 运行 apply_host 且标准输入为 /dev/null（模拟 EOF）：用来验证确认读取失败不会被当作默认“是”。
+run_apply_eof() {
+  local root="$1" euid="$2" path="$3" ca="$4" mode="$5" inter="$6" out err rc
+  out="$(cd "$WORK" && env -i \
+    PATH="$path" HOME="$TMP/home" TMPDIR="$SYS_TMP" LANG=C.utf8 \
+    CONNECTOR_CA_TRUST_ROOT="$root" CONNECTOR_CA_TRUST_EUID="$euid" \
+    FAKE_SUDO_LOG="${FAKE_SUDO_LOG:-$TMP/sudo.log}" FAKE_SUDO_FAIL="${FAKE_SUDO_FAIL:-0}" \
+    bash -c ". \"$HELPER\"; ca_trust_apply_host \"$ca\" \"$mode\" \"$inter\"; printf 'ACTION=%s\\n' \"\$CA_TRUST_ACTION\"; printf 'SUMMARY=%s\\n' \"\$CA_TRUST_SUMMARY\"; printf 'MANUAL=%s\\n' \"\$CA_TRUST_MANUAL_COMMAND\"" \
+    </dev/null 2>"$TMP/apply.err")"
+  rc=$?
+  out="$(printf '%s' "$out" | tr -d '\r')"
+  APPLY_OUT="$out"
+  APPLY_ERR="$(cat "$TMP/apply.err")"
+  APPLY_RC=$rc
+}
+
 get_field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n1; }
 
 section "helper 语法与函数导出"
@@ -416,6 +432,18 @@ assert_contains "交互拒绝摘要如实未安装" "$(get_field "$APPLY_OUT" SU
 assert_contains "交互拒绝给出手工命令" "$(get_field "$APPLY_OUT" MANUAL)" "sudo install -m 0644"
 assert_no_file "交互拒绝未写锚文件" "$ANCHOR"
 
+# 未信任 + 交互 auto + 标准输入 EOF：不得按默认“是”安装，必须取消并如实报告。
+make_root debian "$root" other
+: >"$TMP/sudo.log"
+FAKE_SUDO_LOG="$TMP/sudo.log" run_apply_eof "$root" 1000 "$STUB:$BASE_PATH" "$CA_CRT" auto 1
+assert_contains "交互 EOF 提示默认是" "$APPLY_ERR" "是否将部署 CA 安装到系统受信任根证书存储？[Y/n]"
+assert_eq "交互 EOF 不安装（declined）" "declined" "$(get_field "$APPLY_OUT" ACTION)"
+assert_contains "交互 EOF 摘要说明未读取到确认输入" "$(get_field "$APPLY_OUT" SUMMARY)" "未读取到确认输入（EOF 或读取失败）"
+assert_contains "交互 EOF 仍给出手工命令" "$(get_field "$APPLY_OUT" MANUAL)" "sudo install -m 0644"
+assert_eq "交互 EOF 不调用 sudo" "" "$(cat "$TMP/sudo.log")"
+assert_no_file "交互 EOF 不写锚文件" "$ANCHOR"
+assert_eq "交互 EOF 不阻塞安装（退出 0）" "0" "$APPLY_RC"
+
 # 未信任 + 显式 yes：不提示、非交互尝试。
 make_root debian "$root" other
 FAKE_SUDO_LOG="$TMP/sudo.log" run_apply "$root" 1000 "$STUB:$BASE_PATH" "$CA_CRT" yes 0 ""
@@ -430,7 +458,16 @@ assert_eq "mode=no 返回 skipped" "skipped" "$(get_field "$APPLY_OUT" ACTION)"
 assert_not_contains "mode=no 不提示" "$APPLY_ERR" "是否将部署 CA 安装"
 assert_eq "mode=no 不调用 sudo" "" "$(cat "$TMP/sudo.log")"
 assert_no_file "mode=no 不写锚文件" "$ANCHOR"
-assert_contains "mode=no 摘要说明跳过" "$(get_field "$APPLY_OUT" SUMMARY)" "跳过"
+assert_contains "mode=no 摘要说明已跳过" "$(get_field "$APPLY_OUT" SUMMARY)" "已跳过"
+assert_contains "mode=no 摘要说明未检查" "$(get_field "$APPLY_OUT" SUMMARY)" "未检查系统信任"
+
+# 即使 CA 实际已受信任，mode=no 也必须真正跳过检查并报告 skipped（不得输出已信任）。
+make_root debian "$root" ca
+: >"$TMP/sudo.log"
+FAKE_SUDO_LOG="$TMP/sudo.log" run_apply "$root" 1000 "$STUB:$BASE_PATH" "$CA_CRT" no 1 ""
+assert_eq "已信任根上 mode=no 仍返回 skipped" "skipped" "$(get_field "$APPLY_OUT" ACTION)"
+assert_not_contains "mode=no 不输出已信任" "$(get_field "$APPLY_OUT" SUMMARY)" "已信任"
+assert_not_contains "mode=no 不提示" "$APPLY_ERR" "是否将部署 CA 安装"
 
 # CA 缺失（系统信任模式）：missing + 明确提示。
 run_apply "$root" 1000 "$STUB:$BASE_PATH" "$TMP/certs/missing.crt" auto 1 ""

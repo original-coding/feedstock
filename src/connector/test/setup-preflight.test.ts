@@ -39,6 +39,7 @@ function outputOf(out: { stdout: string; stderr: string }): string {
 function baseArgsFor(dir: string, extra: string[] = []): string[] {
   return [
     '--non-interactive',
+    '--no-install-system-ca',
     '--install-dir',
     dir,
     '--center-url',
@@ -53,6 +54,7 @@ test('center URL validation rejects non-https and embedded credentials without e
   await withDir(async (dir) => {
     const http = await runSetupWithIo([
       '--non-interactive',
+      '--no-install-system-ca',
       '--install-dir',
       dir,
       '--center-url',
@@ -65,6 +67,7 @@ test('center URL validation rejects non-https and embedded credentials without e
     const secret = 'TopSecretPassw0rd';
     const creds = await runSetupWithIo([
       '--non-interactive',
+      '--no-install-system-ca',
       '--install-dir',
       dir,
       '--center-url',
@@ -117,7 +120,7 @@ test('local configuration validation fails before any center request', async () 
       },
       {
         name: 'listen port parse',
-        args: ['--non-interactive', '--install-dir', dir, '--listen-port', '70000'],
+        args: ['--non-interactive', '--no-install-system-ca', '--install-dir', dir, '--listen-port', '70000'],
         pattern: /--listen-port/,
       },
       {
@@ -186,7 +189,7 @@ test('filesystem preflight rejects unusable install/storage/config targets befor
     const configDir = join(dir, 'config-dir');
     mkdirSync(configDir);
     const configAsDir = await runSetupWithIo(
-      ['--non-interactive', '--config', configDir, '--center-url', 'https://127.0.0.1:1', '--listen-port', '19443'],
+      ['--non-interactive', '--no-install-system-ca', '--config', configDir, '--center-url', 'https://127.0.0.1:1', '--listen-port', '19443'],
     );
     assert.equal(configAsDir.code, 2);
     assert.match(configAsDir.stderr, /配置文件/);
@@ -311,6 +314,7 @@ test('missing nested install directories (including spaces) are created; --confi
       const patFile = writePatFile(dir, pat);
       const out = await runSetupWithIo([
         '--non-interactive',
+        '--no-install-system-ca',
         '--config',
         configPath,
         '--center-url',

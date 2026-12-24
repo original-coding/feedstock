@@ -7,7 +7,7 @@ import { makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { getFreePort } from './helpers/stack';
 import { createExternalLeaf } from './helpers/setup-certs';
-import { caFingerprintOf, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
+import { caFingerprintOf, makeFakeTrustRoot, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
 import { loadConfig } from '../src/config';
 
 let certDir: string;
@@ -46,6 +46,7 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       const port = await getFreePort('127.0.0.1');
       const out = await runSetupWithIo(['--install-dir', dir], {
         interactive: true,
+        env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
         answers: {
           '中心 URL': center.url,
           '监听地址': '127.0.0.1',
@@ -164,6 +165,7 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
             'MCP HTTP 回环端口': '',
             'CA SHA-256 指纹': 'yes',
@@ -282,6 +284,7 @@ test('interactive flow: a weak new password is rejected and re-prompted before t
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
             'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
@@ -350,6 +353,7 @@ test('interactive flow: choosing an existing PAT file skips login and PAT creati
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
             'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
@@ -424,6 +428,7 @@ test('interactive flow: MCP port defaults to listen_port + 1, rejects conflicts/
         ],
         {
           interactive: true,
+          env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
             'MCP HTTP 回环端口': (question) => {
               mcpAttempts += 1;

@@ -48,12 +48,13 @@ bash scripts/e2e-offline-packages.sh --help
 
 | 脚本 | 覆盖内容 |
 | --- | --- |
-| `tests/connector/test-ca-trust.sh` | `scripts/connector-ca-trust.sh` 系统信任辅助库（fake root/PATH）：五发行版识别、已信任/未信任/锚文件回退/未知发行版/CA 缺失、root/`sudo -n`/交互 sudo/无权限/更新失败/复检失败、`ca_trust_apply_host` 已信任/非交互尝试/交互默认是/拒绝/跳过/缺 CA、`install.env` 状态 |
-| `tests/connector/test-control-entry.sh` | `status/info --json` 固定字段（`info` 含 `mcp_url`）与无秘密、`online` 三态、`start/stop/restart/logs`、容器 `ingest` 复制到 `.ingest-tmp`/改写请求/清理与拒绝路径、`mcp config`（HTTP URL、`--client`/`--json`、`--home`、PAT 缺失/未 setup、非法 `mcp_listen_port`）、`download`、`ca download`/`ca trust`（fake root/伪 TTY，不触碰宿主信任）、卸载语义与其他实例保护、Windows 静态契约 |
+| `tests/connector/test-ca-trust.sh` | `scripts/connector-ca-trust.sh` 系统信任辅助库（fake root/PATH）：五发行版识别、已信任/未信任/锚文件回退/未知发行版/CA 缺失、root/`sudo -n`/交互 sudo/无权限/更新失败/复检失败、`ca_trust_apply_host` 已信任/非交互尝试/交互默认是/拒绝/EOF 取消/真正跳过（已受信任也不检查）/缺 CA、`install.env` 状态 |
+| `tests/connector/test-center-ca-trust.sh` | 中心安装器信任函数（提取 `install-center.sh` 显式测试接缝 + fake root/PATH）：`--trust-system-ca` 非 root `sudo -n` 成功/失败/无权限、root 直装、交互默认回车/拒绝/EOF、`--no-trust-system-ca` 真正跳过且不调用 openssl/sudo、CA 缺失、`CA_TRUST_STATE`/`CA_TRUST_STORE` 映射；不触碰宿主信任 |
+| `tests/connector/test-control-entry.sh` | `status/info --json` 固定字段（`info` 含 `mcp_url`）与无秘密、`online` 三态、`start/stop/restart/logs`、容器 `ingest` 复制到 `.ingest-tmp`/改写请求/清理与拒绝路径、`mcp config`（HTTP URL、`--client`/`--json`、`--home`、PAT 缺失/未 setup、非法 `mcp_listen_port`）、`download`、`ca download`/`ca trust`（fake root/伪 TTY，不触碰宿主信任；中心获取保存稳定 `deployment-ca.crt` 且失败/非 TTY 手工命令退出后可用；EOF 取消）、宿主信任命令守卫、卸载语义与其他实例保护、Windows 静态契约 |
 | `tests/connector/test-global-cli.sh` | 帮助/版本/退出码、`--home` > 环境变量 > 当前指针、指针权限、CLI 冲突与 `use`、`download`/`mcp config`/`ca` 帮助与参数校验、`--json` 白名单与转发、Windows 静态契约 |
-| `tests/connector/test-container-install.sh` | 容器安装器帮助/参数/退出码、`--mcp-port`/`MCP_PORT`、布局与 `install.env`、全局 CLI/指针/PATH、升级保数据与旧 `skills/` 清理、`mcp config` 离线/容器 `/data` 映射、容器 `download` `.download-tmp`、宿主系统信任（跳过/已信任/安装/失败/映射/互斥）、卸载语义（stub Docker，隔离 HOME/XDG） |
-| `tests/connector/test-standalone-install.sh` | 独立包安装器帮助/受管 setup 参数/目录/形态校验、首次安装与后台启停、`--mcp-port`/`MCP_PORT`/升级保留/未 `--reconfigure` 拒绝、`mcp config`/`download`、宿主系统信任（跳过/已信任/安装/失败/映射/互斥）、全局 CLI 冲突、卸载语义、启动/setup 失败恢复、打包产物顶层模板/无 skills |
-| `tests/connector/test-windows-files.sh` | Windows 条目编码、控制入口与全局 CLI 模板（`download`/`mcp config`/`ca`、`-McpPort`/`-TrustSystemCa`/`-NoTrustSystemCa`）、安装器/卸载器参数、`install.env` 字段（含 `MCP_PORT`/`CA_TRUST_*`）、指针 ACL/PATH/冲突/归属清理、打包配置与无秘密（仅 Linux 静态检查） |
+| `tests/connector/test-container-install.sh` | 容器安装器帮助/参数/退出码、`--mcp-port`/`MCP_PORT`、布局与 `install.env`、全局 CLI/指针/PATH、升级保数据与旧 `skills/` 清理、`mcp config` 离线/容器 `/data` 映射、容器 `download` `.download-tmp`、宿主系统信任（真正跳过/已信任/安装/失败/映射/互斥）、交互式升级沿用默认 MCP 端口不误报与首次安装冲突重输、宿主信任命令守卫、卸载语义（stub Docker，隔离 HOME/XDG） |
+| `tests/connector/test-standalone-install.sh` | 独立包安装器帮助/受管 setup 参数/目录/形态校验、首次安装与后台启停、`--mcp-port`/`MCP_PORT`/升级保留/未 `--reconfigure` 拒绝、`mcp config`/`download`、宿主系统信任（真正跳过/已信任/安装/失败/映射/互斥）、交互式升级不误报默认 MCP 端口与首次安装冲突重输、宿主信任命令守卫、全局 CLI 冲突、卸载语义、启动/setup 失败恢复、打包产物顶层模板/无 skills |
+| `tests/connector/test-windows-files.sh` | Windows 条目编码与 C0 控制字符禁令、控制入口与全局 CLI 模板（`download`/`mcp config`/`ca`、`-McpPort`/`-TrustSystemCa`/`-NoTrustSystemCa`、`ca trust` 更新 `install.env`、中心获取稳定 `deployment-ca.crt`、EOF 取消）、安装器 `-ListenPort`/两端口回读校准/占用预检/统一字段与真正跳过、卸载器参数、`install.env` 字段（含 `MCP_PORT`/`CA_TRUST_STATE`/`CA_TRUST_STORE`）、指针 ACL/PATH/冲突/归属清理、打包配置与无秘密（仅 Linux 静态检查） |
 | `tests/connector/test-skill-package.sh` | 仅产出 `feedstock-data-governance.zip`、无检索技能/安装路径/凭据、9 文件清单与 CLI-only 内容、旧产物清理、`--format tar.gz` |
 
 ## 验证矩阵：`e2e-installers.sh`（中心 + Linux 独立连接器包）
@@ -63,7 +64,7 @@ bash scripts/e2e-offline-packages.sh --help
 | 0.1 预检 | 中心/Linux/Windows 连接器包存在；Linux 包顶层 5 文件（`install-connector.sh`/`connector-control.sh`/`connector-cli.sh`/`connector-cli-install.sh`/`connector-ca-trust.sh`）、`app` 运行所需文件（含内嵌 `dist/mcp*.js`/`dist/download.js`）、无 `skills/`/`scripts/`/`src/`/`tests/`/旧独立 MCP 资产；Windows zip 完整性、新模板/41+ 条目、编码与无 `skills/`、含内嵌 MCP 运行时、BUILD-INFO commit 与 Linux 一致；连接器包与当前 `HEAD` 安装相关源码/文档一致；中心/连接器/默认 MCP 端口空闲、无本项目残留 |
 | 1.1 端口占用错误路径 | 安装端口被占用时安装器非零退出、诊断说明端口占用、不创建项目资源、无敏感模式命中 |
 | 1.2 发布包安装 | 从 `scripts/package-center.sh` 产物非交互安装（`--no-trust-system-ca` 显式跳过宿主信任）：独立目录、默认构建镜像、自签部署 CA、启用签发、健康检查；输出说明系统信任跳过/手工命令；`--no-trust-system-ca` 被记录 |
-| 1.3 布局/隔离/权限 | `center.env` 0600、`install.env` 0644、`install-info.txt` 0644、`center.sh` 0755；证书目录 0750、证书 0644、私钥 0640 且属组 `HOST_GID`；独立项目/网络/数据目录/镜像；`CA_TRUST_INSTALLED=0`、`CA_TRUST_STATE=skipped`；`install-info.txt` 系统信任显示跳过 |
+| 1.3 布局/隔离/权限 | `center.env` 0600、`install.env` 0644、`install-info.txt` 0644、`center.sh` 0755；证书目录 0750、证书 0644、私钥 0640 且属组 `HOST_GID`；独立项目/网络/数据目录/镜像；`CA_TRUST_STATE=skipped`、`CA_TRUST_STORE` 指向目标锚文件、无旧信任字段；`install-info.txt` 系统信任显示跳过 |
 | 1.4 健康与证书 | 健康检查经访问主机（`127.0.0.2`）且校验 CA；中心证书 SAN 含 `localhost`、`127.0.0.1`、访问主机；CA 指纹本地独立重算并与 `install.env`/`install-info.txt` 一致 |
 | 1.5 `/api/v1/ca` 与安装信息 | 无认证 200、`application/pem-certificate-chain`、`Cache-Control: no-store`、`X-Feedstock-CA-SHA256` 与响应体首张证书指纹一致、无 `PRIVATE KEY`；`center.sh ca/info/status` 与安装日志/容器日志采集 |
 | 1.6 初始密码 | `/data/admin-initial-password` 权限 600；`center.sh read-password` 与容器内文件一致；安装输出/日志/`install-info.txt`/`install.env`/`center.sh` 输出无明文 |
@@ -85,9 +86,9 @@ bash scripts/e2e-offline-packages.sh --help
 | 2.13 `mcp config` | `--client`/`--json` 的 URL 均为 `http://127.0.0.1:<mcp_port>/mcp`（A 默认端口、B 自定义端口）；`--client` 仅 `mcpServers` + `url`/`headers`，无 CA/`type`，且用其 url/headers 直接驱动 `/mcp` 的 `initialize`/`tools/list`/`search`/`get_project`；`--json` 9 字段/顺序、`ca_file`/`ca_fingerprint` 保留、`data_dir`/下载命令/`mcpServers`/instructions（HTTP 回环/无需 CA/`ca trust`/容器 `/data`）；`--home`/环境变量/指针选择与不改指针；人读含 MCP 地址/端口/Host 白名单/明文 HTTP 回环无需 CA/CA 字段/`ca trust`/敏感提示、无 HTTPS MCP URL；停止时离线可用；未安装/未 setup 退出 2 且 stdout 空；**缺 `mcp_listen_port` 的旧配置按 `listen_port + 1` 推导**；非法/等于 `listen_port`/越界/`listen_port=65535` 退出 2 且 stdout 空 |
 | 2.13b CLI `ca` | 连接器停止时 `ca download`：默认当前目录 `feedstock-deployment-ca.crt`、`--out` 嵌套自动建目录、已存在退出 1 + `--force`、`--force --json`、四字段/指纹/来源 `instance`/字节数、拒绝覆盖实例 `secrets/ca.crt`、只落文件（不改实例 CA/`install.env`/系统信任锚）；本地 CA 缺失时经中心 `/api/v1/ca` 获取（`source=center`，实例 CA 校验 TLS，不重建实例 CA）；`ca trust`：非 TTY 未 `--yes` 退出 2 + `--yes` 提示；fake root/fake sudo/EUID 下 `--yes` 失败退出 1 + `manual_command` + `CA_TRUST_STATE=not_installed`；fake root 已信任 `--json`/人读均 `already_trusted` 且不询问不修改；`--home` 未配置实例退出 2；帮助/`ca status` 未知子命令；恢复 A 后 MCP 可用 |
 | 2.14 卸载 | 非交互未 `--yes` 退出 2；指针指向 B 时卸载 A：保留 data/、全局 CLI、指针，释放 A 的 HTTPS 与默认 MCP 端口；卸载 B `--purge-data --yes`：删除数据/安装目录/CLI/指针，释放 B 的 HTTPS 与自定义 MCP 端口，不删除 A 保留的数据 |
-| 3.1 中心同目录重跑（禁用签发 + `--no-build`） | fake root（含部署 CA）已信任：重跑输出 `系统信任: 已信任`，`CA_TRUST_STATE=trusted`、`CA_TRUST_INSTALLED=1`、`CA_TRUST_FILE=系统信任库`（不写宿主信任）；持久化数据/初始密码/管理员/alice/连接器/项目/CA 保留 |
+| 3.1 中心同目录重跑（禁用签发 + `--no-build`） | fake root（含部署 CA）已信任：重跑输出 `系统信任: 已信任`，`CA_TRUST_STATE=trusted`、`CA_TRUST_STORE=系统信任库`（不写宿主信任）；持久化数据/初始密码/管理员/alice/连接器/项目/CA 保留 |
 | 3.2 禁用签发行为 | `/api/v1/ca` 仍 200；CA-only 覆盖生成；容器内无 CA 私钥；签发接口 `503 connector.certificate_unavailable`；`install-info.txt`/`center.sh info` 反映未启用 |
-| 4.1 组织 CA 切换（`org-ca`） | 独立生成组织 CA；`--tls-mode org-ca --ca-cert --ca-key --issuance off --no-build` + `CENTER_INSTALL_TRUST_CA=0`：输出信任跳过、`CA_TRUST_STATE=skipped`、`CA_TRUST_INSTALLED=0`；CA 指纹/内容切换；中心证书由组织 CA 签发；`/ca` 返回组织 CA；数据保留；CA 私钥不挂载；签发 503 |
+| 4.1 组织 CA 切换（`org-ca`） | 独立生成组织 CA；`--tls-mode org-ca --ca-cert --ca-key --issuance off --no-build` + `CENTER_INSTALL_TRUST_CA=0`：输出信任跳过（真正跳过检查）、`CA_TRUST_STATE=skipped`、`CA_TRUST_STORE` 为目标锚文件；CA 指纹/内容切换；中心证书由组织 CA 签发；`/ca` 返回组织 CA；数据保留；CA 私钥不挂载；签发 503 |
 | 5.1 敏感扫描 | 先运行扫描器自检；再扫描安装器/setup/CLI/ingest/download/MCP/ca/升级/卸载输出、MCP 工具结果、安装日志、连接器日志、`install-info.txt`、`install.env`、`center.sh` 输出与 `connector.json`（例外：允许其自身 `fsc_` 连接器凭据）；已知秘密与兜底模式均须 0 命中；`mcp config` 输出按设计含 PAT，仅对其排除 PAT/`fspat_` 类别，且落盘捕获副本已脱敏（所有捕获/日志文件不得出现 PAT 明文或私钥标记） |
 
 敏感扫描**不**扫描按设计必须包含秘密的文件：`center.env`、`app/tmp/certs/*.key`、连接器 `data/secrets/*`、`connector.json` 中的 `credential` 字段（已单独断言其不含 PAT/密码/私钥/原文标记）。`connector.json` 以外的输出/日志/信息文件不得出现任何连接器凭据。`mcp config` 的 JSON/人读输出按设计含连接器 PAT：内存输出用于契约断言，写入 `captures/` 的副本已替换为 `<redacted>`，且扫描时仅排除 PAT 类别，其余秘密仍须 0 命中。
@@ -97,7 +98,7 @@ bash scripts/e2e-offline-packages.sh --help
 | 用例 | 验证内容 |
 | --- | --- |
 | 离线包 | 当前 `HEAD` 的中心/连接器离线包就绪；连接器包文件清单精确为顶层 5 脚本 + Compose + 3 份文档 + `RELEASE-INFO` + `images/{manifest.env,connector.tar}`，无 `skills/`/`scripts/`/`src/`/`README.md`/`config.example.json`/旧独立 MCP 资产；`connector-control.sh` 含 `.ingest-tmp`/`.download-tmp`/`cmd_mcp`/`cmd_download`/`cmd_ca`/`connector-ca-trust.sh`；`package-info.txt` 的 `contents=installer-control-cli-and-image`；相关源码/文档（含 `docs/mcp.md`、`docs/connector-container.md`、`scripts/connector-ca-trust.sh`）无未提交修改 |
-| 中心安装 | 离线镜像安装（`--no-trust-system-ca`）：输出信任跳过、`CA_TRUST_STATE=skipped`、`CA_TRUST_INSTALLED=0`；`/data` 挂载、验收参数 `CONNECTOR_OFFLINE_AFTER=8s`、初始管理员改密、创建 alice |
+| 中心安装 | 离线镜像安装（`--no-trust-system-ca`）：输出信任跳过、`CA_TRUST_STATE=skipped`、`CA_TRUST_STORE` 为目标锚文件；`/data` 挂载、验收参数 `CONNECTOR_OFFLINE_AFTER=8s`、初始管理员改密、创建 alice |
 | 容器连接器安装 | 隔离 HOME/XDG/CLI、`--project-name` 独立 Compose 项目、`--mcp-port` 自定义 MCP 端口、`--no-trust-system-ca`；`install.env` 含 `INSTALL_KIND=container`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`MCP_PORT=自定义端口`、`CA_TRUST_STATE=skipped`、`INSTALLED_AT`、`GLOBAL_CLI_PATH`；`connector.sh` 模板副本 0755；`connector-ca-trust.sh` 包内副本；`connector.json mcp_listen_port`；无 `skills/`；全局 CLI/指针/PATH；容器仅挂载 `/data` |
 | 全局 CLI 与在线三态 | 任意 cwd 通过 PATH 调用：帮助/版本（含 `ca download`/`ca trust`）/未知命令退出 2；`status --json` 8 字段、`info --json` 9 字段（`mcp_url` 为自定义端口）；`restart` 重建容器保留 data/；`logs`；`stop` 后 `online=false` 且 data/ 保留；停止时 `mcp config --json` 仍输出且不启动容器；`start` 恢复；`online=unknown` 与恢复 |
 | 本地 MCP 端点与 PAT 生命周期 | HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp`：`initialize`/`tools/list` 与 `spec/mcp` 深度一致；认证/Origin/方法/媒体类型/协议版本、`/mcp/`、未知工具/参数；Host 白名单（允许/缺失/其他/端口/重复）；MCP 端口 `/health`、`/v1/*`、`/`、`/mcp/`、`/MCP` → 404；旧 HTTPS `/mcp` → 404；`ss` 仅 `127.0.0.1:<mcp_port>` 且 LAN TCP 不可连接；容器 `NetworkMode=host`、无额外端口映射、仍仅挂载 `/data`；宿主可直达 MCP HTTP；PAT 缺失 503 与轮换即时生效 |
@@ -114,7 +115,7 @@ bash scripts/e2e-offline-packages.sh --help
 
 - 全部临时状态位于工作目录（默认 `tmp/deploy-e2e/run-<UTC>-<pid>` 或 `tmp/offline-e2e/run-<随机>`，已 gitignore）；安装目录、发布包、连接器包解压、夹具、秘密文件与捕获日志均在其中。
 - 连接器验证使用工作目录内的隔离 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`--cli-dir` 与临时 cwd；安装/升级/卸载不会写入真实 `~/.local/bin`、`~/.config/feedstock-connector/current`、`/usr/local/bin` 或修改 shell profile。
-- **宿主系统信任**：非交互安装显式传 `--no-trust-system-ca` 或用 `CENTER_INSTALL_TRUST_CA=0`/`CONNECTOR_INSTALL_TRUST_CA=0` 跳过；已信任/失败/跳过分支使用 `CONNECTOR_CA_TRUST_ROOT`（工作目录内 fake root）、`CONNECTOR_CA_TRUST_EUID=1000` 与 fake `sudo`（必定失败）验证，不读写真实 `/etc`、`/usr` 或系统证书存储；真实 root/免密 sudo 写入成功路径留人工。
+- **宿主系统信任**：非交互安装显式传 `--no-trust-system-ca` 或用 `CENTER_INSTALL_TRUST_CA=0`/`CONNECTOR_INSTALL_TRUST_CA=0` 跳过（真正跳过检查/安装）；已信任/失败/跳过分支使用 `CONNECTOR_CA_TRUST_ROOT`（工作目录内 fake root）、`CONNECTOR_CA_TRUST_EUID=1000` 与 fake `sudo`（必定失败）验证，不读写真实 `/etc`、`/usr` 或系统证书存储；中心安装器的成功/失败/无权限/交互/跳过分支另由 `tests/connector/test-center-ca-trust.sh` 在隔离 fake root/PATH 单元测试覆盖；真实 root/免密 sudo 写入成功路径留人工。
 - `mcp config` 输出含 PAT：`e2e-installers` 仅在内存中保留原始输出用于字段/断言，落盘 `captures/` 副本已脱敏，且所有捕获/日志文件都会再次校验不含 PAT 明文/`fspat_`/私钥标记；`e2e-offline-packages` 的捕获仅在内存中，最终扫描对 `mcp_config` 目标仅排除 PAT 类别，日志不写入磁盘。
 - `e2e-installers.sh` 清理：Python 兜底停止连接器进程 → `center.sh down --volumes` → 删除本项目容器/网络/卷/镜像 → 校验无残留、中心/连接器/默认 MCP 端口空闲 → 删除工作目录。`e2e-offline-packages.sh` 清理：`connector.sh uninstall --purge-data --yes`（失败时兜底清理连接器 Compose 项目容器/网络）→ `center.sh down --volumes` → 删除项目镜像 → 删除工作目录。
 - 开发栈/人工验收栈：脚本在开始前记录 `feedstock-*`、`feedstock-demo-*` 容器状态，结束时要求验证前运行的容器仍运行且健康状态不降级；若本来未运行则跳过。
@@ -132,7 +133,7 @@ bash scripts/e2e-offline-packages.sh --help
 - **MCP 仅回环监听**：独立包与容器 host 网络均由 `ss` 监听地址断言仅 `127.0.0.1:<mcp_port>`、非 loopback 地址 TCP 不可连接，并由连接器单测覆盖非 loopback 对端拒绝分类；`[::1]:<mcp_port>` 仅在 Host 白名单校验中作为客户端兼容允许，实际监听仍为 IPv4 回环。
 - **`feedstock_request_access` pending 成功流程**：在 `e2e-installers` 用两个数据源账户（alice/bob）+ 两个连接器覆盖（L2 `fetch_raw` 申请 pending、审计/待办）；`e2e-offline-packages` 覆盖错误映射与工具成功（搜索/详情），不重复构建第二用户/连接器。审批/拒绝/撤销仍由中心 Go/后端 E2E 覆盖。
 - **MCP 协议边界**：`2026-07-28` 无握手修订、SSE/会话、CORS、1 MiB 体上限与流式超限、PAT 文件不可读/非普通文件/含控制字符等边界由 `src/connector/test/mcp-*.test.ts` 单测覆盖；实栈覆盖 Host 白名单、本地限制、鉴权、方法、媒体类型、协议版本、三工具与日志脱敏。
-- **CA 信任**：自动化用 fake root 验证已信任/未信任/`sudo -n` 失败/手工命令/跳过/状态字段，以及 `ca trust` 非 TTY/失败/已信任/未配置分支；交互式 TTY 信任确认由 `tests/connector/test-*.sh` 伪 TTY 覆盖；真实主机 root 或免密 sudo 写入成功路径需人工补测。
+- **CA 信任**：自动化用 fake root 验证已信任/未信任/`sudo -n` 失败/手工命令/真正跳过/状态字段，以及 `ca trust` 非 TTY/失败/已信任/未配置分支；中心安装器信任分支由 `test-center-ca-trust.sh` 单元测试覆盖；交互式 TTY 信任确认与 EOF 取消由 `tests/connector/test-*.sh` 伪 TTY 覆盖；真实主机 root 或免密 sudo 写入成功路径需人工补测。
 - 不覆盖交互式 TTY 安装/setup（`tests/connector/test-*.sh` 用伪 TTY 覆盖部分交互分支）、浏览器信任、systemd/HA/断点续传、CRL/OCSP、备份恢复；非交互 setup 使用 `--ca-fingerprint` 从中心下载 CA 的主路径。
 - 不覆盖组织 CA 无 CA 私钥时的预签中心证书路径（由中心安装器验证覆盖）；本脚本的组织 CA 场景为“组织 CA 证书 + 私钥 + 关闭签发”。
 - 验收栈将中心 `CONNECTOR_OFFLINE_AFTER` 覆盖为 `8s`、连接器心跳设为 `2000ms`，用于在合理时间内验证 `online=false` 与 `online=true`；产品默认离线阈值仍为 60s。`online` 三态在未连接中心/fake center 场景另由 `tests/connector/test-control-entry.sh` 与连接器单测覆盖。

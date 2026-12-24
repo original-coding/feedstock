@@ -2083,6 +2083,38 @@ ca_acquire() {
   return 0
 }
 
+# 把从中心获取的 CA 保存到 <data>/deployment-ca.crt（稳定路径），供 ca trust 安装与手工命令使用：
+# 临时目录会在退出时清理，手工命令必须指向进程退出后仍存在且内容可复现的文件。
+# 不修改 <data>/secrets/ca.crt，也不修改系统信任。
+ca_persist_center_ca() {
+  local src="$CA_FILE_PATH" data_dir="$CONNECTOR_DATA_DIR" target="" tmp=""
+  target="$data_dir/deployment-ca.crt"
+  if [ -z "$src" ] || [ ! -f "$src" ] || [ ! -s "$src" ]; then
+    usage_error "中心返回的部署 CA 不可用，无法保存稳定副本" "请重试，或把部署 CA 放到 $data_dir/secrets/ca.crt 后重试。"
+  fi
+  if [ -d "$target" ] && [ ! -L "$target" ]; then
+    die "稳定 CA 路径是目录，无法保存：$target" "请移除该目录后重试。"
+  fi
+  mkdir -p -- "$data_dir" || die "无法创建数据目录：$data_dir" "请检查数据目录权限后重试。"
+  tmp="$(mktemp "$data_dir/.deployment-ca.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$tmp" ]; then
+    die "无法在数据目录创建临时文件：$data_dir" "请检查数据目录权限与磁盘空间后重试。"
+  fi
+  CA_TMP_FILE="$tmp"
+  if ! cp -- "$src" "$tmp"; then
+    die "无法写入稳定 CA 副本：$target" "请检查数据目录权限与磁盘空间后重试。"
+  fi
+  chmod 0644 -- "$tmp" 2>/dev/null || true
+  if ! mv -fT -- "$tmp" "$target"; then
+    die "无法原子替换稳定 CA 副本：$target" "请检查数据目录权限与磁盘空间后重试。"
+  fi
+  CA_TMP_FILE=""
+  CA_FILE_PATH="$target"
+  CA_BYTES="$(stat -c '%s' -- "$target" 2>/dev/null || true)"
+  case "$CA_BYTES" in ''|*[!0-9]*) CA_BYTES=0 ;; esac
+  return 0
+}
+
 ca_download_target_check() { # target force
   local target="$1" force="$2"
   if [ -d "$target" ] && [ ! -L "$target" ]; then
@@ -2223,6 +2255,10 @@ cmd_ca_trust() { # json_flag args...
     usage_error "缺少 CA 系统信任辅助库（$CA_TRUST_HELPER）" "请重新运行连接器安装器恢复安装。"
   fi
   ca_acquire
+  if [ "$CA_SOURCE" = "center" ]; then
+    # 中心获取的 CA 先落到 <data>/deployment-ca.crt，保证手工命令路径在进程退出后仍可用。
+    ca_persist_center_ca
+  fi
   ca_file="$CA_FILE_PATH"; fp="$CA_FINGERPRINT"
 
   ca_trust_inspect "$ca_file"
@@ -2244,7 +2280,12 @@ cmd_ca_trust() { # json_flag args...
       return 2
     fi
     printf '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]: ' >&2
-    IFS= read -r ans || ans=""
+    if ! IFS= read -r ans; then
+      # EOF/读取失败不能按默认“是”处理；取消安装并报告。
+      message="已取消（未读取到确认输入，EOF 或读取失败）；未安装；部署 CA 仍未受系统信任"
+      ca_emit_trust_result "$json_flag" "$ca_file" "$fp" "$platform" "false" "failed" "$store" "$manual" "$message"
+      return 1
+    fi
     case "$ans" in
       ''|y|Y|yes|YES|Yes|是) allow_password=1 ;;
       n|N|no|NO|No|否)
@@ -2298,6 +2339,8 @@ feedstock-connector ca — 获取/导出/信任部署 CA（宿主侧执行；不
   - 要求当前实例已完成 setup（全局 CLI 可用 --home <安装目录> 临时选择实例）。
   - CA 来源：优先实例 <data>/secrets/ca.crt；本地缺失时从实例配置中心 GET /api/v1/ca 获取，并用实例 CA
     或系统信任校验 TLS；校验响应头 X-Feedstock-CA-SHA256 与证书 SHA-256 指纹一致后才使用。
+    ca trust 从中心获取时会保存稳定副本到 <data>/deployment-ca.crt（不覆盖 secrets/ca.crt），
+    失败/拒绝/非 TTY 时的手工命令与 JSON ca_file 指向该持久路径，进程退出后仍可使用。
   - 容器/独立包均在宿主侧执行（不进入容器运行）；不恢复 Web /system/ca，不修改实例 CA 或连接器配置。
   - 不打印 PAT、连接器凭据、私钥或证书内容。
 
@@ -2309,7 +2352,8 @@ ca download:
 
 ca trust:
   先检查系统是否已信任；已信任输出 already_trusted 并退出 0（不提示、不修改）。
-  未信任时交互确认（默认是）；--yes 跳过确认；标准输入非 TTY 且未传 --yes 时不等待输入，退出 2 并提示加 --yes。
+  未信任时交互确认（默认是，空回车=是）；--yes 跳过确认；EOF/读取失败按取消处理（退出 1，不安装）；
+  标准输入非 TTY 且未传 --yes 时不等待输入，退出 2 并提示加 --yes。
   --yes 下 Linux 非 root 以 sudo -n 免密尝试，失败给出手工命令并退出 1；交互 TTY 允许 sudo 提示密码。
   安装后复检；支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine（锚文件 feedstock-connector-ca.crt）；
   不修改浏览器独立 NSS 信任库（浏览器可能需重启或单独信任）。

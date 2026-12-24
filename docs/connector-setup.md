@@ -81,7 +81,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
 3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
 4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，连接器 `listen_port` 与 MCP `mcp_listen_port` 两端口均未被占用。预检失败不会访问中心、不会创建中心资源。
-5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后检查部署 CA 是否已受系统信任：已信任不提示；未信任时交互确认是否安装到系统信任（默认是），确认后请求权限安装并复检；拒绝/失败给出中文手工命令并继续完成配置（见第 5.4 节）。`--no-install-system-ca` 跳过检查与安装，`--install-system-ca` 显式安装（不再询问）。
+5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后检查部署 CA 是否已受系统信任：已信任不提示；未信任时交互确认是否安装到系统信任（默认是，空回车=是；EOF/读取失败取消），确认后请求权限安装并复检；拒绝/失败给出中文手工命令并继续完成配置（见第 5.4 节）。`--no-install-system-ca` 真正跳过检查与安装（不读系统 bundle，输出“已跳过/未检查”），`--install-system-ca` 显式安装（不再询问）。
 6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。
 7. **连接器身份**：默认新建连接器；也可复用已有 `connector_id` + 凭据（会校验所有权，见第 6 节）。
 8. **数据接入 PAT**：可登录后创建新 PAT（默认），或从文件读取/直接粘贴已有 PAT。密码、凭据与 PAT 输入均不回显。
@@ -186,7 +186,8 @@ feedstock-connector setup --non-interactive \
 2. 未信任时：
    - 交互模式：中文提示“系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/管理员权限）[Y/n]”，**默认是**；确认后请求权限安装并复检；回答否时输出未安装与手工命令，继续完成配置/安装。
    - 非交互模式：尝试安装（Linux 仅 root 或 `sudo -n`，不等待密码；Windows 当前用户根，管理员时本机根），失败/无权限时警告+手工命令并继续，不误报已安装。
-3. 显式选项：`--install-system-ca`（显式安装，不再询问确认；交互 TTY 下允许 `sudo` 提示密码）、`--no-install-system-ca`（跳过检查与安装）；两者互斥。Linux 安装器对应 `--trust-system-ca`/`--no-trust-system-ca`（及 `CONNECTOR_INSTALL_TRUST_CA=1|0`），Windows 安装器对应 `-TrustSystemCa`/`-NoTrustSystemCa`（及 `CONNECTOR_INSTALL_TRUST_CA`）。
+3. 显式选项：`--install-system-ca`（显式安装，不再询问确认；交互 TTY 下允许 `sudo` 提示密码）、`--no-install-system-ca`（真正跳过检查与安装，输出“已跳过/未检查”，不误报已信任）；两者互斥。Linux 安装器对应 `--trust-system-ca`/`--no-trust-system-ca`（及 `CONNECTOR_INSTALL_TRUST_CA=1|0`），Windows 安装器对应 `-TrustSystemCa`/`-NoTrustSystemCa`（及 `CONNECTOR_INSTALL_TRUST_CA`）。显式跳过（含 `CENTER_INSTALL_TRUST_CA=0`）均不读取系统 bundle/证书存储，仍给出手工命令，`install.env` 记录 `CA_TRUST_STATE=skipped`。
+   交互确认空回车=默认是；EOF/读取失败（含密码/PAT 等其他交互输入）按取消处理并如实报告，不写入配置、不按默认是安装。
 4. CA 文件缺失（`--ca-source system` 等系统信任模式）：跳过自动检查并明确提示“系统信任模式/无本地 CA 文件”，不误报已信任/已安装。
 5. 升级/同目录重装即使不运行 setup，只要 `<data>/secrets/ca.crt` 存在也执行检查/确认/安装；已信任则安静通过。`--reconfigure` 时同样由安装器处理。
 6. `setup` 摘要的 `系统信任:` 状态准确显示 `已信任` / `已安装` / `未安装`（含原因与 `手工命令:`），安装失败不改变 setup 退出码。
@@ -218,7 +219,7 @@ feedstock-connector ca trust [--yes] [--json]
 
 - **CA 来源**：优先 `<data>/secrets/ca.crt`；缺失时从实例配置中心 `GET /api/v1/ca` 获取，并用实例 CA 或系统信任校验 TLS；校验响应头 `X-Feedstock-CA-SHA256` 与响应体证书 SHA-256 一致后才使用。本地 CA 存在时离线可用。
 - **`ca download`**：默认写入当前目录 `feedstock-deployment-ca.crt`；`--out <文件>` 为精确路径（父目录自动创建）；目标已存在默认失败（退出 1），`--force` 原子覆盖且不写穿符号链接；不覆盖实例 CA。只写本机文件，不修改系统信任。`--json` 字段：`ca_file`（绝对路径）、`sha256`（证书 SHA-256 指纹）、`source`（`instance`/`center`）、`bytes`。
-- **`ca trust`**：先检查系统是否已信任；已信任输出 `already_trusted` 并退出 0（不提示、不修改）。未信任时交互确认（默认是）；`--yes` 跳过确认；标准输入非 TTY 且未传 `--yes` 时不等待输入，退出 2 并提示加 `--yes`。`--yes` 下 Linux 非 root 以 `sudo -n` 尝试，失败给出手工命令并退出 1；交互 TTY 允许 `sudo` 提示密码；Windows 当前用户根（管理员时本机根）；安装后复检。`--json` 字段：`ca_file`（本次使用的 CA 文件绝对路径；本地优先，中心获取时为临时文件）、`ca_fingerprint`、`platform`（Linux 为 `linux`，Windows 为 `windows`）、`trusted`（布尔）、`action`（`already_trusted`/`installed`/`failed`）、`store`、`manual_command`（失败时为命令，否则 `null`）、`message`。
+- **`ca trust`**：先检查系统是否已信任；已信任输出 `already_trusted` 并退出 0（不提示、不修改）。未信任时交互确认（默认是，空回车=是）；EOF/读取失败按取消处理并退出 1；`--yes` 跳过确认；标准输入非 TTY 且未传 `--yes` 时不等待输入，退出 2 并提示加 `--yes`。`--yes` 下 Linux 非 root 以 `sudo -n` 尝试，失败给出手工命令并退出 1；交互 TTY 允许 `sudo` 提示密码；Windows 当前用户根（管理员时本机根）；安装后复检。从中心获取 CA 时保存稳定副本到 `<data>/deployment-ca.crt`（不覆盖 `secrets/ca.crt`），失败/拒绝/非 TTY/EOF 的 `manual_command` 与 `ca_file` 指向该持久路径，进程退出后仍可使用。`--json` 字段：`ca_file`（本次使用的 CA 文件绝对路径；本地优先；中心获取时为中心 CA 的稳定副本 `<data>/deployment-ca.crt`）、`ca_fingerprint`、`platform`（Linux 为 `linux`，Windows 为 `windows`）、`trusted`（布尔）、`action`（`already_trusted`/`installed`/`failed`）、`store`、`manual_command`（失败时为命令，否则 `null`）、`message`。
 - **退出码**：`0` 导出成功/已信任/安装并复检成功；`1` 导出目标已存在（未加 `--force`）、目标不可写，或安装/复检失败（含交互拒绝）；`2` 用法错误、实例未配置、CA 不可用（本地与中心均不可用）、非 TTY 未加 `--yes`。
 - 不提供 `ca status`；容器形态在宿主侧执行（不进入容器），Windows 由实例控制入口/全局 CLI 在宿主执行。
 
@@ -307,10 +308,10 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - 路径：setup 使用 `node:path` 解析安装目录、配置、秘密文件与存储路径，Windows 下遵循 `C:\...` 与 `\` 分隔符；带空格路径在生成的下一步命令中以双引号显示，`loadConfig` 使用绝对路径。`--install-dir`、`--config`、`--secrets-dir` 等支持 Windows 绝对/相对路径。
 - 权限：`0600` 通过 Node 文件模式写入；在 Windows 上 POSIX 权限位不提供访问控制，需依赖目录 ACL 与用户账户隔离。秘密文件所在目录应仅允许连接器运行用户访问。
 - 交互：密码/PAT/连接器凭据输入使用不回显的终端输入；Windows 终端不支持原始模式时按行读取，不主动回显内容。
-- 系统信任：Windows setup 直接执行时同样默认检查 `CurrentUser\Root` 与 `LocalMachine\Root`（SHA-1 指纹）；未信任交互确认（默认是）或非交互尝试。普通用户使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根（不弹 UAC）；管理员使用 `certutil -addstore Root <ca.crt>` 安装到本机存储；失败/拒绝输出未安装与手工命令并继续。安装器 `-TrustSystemCa`/`-NoTrustSystemCa`、`-SetupArgs` 中的 `--install-system-ca`/`--no-install-system-ca` 映射与 setup `--no-install-system-ca` 与 Linux 一致。
-- 生产端口：Windows 连接器 setup 默认监听 HTTPS `9045`、MCP `9046`；Linux 容器默认 HTTPS `9044`、MCP `9045`；与开发演示 `9443,9444`（MCP `9445,9446`）、人工验收 `9543,9544`（MCP `9545,9546`）等环境端口隔离。可用 `--listen-port`/`--mcp-port`（Windows 安装器 `-McpPort`）显式覆盖；MCP 只绑定 `127.0.0.1`。
+- 系统信任：Windows setup 直接执行时同样默认检查 `CurrentUser\Root` 与 `LocalMachine\Root`（SHA-1 指纹）；未信任交互确认（默认是，空回车=是；EOF/读取失败取消）或非交互尝试。普通用户使用 `certutil -user -addstore Root <ca.crt>` 安装到当前用户受信任根（不弹 UAC）；管理员使用 `certutil -addstore Root <ca.crt>` 安装到本机存储；失败/拒绝输出未安装与手工命令并继续。安装器 `-TrustSystemCa`/`-NoTrustSystemCa`、`-SetupArgs` 中的 `--install-system-ca`/`--no-install-system-ca` 映射与 setup `--no-install-system-ca` 与 Linux 一致；显式跳过不检查证书存储并记录 `CA_TRUST_STATE=skipped`。`install.env` 统一记录 `CA_TRUST_STATE`/`CA_TRUST_STORE`，Windows `ca trust` 同样更新。
+- 生产端口：Windows 连接器 setup 默认监听 HTTPS `9045`、MCP `9046`；Linux 容器默认 HTTPS `9044`、MCP `9045`；与开发演示 `9443,9444`（MCP `9445,9446`）、人工验收 `9543,9544`（MCP `9545,9546`）等环境端口隔离。可用 `--listen-port`/`--mcp-port`（Windows 安装器 `-ListenPort`/`-McpPort`）显式覆盖；MCP 只绑定 `127.0.0.1`。
 - 入口：包根 `feedstock-connector.cmd`/`.ps1` 是应用入口，把 `setup` 参数转发到 `dist/cli.js`；安装后 `<InstallDir>\connector.cmd` 是实例控制入口，PATH 中的全局 `feedstock-connector.cmd` 转发到该入口。全局 CLI 与控制入口支持 `download`、`mcp config`（输出本机路径/URL 与 PAT）与 `ca download`/`ca trust`（宿主侧获取/导出/信任部署 CA；`--home`、`--json`、退出码与 Linux 一致）；Windows 原生执行需按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 实机验收。`feedstock-connector setup --help` 显示全局简版帮助（完整选项见本文与包内 `feedstock-connector.cmd setup --help`）；直接调用 `<InstallDir>\connector.cmd setup --help` 会委托 `app\dist\cli.js setup --help`。Windows 实机安装、证书信任、全局 CLI PATH 与入口转发按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收；当前自动化仅在 Linux 验证路径逻辑与静态脚本。
-- Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data`（并传 `--no-install-system-ca`，由安装器在宿主处理系统信任），保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器支持 `-McpPort`、`-TrustSystemCa`/`-NoTrustSystemCa`，以及 `-CliDir`/`-ForceCli`，安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
+- Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data --listen-port <端口> --mcp-port <端口>`（并传 `--no-install-system-ca`，由安装器在宿主处理系统信任），保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器支持 `-ListenPort`、`-McpPort`、`-TrustSystemCa`/`-NoTrustSystemCa`，以及 `-CliDir`/`-ForceCli`；安装前预检两端口范围/不等/可用，交互冲突重输，setup 后回读 `connector.json` 校准 `CONNECTOR_PORT`/`MCP_PORT`/`install.env`；`-SetupArgs` 中的 `--listen-port`/`--mcp-port` 被拒绝。安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md) 第 7.4 节。
 
 ## 10. SAN 与同机部署限制
@@ -331,7 +332,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 
 - setup 不启动服务、不注册 systemd/Windows Service、不自动续期；续期通过重新运行 setup。安装后的启停、日志与卸载由全局 CLI/实例控制入口负责。
 - 不实现 CRL/OCSP/在线吊销与证书查询；不处理 CA 私钥；不提供 CSR/待签公钥单独输出模式。
-- 系统信任自动安装覆盖 Linux Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine（需 root 或 sudo）与 Windows CurrentUser/LocalMachine 根存储；其他平台/权限不足时明确提示未安装与手工命令；容器形态由宿主安装器/`ca trust` 处理，不在容器内执行。真实 root/管理员环境下的成功安装路径仍需按验收清单在目标主机补测（自动化使用 fake root/证书存储模拟检查、安装、复检与失败分支）。
+- 系统信任自动安装覆盖 Linux Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine（需 root 或 sudo）与 Windows CurrentUser/LocalMachine 根存储；其他平台/权限不足时明确提示未安装与手工命令；容器形态由宿主安装器/`ca trust` 处理，不在容器内执行。显式跳过不执行检查/安装并输出“已跳过/未检查”；交互确认空回车=默认是，EOF/读取失败按取消处理。真实 root/管理员环境下的成功安装路径仍需按验收清单在目标主机补测（自动化使用 fake root/证书存储模拟检查、安装、复检与失败分支，不修改宿主信任）。
 - 系统信任检查依赖系统 CA bundle（或锚文件回退）；不修改浏览器独立 NSS 信任库，浏览器可能需重启或单独导入；CA 轮换后需重新运行安装器/`ca trust`。
 - `--ca-source system` 依赖 `/api/v1/ca` 可用来获取校验证书链；若中心未暴露 `/ca` 请使用 `--ca-file`。
 - 连接器端口与 MCP 端口预检要求端口当前空闲；续期时请先停止旧连接器或选择其他端口。MCP 端口被占用、不可绑定或与 `listen_port` 相同时 setup/启动失败并报明确错误，不自动换端口。
@@ -354,10 +355,13 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 | `无法推导 MCP 端口：listen_port=65535…` | `listen_port + 1` 超出范围；显式传 `--mcp-port` 并用 `--mcp-port` 写入配置 |
 | `已有 TLS 证书校验失败：…` | 证书未覆盖实际访问地址、未链到受信任 CA、私钥不匹配、缺少 `serverAuth` 或已过期；修正证书/参数 |
 | `系统信任: 未安装…` | 无权限、安装失败或用户拒绝；按输出的手工命令导入 CA，或运行 `feedstock-connector ca trust` |
+| `系统信任: 已跳过…` | 使用了 `--no-install-system-ca`/`--no-trust-system-ca`/`CENTER_INSTALL_TRUST_CA=0`/`CONNECTOR_INSTALL_TRUST_CA=0`/`-NoTrustSystemCa`；未检查是否已信任，可运行 `feedstock-connector ca trust` 或按手工命令导入 |
 | `系统信任: 已信任…` / `已安装…` | 检查到系统已信任或本次安装并复检通过；无需重复安装 |
 | `ca trust` 非 TTY 退出 2 | 标准输入不是终端且未加 `--yes`；改用 `feedstock-connector ca trust --yes`，或手动执行提示的手工命令 |
+| `ca trust` 交互 EOF/读取失败退出 1 | 未读取到确认输入，按取消处理且未安装；重试并在提示处输入 `y`/回车或使用 `--yes`；手工命令指向 `<data>/deployment-ca.crt` 或 `secrets/ca.crt`，退出后仍可用 |
 | `ca download` 退出 1：目标文件已存在 | 加 `--force` 覆盖，或使用 `--out` 指定其他路径；不会写穿符号链接 |
 | `ca download` / `ca trust` 退出 2：CA 不可用 | 本地 `<data>/secrets/ca.crt` 缺失且中心不可达/TLS 校验失败；检查中心与实例 CA，或先把部署 CA 放到 `<data>/secrets/ca.crt` |
+| 手工命令中的 CA 路径 | `ca trust` 从中心获取时保存到 `<data>/deployment-ca.crt` 稳定路径，与 `ca download` 输出文件一样在进程退出后可用 |
 | `登录失败：用户名或密码错误` | 核对数据源账户与密码；setup 不回显密码，也不会保存密码 |
 
 ## 12. 验证

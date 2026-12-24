@@ -35,6 +35,7 @@ import {
 import {
   TlsValidationError,
   deriveSubjectAltNames,
+  detectSystemTrustTarget,
   generateTlsKeyPair,
   inspectSystemTrust,
   installSystemTrust,
@@ -121,7 +122,8 @@ function promptLine(question: string): Promise<string> {
       finish(() => rejectPromise(new SetupError('已取消（未写入任何配置）', 2)));
     };
     rl.once('line', (line) => finish(() => resolvePromise(line)));
-    rl.once('close', () => finish(() => resolvePromise('')));
+    // EOF（Ctrl-D/输入流关闭）不是空回车：确认提示不得因此采用默认值，统一按取消处理。
+    rl.once('close', () => finish(() => rejectPromise(new SetupError('已取消（未读取到输入，未写入任何配置）', 2))));
     rl.once('SIGINT', cancel);
     rl.once('SIGTSTP', cancel);
   });
@@ -131,7 +133,7 @@ function promptSecretLine(question: string): Promise<string> {
   process.stdout.write(question);
   const stdin = process.stdin;
   if (stdin.isTTY !== true) {
-    return new Promise<string>((resolvePromise) => {
+    return new Promise<string>((resolvePromise, rejectPromise) => {
       const rl = createInterface({ input: stdin, output: process.stdout, terminal: false });
       let settled = false;
       rl.once('line', (line) => {
@@ -140,7 +142,7 @@ function promptSecretLine(question: string): Promise<string> {
         resolvePromise(line);
       });
       rl.once('close', () => {
-        if (!settled) resolvePromise('');
+        if (!settled) rejectPromise(new SetupError('已取消（未读取到输入，未写入任何配置）', 2));
       });
     });
   }
@@ -158,7 +160,7 @@ function promptSecretLine(question: string): Promise<string> {
     const onData = (chunk: string): void => {
       const cleaned = chunk.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
       for (const ch of cleaned) {
-        if (ch === '\u0003' || ch === '\u001a') {
+        if (ch === '\u0003' || ch === '\u001a' || ch === '\u0004') {
           cleanup();
           process.stdout.write('\n');
           rejectPromise(new SetupError('已取消（未写入任何配置）', 2));
@@ -1656,7 +1658,7 @@ function commitArtifacts(artifacts: Artifact[], storageDir: string): void {
 }
 
 export interface SystemTrustSummary {
-  state: 'already_trusted' | 'installed' | 'not_installed';
+  state: 'already_trusted' | 'installed' | 'skipped' | 'not_installed';
   message: string;
   manual?: string;
 }
@@ -1699,9 +1701,14 @@ function buildSummary(options: {
         ? '已信任'
         : options.systemTrust.state === 'installed'
           ? '已安装'
-          : '未安装';
+          : options.systemTrust.state === 'skipped'
+            ? '已跳过'
+            : '未安装';
     lines.push(`  系统信任:    ${label} — ${options.systemTrust.message}`);
-    if (options.systemTrust.state === 'not_installed' && options.systemTrust.manual !== undefined) {
+    if (
+      (options.systemTrust.state === 'not_installed' || options.systemTrust.state === 'skipped') &&
+      options.systemTrust.manual !== undefined
+    ) {
       lines.push(`              手工命令: ${options.systemTrust.manual}`);
     }
   } else {
@@ -1948,25 +1955,32 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   // A trust failure never aborts setup; the summary reports the real outcome and manual command.
   let systemTrustDecision: 'already' | 'install' | 'declined' | 'skip' | undefined;
   let systemTrustInspection: SystemTrustInspection | undefined;
+  let systemTrustSkipManual: string | undefined;
   if (trusted.writeFile) {
-    const trustEnv = buildSystemTrustEnv(io);
-    systemTrustInspection = inspectSystemTrust({ caFile: layout.caOutputFile, caPem: trusted.caPem }, trustEnv);
-    if (systemTrustInspection.status === 'trusted') {
-      io.stdout(`系统信任: 部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装。\n`);
-      systemTrustDecision = 'already';
-    } else if (args.installSystemCa === 'yes') {
-      systemTrustDecision = 'install';
-    } else if (args.installSystemCa === 'no') {
+    if (args.installSystemCa === 'no') {
+      // 真正跳过系统信任检查：不调用 inspectSystemTrust（不读系统 bundle、不查询 Windows 证书存储），
+      // 仅解析目标以给出手工命令；摘要明确输出“已跳过/未检查”，不得误报已信任。
       systemTrustDecision = 'skip';
-    } else if (canPrompt) {
-      const answer = (
-        await io.prompt('系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/管理员权限）[Y/n]: ')
-      )
-        .trim()
-        .toLowerCase();
-      systemTrustDecision = answer === '' || answer === 'y' || answer === 'yes' || answer === '是' ? 'install' : 'declined';
+      const target = detectSystemTrustTarget(buildSystemTrustEnv(io), layout.caOutputFile);
+      systemTrustSkipManual = target.manual;
     } else {
-      systemTrustDecision = 'install';
+      const trustEnv = buildSystemTrustEnv(io);
+      systemTrustInspection = inspectSystemTrust({ caFile: layout.caOutputFile, caPem: trusted.caPem }, trustEnv);
+      if (systemTrustInspection.status === 'trusted') {
+        io.stdout(`系统信任: 部署 CA 已受系统信任（${systemTrustInspection.store}），无需安装。\n`);
+        systemTrustDecision = 'already';
+      } else if (args.installSystemCa === 'yes') {
+        systemTrustDecision = 'install';
+      } else if (canPrompt) {
+        const answer = (
+          await io.prompt('系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/管理员权限）[Y/n]: ')
+        )
+          .trim()
+          .toLowerCase();
+        systemTrustDecision = answer === '' || answer === 'y' || answer === 'yes' || answer === '是' ? 'install' : 'declined';
+      } else {
+        systemTrustDecision = 'install';
+      }
     }
   }
 
@@ -2397,7 +2411,16 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
 
   // --- system trust installation (best effort, reported honestly; never blocks setup)
   let systemTrustSummary: SystemTrustSummary | undefined;
-  if (trusted.writeFile && systemTrustInspection !== undefined) {
+  if (trusted.writeFile && systemTrustDecision === 'skip') {
+    systemTrustSummary = {
+      state: 'skipped',
+      message:
+        '已跳过系统信任检查与安装（--no-install-system-ca）；未检查是否已受信任；可手动导入 CA 或运行 feedstock-connector ca trust',
+      ...(systemTrustSkipManual !== undefined && systemTrustSkipManual.length > 0
+        ? { manual: systemTrustSkipManual }
+        : {}),
+    };
+  } else if (trusted.writeFile && systemTrustInspection !== undefined) {
     const trustEnv = buildSystemTrustEnv(io);
     if (systemTrustDecision === 'already') {
       systemTrustSummary = {
@@ -2424,10 +2447,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       const manual = systemTrustInspection.manual;
       systemTrustSummary = {
         state: 'not_installed',
-        message:
-          systemTrustDecision === 'declined'
-            ? '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
-            : '未安装（已通过 --no-install-system-ca 跳过；可手动导入 CA 或运行 feedstock-connector ca trust）',
+        message: '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）',
         ...(manual !== undefined && manual.length > 0 ? { manual } : {}),
       };
     }

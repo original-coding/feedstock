@@ -704,6 +704,12 @@ prompt_interactive() {
       printf 'MCP 端口不能与连接器端口相同（%s），请重试。\n' "$EFFECTIVE_PORT" >&2
       continue
     fi
+    if [ "$HAD_EXISTING" -eq 1 ] && [ "$candidate" = "$mcp_default" ]; then
+      # 升级/重配置时该端口由本实例的旧服务占用，停服后即释放；沿用已保存/默认端口直接确认，
+      # 不把自身占用误判为冲突。其他进程占用仍由停服后的 setup 预检或启动报错兜底。
+      EFFECTIVE_MCP_PORT="$candidate"
+      break
+    fi
     if port_in_use 127.0.0.1 "$candidate"; then
       printf 'MCP 端口 %s 已被占用，请重试或先停止占用进程。\n' "$candidate" >&2
       continue

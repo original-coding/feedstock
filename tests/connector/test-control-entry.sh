@@ -672,6 +672,7 @@ run_entry() { # root args... [-- env...]
     if [ -n "${!var+x}" ]; then passthrough+=("$var=${!var}"); fi
   done
   ( cd "${RUN_CWD:-$PWD}" && env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" \
+    CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-$DEFAULT_TRUST_ROOT}" \
     ${passthrough[@]+"${passthrough[@]}"} \
     ${envs[@]+"${envs[@]}"} \
     bash "$root/connector.sh" ${args[@]+"${args[@]}"} ) <"$stdin_src" >"$out_file" 2>"$err_file"
@@ -687,7 +688,7 @@ run_entry_pty() { # input root args...
   shift 2
   local out_file
   out_file="$(mktemp "$TMP_ROOT/pty.XXXXXX")"
-  env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" python3 "$PTY_SCRIPT" "$input" bash "$root/connector.sh" "$@" >"$out_file" 2>&1
+  env -i PATH="$PATH" HOME="${TEST_HOME:-$TMP_ROOT/home}" CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-$DEFAULT_TRUST_ROOT}" python3 "$PTY_SCRIPT" "$input" bash "$root/connector.sh" "$@" >"$out_file" 2>&1
   RUN_RC=$?
   RUN_OUT="$(cat "$out_file")"
   RUN_ERR=""
@@ -714,7 +715,27 @@ json_keys() { # file
 # Isolation defaults for the whole script.
 export TEST_HOME="$TMP_ROOT/home"
 mkdir -p "$TEST_HOME"
-ORIG_PATH="$PATH"
+
+# 安全测试接缝：默认 fake root + 宿主信任命令守卫。任何测试若意外触发真实 sudo/install/
+# update-ca-*/certutil，会被守卫拦截并记录；脚本末尾断言守卫日志为空（信任专项测试显式使用
+# 自己的 fake root 与 PATH stub，不触碰真实宿主信任）。
+DEFAULT_TRUST_ROOT="$TMP_ROOT/default-trust-root"
+mkdir -p "$DEFAULT_TRUST_ROOT"
+HOST_GUARD_BIN="$TMP_ROOT/host-guard-bin"
+HOST_TRUST_GUARD_LOG="$TMP_ROOT/host-trust-guard.log"
+mkdir -p "$HOST_GUARD_BIN"
+: >"$HOST_TRUST_GUARD_LOG"
+export HOST_TRUST_GUARD_LOG
+for guard_cmd in sudo install update-ca-certificates update-ca-trust trust certutil certutil.exe; do
+  cat >"$HOST_GUARD_BIN/$guard_cmd" <<'GUARD_EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "$(basename "$0")" "$*" >>"${HOST_TRUST_GUARD_LOG:-/dev/null}"
+echo "host trust guard: blocked real host command: $(basename "$0")" >&2
+exit 1
+GUARD_EOF
+  chmod 0755 "$HOST_GUARD_BIN/$guard_cmd"
+done
+ORIG_PATH="$HOST_GUARD_BIN:$PATH"
 
 # PTY helper (python3 standard library only) for interactive confirmation tests.
 PTY_SCRIPT="$TMP_ROOT/pty_run.py"
@@ -3037,6 +3058,62 @@ assert_eq "already_trusted" "$(json_field "$TMP_ROOT/ca-trust-center.json" actio
 assert_eq "$CA_FP" "$(json_field "$TMP_ROOT/ca-trust-center.json" ca_fingerprint)" "ca trust center fingerprint"
 assert_no_secrets "ca trust center output" "$RUN_OUT$RUN_ERR"
 
+# --- 缺失本地 CA 时：手工命令与 JSON ca_file 指向 <data>/deployment-ca.crt 稳定副本，进程退出后仍可用
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CENTER_FAIL="$(make_standalone_install "$DIR")"
+CA_ROOT_CENTER_FAIL="$CA_DIR/root-center-fail"; make_ca_trust_root "$CA_ROOT_CENTER_FAIL" other
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_CENTER_FAIL" ca trust --yes --json -- \
+  PATH="$CA_CURL_BIN:$CA_TRUST_STUB:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CENTER_FAIL" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" FAKE_CA_SUDO_FAIL=1
+assert_eq "1" "$RUN_RC" "ca trust center-fetched CA install failure exits 1"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-center-fail.json"
+assert_valid_json "$TMP_ROOT/ca-trust-center-fail.json" "ca trust center-fetch failure JSON is valid"
+STABLE_CENTER_CA="$ROOT_CENTER_FAIL/data/deployment-ca.crt"
+assert_file_exists "$STABLE_CENTER_CA" "ca trust center fetch persists a stable deployment-ca.crt"
+assert_eq "$(cat "$CA_FILE")" "$(cat "$STABLE_CENTER_CA")" "stable deployment-ca.crt matches the center CA bytes"
+assert_file_absent "$ROOT_CENTER_FAIL/data/secrets/ca.crt" "ca trust center fetch does not create secrets/ca.crt"
+assert_eq "$STABLE_CENTER_CA" "$(json_field "$TMP_ROOT/ca-trust-center-fail.json" ca_file)" "ca trust center-fetch JSON ca_file is the stable path"
+CENTER_FAIL_MANUAL="$(json_field "$TMP_ROOT/ca-trust-center-fail.json" manual_command)"
+assert_contains "$CENTER_FAIL_MANUAL" "$STABLE_CENTER_CA" "ca trust center-fetch manual command references the stable path"
+assert_not_contains "$CENTER_FAIL_MANUAL" "feedstock-ca." "ca trust center-fetch manual command does not reference a temp dir"
+assert_eq "not_installed" "$(grep -m1 '^CA_TRUST_STATE=' "$ROOT_CENTER_FAIL/install.env" | cut -d= -f2-)" "ca trust center failure records CA_TRUST_STATE=not_installed"
+assert_file_absent "$CA_ROOT_CENTER_FAIL/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "ca trust center failure writes no anchor"
+# 手工命令路径可复现：同一文件在重试中可成功安装。
+: >"$CA_SUDO_LOG"
+run_entry "$ROOT_CENTER_FAIL" ca trust --yes --json -- \
+  PATH="$CA_CURL_BIN:$CA_TRUST_STUB:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CENTER_FAIL" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG"
+assert_eq "0" "$RUN_RC" "ca trust retry with the stable path installs and exits 0"
+assert_eq "$(cat "$CA_FILE")" "$(cat "$CA_ROOT_CENTER_FAIL/usr/local/share/ca-certificates/feedstock-connector-ca.crt")" "retry installs the stable deployment-ca.crt bytes"
+assert_no_secrets "ca trust center failure output" "$RUN_OUT$RUN_ERR"
+
+# --- 缺失本地 CA + 非 TTY 无 --yes：退出 2，手工命令同样指向稳定路径
+next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CENTER_NOTTY="$(make_standalone_install "$DIR")"
+CA_ROOT_CENTER_NOTTY="$CA_DIR/root-center-notty"; make_ca_trust_root "$CA_ROOT_CENTER_NOTTY" other
+run_entry "$ROOT_CENTER_NOTTY" ca trust --json -- \
+  PATH="$CA_CURL_BIN:$CA_TRUST_STUB:$ORIG_PATH" FAKE_CA_BODY="$CA_FILE" FAKE_CA_HEADER="$CA_FP" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_CENTER_NOTTY" CONNECTOR_CA_TRUST_EUID=1000
+assert_eq "2" "$RUN_RC" "ca trust center fetch non-TTY without --yes exits 2"
+printf '%s' "$RUN_OUT" >"$TMP_ROOT/ca-trust-center-notty.json"
+assert_valid_json "$TMP_ROOT/ca-trust-center-notty.json" "ca trust center non-TTY JSON is valid"
+STABLE_CENTER_NOTTY="$ROOT_CENTER_NOTTY/data/deployment-ca.crt"
+assert_file_exists "$STABLE_CENTER_NOTTY" "center fetch non-TTY still persists the stable CA file"
+assert_contains "$(json_field "$TMP_ROOT/ca-trust-center-notty.json" manual_command)" "$STABLE_CENTER_NOTTY" "center non-TTY manual command references the stable path"
+assert_not_contains "$(json_field "$TMP_ROOT/ca-trust-center-notty.json" manual_command)" "feedstock-ca." "center non-TTY manual command avoids temp paths"
+
+# --- 交互确认 EOF（Ctrl-D）：不得当作默认“是”，取消退出 1 且不安装
+CA_ROOT_EOF="$CA_DIR/root-eof"; make_ca_trust_root "$CA_ROOT_EOF" other
+: >"$CA_SUDO_LOG"
+PTY_OUT="$(cd "$CA_WORK" && env -i PATH="$CA_TRUST_STUB:$ORIG_PATH" HOME="$TMP_ROOT/home" \
+  CONNECTOR_CA_TRUST_ROOT="$CA_ROOT_EOF" CONNECTOR_CA_TRUST_EUID=1000 FAKE_CA_SUDO_LOG="$CA_SUDO_LOG" \
+  python3 "$PTY_SCRIPT" $'\x04' bash "$ROOT_DIR/connector.sh" ca trust 2>&1)"; PTY_RC=$?
+assert_eq "1" "$PTY_RC" "interactive ca trust EOF exits 1 (not default yes)"
+assert_contains "$PTY_OUT" "未读取到确认输入" "interactive ca trust EOF reports cancellation"
+assert_contains "$PTY_OUT" "手工命令" "interactive ca trust EOF shows the manual command"
+assert_eq "" "$(cat "$CA_SUDO_LOG")" "interactive ca trust EOF never invokes sudo"
+assert_file_absent "$CA_ROOT_EOF/usr/local/share/ca-certificates/feedstock-connector-ca.crt" "interactive ca trust EOF does not install"
+assert_no_secrets "interactive ca trust EOF output" "$PTY_OUT"
+
 # --- 容器形态：ca 命令在宿主侧执行，不调用 Docker；容器内不执行信任安装
 next_ca_case; DIR="$CA_CASE_DIR"; ROOT_CA_CONTAINER="$(make_container_install "$DIR")"
 cp "$CA_FILE" "$ROOT_CA_CONTAINER/data/secrets/ca.crt"
@@ -3227,6 +3304,7 @@ fi
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
+assert_eq "" "$(cat "$HOST_TRUST_GUARD_LOG" 2>/dev/null || true)" "测试全程未触发真实宿主信任命令（sudo/install/update-*/certutil 守卫未命中）"
 printf '\n%d passed, %d failed\n' "$PASSED" "$FAILED"
 if [ "$FAILED" -ne 0 ]; then
   exit 1

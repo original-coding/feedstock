@@ -125,6 +125,14 @@ function main() {
   for (const name of expectedEntries) {
     if (!fs.existsSync(path.join(winDir, name))) continue;
     const { buf, raw, text, hasBom } = readWindowFile(name);
+    const controlBytes = [];
+    for (let i = 0; i < buf.length; i += 1) {
+      if (buf[i] < 0x20 && buf[i] !== 0x09 && buf[i] !== 0x0a && buf[i] !== 0x0d) {
+        controlBytes.push(`0x${buf[i].toString(16).padStart(2, '0')}@${i}`);
+        if (controlBytes.length >= 8) break;
+      }
+    }
+    check(`${name}: 不含 TAB/CR/LF 之外的 C0 控制字符`, controlBytes.length === 0, `found: ${controlBytes.join(', ')}`);
     if (name.endsWith('.cmd')) {
       check(`${name}: ASCII-only 且无 BOM`, !/[^\x00-\x7F]/.test(raw) && !hasBom, 'non-ASCII bytes or BOM');
       check(`${name}: 无 NUL`, !buf.includes(0), 'NUL byte');
@@ -190,6 +198,8 @@ function main() {
     "Show-CommandHelp -Topic 'ingest'",
   ], 'connector.ps1: 全局扫描遇字面 -- 停止；setup/ingest 消费首个 -- 并处理 --help');
   checkNoSecrets(connectorPs1.text, 'connector.ps1: 无秘密');
+  checkContains(connectorPs1.text, ['feedstock-connector ca download --out .\\feedstock-deployment-ca.crt'], 'connector.ps1: ca download 帮助示例路径为完整中文文件名（无控制字符）');
+  checkAbsent(connectorPs1.text, ['deployment-ca.crt\x0c', '.\\\x0c'], 'connector.ps1: 帮助示例不含 C0 控制字符');
 
   // download / mcp config：Windows 控制入口与全局 CLI 模板静态契约。
   checkContains(connectorPs1.text, [
@@ -224,6 +234,24 @@ function main() {
   checkRegex(connectorPs1.text, /mcpServers = \$serverMap/, 'connector.ps1: --json/人读示例使用 mcpServers 字段');
   checkAbsent(connectorPs1.text, ['mcp_servers', "type = 'http'"], 'connector.ps1: 不再输出 mcp_servers 或条目 type');
   checkAbsent(connectorPs1.text, ['fspat_', 'fsc_', 'BEGIN PRIVATE KEY', 'BEGIN CERTIFICATE', '.download-tmp'], 'connector.ps1: download/mcp config 模板不含秘密/不写下载临时目录字样');
+  // ca trust：统一写 install.env 的 CA_TRUST_STATE/CA_TRUST_STORE；EOF 不按默认是；未知字段不得回退旧字段。
+  checkContains(connectorPs1.text, [
+    'function Update-InstallEnvTrust',
+    "CA_TRUST_STATE=",
+    "CA_TRUST_STORE=",
+    "Update-InstallEnvTrust -State $envState -Store $Store",
+    "if ($Action -eq 'already_trusted') { $envState = 'trusted' }",
+    "elseif ($Action -eq 'installed') { $envState = 'installed' }",
+    '未读取到确认输入，EOF 或读取失败',
+    '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]',
+    'function Get-InstanceCa',
+    'param([switch]$PersistCenter)',
+    'Get-InstanceCa -PersistCenter',
+    '$stable = Join-Path $script:DataDir \'deployment-ca.crt\'',
+    'ca trust 从中心获取时保存稳定副本到 data\\deployment-ca.crt',
+  ], 'connector.ps1: ca trust 统一写 install.env 的 CA_TRUST_STATE/CA_TRUST_STORE 且 EOF 取消');
+  checkAbsent(connectorPs1.text, ['CA_TRUST_INSTALLED', 'CA_TRUST_FILE'], 'connector.ps1: ca trust 不再写旧字段 CA_TRUST_INSTALLED/CA_TRUST_FILE');
+  checkRegex(connectorPs1.text, /if \(\$readFailed\) \{[\s\S]{0,400}?未读取到确认输入，EOF 或读取失败[\s\S]{0,300}?exit 1/, 'connector.ps1: 交互 EOF 取消退出 1，不按默认是安装');
 
   checkContains(cliPs1.text, [
     "'download', 'mcp'",
@@ -273,6 +301,7 @@ function main() {
   checkContains(installPs1.text, [
     '[string]$InstallDir',
     '[string]$CliDir',
+    '[string]$ListenPort',
     '[string]$McpPort',
     '[switch]$ForceCli',
     '[switch]$AutoStart',
@@ -307,7 +336,28 @@ function main() {
     'CLI_DIR=',
     'PATH_ENTRY_ADDED=',
   ], 'install: install.env 写入 INSTALL_KIND=windows/GLOBAL_CLI_PATH/CLI_DIR/PATH_ENTRY_ADDED/端口等字段');
-  checkContains(installPs1.text, ['9045', 'CONNECTOR_PORT=', 'MCP_PORT=', '--mcp-port', 'CONNECTOR_MCP_PORT', '本地 MCP HTTP 回环端口', 'MCP 地址'], 'install: Windows 生产默认端口 9045/9046 与 MCP 端口传递/记录');
+  checkContains(installPs1.text, ['9045', 'CONNECTOR_PORT=', 'MCP_PORT=', '--mcp-port', '--listen-port', 'CONNECTOR_MCP_PORT', '本地 MCP HTTP 回环端口', 'MCP 地址'], 'install: Windows 生产默认端口 9045/9046 与 MCP 端口传递/记录');
+  checkContains(installPs1.text, [
+    'function Test-PortAvailable',
+    'Get-NetTCPConnection -State Listen -LocalPort',
+    'TcpListener',
+    '连接器 HTTPS 端口非法',
+    '连接器 HTTPS 端口 $candidate 已被占用',
+    'MCP 端口 $candidate 已被占用',
+    '未提供可用的连接器 HTTPS 端口',
+    '未提供可用的 MCP 端口',
+    'setup 参数 --listen-port 由安装器管理',
+    "setup = @($cli, 'setup', '--install-dir', $DataDir, '--listen-port', $port, '--mcp-port', $effectiveMcpPort, '--no-install-system-ca')",
+    'setup 后回读 connector.json 校准实际端口',
+    '$written.listen_port',
+    '$written.mcp_listen_port',
+  ], 'install: 两端口显式传递/setup 后回读校准/范围与不等校验/占用预检/交互重输');
+  checkContains(installPs1.text, [
+    'CA_TRUST_STATE=$($trust.State)',
+    'CA_TRUST_STORE=$($trust.Store)',
+    '已跳过（未检查系统信任；已通过 -NoTrustSystemCa / --no-trust-system-ca 跳过检查与安装',
+  ], 'install: 统一写 CA_TRUST_STATE/CA_TRUST_STORE 且跳过模式不检查系统信任');
+  checkAbsent(installPs1.text, ['CA_TRUST_INSTALLED', 'CA_TRUST_FILE'], 'install: 不再写旧字段 CA_TRUST_INSTALLED/CA_TRUST_FILE');
   checkOrder(installPs1.text, "'INSTALL_FORMAT=1'", 'Write-Pointer -InstallDir', 'install: 先写 install.env 再更新当前实例指针');
 
   checkContains(installPs1.text, [

@@ -166,7 +166,7 @@ test('a saved mcp_listen_port is preserved on reconfigure and can be changed wit
     assert.equal(rawConfigOf(installDir).mcp_listen_port, firstMcpPort);
 
     // Reconfigure without --mcp-port keeps the saved MCP port (not listen_port + 1).
-    const second = await runSetupWithIo(['--non-interactive', '--install-dir', installDir]);
+    const second = await runSetupWithIo(['--non-interactive', '--no-install-system-ca', '--install-dir', installDir]);
     assert.equal(second.code, 0, second.stderr);
     assert.equal(rawConfigOf(installDir).mcp_listen_port, firstMcpPort);
     assert.equal(center.requestsFor('/api/v1/connectors/create').length, 1);
@@ -174,7 +174,7 @@ test('a saved mcp_listen_port is preserved on reconfigure and can be changed wit
     // Reconfigure with a new --mcp-port applies it.
     let nextMcpPort = await getFreePort('127.0.0.1');
     while (nextMcpPort === port || nextMcpPort === firstMcpPort) nextMcpPort = await getFreePort('127.0.0.1');
-    const third = await runSetupWithIo(['--non-interactive', '--install-dir', installDir, '--mcp-port', String(nextMcpPort)]);
+    const third = await runSetupWithIo(['--non-interactive', '--no-install-system-ca', '--install-dir', installDir, '--mcp-port', String(nextMcpPort)]);
     assert.equal(third.code, 0, third.stderr);
     assert.equal(rawConfigOf(installDir).mcp_listen_port, nextMcpPort);
     assert.equal(center.requestsFor('/api/v1/connectors/create').length, 1);
@@ -210,7 +210,7 @@ test('non-interactive setup tolerates a stale saved mcp_listen_port that equals 
     raw.mcp_listen_port = newListenPort;
     writeFileSync(join(installDir, 'connector.json'), JSON.stringify(raw, null, 2));
 
-    const second = await runSetupWithIo(['--non-interactive', '--install-dir', installDir, '--listen-port', String(newListenPort)]);
+    const second = await runSetupWithIo(['--non-interactive', '--no-install-system-ca', '--install-dir', installDir, '--listen-port', String(newListenPort)]);
     // setup must not keep mcp_listen_port == listen_port; it derives listen_port + 1.
     assert.equal(second.code, 0, second.stderr);
     const next = rawConfigOf(installDir);

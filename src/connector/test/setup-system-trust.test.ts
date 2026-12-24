@@ -231,7 +231,7 @@ test('non-interactive default: an already trusted CA is reported without prompti
   }
 });
 
-test('--no-install-system-ca skips checks and installation but reports the manual command', async () => {
+test('--no-install-system-ca truly skips checks and installation, reports skipped and the manual command', async () => {
   const center = await startFakeCenter(certs);
   try {
     await withDir(async (dir) => {
@@ -244,10 +244,34 @@ test('--no-install-system-ca skips checks and installation but reports the manua
         { env: { CONNECTOR_CA_TRUST_ROOT: fixture.root }, runCommand: makeRunCommand(fixture, state) },
       );
       assert.equal(out.code, 0, out.stderr);
-      assert.match(out.stdout, /系统信任:\s+未安装 — 未安装（已通过 --no-install-system-ca 跳过/);
+      assert.match(out.stdout, /系统信任:\s+已跳过 — 已跳过系统信任检查与安装（--no-install-system-ca）；未检查是否已受信任/);
       assert.match(out.stdout, /手工命令: sudo install -m 0644/);
-      assert.equal(state.commands.length, 0);
+      assert.equal(out.stdout.includes('系统信任:    已信任'), false, 'skip must not report already trusted');
+      assert.equal(state.commands.length, 0, 'skip must not inspect the store or run trust commands');
       assert.equal(existsSync(fixture.anchor), false);
+    });
+  } finally {
+    await center.stop();
+  }
+});
+
+test('--no-install-system-ca does not inspect the host store even when the CA would be trusted', async () => {
+  const center = await startFakeCenter(certs);
+  try {
+    await withDir(async (dir) => {
+      const port = await getFreePort('127.0.0.1');
+      const pat = center.mintPat('alice', 'trust-skip-trusted');
+      const fixture = makeTrustFixture(dir, { trusted: true });
+      const state: CommandState = { commands: [], sudoOk: false, winStore: 'none' };
+      const out = await runSetupWithIo(
+        baseSetupArgs({ center, dir, port, caFingerprint: caFingerprintOf(certs), systemTrust: 'no', extra: ['--pat', pat] }),
+        { env: { CONNECTOR_CA_TRUST_ROOT: fixture.root }, runCommand: makeRunCommand(fixture, state) },
+      );
+      assert.equal(out.code, 0, out.stderr);
+      assert.match(out.stdout, /系统信任:\s+已跳过 — /);
+      assert.equal(out.stdout.includes('系统信任:    已信任'), false, 'skip must not report already trusted');
+      assert.equal(out.stdout.includes('部署 CA 已受系统信任'), false, 'skip must not print the trusted inspection message');
+      assert.equal(state.commands.length, 0);
     });
   } finally {
     await center.stop();

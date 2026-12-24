@@ -1,7 +1,7 @@
 // Shared helpers for setup test files.
 
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONNECTOR_ROOT } from './tmp';
 import { FakeSetupCenter, type FakeSetupCenterOptions } from './fake-setup-center';
@@ -106,6 +106,34 @@ export async function runSetupWithIo(argv: string[], options: RunOptions = {}): 
   });
   const code = await runSetup(argv, io.io);
   return { code, stdout: io.stdout(), stderr: io.stderr(), prompts: io.prompts, io };
+}
+
+export interface FakeTrustRoot {
+  root: string;
+  bundle: string;
+  anchor: string;
+  anchorDir: string;
+}
+
+/**
+ * Isolated fake Linux trust root for setup tests: points CONNECTOR_CA_TRUST_ROOT at a temp
+ * directory with Ubuntu markers and a bundle that either trusts `certs.caCert` or not, so tests
+ * never read or modify the host trust store. Pair with a fake `runCommand` for install paths.
+ */
+export function makeFakeTrustRoot(
+  dir: string,
+  certs: TestCerts,
+  options: { trusted?: boolean } = {},
+): FakeTrustRoot {
+  const root = join(dir, 'trust-root');
+  const bundle = join(root, 'etc', 'ssl', 'certs', 'ca-certificates.crt');
+  const anchorDir = join(root, 'usr', 'local', 'share', 'ca-certificates');
+  mkdirSync(join(root, 'etc'), { recursive: true });
+  mkdirSync(join(bundle, '..'), { recursive: true });
+  mkdirSync(anchorDir, { recursive: true });
+  writeFileSync(join(root, 'etc', 'os-release'), 'ID=ubuntu\n');
+  writeFileSync(bundle, readFileSync(options.trusted === true ? certs.caCert : certs.connectorCert, 'utf8'));
+  return { root, bundle, anchor: join(anchorDir, 'feedstock-connector-ca.crt'), anchorDir };
 }
 
 export interface BaseArgsOptions {

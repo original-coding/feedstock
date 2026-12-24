@@ -25,7 +25,10 @@ CLI_TEMPLATE="$ROOT/scripts/connector-cli.sh"
 CLI_HELPER="$ROOT/scripts/connector-cli-install.sh"
 CA_HELPER="$ROOT/scripts/connector-ca-trust.sh"
 NODE_BIN="$(command -v node || true)"
-BASE_PATH="$PATH"
+# 安全测试接缝：默认 fake root + 宿主信任命令守卫。任何用例若意外触发真实 sudo/install/
+# update-ca-*/certutil，会被守卫拦截并记录；末尾断言守卫日志为空（信任专项用例显式使用自己的
+# fake root 与 PATH stub，不触碰真实宿主信任）。
+TEST_BASE_PATH="$PATH"
 PKG_NAME="feedstock-connector-0.1.0-test-linux-x64"
 TEST_VERSION="0.1.0-test"
 TEST_COMMIT="0123456789abcdef0123456789abcdef01234567"
@@ -37,6 +40,23 @@ fi
 
 mkdir -p "$ROOT/tmp"
 TMP="$(mktemp -d "$ROOT/tmp/connector-standalone-test.XXXXXX")"
+DEFAULT_TRUST_ROOT="$TMP/default-trust-root"
+mkdir -p "$DEFAULT_TRUST_ROOT"
+HOST_GUARD_BIN="$TMP/host-guard-bin"
+HOST_TRUST_GUARD_LOG="$TMP/host-trust-guard.log"
+mkdir -p "$HOST_GUARD_BIN"
+: >"$HOST_TRUST_GUARD_LOG"
+export HOST_TRUST_GUARD_LOG
+for guard_cmd in sudo install update-ca-certificates update-ca-trust trust certutil certutil.exe; do
+  cat >"$HOST_GUARD_BIN/$guard_cmd" <<'GUARD_EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "$(basename "$0")" "$*" >>"${HOST_TRUST_GUARD_LOG:-/dev/null}"
+echo "host trust guard: blocked real host command: $(basename "$0")" >&2
+exit 1
+GUARD_EOF
+  chmod 0755 "$HOST_GUARD_BIN/$guard_cmd"
+done
+BASE_PATH="$HOST_GUARD_BIN:$TEST_BASE_PATH"
 PKG="$TMP/pkg/$PKG_NAME"
 CASE_SEQ=0
 C_CASE=""
@@ -212,10 +232,11 @@ run_case() {
   local out="$TMP/.out" err="$TMP/.err"
   local run_path="${RUN_PATH:-$C_PATH}"
   local -a trust_envs=(
-    "CONNECTOR_CA_TRUST_ROOT=${RUN_TRUST_ROOT:-}"
+    "CONNECTOR_CA_TRUST_ROOT=${RUN_TRUST_ROOT:-$DEFAULT_TRUST_ROOT}"
     "CONNECTOR_CA_TRUST_EUID=${RUN_TRUST_EUID:-}"
     "TRUST_STUB_LOG=${RUN_TRUST_STUB_LOG:-}"
     "TRUST_STUB_FAIL_FLAG=${RUN_TRUST_FAIL_FLAG:-}"
+    "HOST_TRUST_GUARD_LOG=$HOST_TRUST_GUARD_LOG"
   )
   if [ "$in" = "-" ]; then
     ( cd "$C_WORK" && env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$run_path" STUB_TEST_LOG="$C_STUB_LOG" "${trust_envs[@]}" "$@" </dev/null ) >"$out" 2>"$err"
@@ -231,7 +252,7 @@ run_pty() { # input command...
   local input="$1"; shift
   local cmd="" a out="$TMP/.out" err="$TMP/.err"
   for a in "$@"; do cmd+="$(printf '%q' "$a") "; done
-  ( cd "$C_WORK" && printf '%s' "$input" | env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" STUB_TEST_LOG="$C_STUB_LOG" script -qec "$cmd" /dev/null ) >"$out" 2>"$err"
+  ( cd "$C_WORK" && printf '%s' "$input" | env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" STUB_TEST_LOG="$C_STUB_LOG" CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-$DEFAULT_TRUST_ROOT}" HOST_TRUST_GUARD_LOG="$HOST_TRUST_GUARD_LOG" script -qec "$cmd" /dev/null ) >"$out" 2>"$err"
   RC=$?
   OUT="$(cat "$out")"
   ERR="$(cat "$err")"
@@ -1332,6 +1353,75 @@ run_case - feedstock-connector uninstall --yes
 assert_rc "CONNECTOR_MCP_PORT 安装可卸载" 0
 
 # ---------------------------------------------------------------------------
+# 2c. 交互升级端口预检（旧服务占用自身默认 MCP 端口；首次安装冲突仍可重输）
+# ---------------------------------------------------------------------------
+section "交互升级端口预检"
+start_port_listener() { # port
+  "$NODE_BIN" -e '
+const net = require("node:net");
+net.createServer((sock) => sock.end()).listen(Number(process.argv[1]), "127.0.0.1");
+setTimeout(() => process.exit(0), 60000);
+' "$1" >"$C_WORK/listener.log" 2>&1 &
+  LISTENER_PID=$!
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    if port_open "$1"; then return 0; fi
+    i=$((i + 1)); sleep 0.1
+  done
+  return 1
+}
+stop_port_listener() {
+  if [ -n "${LISTENER_PID:-}" ]; then kill "$LISTENER_PID" 2>/dev/null || true; wait "$LISTENER_PID" 2>/dev/null || true; LISTENER_PID=""; fi
+}
+
+if command -v script >/dev/null 2>&1; then
+  new_case interactive-upgrade-mcp
+  PORT="$(free_port)"; UPGRADE_MCP=$((PORT + 1))
+  run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --mcp-port "$UPGRADE_MCP" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+  assert_rc "交互升级前置安装退出 0" 0
+  UPGRADE_PID_BEFORE="$(head -n1 "$C_INSTALL/.run/connector.pid" 2>/dev/null | tr -d '[:space:]')"
+  # 旧服务正在运行，HTTPS 与 MCP 端口均由本实例占用；交互式升级沿用已保存端口直接确认。
+  run_pty $'\n\n\n\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+  assert_rc "旧服务占用默认端口时交互式升级退出 0" 0
+  assert_not_contains "交互式升级不把自身 MCP 端口误报为占用" "$OUT" "MCP 端口 $UPGRADE_MCP 已被占用"
+  assert_not_contains "交互式升级不输出端口占用提示" "$OUT" "已被占用"
+  assert_contains "交互式升级完成" "$OUT" "升级"
+  assert_eq "交互式升级保留 MCP_PORT" "$UPGRADE_MCP" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+  assert_eq "交互式升级保留 mcp_listen_port" "$UPGRADE_MCP" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+  UPGRADE_PID_AFTER="$(head -n1 "$C_INSTALL/.run/connector.pid" 2>/dev/null | tr -d '[:space:]')"
+  assert_contains "交互式升级后新服务监听原 MCP 端口" "$(cat "$C_INSTALL/logs/connector.out.log" 2>/dev/null)" "\"mcp_listen_port\":$UPGRADE_MCP"
+  if [ -n "$UPGRADE_PID_AFTER" ] && [ "$UPGRADE_PID_AFTER" != "$UPGRADE_PID_BEFORE" ]; then pass "交互式升级重启旧服务"; else fail "交互式升级重启旧服务" "pid before=$UPGRADE_PID_BEFORE after=$UPGRADE_PID_AFTER"; fi
+  assert_not_contains "交互式升级输出不含 stub PAT" "$OUT" "fspat_stub_pat_do_not_leak"
+  assert_not_contains "交互式升级输出不含 stub 凭据" "$OUT" "fsc_stub_credential_do_not_leak"
+  C_PATH="$C_CLI:$BASE_PATH"
+  run_case - feedstock-connector uninstall --yes
+  C_PATH="$BASE_PATH"
+  assert_rc "交互式升级后可卸载" 0
+
+  new_case interactive-first-conflict
+  PORT="$(free_port)"; BUSY_MCP=$((PORT + 6)); FREE_MCP=$((PORT + 7))
+  if start_port_listener "$BUSY_MCP"; then
+    run_pty $'\n\n'"$BUSY_MCP"$'\n'"$FREE_MCP"$'\ny\n' bash "$PKG/install-connector.sh" --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$C_CLI" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
+    stop_port_listener
+    assert_rc "首次安装 MCP 端口冲突后重输空闲端口退出 0" 0
+    assert_contains "首次安装提示 MCP 端口已被占用" "$OUT" "MCP 端口 $BUSY_MCP 已被占用"
+    assert_eq "首次安装冲突重输后 MCP_PORT" "$FREE_MCP" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
+    assert_eq "首次安装冲突重输后 mcp_listen_port" "$FREE_MCP" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
+    assert_not_contains "首次安装冲突重输输出不含 stub PAT" "$OUT" "fspat_stub_pat_do_not_leak"
+    assert_not_contains "首次安装冲突重输输出不含 stub 凭据" "$OUT" "fsc_stub_credential_do_not_leak"
+    C_PATH="$C_CLI:$BASE_PATH"
+    run_case - feedstock-connector uninstall --yes
+    C_PATH="$BASE_PATH"
+    assert_rc "首次安装冲突重输后可卸载" 0
+  else
+    stop_port_listener
+    fail "首次安装冲突前置监听" "port $BUSY_MCP not ready"
+  fi
+else
+  skip "缺少 util-linux script，跳过交互升级端口预检用例"
+fi
+
+# ---------------------------------------------------------------------------
 # 3. setup/启动失败与恢复
 # ---------------------------------------------------------------------------
 section "setup/启动失败与恢复"
@@ -1476,6 +1566,11 @@ fi
 # ---------------------------------------------------------------------------
 # 汇总
 # ---------------------------------------------------------------------------
+if [ -s "$HOST_TRUST_GUARD_LOG" ]; then
+  fail "测试全程未触发真实宿主信任命令（sudo/install/update-*/certutil 守卫未命中）" "$(cat "$HOST_TRUST_GUARD_LOG")"
+else
+  pass "测试全程未触发真实宿主信任命令（sudo/install/update-*/certutil 守卫未命中）"
+fi
 printf '\n== 汇总 ==\n'
 printf 'pass: %d, fail: %d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

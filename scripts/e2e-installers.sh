@@ -91,6 +91,7 @@ CONNECTOR_PKG_PATHS=(
 )
 CONNECTOR_TEST_SCRIPTS=(
   tests/connector/test-ca-trust.sh
+  tests/connector/test-center-ca-trust.sh
   tests/connector/test-control-entry.sh
   tests/connector/test-global-cli.sh
   tests/connector/test-container-install.sh

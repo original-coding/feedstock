@@ -89,6 +89,7 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     const code = await runSetup(
       [
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',
@@ -223,6 +224,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     const firstCode = await runSetup(
       [
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',
@@ -248,7 +250,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     const firstConfig = JSON.parse(readFileSync(configPath, 'utf8'));
 
     const secondIo = makeTestIo({ env: {} });
-    const secondCode = await runSetup(['--non-interactive', '--install-dir', dir], secondIo.io);
+    const secondCode = await runSetup(['--non-interactive', '--no-install-system-ca', '--install-dir', dir], secondIo.io);
     assert.equal(secondCode, 0, secondIo.stderr());
 
     assert.equal(center.connectors.size, 1, 'reconfigure must not create another connector');

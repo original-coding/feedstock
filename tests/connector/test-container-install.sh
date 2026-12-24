@@ -117,10 +117,11 @@ run_with_env() {
       FAKE_DOCKER_DOWNLOAD_SHA="${FAKE_DOCKER_DOWNLOAD_SHA:-}" \
       FAKE_DOCKER_DOWNLOAD_EXIT="${FAKE_DOCKER_DOWNLOAD_EXIT:-0}" \
       FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD="${FAKE_DOCKER_DOWNLOAD_NO_PAYLOAD:-0}" \
-      CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-}" \
+      CONNECTOR_CA_TRUST_ROOT="${RUN_TRUST_ROOT:-$DEFAULT_TRUST_ROOT}" \
       CONNECTOR_CA_TRUST_EUID="${RUN_TRUST_EUID:-}" \
       TRUST_STUB_LOG="${RUN_TRUST_STUB_LOG:-}" \
       TRUST_STUB_FAIL_FLAG="${RUN_TRUST_FAIL_FLAG:-}" \
+      HOST_TRUST_GUARD_LOG="$HOST_TRUST_GUARD_LOG" \
       PKG_VERSION="$PKG_VERSION" \
       "$@" ) >"$out" 2>"$err"
   RC=$?
@@ -271,7 +272,27 @@ printf '1\n' >"$DOCKER_STATE/daemon.ok"
 : >"$DOCKER_LOG"
 : >"$DOCKER_STDIN"
 
-BASE_PATH="$PATH"
+# 安全测试接缝：默认 fake root + 宿主信任命令守卫。任何用例若意外触发真实 sudo/install/
+# update-ca-*/certutil，会被守卫拦截并记录；末尾断言守卫日志为空（信任专项用例显式使用自己的
+# fake root 与 PATH stub，不触碰真实宿主信任）。
+DEFAULT_TRUST_ROOT="$TMP/default-trust-root"
+mkdir -p "$DEFAULT_TRUST_ROOT"
+HOST_GUARD_BIN="$TMP/host-guard-bin"
+HOST_TRUST_GUARD_LOG="$TMP/host-trust-guard.log"
+mkdir -p "$HOST_GUARD_BIN"
+: >"$HOST_TRUST_GUARD_LOG"
+export HOST_TRUST_GUARD_LOG
+for guard_cmd in sudo install update-ca-certificates update-ca-trust trust certutil certutil.exe; do
+  cat >"$HOST_GUARD_BIN/$guard_cmd" <<'GUARD_EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "$(basename "$0")" "$*" >>"${HOST_TRUST_GUARD_LOG:-/dev/null}"
+echo "host trust guard: blocked real host command: $(basename "$0")" >&2
+exit 1
+GUARD_EOF
+  chmod 0755 "$HOST_GUARD_BIN/$guard_cmd"
+done
+
+BASE_PATH="$HOST_GUARD_BIN:$PATH"
 case ":$BASE_PATH:" in
   *":$(dirname "$NODE_BIN"):"*) ;;
   *) BASE_PATH="$(dirname "$NODE_BIN"):$BASE_PATH" ;;
@@ -1211,6 +1232,68 @@ else
   pass "跳过伪 TTY 交互冲突测试（缺少 util-linux script）"
 fi
 
+# 交互升级：旧实例仍在运行（默认 HTTPS/MCP 端口被自身占用）时，沿用已保存/默认 MCP 端口应直接确认，
+# 不得误报“已被占用”；首次安装遇到真实占用仍应提示重输。
+start_bg_listener() { # port [port...]
+  "$NODE_BIN" -e '
+const net = require("node:net");
+const ports = process.argv.slice(1).map(Number);
+const servers = ports.map((port) => net.createServer((sock) => sock.end()).listen(port, "127.0.0.1"));
+setTimeout(() => process.exit(0), 60000);
+' "$@" >"$TMP/listener.log" 2>&1 &
+  LISTENER_PID=$!
+  local p i
+  for p in "$@"; do
+    i=0
+    while [ "$i" -lt 50 ]; do
+      if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then exec 3>&- 3<&-; break; fi
+      exec 3>&- 3<&- 2>/dev/null || true
+      i=$((i + 1)); sleep 0.1
+    done
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then fail "后台监听端口 $p 就绪" "listener not ready"; fi
+    exec 3>&- 3<&- 2>/dev/null || true
+  done
+}
+stop_bg_listener() {
+  if [ -n "${LISTENER_PID:-}" ]; then kill "$LISTENER_PID" 2>/dev/null || true; wait "$LISTENER_PID" 2>/dev/null || true; LISTENER_PID=""; fi
+}
+
+if command -v script >/dev/null 2>&1; then
+  # 已有安装：模拟旧连接器占用当前 HTTPS 19044 与 MCP 19047 端口，交互式升级直接回车沿用默认端口。
+  : >"$DOCKER_STATE/setup-count"
+  : >"$DOCKER_LOG"
+  start_bg_listener "$PORT_A" "$MCP_A"
+  run_pty_install $'\n\n\n\n\n' "$INSTALL_A" "$PROJECT_A" "$PORT_A" "$CLI_A"
+  stop_bg_listener
+  assert_rc "旧实例占用默认端口时交互式升级退出 0" 0
+  assert_not_contains "交互式升级不把自身占用的默认 MCP 端口误报为占用" "$OUT$ERR" "MCP 端口 $MCP_A 已被占用"
+  assert_not_contains "交互式升级不输出端口占用提示" "$OUT$ERR" "已被占用"
+  assert_contains "交互式升级完成并复用配置" "$OUT$ERR" "升级"
+  assert_eq "交互式升级保留 MCP_PORT" "$MCP_A" "$(env_get "$STATE_A" MCP_PORT)"
+  assert_eq "交互式升级保留 connector.json mcp_listen_port" "$MCP_A" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
+  assert_eq "交互式升级未重跑 setup" "0" "$(wc -l <"$DOCKER_STATE/setup-count" | tr -d ' ')"
+  assert_not_contains "交互式升级输出无秘密" "$OUT$ERR" "fspat_"
+  assert_no_secrets "交互式升级输出" "$OUT$ERR"
+
+  # 首次安装：第一个 MCP 端口被真实占用时应提示并允许重输，第二个空闲端口生效。
+  PTY_MCP_BUSY="$TMP/install-pty-mcp"
+  PTY_MCP_BUSY_CLI="$TMP/cli-pty-mcp"
+  PTY_MCP_FIRST=19073
+  PTY_MCP_SECOND=19074
+  PTY_HTTPS=19072
+  start_bg_listener "$PTY_MCP_FIRST"
+  run_pty_install $'\n\n\n19073\n19074\ny\n' "$PTY_MCP_BUSY" fc-install-pty-mcp "$PTY_HTTPS" "$PTY_MCP_BUSY_CLI"
+  stop_bg_listener
+  assert_rc "首次安装 MCP 端口冲突后重输空闲端口退出 0" 0
+  assert_contains "首次安装提示 MCP 端口已被占用" "$OUT$ERR" "MCP 端口 $PTY_MCP_FIRST 已被占用"
+  assert_contains "首次安装冲突后继续完成确认" "$OUT$ERR" "确认开始"
+  assert_eq "首次安装冲突重输后写入 MCP_PORT" "$PTY_MCP_SECOND" "$(env_get "$PTY_MCP_BUSY/install.env" MCP_PORT)"
+  assert_eq "首次安装冲突重输后写入 connector.json" "$PTY_MCP_SECOND" "$(json_field "$PTY_MCP_BUSY/data/connector.json" mcp_listen_port)"
+  assert_no_secrets "首次安装冲突重输输出" "$OUT$ERR"
+else
+  skip "缺少 util-linux script，跳过交互升级端口预检用例"
+fi
+
 # ---------------------------------------------------------------------------
 # 5. 容器 ingest 任务临时目录与路径改写
 # ---------------------------------------------------------------------------
@@ -1894,6 +1977,11 @@ assert_no_secrets "卸载 C 输出" "$OUT$ERR"
 # ---------------------------------------------------------------------------
 # 7. 汇总
 # ---------------------------------------------------------------------------
+if [ -s "$HOST_TRUST_GUARD_LOG" ]; then
+  fail "测试全程未触发真实宿主信任命令（sudo/install/update-*/certutil 守卫未命中）" "$(cat "$HOST_TRUST_GUARD_LOG")"
+else
+  pass "测试全程未触发真实宿主信任命令（sudo/install/update-*/certutil 守卫未命中）"
+fi
 printf '\n== 汇总 ==\n'
 printf 'pass: %d, fail: %d\n' "$PASS" "$FAIL"
 if [ "$FAIL" -gt 0 ]; then

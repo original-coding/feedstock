@@ -38,7 +38,7 @@ CA_TRUST_INSTALL_MESSAGE=""
 CA_TRUST_ACTION=""
 CA_TRUST_SUMMARY=""
 
-ca_trust_root() {
+ca_trust_fs_root() {
   local r="${CONNECTOR_CA_TRUST_ROOT:-}"
   while [ -n "$r" ] && [ "${r%/}" != "$r" ]; do
     r="${r%/}"
@@ -80,7 +80,7 @@ ca_trust_detect() {
   local ca_file="${1:-}" root os_id="" os_like="" marker="" candidate
   local id_norm=""
 
-  root="$(ca_trust_root)"
+  root="$(ca_trust_fs_root)"
   CA_TRUST_ROOT="$root"
   CA_TRUST_PLATFORM="unknown"
   CA_TRUST_PLATFORM_LABEL=""
@@ -374,9 +374,10 @@ ca_trust_apply_host() {
     *) mode="auto" ;;
   esac
   if [ "$mode" = "no" ]; then
+    # 真正跳过系统信任检查：不调用 openssl、不读取系统 bundle；仅识别目标以给出跳过说明与手工命令。
     ca_trust_detect "$ca_file"
     CA_TRUST_ACTION="skipped"
-    CA_TRUST_SUMMARY="未安装（已通过 --no-trust-system-ca 跳过自动检查与安装；可手动导入 CA 或运行 feedstock-connector ca trust）"
+    CA_TRUST_SUMMARY="已跳过（未检查系统信任；已通过 --no-trust-system-ca 跳过检查与安装；可手动导入 CA 或运行 feedstock-connector ca trust）"
     return 0
   fi
 
@@ -395,17 +396,23 @@ ca_trust_apply_host() {
       ;;
   esac
 
+  local declined_reason="已选择不安装"
   if [ "$mode" = "auto" ] && [ "$interactive" = "1" ]; then
     printf '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]: ' >&2
-    IFS= read -r ans || ans=""
-    case "$ans" in
-      ''|y|Y|yes|YES|Yes|是) ;;
-      *) install=0 ;;
-    esac
+    if IFS= read -r ans; then
+      case "$ans" in
+        ''|y|Y|yes|YES|Yes|是) ;;
+        *) install=0 ;;
+      esac
+    else
+      # EOF 或读取失败不能被当作空回车（默认是）；一律取消安装并如实报告。
+      install=0
+      declined_reason="未读取到确认输入（EOF 或读取失败），已取消安装"
+    fi
   fi
   if [ "$install" -ne 1 ]; then
     CA_TRUST_ACTION="declined"
-    CA_TRUST_SUMMARY="未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）"
+    CA_TRUST_SUMMARY="未安装（${declined_reason}；可手动导入 CA 或运行 feedstock-connector ca trust）"
     if [ -z "$CA_TRUST_MANUAL_COMMAND" ]; then
       ca_trust_detect "$ca_file"
     fi

@@ -66,6 +66,7 @@ test('CA download: non-interactive mode refuses to trust a downloaded CA without
       const port = await getFreePort('127.0.0.1');
       const out = await runSetupWithIo([
         '--non-interactive',
+        '--no-install-system-ca',
         '--install-dir',
         dir,
         '--center-url',

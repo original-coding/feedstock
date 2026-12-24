@@ -696,7 +696,7 @@ load_existing_state() {
   EX_INSTALLED_AT=""
   EX_TLS_MODE=""; EX_PROJECT_NAME=""; EX_NETWORK_NAME=""; EX_CENTER_PORT=""; EX_ACCESS_HOST=""; EX_ACCESS_HOST_KIND=""
   EX_WEB_ORIGIN=""; EX_ISSUANCE=""; EX_ALLOWED_DOMAINS=""; EX_ALLOWED_CIDRS=""; EX_CERT_TTL=""; EX_MAX_SANS=""
-  EX_CA_FINGERPRINT=""; EX_CA_TRUST_INSTALLED="0"; EX_CA_TRUST_FILE=""; EX_CA_TRUST_STATE=""; EX_SOURCE_VERSION=""
+  EX_CA_FINGERPRINT=""; EX_CA_TRUST_STORE=""; EX_CA_TRUST_STATE=""; EX_SOURCE_VERSION=""
   EX_ADMIN_USERNAME=""; EX_ADMIN_PASSWORD=""; EX_JWT_SECRET=""; EX_DB_PASSWORD=""
   if [ -f "$TARGET/install.env" ] || [ -f "$TARGET/center.env" ]; then
     if [ ! -f "$TARGET/install.env" ] || [ ! -f "$TARGET/center.env" ]; then
@@ -719,8 +719,7 @@ load_existing_state() {
     EX_CERT_TTL="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_TTL)"
     EX_MAX_SANS="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_MAX_SANS)"
     EX_CA_FINGERPRINT="$(env_file_get "$TARGET/install.env" CA_FINGERPRINT)"
-    EX_CA_TRUST_INSTALLED="$(env_file_get "$TARGET/install.env" CA_TRUST_INSTALLED)"
-    EX_CA_TRUST_FILE="$(env_file_get "$TARGET/install.env" CA_TRUST_FILE)"
+    EX_CA_TRUST_STORE="$(env_file_get "$TARGET/install.env" CA_TRUST_STORE)"
     EX_CA_TRUST_STATE="$(env_file_get "$TARGET/install.env" CA_TRUST_STATE)"
     EX_INSTALLED_AT="$(env_file_get "$TARGET/install.env" INSTALLED_AT)"
     EX_SOURCE_VERSION="$(env_file_get "$TARGET/install.env" SOURCE_VERSION)"
@@ -1765,8 +1764,7 @@ write_center_env() {
 }
 
 INSTALLED_AT_VALUE="${EX_INSTALLED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-TRUST_STATE="${EX_CA_TRUST_INSTALLED:-0}"
-TRUST_FILE_STATE="${EX_CA_TRUST_FILE:-}"
+TRUST_STORE_STATE="${EX_CA_TRUST_STORE:-}"
 TRUST_INFO_STATE="${EX_CA_TRUST_STATE:-}"
 TRUST_SUMMARY=""
 write_install_state() {
@@ -1794,9 +1792,8 @@ write_install_state() {
     printf 'CONNECTOR_CERT_TTL=%s\n' "$(env_quote "$CERT_TTL")"
     printf 'CONNECTOR_CERT_MAX_SANS=%s\n' "$(env_quote "$MAX_SANS")"
     printf 'CA_FINGERPRINT=%s\n' "$(env_quote "${CA_FINGERPRINT:-${EX_CA_FINGERPRINT:-}}")"
-    printf 'CA_TRUST_INSTALLED=%s\n' "$(env_quote "$TRUST_STATE")"
-    printf 'CA_TRUST_FILE=%s\n' "$(env_quote "$TRUST_FILE_STATE")"
     printf 'CA_TRUST_STATE=%s\n' "$(env_quote "$TRUST_INFO_STATE")"
+    printf 'CA_TRUST_STORE=%s\n' "$(env_quote "$TRUST_STORE_STATE")"
     printf 'IMAGE_SOURCE=%s\n' "$(env_quote "$IMAGE_SOURCE")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
@@ -1891,8 +1888,7 @@ CENTER_POSTGRES_DATA_DIR="${CENTER_POSTGRES_DATA_DIR:-$DATA_DIR/postgres}"
 TLS_MODE="$(env_file_get "$STATE_FILE" TLS_MODE)"
 ISSUANCE_ENABLED="$(env_file_get "$STATE_FILE" ISSUANCE_ENABLED)"
 CA_FINGERPRINT="$(env_file_get "$STATE_FILE" CA_FINGERPRINT)"
-CA_TRUST_INSTALLED="$(env_file_get "$STATE_FILE" CA_TRUST_INSTALLED)"
-CA_TRUST_FILE="$(env_file_get "$STATE_FILE" CA_TRUST_FILE)"
+CA_TRUST_STORE="$(env_file_get "$STATE_FILE" CA_TRUST_STORE)"
 CA_TRUST_STATE="$(env_file_get "$STATE_FILE" CA_TRUST_STATE)"
 SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
 IMAGE_SOURCE="$(env_file_get "$STATE_FILE" IMAGE_SOURCE)"
@@ -1992,12 +1988,14 @@ print_info() {
   printf '  CA 指纹    %s（DER SHA-256 小写 hex）\n' "$CA_FINGERPRINT"
   printf '  公开 CA    %s\n' "$PUBLIC_CA_URL"
   printf '  证书签发   %s\n' "$([ "$ISSUANCE_ENABLED" = "1" ] && printf '已启用（CA 私钥只读挂载于 /certs/deploy-ca.key）' || printf '未启用（仅挂载 CA 证书；/api/v1/ca 可用）')"
-  if [ "$CA_TRUST_INSTALLED" = "1" ] && [ -n "$CA_TRUST_FILE" ] && [ "${CA_TRUST_FILE#/}" != "$CA_TRUST_FILE" ]; then
-    printf '  系统信任   已安装: %s\n' "$CA_TRUST_FILE"
-  elif [ "$CA_TRUST_INSTALLED" = "1" ] || [ "$CA_TRUST_STATE" = "trusted" ]; then
-    printf '  系统信任   已受信任（系统信任库；未由本安装器写入锚文件）\n'
+  if [ "$CA_TRUST_STATE" = "installed" ] && [ -n "$CA_TRUST_STORE" ]; then
+    printf '  系统信任   已安装: %s\n' "$CA_TRUST_STORE"
+  elif [ "$CA_TRUST_STATE" = "trusted" ]; then
+    printf '  系统信任   已受信任（%s）\n' "${CA_TRUST_STORE:-系统信任库}"
   elif [ "$CA_TRUST_STATE" = "skipped" ]; then
-    printf '  系统信任   未安装（已通过 --no-trust-system-ca 跳过；可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
+    printf '  系统信任   已跳过（未检查系统信任；已通过 --no-trust-system-ca 跳过；可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
+  elif [ "$CA_TRUST_STATE" = "missing" ]; then
+    printf '  系统信任   未检查（系统信任模式或无本地 CA 文件，跳过自动检查与安装）\n'
   else
     printf '  系统信任   未安装（可手动导入 CA 或重跑安装器加 --trust-system-ca）\n'
   fi
@@ -2215,6 +2213,7 @@ write_center_script
 # ---------------------------------------------------------------------------
 # 测试接缝（生产不设置）：CONNECTOR_CA_TRUST_ROOT 以临时根模拟系统路径；
 # CONNECTOR_CA_TRUST_EUID 覆盖有效 UID，用于验证 root/普通用户分支。
+# --- center trust test seam begin（tests/connector/test-center-ca-trust.sh 提取并 source 本段做隔离单测）---
 CT_ROOT=""; CT_PLATFORM=""; CT_LABEL=""; CT_BUNDLE=""; CT_ANCHOR_DIR=""; CT_ANCHOR=""; CT_UPDATE_CMD=""
 CT_STATUS=""; CT_DETAIL=""; CT_STORE=""; CT_MANUAL=""
 CT_INSTALL_RESULT=""; CT_INSTALL_MSG=""
@@ -2381,40 +2380,59 @@ center_trust_install() {
 }
 
 # 宿主信任流程：检查已信任 -> 交互确认（默认是）/非交互尝试 -> 安装 -> 复检。
-# 结果写入 TRUST_ACTION/TRUST_SUMMARY/TRUST_STATE/TRUST_FILE_STATE/TRUST_INFO_STATE 与 CT_MANUAL。
+# 结果写入 TRUST_ACTION/TRUST_SUMMARY/TRUST_INFO_STATE/TRUST_STORE_STATE 与 CT_MANUAL。
+# CA_TRUST_STATE 取值与连接器 helper 一致：trusted|installed|skipped|missing|declined|not_installed。
 center_trust_handle() {
-  local ca_file="${1:-}" ans="" install=1
-  TRUST_STATE="0"; TRUST_FILE_STATE=""; TRUST_ACTION=""; TRUST_SUMMARY=""; TRUST_INFO_STATE=""
-  if center_trust_check "$ca_file"; then
-    TRUST_STATE="1"; TRUST_ACTION="already_trusted"; TRUST_INFO_STATE="trusted"
-    if [ -n "$CT_ANCHOR" ] && [ -f "$CT_ANCHOR" ]; then TRUST_FILE_STATE="$CT_ANCHOR"; else TRUST_FILE_STATE="系统信任库"; fi
-    TRUST_SUMMARY="已信任（无需安装；${TRUST_FILE_STATE}）"
-    return 0
-  fi
-  if [ "$CT_STATUS" = "ca_missing" ]; then
-    TRUST_ACTION="not_installed"; TRUST_INFO_STATE="not_installed"
-    TRUST_SUMMARY="未安装（本地 CA 文件不可用：${CT_DETAIL}）"
+  local ca_file="${1:-}" ans="" install=1 declined_reason="已选择不安装" store=""
+  TRUST_STORE_STATE=""; TRUST_ACTION=""; TRUST_SUMMARY=""; TRUST_INFO_STATE=""; CT_MANUAL=""; CT_STORE=""
+  if [ -z "$ca_file" ] || [ ! -f "$ca_file" ] || [ ! -r "$ca_file" ] || [ ! -s "$ca_file" ]; then
+    TRUST_ACTION="missing"; TRUST_INFO_STATE="missing"
+    TRUST_SUMMARY="未安装（系统信任模式或无本地 CA 文件，跳过自动检查与安装）"
     return 0
   fi
   if [ "$EFFECTIVE_TRUST_MODE" = "no" ]; then
-    TRUST_ACTION="skipped"; TRUST_INFO_STATE="skipped"
-    TRUST_SUMMARY="未安装（已通过 --no-trust-system-ca 跳过自动检查与安装；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
+    # 真正跳过系统信任检查：不调用 center_trust_check（不读 openssl/bundle、不查询证书存储），
+    # 仅识别目标给出跳过说明与手工命令；不得误报已信任。
+    center_trust_detect "$ca_file"
+    TRUST_ACTION="skipped"; TRUST_INFO_STATE="skipped"; TRUST_STORE_STATE="${CT_STORE:-}"
+    TRUST_SUMMARY="已跳过（未检查系统信任；已通过 --no-trust-system-ca 跳过检查与安装；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
+    return 0
+  fi
+  if center_trust_check "$ca_file"; then
+    TRUST_ACTION="already_trusted"; TRUST_INFO_STATE="trusted"
+    if [ -n "$CT_ANCHOR" ] && [ -f "$CT_ANCHOR" ]; then store="$CT_ANCHOR"; else store="系统信任库"; fi
+    TRUST_STORE_STATE="$store"
+    CT_MANUAL=""
+    TRUST_SUMMARY="已信任（无需安装；${store}）"
+    return 0
+  fi
+  if [ "$CT_STATUS" = "ca_missing" ]; then
+    TRUST_ACTION="missing"; TRUST_INFO_STATE="missing"
+    TRUST_SUMMARY="未安装（本地 CA 文件不可用：${CT_DETAIL}）"
     return 0
   fi
   if [ "$EFFECTIVE_TRUST_MODE" = "auto" ] && [ "$NON_INTERACTIVE" -eq 0 ]; then
     printf '系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/sudo）[Y/n]: ' >&2
-    IFS= read -r ans || ans=""
-    case "$ans" in ''|y|Y|yes|YES|Yes|是) ;; *) install=0 ;; esac
+    if IFS= read -r ans; then
+      case "$ans" in ''|y|Y|yes|YES|Yes|是) ;; *) install=0 ;; esac
+    else
+      # EOF 或读取失败不能按默认“是”安装；取消并如实报告。
+      install=0
+      declined_reason="未读取到确认输入（EOF 或读取失败），已取消安装"
+    fi
   fi
+  store="${CT_STORE:-${CT_ANCHOR:-}}"
+  TRUST_STORE_STATE="$store"
   if [ "$install" -ne 1 ]; then
     TRUST_ACTION="declined"; TRUST_INFO_STATE="declined"
-    TRUST_SUMMARY="未安装（已选择不安装；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
+    TRUST_SUMMARY="未安装（${declined_reason}；可手动执行提示命令或重跑安装器加 --trust-system-ca）"
     return 0
   fi
   local allow_password=0
   [ "$NON_INTERACTIVE" -eq 0 ] && allow_password=1
   if center_trust_install "$ca_file" "$allow_password"; then
-    TRUST_STATE="1"; TRUST_FILE_STATE="$CT_STORE"; TRUST_ACTION="installed"; TRUST_INFO_STATE="installed"
+    TRUST_STORE_STATE="$CT_STORE"; TRUST_ACTION="installed"; TRUST_INFO_STATE="installed"
+    CT_MANUAL=""
     TRUST_SUMMARY="已安装: $CT_STORE（浏览器可能需重启或单独导入 NSS 信任）"
   else
     TRUST_ACTION="failed"; TRUST_INFO_STATE="not_installed"
@@ -2423,6 +2441,7 @@ center_trust_handle() {
   return 0
 }
 
+# --- center trust test seam end ---
 center_trust_handle "$CA_CERT_FILE"
 case "$TRUST_ACTION" in
   already_trusted)

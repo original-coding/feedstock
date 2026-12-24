@@ -34,7 +34,7 @@
   - setup/安装器交互式询问 MCP 端口（默认 `连接器端口 + 1`），校验 1..65535、与连接器端口不同、本机端口可用；冲突时交互允许重新输入，非交互报错退出。非交互用 `--mcp-port`/`-McpPort`/env 或默认推导。
   - 运行时若 MCP 端口不可绑定/被占用：**启动失败并报明确错误**，不自动换端口、不降级、不静默只开 HTTPS；日志/错误不含秘密。
   - 多实例各自独立端口；默认 `+1` 冲突由预检/启动报错，不自动偏移。升级未传 `--mcp-port` 时沿用已保存的 MCP 端口（无则按 `listen_port + 1` 推导）；升级不强制重新 setup。
-  - `status --json` 保持现有 8 字段不变；`info` 人读输出和 `mcp config` 显示 MCP 地址；`mcp config` 离线可用，旧配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导。
+  - `status --json` 保持现有 8 字段不变；`info` 人读输出和 `mcp config` 显示 MCP 地址；`info --json` 在既有字段后新增 `mcp_url`（`http://127.0.0.1:<mcp_port>/mcp`；配置缺失/不可推导时为 `null`），`status --json` 不新增字段；`mcp config` 离线可用，旧配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导。
 - `mcp config` 输出：
   - `--client` 输出可直接粘贴的完整 JSON：`{"mcpServers":{"feedstock_mcp":{"url":"http://127.0.0.1:<mcp_port>/mcp","headers":{"Authorization":"Bearer <PAT>"}}}}`；无 `type`、无 CA 字段。
   - `--json` 保留现有 9 字段及顺序：`transport,url,headers,ca_file,ca_fingerprint,data_dir,download_command,mcpServers,instructions`；其中 `url` 与 `mcpServers.feedstock_mcp.url` 改为 HTTP MCP 地址；`ca_file`/`ca_fingerprint` 继续保留（供 CLI HTTPS 调用/手动信任；不用于 MCP）；`transport` 保持 `streamable-http`。
@@ -59,7 +59,7 @@
   - CA 文件缺失（如 `--ca-source system`）：跳过自动检查并明确提示“系统信任模式/无本地 CA 文件，跳过自动安装”；不得误报已信任/已安装。
 - **CLI 手动命令**（`feedstock-connector`，Linux/容器/独立包/Windows 均可用；要求已有配置好的实例，支持 `--home`；不要求连接器运行；不恢复 Web `/system/ca` 页面）：
   - `feedstock-connector ca download [--out <文件>] [--force] [--json]`
-    - 来源：优先当前实例 `<data>/secrets/ca.crt`；若缺失，从实例配置的中心 `GET /api/v1/ca` 获取（用实例 CA 或系统信任校验 TLS）；两者都不可用退出（2/1）并提示。
+    - 来源：优先当前实例 `<data>/secrets/ca.crt`；若缺失，从实例配置的中心 `GET /api/v1/ca` 获取（用实例 CA 或系统信任校验 TLS）；两者都不可用退出（2/1）并提示。`ca trust` 从中心获取时把 CA 持久化到 `<data>/deployment-ca.crt`（稳定路径，不覆盖 `secrets/ca.crt`），失败/拒绝/非 TTY 的 `manual_command` 与 `--json` 的 `ca_file` 均指向该路径，进程退出后仍可用。
     - 默认写当前目录 `feedstock-deployment-ca.crt`（`--out` 不强制；`--out` 为精确路径、父目录自动创建）；已存在默认失败，`--force` 覆盖（不写穿符号链接）。
     - 只写本地文件，不修改系统信任、不修改实例 `secrets/ca.crt`。
     - 输出/`--json`：`ca_file`（绝对路径）、`sha256`（证书 SHA-256 指纹）、`source`（`instance`/`center`）、`bytes`；人读含指纹与后续 `ca trust` 提示；不打印秘密。
@@ -96,7 +96,7 @@
 
 ## 5. 验收清单
 
-1. MCP：`http://127.0.0.1:<mcp_port>/mcp` 可完成 initialize/tools/list/三工具（真实中心）；仅回环、Host 白名单、PAT、拒绝 Origin、非 POST 405、其他路径 404；HTTPS 端口 `/mcp` 404；MCP 端口不提供 `/v1/*`/`/health`；`mcp config --client`/`--json`/`info`/`status --json` 符合；默认端口与自定义/冲突/启动失败行为；旧配置升级默认推导；多实例端口隔离；客户端无需 CA 即可接入。
+1. MCP：`http://127.0.0.1:<mcp_port>/mcp` 可完成 initialize/tools/list/三工具（真实中心）；仅回环、Host 白名单、PAT、拒绝 Origin、非 POST 405、其他路径 404；HTTPS 端口 `/mcp` 404；MCP 端口不提供 `/v1/*`/`/health`；`mcp config --client`/`--json`/`info`（`--json` 含 `mcp_url`）/`status --json`（仍 8 字段）符合；默认端口与自定义/冲突/启动失败行为；旧配置升级默认推导；多实例端口隔离；客户端无需 CA 即可接入。
 2. CA 信任：中心/连接器安装器与直接 setup 检查已信任→不提示；未信任交互确认默认是；Linux root/sudo、Windows CurrentUser/管理员本机；拒绝/失败警告+手动命令并继续；非交互默认尝试（root/`sudo -n`/当前用户），`--no-trust-system-ca` 跳过；`--trust-system-ca` 显式；容器由宿主安装器处理、setup 不重复提示；升级/无 setup 仍检查；系统信任模式/无 CA 文件跳过提示。
 3. CLI `ca`：`ca download` 默认/`--out`/`--force`/`--json`、本地优先/缺失从中心、只落文件；`ca trust` 已信任/确认/`--yes`/非 TTY/失败/手动命令/退出码/`--json`；要求实例、`--home`、不要求连接器运行；Linux/容器/独立包/Windows 均覆盖（Windows 原生仍人工/静态）。
 4. 非 MCP 接口不回归：`/v1/projects/ingest`、`/v1/files/content`、浏览器 Web 下载、CLI ingest/download、MCP 三工具、升级/卸载、SKILL 包不受影响。

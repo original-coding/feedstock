@@ -112,7 +112,7 @@ bash scripts/install-center.sh --non-interactive \
 | `--allowed-cidrs <列表>` | `CENTER_INSTALL_ALLOWED_CIDRS` | 空 | 允许签发的连接器网段 CIDR（逗号分隔）；禁止 `0.0.0.0/0`、`::/0` |
 | `--cert-ttl <时长>` | `CENTER_INSTALL_CERT_TTL` | `720h` | 连接器证书有效期；`1h..8760h`（也接受整数秒） |
 | `--max-sans <1..8>` | `CENTER_INSTALL_MAX_SANS` | `8` | 单次签发最大 SAN 数 |
-| `--trust-system-ca` / `--no-trust-system-ca` | `CENTER_INSTALL_TRUST_CA=1\|0` | 自动检查；未信任时交互确认默认是，非交互尝试安装 | 部署 CA 系统信任：`--trust-system-ca` 显式安装（不再询问确认），`--no-trust-system-ca` 跳过检查与安装；未设置时先检查已信任（已信任不提示），未信任时交互确认（默认是）或非交互尝试安装（仅 root 或 `sudo -n`）；失败/拒绝警告+手工命令并继续，不阻塞安装 |
+| `--trust-system-ca` / `--no-trust-system-ca` | `CENTER_INSTALL_TRUST_CA=1\|0` | 自动检查；未信任时交互确认默认是，非交互尝试安装 | 部署 CA 系统信任：`--trust-system-ca` 显式安装（不再询问确认），`--no-trust-system-ca` 真正跳过检查与安装（不读系统 bundle，输出“已跳过/未检查”，记录 `CA_TRUST_STATE=skipped`）；未设置时先检查已信任（已信任不提示），未信任时交互确认（默认是，空回车=是；EOF/读取失败取消）或非交互尝试安装（仅 root 或 `sudo -n`）；失败/拒绝警告+手工命令并继续，不阻塞安装 |
 | `--no-build` | — | 构建 | 不构建/重建镜像；源码包复用对应版本标签的已有镜像，离线镜像包固定加载包内镜像；源码包/仓库默认构建，离线镜像包默认且只能加载包内镜像 |
 | `--force-certs` | `CENTER_INSTALL_FORCE_CERTS=1\|0` | 关 | 强制重签中心证书（CA 不变；用于精确收缩 SAN）；预签证书模式不允许 |
 | `--health-timeout <秒>` | `CENTER_INSTALL_HEALTH_TIMEOUT` | `300` | 等待中心健康检查的秒数（1..3600） |
@@ -238,7 +238,7 @@ openssl x509 -in app/tmp/certs/ca.crt -outform DER | sha256sum | awk '{print $1}
 3. 未信任：
    - 交互模式：提示“系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是；可能需要 root/sudo）[Y/n]”；默认是；确认后安装并复检；回答否输出未安装与手工命令并继续。
    - 非交互模式：尝试安装（仅 root 或 `sudo -n`，不等待密码）；失败/无权限警告+手工命令并继续完成安装，不阻塞、不误报已安装。
-4. 显式选项：`--trust-system-ca`（显式安装，不询问确认）、`--no-trust-system-ca`（跳过检查与安装）、`CENTER_INSTALL_TRUST_CA=1|0` 等效；安装后复检，摘要/`center.sh info`/`install-info.txt` 显示系统信任状态与手工命令。
+4. 显式选项：`--trust-system-ca`（显式安装，不询问确认）、`--no-trust-system-ca`（真正跳过检查与安装，输出“已跳过/未检查”且不误报已信任）、`CENTER_INSTALL_TRUST_CA=1|0` 等效；交互确认空回车=默认是，EOF/读取失败按取消处理；安装后复检，摘要/`center.sh info`/`install-info.txt` 显示系统信任状态与手工命令。
 
 安装器按发行版把 CA 复制到约定锚文件并运行更新命令（锚文件名保留 `<project>-deploy-ca.crt`）：
 
@@ -251,7 +251,7 @@ openssl x509 -in app/tmp/certs/ca.crt -outform DER | sha256sum | awk '{print $1}
 | Alpine | `/usr/local/share/ca-certificates/<project>-deploy-ca.crt` | `update-ca-certificates` |
 
 - 复制失败、更新命令失败、复检失败或 sudo 无权限时，输出未安装、原因与手工命令（如 `sudo install -m 0644 "<ca.crt>" "<anchor>" && sudo update-ca-certificates`）；安装器继续完成中心安装，退出码不变。
-- 未指定选项且系统未信任时同样走上述默认流程；`--no-trust-system-ca` 不修改系统信任；`center.sh info` 显示当前状态与 CA 文件路径（`CA_TRUST_INSTALLED`/`CA_TRUST_FILE`/`CA_TRUST_STATE`）。
+- 未指定选项且系统未信任时同样走上述默认流程；`--no-trust-system-ca` 不检查也不修改系统信任，`install.env` 记录 `CA_TRUST_STATE=skipped` 与目标 `CA_TRUST_STORE`；`center.sh info` 显示当前状态与目标/实际信任库（`CA_TRUST_STATE`/`CA_TRUST_STORE`）。
 - 浏览器（Chrome/Edge 等）可能使用独立信任库（NSS）或需完全重启；必要时按 [部署手册](deployment.md) 第 3.2 节手动导入 `app/tmp/certs/ca.crt`。安装器不自动修改浏览器信任。
 - 卸载系统信任（以 Debian/Ubuntu 为例）：`sudo rm /usr/local/share/ca-certificates/<project>-deploy-ca.crt && sudo update-ca-certificates --fresh`；其他发行版删除对应锚点文件并重跑更新命令。
 - 连接器主机也可用 `feedstock-connector ca download` 导出同一 CA，并用 `feedstock-connector ca trust` 检查/安装系统信任（见 [connector-setup.md](connector-setup.md) 第 5.5 节）。

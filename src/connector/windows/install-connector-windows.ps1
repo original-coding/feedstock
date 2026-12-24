@@ -1,7 +1,8 @@
 ﻿# feedstock 连接器 Windows 安装/更新脚本（当前用户安装，无需管理员权限）。
 # 默认安装到 %LOCALAPPDATA%\feedstock-connector；升级时保留 data\。
 # 连接器 HTTPS 默认端口 9045；本地 MCP 另监听 127.0.0.1:<MCP_PORT>（默认连接器端口 + 1，即 9046），
-# 可用 -McpPort 或环境变量 CONNECTOR_MCP_PORT 覆盖，写入 install.env 的 MCP_PORT。
+# 可用 -ListenPort 覆盖 HTTPS 端口（默认沿用已有配置/9045），-McpPort 或环境变量 CONNECTOR_MCP_PORT
+# 覆盖 MCP 端口，写入 install.env 的 CONNECTOR_PORT / MCP_PORT；安装前预检两端口可用且不等。
 # 安装实例控制入口 <InstallDir>\connector.cmd 与全局 CLI feedstock-connector.cmd（优先当前用户
 # PATH 中可写目录，优先 %LOCALAPPDATA%\Microsoft\WindowsApps；否则回退 <InstallDir>\bin 并追加
 # HKCU Path），更新当前实例指针 %LOCALAPPDATA%\feedstock-connector\current，并按需执行 setup。
@@ -15,6 +16,7 @@
 param(
   [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'feedstock-connector'),
   [string]$CliDir = '',
+  [string]$ListenPort = '',
   [string]$McpPort = '',
   [switch]$ForceCli,
   [switch]$AutoStart,
@@ -36,6 +38,26 @@ $GlobalCliHelperName = 'feedstock-connector-cli.ps1'
 
 function Test-Interactive {
   try { return (-not [Console]::IsInputRedirected) } catch { return $false }
+}
+
+function Test-PortAvailable {
+  param([int]$Port)
+  if ($Port -lt 1 -or $Port -gt 65535) { return $false }
+  try {
+    $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction Stop)
+    if ($listeners.Count -gt 0) { return $false }
+  } catch {
+  }
+  $listener = $null
+  try {
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Any), $Port
+    $listener.Start()
+    return $true
+  } catch {
+    return $false
+  } finally {
+    if ($null -ne $listener) { try { $listener.Stop() } catch {} }
+  }
 }
 
 function Read-Confirm {
@@ -153,8 +175,9 @@ function Invoke-HostSystemTrust {
   param([string]$CaFile, [string]$Mode)
   $elevated = Test-IsAdministrator
   $manual = if ($elevated) { 'certutil -addstore Root "' + $CaFile + '"' } else { 'certutil -user -addstore Root "' + $CaFile + '"' }
+  $targetStore = if ($elevated) { 'LocalMachine\Root' } else { 'CurrentUser\Root' }
   $state = @{
-    Action = ''; State = 'not_installed'; Store = ''; Summary = ''; Manual = ''; Installed = '0'
+    Action = ''; State = 'not_installed'; Store = ''; Summary = ''; Manual = ''
   }
   if (-not (Test-Path -LiteralPath $CaFile -PathType Leaf)) {
     $state.Action = 'missing'
@@ -163,9 +186,11 @@ function Invoke-HostSystemTrust {
     return $state
   }
   if ($Mode -eq 'no') {
+    # 真正跳过检查：不查询证书存储；仅给出跳过说明、目标 store 与手工命令。
     $state.Action = 'skipped'
     $state.State = 'skipped'
-    $state.Summary = '未安装（已通过 -NoTrustSystemCa / --no-trust-system-ca 跳过自动检查与安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
+    $state.Store = $targetStore
+    $state.Summary = '已跳过（未检查系统信任；已通过 -NoTrustSystemCa / --no-trust-system-ca 跳过检查与安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
     $state.Manual = $manual
     return $state
   }
@@ -176,25 +201,33 @@ function Invoke-HostSystemTrust {
     $state.State = 'trusted'
     $state.Store = $check.Store
     $state.Summary = '已信任（无需安装；' + $check.Store + '）'
-    $state.Installed = '1'
     return $state
   }
   $state.Manual = $check.Manual
+  $state.Store = $targetStore
   $doInstall = $true
+  $declinedReason = '已选择不安装'
   if ($Mode -eq 'auto' -and (Test-Interactive)) {
+    $readFailed = $false
     $answer = ''
     try {
       $answer = [string](Read-Host '系统信任：未检测到部署 CA 已受信任。是否尝试把部署 CA 安装到系统信任库？（默认是） [Y/n]')
     } catch {
-      $answer = ''
+      $readFailed = $true
     }
-    $answerText = $answer.Trim().ToLowerInvariant()
-    if ($answerText -eq 'n' -or $answerText -eq 'no' -or $answerText -eq '否') { $doInstall = $false }
+    if ($readFailed) {
+      # EOF/读取失败不能按默认“是”安装；取消并如实报告。
+      $doInstall = $false
+      $declinedReason = '未读取到确认输入（EOF 或读取失败），已取消安装'
+    } else {
+      $answerText = $answer.Trim().ToLowerInvariant()
+      if ($answerText -eq 'n' -or $answerText -eq 'no' -or $answerText -eq '否') { $doInstall = $false }
+    }
   }
   if (-not $doInstall) {
     $state.Action = 'declined'
     $state.State = 'declined'
-    $state.Summary = '未安装（已选择不安装；可手动导入 CA 或运行 feedstock-connector ca trust）'
+    $state.Summary = '未安装（' + $declinedReason + '；可手动导入 CA 或运行 feedstock-connector ca trust）'
     return $state
   }
   $install = Install-WindowsSystemTrust -CaFile $CaFile
@@ -204,7 +237,6 @@ function Invoke-HostSystemTrust {
     $state.Store = $install.Store
     $state.Summary = '已安装（' + $install.Store + '）'
     $state.Manual = ''
-    $state.Installed = '1'
   } else {
     $state.Action = 'failed'
     $state.State = 'not_installed'
@@ -969,6 +1001,9 @@ try {
     if ($arg -eq '--mcp-port' -or $arg -like '--mcp-port=*') {
       throw 'setup 参数 --mcp-port 由安装器管理：请使用 -McpPort <端口> 指定 MCP 端口。'
     }
+    if ($arg -eq '--listen-port' -or $arg -like '--listen-port=*') {
+      throw 'setup 参数 --listen-port 由安装器管理：请使用 -ListenPort <端口> 指定连接器 HTTPS 端口。'
+    }
     if ($arg -eq '--install-system-ca') {
       if ($mappedTrust -eq 'no') { throw '--install-system-ca 与 --no-install-system-ca 不能同时使用。' }
       $mappedTrust = 'yes'
@@ -1009,7 +1044,8 @@ try {
   if ($TrustSystemCa) { $trustMode = 'yes' }
   if ($NoTrustSystemCa) { $trustMode = 'no' }
 
-  # 连接器 HTTPS 端口与本地 MCP HTTP 回环端口：-McpPort / CONNECTOR_MCP_PORT > 已有配置 > 连接器端口 + 1。
+  # 连接器 HTTPS 端口与本地 MCP HTTP 回环端口：显式参数/-McpPort/CONNECTOR_MCP_PORT > 已有配置/install.env > 默认。
+  # 两端口在停旧服务后统一校验范围、不等、可用；交互式冲突允许重输；setup 后回读 connector.json 校准。
   $port = $DefaultPort
   $oldPort = Get-EnvValue -Map $oldEnv -Key 'CONNECTOR_PORT'
   if ($oldPort -match '^\d+$' -and [int]$oldPort -ge 1 -and [int]$oldPort -le 65535) { $port = [string][int]$oldPort }
@@ -1023,13 +1059,14 @@ try {
         $portText = [string]$existingConfig.listen_port
         if ($portText -match '^\d+$' -and [int]$portText -ge 1 -and [int]$portText -le 65535) { $port = [string][int]$portText }
       }
-      if ($null -ne $existingConfig.mcp_listen_port) {
-        $mcpText = [string]$existingConfig.mcp_listen_port
-        if ($mcpText -match '^\d+$' -and [int]$mcpText -ge 1 -and [int]$mcpText -le 65535 -and [int]$mcpText -ne [int]$port) {
-          $existingMcpPort = [string][int]$mcpText
-        }
-      }
     } catch {
+    }
+  }
+  $existingListenPort = $port
+  if ($null -ne $existingConfig -and $null -ne $existingConfig.mcp_listen_port) {
+    $mcpText = [string]$existingConfig.mcp_listen_port
+    if ($mcpText -match '^\d+$' -and [int]$mcpText -ge 1 -and [int]$mcpText -le 65535 -and [int]$mcpText -ne [int]$port) {
+      $existingMcpPort = [string][int]$mcpText
     }
   }
   $hasExistingInstall = (Test-Path -LiteralPath $envFile -PathType Leaf) -or (Test-Path -LiteralPath $ConfigPath -PathType Leaf)
@@ -1039,7 +1076,49 @@ try {
   if ($hasExistingInstall -and $existingMcpPort.Length -eq 0 -and [int]$port -lt 65535) {
     $existingMcpPort = [string]([int]$port + 1)
   }
+
+  # 连接器 HTTPS 端口：-ListenPort 显式覆盖；交互式询问（默认沿用已有/9045）；非交互用已有/默认。
+  $requestedListenPort = ''
+  if (-not [string]::IsNullOrWhiteSpace($ListenPort)) { $requestedListenPort = ([string]$ListenPort).Trim() }
+  if ($requestedListenPort.Length -gt 0) {
+    if ($requestedListenPort -notmatch '^\d+$' -or [int]$requestedListenPort -lt 1 -or [int]$requestedListenPort -gt 65535) {
+      throw "连接器 HTTPS 端口非法：$requestedListenPort（需要 1..65535 的整数）。"
+    }
+    if ($hasExistingInstall -and ([int]$requestedListenPort -ne [int]$existingListenPort) -and (-not $Reconfigure)) {
+      throw "变更连接器 HTTPS 端口需要同时重新运行 setup：请追加 -Reconfigure（例如 -ListenPort $requestedListenPort -Reconfigure）。"
+    }
+    $port = [string][int]$requestedListenPort
+  } elseif (Test-Interactive) {
+    $listenAttempts = 0
+    while ($true) {
+      $listenAttempts += 1
+      if ($listenAttempts -gt 5) { throw '未提供可用的连接器 HTTPS 端口：请重新运行安装器并使用 -ListenPort 指定 1..65535 的可用端口。' }
+      $answer = Read-Host ("连接器 HTTPS 端口 [" + $port + "]")
+      $candidate = ([string]$answer).Trim()
+      if ([string]::IsNullOrEmpty($candidate)) { $candidate = $port }
+      if ($candidate -notmatch '^\d+$' -or [int]$candidate -lt 1 -or [int]$candidate -gt 65535) {
+        Write-Host "连接器 HTTPS 端口非法：$candidate（需要 1..65535 的整数），请重试。"
+        continue
+      }
+      if (-not (Test-PortAvailable ([int]$candidate))) {
+        Write-Host "连接器 HTTPS 端口 $candidate 已被占用，请重试或先停止占用进程。"
+        continue
+      }
+      if ($hasExistingInstall -and ([int]$candidate -ne [int]$existingListenPort) -and (-not $Reconfigure)) {
+        Write-Host "变更连接器 HTTPS 端口需要 -Reconfigure 重新运行 setup；请直接回车沿用已有端口或重新运行安装器加 -Reconfigure。"
+        continue
+      }
+      $port = [string][int]$candidate
+      break
+    }
+  }
+
   $effectiveMcpPort = $existingMcpPort
+  $mcpDefault = $existingMcpPort
+  if ([string]::IsNullOrEmpty($mcpDefault)) {
+    if ([int]$port -ge 65535) { throw '无法推导 MCP 端口：连接器端口为 65535 时 +1 超出范围；请使用 -McpPort 指定。' }
+    $mcpDefault = [string]([int]$port + 1)
+  }
   $requestedMcpPort = ''
   if (-not [string]::IsNullOrWhiteSpace($McpPort)) { $requestedMcpPort = ([string]$McpPort).Trim() }
   elseif (-not [string]::IsNullOrWhiteSpace([string]$env:CONNECTOR_MCP_PORT)) { $requestedMcpPort = ([string]$env:CONNECTOR_MCP_PORT).Trim() }
@@ -1052,11 +1131,6 @@ try {
     }
     $effectiveMcpPort = [string][int]$requestedMcpPort
   } elseif (Test-Interactive) {
-    $mcpDefault = $existingMcpPort
-    if ([string]::IsNullOrEmpty($mcpDefault)) {
-      if ([int]$port -ge 65535) { throw '无法推导 MCP 端口：连接器端口为 65535 时 +1 超出范围；请使用 -McpPort 指定。' }
-      $mcpDefault = [string]([int]$port + 1)
-    }
     $mcpAttempts = 0
     while ($true) {
       $mcpAttempts += 1
@@ -1072,6 +1146,15 @@ try {
         Write-Host "MCP 端口不能与连接器端口相同（$port），请重试。"
         continue
       }
+      $candidateChanged = ($hasExistingInstall -and $existingMcpPort.Length -gt 0 -and ([string][int]$candidate -ne $existingMcpPort))
+      if ($candidateChanged -and (-not $Reconfigure)) {
+        Write-Host "变更 MCP 端口需要 -Reconfigure 重新运行 setup；请直接回车沿用已有端口或重新运行安装器加 -Reconfigure。"
+        continue
+      }
+      if (-not (Test-PortAvailable ([int]$candidate))) {
+        Write-Host "MCP 端口 $candidate 已被占用，请重试或先停止占用进程。"
+        continue
+      }
       $effectiveMcpPort = [string][int]$candidate
       break
     }
@@ -1083,17 +1166,48 @@ try {
   if ($hasExistingInstall -and $existingMcpPort.Length -gt 0 -and $effectiveMcpPort -ne $existingMcpPort -and (-not $Reconfigure)) {
     throw "变更 MCP 端口需要同时重新运行 setup：请追加 -Reconfigure（例如 -McpPort $effectiveMcpPort -Reconfigure）。"
   }
+  if ($hasExistingInstall -and $Reconfigure -and ([string][int]$port -ne $existingListenPort)) {
+    throw "变更连接器 HTTPS 端口需要同时重新运行 setup：请追加 -Reconfigure（例如 -ListenPort $port -Reconfigure）。"
+  }
+  if ([int]$effectiveMcpPort -eq [int]$port) {
+    throw "MCP 端口不能与连接器端口相同：$effectiveMcpPort（请使用 -McpPort 指定不同端口）。"
+  }
+  # 两端口可用性预检（停旧服务后执行；显式参数/非交互冲突直接报错，交互式已在询问中重输）。
+  if (-not (Test-PortAvailable ([int]$port))) {
+    throw "连接器 HTTPS 端口 $port 已被占用。请停止占用该端口的进程，或使用 -ListenPort 选择其他端口。"
+  }
+  if (-not (Test-PortAvailable ([int]$effectiveMcpPort))) {
+    throw "MCP 端口 $effectiveMcpPort 已被占用。请停止占用该端口的进程，或使用 -McpPort 选择其他端口。"
+  }
 
   $needSetup = $Reconfigure -or (-not (Test-Path -LiteralPath $ConfigPath))
   if ($needSetup) {
     $node = Join-Path $AppDir 'runtime\node.exe'
     $cli = Join-Path $AppDir 'dist\cli.js'
-    $setup = @($cli, 'setup', '--install-dir', $DataDir, '--mcp-port', $effectiveMcpPort, '--no-install-system-ca') + $SetupArgs
+    $setup = @($cli, 'setup', '--install-dir', $DataDir, '--listen-port', $port, '--mcp-port', $effectiveMcpPort, '--no-install-system-ca') + $SetupArgs
     & $node @setup
     $setupExit = $LASTEXITCODE
     if ($null -eq $setupExit) { $setupExit = 1 }
     if ($setupExit -ne 0) {
       throw "连接器 setup 失败（退出码 $setupExit）。请根据上方提示修正后重新运行安装器。"
+    }
+    # setup 后回读 connector.json 校准实际端口，保证 install.env 的 CONNECTOR_PORT/MCP_PORT 与运行配置一致。
+    if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+      try {
+        $written = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($null -ne $written.listen_port) {
+          $lpText = [string]$written.listen_port
+          if ($lpText -match '^\d+$' -and [int]$lpText -ge 1 -and [int]$lpText -le 65535) { $port = [string][int]$lpText }
+        }
+        if ($null -ne $written.mcp_listen_port) {
+          $mpText = [string]$written.mcp_listen_port
+          if ($mpText -match '^\d+$' -and [int]$mpText -ge 1 -and [int]$mpText -le 65535 -and [int]$mpText -ne [int]$port) { $effectiveMcpPort = [string][int]$mpText }
+        }
+      } catch {
+      }
+    }
+    if ([int]$port -eq [int]$effectiveMcpPort) {
+      throw "setup 后 connector.json 的 mcp_listen_port 仍与 listen_port 相同（$port）；请重新运行安装器并使用 -McpPort 指定不同端口。"
     }
   }
 
@@ -1186,8 +1300,7 @@ try {
     "CLI_DIR=$resolvedCliDir",
     "PATH_ENTRY_ADDED=$pathAddedFlag",
     "CA_TRUST_STATE=$($trust.State)",
-    "CA_TRUST_INSTALLED=$($trust.Installed)",
-    "CA_TRUST_FILE=$($trust.Store)"
+    "CA_TRUST_STORE=$($trust.Store)"
   )
   $utf8Bom = New-Object System.Text.UTF8Encoding($true)
   [System.IO.File]::WriteAllText($envFile, (($stateLines -join "`r`n") + "`r`n"), $utf8Bom)

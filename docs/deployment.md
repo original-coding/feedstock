@@ -343,7 +343,7 @@ bash scripts/package-connector.sh --no-build # 复用 dist-package/ 已有产物
 ```bash
 feedstock-connector status                  # 安装信息、进程/容器状态与中心在线状态
 feedstock-connector status --json           # 固定 8 字段 JSON（无秘密）
-feedstock-connector info --json             # 安装摘要 JSON（含 source_version）
+feedstock-connector info --json             # 安装摘要 JSON（含 source_version 与 mcp_url）
 feedstock-connector start                   # 启动（独立包后台 serve / 容器 compose / Windows 托盘）
 feedstock-connector logs --lines 100        # 查看日志
 feedstock-connector ingest --request ./ingest-request.json   # 提交本机接入

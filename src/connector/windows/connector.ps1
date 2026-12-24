@@ -71,6 +71,53 @@ function Read-InstallEnv {
   return $map
 }
 
+function Update-InstallEnvTrust {
+  param([string]$State, [string]$Store)
+  if (-not (Test-Path -LiteralPath $script:StateFile)) { return }
+  $lines = @()
+  try {
+    $lines = @(Get-Content -LiteralPath $script:StateFile -Encoding UTF8 -ErrorAction Stop)
+  } catch {
+    return
+  }
+  $quote = {
+    param([string]$v)
+    if ($v -match '[\s"''$]') {
+      return '"' + ($v.Replace('\', '\\').Replace('"', '\"').Replace('$', '$$')) + '"'
+    }
+    return $v
+  }
+  $out = New-Object System.Collections.Generic.List[string]
+  $foundState = $false
+  $foundStore = $false
+  foreach ($line in $lines) {
+    $text = [string]$line
+    if ($text.StartsWith('CA_TRUST_STATE=')) {
+      $out.Add('CA_TRUST_STATE=' + (& $quote $State))
+      $foundState = $true
+      continue
+    }
+    if ($text.StartsWith('CA_TRUST_STORE=')) {
+      if (-not [string]::IsNullOrEmpty($Store)) {
+        $out.Add('CA_TRUST_STORE=' + (& $quote $Store))
+        $foundStore = $true
+      }
+      continue
+    }
+    $out.Add($text)
+  }
+  if (-not $foundState) { $out.Add('CA_TRUST_STATE=' + (& $quote $State)) }
+  if (-not $foundStore -and -not [string]::IsNullOrEmpty($Store)) { $out.Add('CA_TRUST_STORE=' + (& $quote $Store)) }
+  $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+  $tmp = $script:StateFile + '.tmp.' + [Guid]::NewGuid().ToString('N')
+  try {
+    [System.IO.File]::WriteAllText($tmp, (($out -join "`r`n") + "`r`n"), $utf8Bom)
+    Move-Item -LiteralPath $tmp -Destination $script:StateFile -Force
+  } catch {
+    try { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue } catch {}
+  }
+}
+
 function Get-StateValue {
   param([string]$Key, [string]$Default = '')
   if ($script:State.ContainsKey($Key)) {
@@ -897,6 +944,7 @@ function Install-WindowsSystemTrust {
 }
 
 function Get-InstanceCa {
+  param([switch]$PersistCenter)
   $cfgPath = Join-Path $script:DataDir 'connector.json'
   if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
     Fail-Usage "连接器尚未完成 setup（缺少配置文件：$cfgPath）" '请先完成配置：feedstock-connector setup'
@@ -1006,6 +1054,23 @@ req.on('error', () => process.exit(1));
   if ($fp -ne $hdr) {
     Fail-Usage "中心 CA 响应头中的指纹与响应体证书独立计算结果不一致；拒绝信任（期望 $hdr，实际 $fp）" '请确认中心与响应未被篡改，或改从本地 CA 文件获取。'
   }
+  if ($PersistCenter) {
+    # ca trust 从中心获取的 CA 保存到 <data>\deployment-ca.crt（稳定路径，不覆盖 secrets\ca.crt），
+    # 使失败/拒绝/EOF 时的手工命令与 JSON ca_file 在进程退出后仍可用。
+    $stable = Join-Path $script:DataDir 'deployment-ca.crt'
+    if (Test-Path -LiteralPath $stable -PathType Container) {
+      Fail-Usage "稳定 CA 路径是目录，无法保存：$stable" '请移除该目录后重试。'
+    }
+    $stableTmp = Join-Path $script:DataDir ('.deployment-ca.' + [Guid]::NewGuid().ToString('N'))
+    try {
+      [System.IO.File]::WriteAllBytes($stableTmp, $bodyBytes)
+      Move-Item -LiteralPath $stableTmp -Destination $stable -Force -ErrorAction Stop
+    } catch {
+      try { Remove-Item -LiteralPath $stableTmp -Force -ErrorAction SilentlyContinue } catch {}
+      Fail-Usage "无法保存稳定 CA 副本：$stable" '请检查数据目录权限与磁盘空间后重试。'
+    }
+    return @{ Source = 'center'; File = $stable; Fingerprint = $fp; Bytes = [long]$bodyBytes.Length; Center = $center }
+  }
   return @{ Source = 'center'; File = $bodyPath; Fingerprint = $fp; Bytes = [long]$bodyBytes.Length; Center = $center }
 }
 
@@ -1023,6 +1088,10 @@ function Write-CaTrustResult {
   )
   $manualValue = $null
   if (-not [string]::IsNullOrEmpty($ManualCommand)) { $manualValue = $ManualCommand }
+  $envState = 'not_installed'
+  if ($Action -eq 'already_trusted') { $envState = 'trusted' }
+  elseif ($Action -eq 'installed') { $envState = 'installed' }
+  Update-InstallEnvTrust -State $envState -Store $Store
   if ($Json) {
     $doc = [ordered]@{
       ca_file = $CaFile
@@ -1145,32 +1214,42 @@ function Invoke-CaTrust {
     if ($arg -eq '--yes') { $yes = $true; $index += 1 }
     else { Fail-Usage "ca trust 未知参数：$arg" '运行 feedstock-connector ca --help 查看用法。' }
   }
-  $ca = Get-InstanceCa
+  $ca = Get-InstanceCa -PersistCenter
   $caFile = $ca.File
   $platform = 'windows'
+  $elevated = Test-IsAdministrator
+  $targetStore = if ($elevated) { 'LocalMachine\Root' } else { 'CurrentUser\Root' }
   $check = Get-WindowsSystemTrustState -CaFile $caFile
   if ($check.Trusted) {
     Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $true -Action 'already_trusted' -Store $check.Store -ManualCommand '' -Message '部署 CA 已受系统信任，无需安装'
     exit 0
   }
   $manual = $check.Manual
+  $store = $check.Store
+  if ([string]::IsNullOrEmpty($store)) { $store = $targetStore }
   $interactive = $true
   try { $interactive = -not [Console]::IsInputRedirected } catch { $interactive = $false }
   if (-not $yes) {
     if (-not $interactive) {
       $message = '部署 CA 尚未受系统信任；标准输入不是终端，无法交互确认。请加 --yes 非交互安装，或手动执行手工命令'
-      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $check.Store -ManualCommand $manual -Message $message
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message $message
       exit 2
     }
+    $readFailed = $false
     $answer = ''
     try {
       $answer = [string](Read-Host '系统信任：未检测到部署 CA 已受信任。是否将部署 CA 安装到系统受信任根证书存储？[Y/n]')
     } catch {
-      $answer = ''
+      $readFailed = $true
+    }
+    if ($readFailed) {
+      # EOF/读取失败不能按默认“是”安装；取消并如实报告。
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message '已取消（未读取到确认输入，EOF 或读取失败）；未安装；部署 CA 仍未受系统信任'
+      exit 1
     }
     $answerText = $answer.Trim().ToLowerInvariant()
     if ($answerText -eq 'n' -or $answerText -eq 'no' -or $answerText -eq '否') {
-      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $check.Store -ManualCommand $manual -Message '已取消，未安装；部署 CA 仍未受系统信任'
+      Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $store -ManualCommand $manual -Message '已取消，未安装；部署 CA 仍未受系统信任'
       exit 1
     }
   }
@@ -1181,7 +1260,9 @@ function Invoke-CaTrust {
   }
   $failedManual = $manual
   if (-not [string]::IsNullOrEmpty($install.Manual)) { $failedManual = $install.Manual }
-  Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store '' -ManualCommand $failedManual -Message $install.Message
+  $failedStore = $store
+  if (-not [string]::IsNullOrEmpty($install.Store)) { $failedStore = $install.Store }
+  Write-CaTrustResult -Json $Json -CaFile $caFile -Fingerprint $ca.Fingerprint -Platform $platform -Trusted $false -Action 'failed' -Store $failedStore -ManualCommand $failedManual -Message $install.Message
   exit 1
 }
 
@@ -1330,7 +1411,7 @@ function Show-Help {
   feedstock-connector download --project-id <uuid> --file-id <uuid> --out .\report.md
   feedstock-connector mcp config --client
   feedstock-connector mcp config --json
-  feedstock-connector ca download --out .eedstock-deployment-ca.crt
+  feedstock-connector ca download --out .\feedstock-deployment-ca.crt
   feedstock-connector ca trust
   feedstock-connector ca trust --yes --json
   feedstock-connector logs --lines 100
@@ -1525,6 +1606,8 @@ MCP 仅同主机本地使用：明文 HTTP、只监听 127.0.0.1，不需要部�
 获取/导出/信任部署 CA（宿主侧执行；不要求连接器运行；要求实例已完成 setup）。
 CA 来源：优先实例 data\secrets\ca.crt；本地缺失时从实例配置中心 GET /api/v1/ca 获取，并用实例 CA
 或系统信任校验 TLS；校验 X-Feedstock-CA-SHA256 指纹响应头与证书 SHA-256 一致后才使用。
+ca trust 从中心获取时保存稳定副本到 data\deployment-ca.crt（不覆盖 secrets\ca.crt），失败/拒绝/EOF 的
+手工命令与 JSON ca_file 指向该持久路径，进程退出后仍可使用。
 不提供 ca status；不修改实例 CA 或连接器配置；不打印 PAT、凭据、私钥或证书内容。
 
 ca download:
@@ -1536,9 +1619,11 @@ ca download:
 ca trust:
   先检查系统是否已信任（CurrentUser\Root / LocalMachine\Root，SHA-1 指纹）；已信任输出 already_trusted
   并退出 0（不提示、不修改）。
-  未信任时交互确认（默认是）；--yes 跳过确认；标准输入非 TTY 且未传 --yes 时不等待输入，退出 2。
+  未信任时交互确认（默认是，空回车=是）；EOF/读取失败按取消处理（退出 1，不安装）；--yes 跳过确认；
+  标准输入非 TTY 且未传 --yes 时不等待输入，退出 2。
   普通用户使用 certutil -user -addstore Root 安装到当前用户根（不弹 UAC）；管理员使用
   certutil -addstore Root 安装到本机根；安装后复检；失败/拒绝给出手工命令。
+  结果写入 install.env 的 CA_TRUST_STATE（trusted|installed|not_installed）与 CA_TRUST_STORE。
   --yes          非交互安装（跳过确认）
   --json         输出 JSON（stdout 仅 JSON）：ca_file、ca_fingerprint、platform（windows）、trusted（布尔）、
                  action（already_trusted|installed|failed）、store、manual_command（失败时为命令，否则 null）、message。

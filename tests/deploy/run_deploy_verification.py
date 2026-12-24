@@ -912,8 +912,9 @@ def phase_install(ctx: DeployCtx) -> None:
         assert_state_identity(ctx, state, "主安装")
         expect_eq(state.get("TLS_MODE"), "self-signed", "主安装 TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "1", "主安装 ISSUANCE_ENABLED")
-        expect_eq(state.get("CA_TRUST_INSTALLED"), "0", "主安装显式跳过时不应安装系统信任")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "主安装 install.env CA_TRUST_STATE")
+        expect("deploy-ca.crt" in state.get("CA_TRUST_STORE", ""), "主安装跳过时 CA_TRUST_STORE 记录目标锚文件")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "主安装 install.env 不应再写旧信任字段")
         info_txt = (ctx.install_dir / "install-info.txt").read_text(encoding="utf-8", errors="replace")
         expect("系统信任" in info_txt and "跳过" in info_txt, "install-info.txt 应说明系统信任已跳过")
         assert_cert_layout(ctx, "主安装")
@@ -1489,7 +1490,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             ctx,
             "connector:setup-wrong-fingerprint",
             [
-                "setup", "--non-interactive",
+                "setup", "--non-interactive", "--no-install-system-ca",
                 "--install-dir", str(neg_dir),
                 "--center-url", ctx.web_origin,
                 "--ca-fingerprint", wrong_fp,
@@ -3087,8 +3088,8 @@ def phase_rerun(ctx: DeployCtx) -> None:
         state = H.load_env_file(ctx.install_dir / "install.env")
         assert_state_identity(ctx, state, "重跑禁用签发")
         expect_eq(state.get("CA_TRUST_STATE"), "trusted", "重跑（fake root 已信任）CA_TRUST_STATE")
-        expect_eq(state.get("CA_TRUST_INSTALLED"), "1", "重跑（fake root 已信任）CA_TRUST_INSTALLED")
-        expect_eq(state.get("CA_TRUST_FILE"), "系统信任库", "重跑（fake root 已信任）CA_TRUST_FILE")
+        expect_eq(state.get("CA_TRUST_STORE"), "系统信任库", "重跑（fake root 已信任）CA_TRUST_STORE")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "重跑 install.env 不应再写旧信任字段")
         expect_eq(state.get("TLS_MODE"), "self-signed", "重跑后 TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "0", "重跑后 ISSUANCE_ENABLED")
         expect_eq(state.get("CA_FINGERPRINT"), ca_fp, "重跑后 CA 指纹应不变")
@@ -3204,7 +3205,8 @@ def phase_org(ctx: DeployCtx) -> None:
         state = H.load_env_file(ctx.install_dir / "install.env")
         assert_state_identity(ctx, state, "org-ca")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "org-ca（CENTER_INSTALL_TRUST_CA=0）CA_TRUST_STATE")
-        expect_eq(state.get("CA_TRUST_INSTALLED"), "0", "org-ca（CENTER_INSTALL_TRUST_CA=0）CA_TRUST_INSTALLED")
+        expect("deploy-ca.crt" in state.get("CA_TRUST_STORE", ""), "org-ca（CENTER_INSTALL_TRUST_CA=0）CA_TRUST_STORE")
+        expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "org-ca install.env 不应再写旧信任字段")
         expect_eq(state.get("TLS_MODE"), "org-ca", "org-ca TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "0", "org-ca ISSUANCE_ENABLED")
         expect_eq(state.get("CA_FINGERPRINT"), org_fp, "org-ca CA_FINGERPRINT")
@@ -3396,7 +3398,7 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
         )},
         "connector_install_state": {k: v for k, v in ctx.connector_state.items() if k in (
             "INSTALL_FORMAT", "INSTALL_KIND", "INSTALL_DIR", "DATA_DIR", "CONNECTOR_DATA_DIR",
-            "CONNECTOR_PORT", "MCP_PORT", "CA_TRUST_STATE", "SOURCE_VERSION", "SOURCE_COMMIT",
+            "CONNECTOR_PORT", "MCP_PORT", "CA_TRUST_STATE", "CA_TRUST_STORE", "SOURCE_VERSION", "SOURCE_COMMIT",
             "INSTALLED_AT", "GLOBAL_CLI_PATH",
         )},
         "connector_observed": {

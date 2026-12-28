@@ -1436,7 +1436,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
             win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
         for token in ("Invoke-Download", "Invoke-McpConfig", "Invoke-Ca", "--client", "mcpServers",
-                      "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>",
+                      "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>",
                       "mcp_listen_port", "ca download", "ca trust", "CurrentUser\\Root", "LocalMachine\\Root",
                       "certutil.exe"):
             expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")
@@ -2174,7 +2174,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(not list(dl_dir.glob(".feedstock-download*")), "download 错误后不应残留临时文件")
         ctx.scan_text_secrets("connector:download-wrong-file", wout)
 
-        # 连接器未运行：退出 1 并提示 feedstock-connector start；启动后下载可用、MCP/中心检索仍可用。
+        # 连接器未运行：退出 1 并提示交由运维处理（不给出运维命令）；启动后下载可用、MCP/中心检索仍可用。
         sp = connector_cli(ctx, "connector:download-stop", ["stop"], timeout=120)
         expect_eq(sp.returncode, 0, "download 前 stop 退出码")
         wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
@@ -2182,8 +2182,9 @@ def phase_connector(ctx: DeployCtx) -> None:
         proc = connector_cli(ctx, "connector:download-stopped", [*base_args, "--out", str(target_s), "--json"], timeout=120)
         expect_eq(proc.returncode, 1, "连接器未运行时 download 退出码")
         sout = (proc.stdout or "") + (proc.stderr or "")
-        expect("连接器未运行" in sout and "feedstock-connector start" in sout,
-               "连接器未运行诊断应说明原因与 start 下一步")
+        expect(("连接器" in sout and "运维" in sout) or "无法连接中心服务" in sout,
+               "连接器未运行诊断应说明原因并交由运维处理")
+        expect("feedstock-connector start" not in sout, "连接器未运行诊断不应给出运维命令")
         expect(not target_s.exists(), "连接器未运行时 download 不应创建目标")
         ctx.scan_text_secrets("connector:download-stopped", sout)
         ap = connector_cli(ctx, "connector:download-start", ["start"], timeout=120)

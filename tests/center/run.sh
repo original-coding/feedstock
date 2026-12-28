@@ -112,10 +112,14 @@ if [ -z "${TEST_DATABASE_URL:-}" ]; then
     fi
     PG_CONTAINER_STARTED=1
     ready=0
-    for _ in $(seq 1 60); do
+    for _ in $(seq 1 120); do
         if docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
-            ready=1
-            break
+            # 官方镜像初始化时会先启动临时服务，创建数据库后再重启；必须确认重启窗口之后仍可用。
+            sleep 3
+            if docker exec "$PG_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
+                ready=1
+                break
+            fi
         fi
         sleep 0.5
     done

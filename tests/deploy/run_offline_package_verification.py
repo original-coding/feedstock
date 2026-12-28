@@ -1394,7 +1394,7 @@ def main() -> int:
         expect(not target_w.exists(), "容器 download 错误文件不应创建目标")
         expect(not download_root.exists() or not any(download_root.iterdir()), "错误文件后 .download-tmp 应清理")
 
-        # 连接器未运行：退出 1 + start 提示；启动后 MCP/中心检索仍可用。
+        # 连接器未运行：退出 1 + 交由运维处理提示（不给出运维命令）；启动后 MCP/中心检索仍可用。
         dl_stop = run_cli(["stop"], label="connector:download-stop", timeout=180)
         assert_rc(dl_stop, 0, "download 前 stop 退出码")
         wait_cli_state(install_dir=connector_install, want_state="stopped", want_online=False)
@@ -1402,8 +1402,9 @@ def main() -> int:
         dl_stopped = run_cli([*base_args, "--out", str(target_s), "--json"], label="connector:download-stopped", timeout=180)
         assert_rc(dl_stopped, 1, "连接器未运行时 download 退出码")
         sout = (dl_stopped.stdout or "") + (dl_stopped.stderr or "")
-        expect("连接器未运行" in sout and "feedstock-connector start" in sout,
-               "连接器未运行诊断应说明原因与 start 下一步")
+        expect(("连接器" in sout and "运维" in sout) or "无法连接中心服务" in sout,
+               "连接器未运行诊断应说明原因并交由运维处理")
+        expect("feedstock-connector start" not in sout, "连接器未运行诊断不应给出运维命令")
         expect(not target_s.exists(), "连接器未运行时 download 不应创建目标")
         dl_start = run_cli(["start"], label="connector:download-start", timeout=180)
         assert_rc(dl_start, 0, "download 后 start 退出码")

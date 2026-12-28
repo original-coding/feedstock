@@ -490,7 +490,7 @@ def expect_mcp_endpoint_contract(
     expect_eq((init.get("serverInfo") or {}).get("version"), expected_ver, f"{label} serverInfo.version 应跟随连接器版本")
     instructions = init.get("instructions") or ""
     for token in ("feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
-                  "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP",
+                  "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP",
                   "HTTP 回环", "无需部署 CA", "feedstock-connector ca trust"):
         expect(token in instructions, f"{label} initialize.instructions 缺少 {token!r}")
     expect("feedstock_download_file" not in instructions, f"{label} instructions 不应提及下载工具")
@@ -753,7 +753,7 @@ MCP_CONFIG_JSON_FIELDS = [
 MCP_CLIENT_TOP_LEVEL_FIELDS = ["mcpServers"]
 MCP_CLIENT_SERVER_KEY = "feedstock_mcp"
 MCP_CLIENT_ENTRY_FIELDS = ["url", "headers"]
-MCP_DOWNLOAD_COMMAND = "feedstock-connector download --project-id <uuid> --file-id <uuid> --out <path>"
+MCP_DOWNLOAD_COMMAND = "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>"
 
 
 def assert_mcp_client_config_data(data: dict, *, label: str, mcp_port: int, pat: str) -> dict:
@@ -803,7 +803,7 @@ def assert_mcp_config_data(
     expect_eq(data.get("data_dir"), str(data_dir), f"{label} data_dir")
     expect_eq(data.get("download_command"), MCP_DOWNLOAD_COMMAND, f"{label} download_command")
     instr = data.get("instructions") or ""
-    for token in ("feedstock-connector download", "仅同主机", "HTTP 回环", "无需 CA", "ca trust",
+    for token in ("feedstock-connector-download", "仅同主机", "HTTP 回环", "无需 CA", "ca trust",
                   "检索", "详情", "申请"):
         expect(token in instr, f"{label} instructions 缺少 {token!r}")
     expect("https://" not in instr, f"{label} instructions 不应再提示 HTTPS MCP")

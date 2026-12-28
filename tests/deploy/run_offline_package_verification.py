@@ -3,7 +3,7 @@
 
 流程：
   1. 用 scripts/package-center-offline.sh 与 scripts/package-connector-container.sh 从 HEAD 生成离线包；
-  2. 解压并检查中心/连接器容器包内容（连接器包顶层 5 脚本（含 connector-ca-trust.sh）、无 skills/源码/测试；package-info contents）；
+  2. 解压并检查中心/连接器容器包内容（连接器包顶层 5 脚本（含 connector-ca-trust.sh）与两个 agent 工具、无 skills/源码/测试；package-info contents）；
   3. 在临时安装目录安装中心（离线镜像、自签部署 CA、启用连接器证书签发）；
   4. 创建数据源用户 alice，用隔离 HOME/XDG/CLI 目录安装容器化连接器（setup 在一次性容器内执行、
      自动签发证书、host 网络、自定义 `--mcp-port`），验证 install.env/全局 CLI/当前指针/容器挂载；
@@ -81,6 +81,8 @@ CONNECTOR_PACKAGE_FILES = {
     "connector-cli.sh",
     "connector-cli-install.sh",
     "connector-ca-trust.sh",
+    "feedstock-connector-download",
+    "feedstock-connector-ingest",
     "docker/connector-compose.yaml",
     "docs/connector.md",
     "docs/connector-setup.md",
@@ -538,11 +540,11 @@ def main() -> int:
         expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
         expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
 
-        # 容器包内容：顶层 5 脚本 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
+        # 容器包内容：顶层 5 脚本 + 两个 agent 工具 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
         actual_files = {str(p.relative_to(connector_pkg)) for p in connector_pkg.rglob("*") if p.is_file()}
-        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 5 脚本、无 skills/源码）")
+        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 5 脚本与 agent 工具、无 skills/源码）")
         for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
-                     "connector-ca-trust.sh"):
+                     "connector-ca-trust.sh", "feedstock-connector-download", "feedstock-connector-ingest"):
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
         expect(not (connector_pkg / "skills").exists(), "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
         expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")

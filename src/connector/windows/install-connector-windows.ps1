@@ -25,6 +25,7 @@ param(
   [switch]$Reconfigure,
   [switch]$TrustSystemCa,
   [switch]$NoTrustSystemCa,
+  [switch]$NoPrompt,
   [string[]]$SetupArgs = @()
 )
 
@@ -716,6 +717,17 @@ function Get-TrayCommandPatterns {
   return @(('*' + $escapedTray + '*'), ('*' + $escapedInstall + '*'))
 }
 
+function Test-OwnedTrayRunning {
+  param([string]$TrayScript)
+  try {
+    $pattern = '*' + [Management.Automation.WildcardPattern]::Escape($TrayScript) + '*'
+    $procs = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction Stop | Where-Object { $_.CommandLine -and $_.CommandLine -like $pattern })
+    return ($procs.Count -gt 0)
+  } catch {
+    return $false
+  }
+}
+
 function Stop-ProcessFromPidFile {
   param([string]$Path, [string]$ProcessName, [string[]]$CommandPatterns)
   if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -770,7 +782,8 @@ function New-Shortcut {
     [string]$Target,
     [string]$Arguments,
     [string]$WorkingDirectory,
-    [string]$Description
+    [string]$Description,
+    [string]$IconLocation = ''
   )
   $shell = New-Object -ComObject WScript.Shell
   $shortcut = $shell.CreateShortcut($Path)
@@ -779,6 +792,7 @@ function New-Shortcut {
   $shortcut.WorkingDirectory = $WorkingDirectory
   $shortcut.WindowStyle = 7
   $shortcut.Description = $Description
+  if (-not [string]::IsNullOrEmpty($IconLocation)) { $shortcut.IconLocation = $IconLocation }
   $shortcut.Save()
 }
 
@@ -812,7 +826,8 @@ function Update-App {
     'feedstock-connector.cmd',
     'feedstock-connector.ps1',
     'feedstock-connector-tray.cmd',
-    'feedstock-connector-tray.ps1'
+    'feedstock-connector-tray.ps1',
+    'feedstock-connector.ico'
   )) {
     $source = Join-Path $PackageDir $entry
     if (-not (Test-Path -LiteralPath $source)) {
@@ -961,7 +976,7 @@ try {
   $commit = [string]$buildInfo.commit
   if ([string]::IsNullOrWhiteSpace($commit)) { $commit = 'unknown' }
 
-  foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'feedstock-connector-download.exe', 'feedstock-connector-ingest.exe', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
+  foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'feedstock-connector-download.exe', 'feedstock-connector-ingest.exe', 'feedstock-connector.ico', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDir $requiredEntry) -PathType Leaf)) {
       throw "安装包缺少文件：$requiredEntry。请重新解压完整的连接器包。"
     }
@@ -1038,6 +1053,7 @@ try {
   $oldPathAdded = ((Get-EnvValue -Map $oldEnv -Key 'PATH_ENTRY_ADDED') -eq '1')
 
   New-Item -ItemType Directory -Force -Path $InstallDir, $DataDir, $LogDir | Out-Null
+  $trayWasRunning = Test-OwnedTrayRunning -TrayScript $TrayScript
   Stop-Existing -LogDir $LogDir -ConfigPath $ConfigPath -TrayScript $TrayScript -InstallDir $InstallDir
   Start-Sleep -Milliseconds 300
   Update-App -PackageDir $PackageDir -InstallDir $InstallDir -AppDir $AppDir
@@ -1281,14 +1297,14 @@ try {
   $programs = [Environment]::GetFolderPath('Programs')
   if ($programs) {
     New-Item -ItemType Directory -Force -Path $programs | Out-Null
-    New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayNotifyArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray'
+    New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayNotifyArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray' -IconLocation (Join-Path $AppDir 'feedstock-connector.ico')
     $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '" -InstallDir "' + $InstallDir + '"'
     New-Shortcut -Path (Join-Path $programs 'Uninstall feedstock connector.lnk') -Target $powershell -Arguments $uninstallArgs -WorkingDirectory $InstallDir -Description 'Uninstall feedstock connector'
   }
   $startup = [Environment]::GetFolderPath('Startup')
   if ($AutoStart -and $startup) {
     New-Item -ItemType Directory -Force -Path $startup | Out-Null
-    New-Shortcut -Path (Join-Path $startup 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray (autostart)'
+    New-Shortcut -Path (Join-Path $startup 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray (autostart)' -IconLocation (Join-Path $AppDir 'feedstock-connector.ico')
   } elseif ($NoAutoStart -and $startup) {
     $startupShortcut = Join-Path $startup 'feedstock-connector-tray.lnk'
     if (Test-Path -LiteralPath $startupShortcut) {
@@ -1389,8 +1405,8 @@ try {
 
   Write-Pointer -InstallDir $InstallDir
 
-  if ($Start) {
-    Start-Process -FilePath $powershell -ArgumentList $trayNotifyArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
+  if ($Start -or $trayWasRunning) {
+    Start-Process -FilePath $powershell -ArgumentList $trayArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
     Start-Sleep -Milliseconds 500
   }
 
@@ -1410,14 +1426,34 @@ try {
   if ($needSetup) { Write-Host '  Setup:        已完成' } else { Write-Host '  Setup:        保留现有配置' }
   if ($Start) {
     Write-Host '  托盘:         已启动'
+  } elseif ($trayWasRunning) {
+    Write-Host '  托盘:         已恢复运行'
   } else {
     Write-Host '  托盘:         未启动；请通过开始菜单快捷方式或 app\feedstock-connector-tray.cmd 启动'
   }
-  Write-Host '  Auto-start:   可选；使用 -AutoStart 或托盘菜单 "Start with Windows"'
+  Write-Host '  Auto-start:   可选；使用 -AutoStart 或托盘菜单 "随 Windows 启动/Start with Windows"'
   Write-Host '  下一步:       feedstock-connector status'
   Write-Host '  卸载:         feedstock-connector uninstall（默认保留 data\）'
+  if ((-not $NoPrompt) -and (Test-Interactive)) {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+      $trayNotice = if ($Start) { '已启动' } elseif ($trayWasRunning) { '已恢复运行' } else { '未启动（可从开始菜单或 app\feedstock-connector-tray.cmd 启动）' }
+      $message = "feedstock 连接器安装/更新完成。`n`n安装目录：$InstallDir`nMCP 地址：http://127.0.0.1:$effectiveMcpPort/mcp`n托盘：$trayNotice`n`n可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。"
+      [void][System.Windows.Forms.MessageBox]::Show($message, 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+    } catch {
+    }
+  }
 } catch {
-  Write-Host ('错误：' + $_.Exception.Message) -ForegroundColor Red
+  $errorMessage = $_.Exception.Message
+  Write-Host ('错误：' + $errorMessage) -ForegroundColor Red
   Write-Host '下一步：请根据上面的提示修正后重新运行 install-connector-windows.cmd。'
+  if ((-not $NoPrompt) -and (Test-Interactive)) {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+      $message = "feedstock 连接器安装/更新失败。`n`n$errorMessage`n`n请根据控制台提示修正后重新运行 install-connector-windows.cmd。"
+      [void][System.Windows.Forms.MessageBox]::Show($message, 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+    } catch {
+    }
+  }
   exit 1
 }

@@ -116,12 +116,22 @@ function main() {
     'install-connector-windows.ps1',
     'uninstall-connector-windows.ps1',
   ];
+  const expectedBinaryEntries = ['feedstock-connector.ico'];
 
   // -------------------------------------------------------------------------
   // 1. 文件存在与编码
   // -------------------------------------------------------------------------
   const missingFiles = expectedEntries.filter((name) => !fs.existsSync(path.join(winDir, name)));
   check('Windows 模板/安装器/卸载器文件齐全', missingFiles.length === 0, `missing: ${missingFiles.join(', ')}`);
+  const missingBinary = expectedBinaryEntries.filter((name) => !fs.existsSync(path.join(winDir, name)));
+  check('Windows 托盘图标文件齐全', missingBinary.length === 0, `missing: ${missingBinary.join(', ')}`);
+  for (const name of expectedBinaryEntries) {
+    const p = path.join(winDir, name);
+    if (!fs.existsSync(p)) continue;
+    const buf = fs.readFileSync(p);
+    const valid = buf.length >= 6 && buf.readUInt16LE(0) === 0 && buf.readUInt16LE(2) === 1 && buf.readUInt16LE(4) > 0;
+    check(`${name}: 有效 ICO`, valid, 'invalid ICO header');
+  }
 
   for (const name of expectedEntries) {
     if (!fs.existsSync(path.join(winDir, name))) continue;
@@ -440,7 +450,8 @@ function main() {
     'Show-ConnectorStatus',
     'MessageBox',
     'Start with Windows',
-  ], 'tray: 中英文菜单、可见状态、启动提示、复制 MCP 配置与已有实例提示');
+    'feedstock-connector.ico',
+  ], 'tray: 中英文菜单、可见状态、启动提示、复制 MCP 配置、自定义图标与已有实例提示');
   checkContains(installPs1.text, [
     'WScript.Shell',
     'Startup',
@@ -449,6 +460,9 @@ function main() {
     'Start with Windows',
     '$trayNotifyArgs',
     '-NotifyStarted',
+    '$NoPrompt',
+    'feedstock-connector.ico',
+    '安装/更新完成',
     'InstallLocation',
     'UninstallString',
     'QuietUninstallString',
@@ -635,6 +649,12 @@ function main() {
       JSON.stringify(entries) === JSON.stringify([...expectedEntries].sort()),
       `got: ${JSON.stringify(entries)}`,
     );
+    const binaryEntries = [...(pkg.WINDOWS_BINARY_ENTRIES || [])].sort();
+    check(
+      'package.mjs: WINDOWS_BINARY_ENTRIES 包含托盘图标',
+      JSON.stringify(binaryEntries) === JSON.stringify([...expectedBinaryEntries].sort()),
+      `got: ${JSON.stringify(binaryEntries)}`,
+    );
     const bomEntries = [...(pkg.WINDOWS_BOM_ENTRIES || [])].sort();
     check(
       'package.mjs: WINDOWS_BOM_ENTRIES 与含中文的 .ps1 一致',
@@ -642,7 +662,7 @@ function main() {
       `got: ${JSON.stringify(bomEntries)}`,
     );
     const packageSource = fs.readFileSync(packageModulePath, 'utf8');
-    checkContains(packageSource, ['WINDOWS_EXTRA_ENTRIES', 'WINDOWS_BOM_ENTRIES', 'must keep a UTF-8 BOM', 'CRLF', '--platform'], 'package.mjs: Windows staging 保留 BOM 并规范 CRLF，并支持 --platform');
+    checkContains(packageSource, ['WINDOWS_EXTRA_ENTRIES', 'WINDOWS_BINARY_ENTRIES', 'WINDOWS_BOM_ENTRIES', 'must keep a UTF-8 BOM', 'CRLF', '--platform'], 'package.mjs: Windows staging 保留 BOM/二进制图标并规范 CRLF，并支持 --platform');
 
     const verifySource = fs.readFileSync(verifyPackagePath, 'utf8');
     checkContains(verifySource, [

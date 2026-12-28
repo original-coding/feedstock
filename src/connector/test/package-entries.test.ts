@@ -16,6 +16,7 @@ import {
   windowsCmdSource,
   windowsLauncherSource,
   windowsPs1Source,
+  WINDOWS_BINARY_ENTRIES,
   WINDOWS_BOM_ENTRIES,
   WINDOWS_EXTRA_ENTRIES,
 } from '../scripts/package.mjs';
@@ -237,6 +238,12 @@ test('Windows tray, control-entry, global-CLI and install/update entries carry W
     WINDOWS_BOM_ENTRIES.slice().sort(),
     ['connector.ps1', 'feedstock-connector-cli.ps1', 'feedstock-connector-tray.ps1', 'install-connector-windows.ps1', 'uninstall-connector-windows.ps1'].sort(),
   );
+  assert.deepEqual(WINDOWS_BINARY_ENTRIES.slice().sort(), ['feedstock-connector.ico']);
+  const trayIcon = readFileSync(join(fileURLToPath(new URL('../windows/', import.meta.url)), 'feedstock-connector.ico'));
+  assert.ok(trayIcon.length > 6, 'tray icon must not be empty');
+  assert.equal(trayIcon.readUInt16LE(0), 0, 'ICO reserved field');
+  assert.equal(trayIcon.readUInt16LE(2), 1, 'ICO type must be icon');
+  assert.ok(trayIcon.readUInt16LE(4) >= 1, 'ICO must contain at least one image');
   for (const name of WINDOWS_EXTRA_ENTRIES) {
     const { raw, text, hasBom } = readWindowsEntry(name);
     assert.ok(!raw.includes('\0'), `${name} must not contain NUL`);
@@ -266,6 +273,7 @@ test('Windows tray, control-entry, global-CLI and install/update entries carry W
     'Set-Clipboard',
     'Get-McpEndpoint',
     'Show-ConnectorStatus',
+    'feedstock-connector.ico',
   ]) {
     assert.ok(tray.includes(needle), `tray script should contain ${needle}`);
   }

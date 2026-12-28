@@ -51,6 +51,7 @@ import {
   runtimeBinaryPath,
   runtimeVersionTag,
   RUNTIME_VERSION,
+  WINDOWS_BINARY_ENTRIES,
   WINDOWS_BOM_ENTRIES,
   WINDOWS_EXTRA_ENTRIES,
 } from './package.mjs';
@@ -1282,6 +1283,15 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     }
   }
 
+  for (const name of WINDOWS_BINARY_ENTRIES) {
+    const file = join(packageDir, name);
+    if (!existsSync(file)) throw new Error(`Windows package missing ${name}`);
+    const buf = readFileSync(file);
+    if (name.endsWith('.ico') && (buf.length < 6 || buf.readUInt16LE(0) !== 0 || buf.readUInt16LE(2) !== 1 || buf.readUInt16LE(4) === 0)) {
+      throw new Error(`Windows ${name} is not a valid multi-icon ICO file`);
+    }
+  }
+
   const cmd = windowsEntry('feedstock-connector.cmd').text;
   for (const required of [
     '%~dp0',
@@ -1403,6 +1413,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'NotifyStarted',
     'Get-McpEndpoint',
     'Set-Clipboard',
+    'feedstock-connector.ico',
     'WScript.Shell',
   ]) {
     if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
@@ -1423,6 +1434,8 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'feedstock-connector-tray.ps1',
     '[switch]$Start',
     '-NotifyStarted',
+    '$NoPrompt',
+    'feedstock-connector.ico',
     '[string]$CliDir',
     '[switch]$ForceCli',
     'Start with Windows',

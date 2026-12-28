@@ -65,6 +65,7 @@ $ConfigPath = Join-Path $DataDir 'connector.json'
 $LogDir = Join-Path $InstallDir 'logs'
 $NodeExe = Join-Path $AppDir 'runtime\node.exe'
 $ServerJs = Join-Path $AppDir 'dist\server.js'
+$IconPath = Join-Path $AppDir 'feedstock-connector.ico'
 $StdoutLog = Join-Path $LogDir 'connector.out.log'
 $StderrLog = Join-Path $LogDir 'connector.err.log'
 $ConnectorPid = Join-Path $LogDir 'connector.pid'
@@ -95,6 +96,7 @@ $script:connectorProc = $null
 $script:exiting = $false
 $script:notifiedStopped = $false
 $script:notify = $null
+$script:trayIcon = $null
 $script:timer = $null
 $script:mutex = $null
 
@@ -198,6 +200,7 @@ function Set-TrayAutoStart {
     $shortcut.WorkingDirectory = $InstallDir
     $shortcut.WindowStyle = 7
     $shortcut.Description = 'feedstock connector tray (autostart)'
+    if (Test-Path -LiteralPath $IconPath) { $shortcut.IconLocation = $IconPath }
     $shortcut.Save()
     return $true
   }
@@ -223,7 +226,16 @@ Set-Content -LiteralPath $TrayPid -Value ([string]$PID) -Encoding ASCII
 
 try {
   $script:notify = New-Object -TypeName System.Windows.Forms.NotifyIcon
-  $script:notify.Icon = [System.Drawing.SystemIcons]::Application
+  try {
+    if (Test-Path -LiteralPath $IconPath) {
+      $script:trayIcon = New-Object System.Drawing.Icon($IconPath)
+      $script:notify.Icon = $script:trayIcon
+    } else {
+      $script:notify.Icon = [System.Drawing.SystemIcons]::Application
+    }
+  } catch {
+    $script:notify.Icon = [System.Drawing.SystemIcons]::Application
+  }
   $script:notify.Text = 'feedstock connector - running'
   $script:notify.Visible = $true
 
@@ -315,6 +327,7 @@ try {
     try { $script:notify.Visible = $false } catch {}
     try { $script:notify.Dispose() } catch {}
   }
+  if ($script:trayIcon) { try { $script:trayIcon.Dispose() } catch {} }
   Remove-Item -LiteralPath $TrayPid -Force -ErrorAction SilentlyContinue
   if ($script:mutex) { try { $script:mutex.ReleaseMutex() } catch {} }
 }

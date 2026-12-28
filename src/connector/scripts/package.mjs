@@ -68,6 +68,9 @@ export const WINDOWS_EXTRA_ENTRIES = [
   'uninstall-connector-windows.cmd',
 ];
 
+/** Windows binary entries copied byte-for-byte (no CRLF/BOM text normalization). */
+export const WINDOWS_BINARY_ENTRIES = ['feedstock-connector.ico'];
+
 /** Windows `.ps1` entries with Chinese text whose leading UTF-8 BOM must survive staging (PowerShell 5.1). */
 export const WINDOWS_BOM_ENTRIES = [
   'connector.ps1',
@@ -753,6 +756,16 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
       fail(`windows/${name} must stay ASCII-only`);
     }
     const content = raw.replace(/\r?\n/g, '\r\n');
+    writeFileSync(join(stagingDir, name), content);
+    chmodSync(join(stagingDir, name), 0o644);
+  }
+  for (const name of WINDOWS_BINARY_ENTRIES) {
+    const source = join(root, 'windows', name);
+    if (!existsSync(source)) fail(`missing windows/${name}`);
+    const content = readFileSync(source);
+    if (name.endsWith('.ico') && (content.length < 6 || content.readUInt16LE(0) !== 0 || content.readUInt16LE(2) !== 1)) {
+      fail(`windows/${name} is not a valid ICO file`);
+    }
     writeFileSync(join(stagingDir, name), content);
     chmodSync(join(stagingDir, name), 0o644);
   }

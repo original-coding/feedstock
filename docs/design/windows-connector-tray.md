@@ -27,6 +27,7 @@ Windows 连接器以普通用户桌面上的后台应用交付，并与其他安
     feedstock-connector.cmd / .ps1    # 包内应用入口（setup / serve / ingest）
     feedstock-connector-tray.ps1      # 托盘应用
     feedstock-connector-tray.cmd      # 启动托盘的便捷入口
+    feedstock-connector.ico           # 托盘与快捷方式图标（与 Web 品牌标记同源）
   data\                               # 持久化数据（不随 app 替换）；升级保留
     connector.json
     secrets\pat.txt
@@ -71,7 +72,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 | `-ForceCli` | 全局 CLI 目标为未知同名文件时显式覆盖（目录与重解析点仍按冲突规则处理） |
 | `-AutoStart` | 创建当前用户启动文件夹快捷方式，登录后自动启动托盘 |
 | `-NoAutoStart` | 移除属于本安装的启动项（不匹配则保留并提示） |
-| `-Start` | 安装后立即启动托盘（默认不启动） |
+| `-Start` | 安装后立即启动托盘（默认不启动；升级时若托盘原在运行则恢复运行） |
+| `-NoPrompt` | 交互模式下不显示安装/更新完成或失败的消息框（供自动化使用） |
 | `-Reconfigure` | 停服后重新运行 `setup` |
 | `-SetupArgs <字符串数组>` | 透传给 `setup` 的非交互参数，如 `--non-interactive`、`--center-url` 等 |
 
@@ -94,9 +96,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 2. 先完成全局 CLI 目标目录与冲突判定（含交互确认），避免装到一半才发现冲突；此时尚未改动安装目录。
 3. 从 `logs\tray.pid`、`logs\connector.pid` 与进程命令行停止已有托盘/连接器；只将运行时所需文件复制到临时 `app` 目录并原子替换 `<InstallDir>\app`；清理 `<InstallDir>\skills`、`data\skills` 与 `.skills.*` 残留，**不触碰 `data\`**。复制失败时恢复原 `app`。
 4. 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本；若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\runtime\node.exe app\dist\cli.js setup --install-dir <InstallDir>\data`（支持 `-SetupArgs` 透传）；否则保留已有配置与连接器身份。HTTPS 端口默认 `9045`、MCP 回环端口默认 `9046`；升级沿用旧 `CONNECTOR_PORT`/已有 `connector.json` 的 `listen_port` 与 `MCP_PORT`/`mcp_listen_port`，也可用 `-McpPort` 指定 MCP 端口。
-5. 创建当前用户开始菜单快捷方式（托盘与卸载入口；参数带 `-InstallDir "<InstallDir>"`）；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector`（`DisplayName`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`QuietUninstallString` 追加 `-Yes`、`NoModify`、`NoRepair`）。
+5. 创建当前用户开始菜单快捷方式（托盘与卸载入口，托盘快捷方式使用自定义图标；参数带 `-InstallDir "<InstallDir>"`）；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector`（`DisplayName`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`QuietUninstallString` 追加 `-Yes`、`NoModify`、`NoRepair`）。
 6. 安装全局 CLI、按需追加 HKCU `Path`、写入当前实例指针；写 `install.env`（UTF-8 BOM + CRLF）与 `install-info.txt`。
-7. 默认不启动托盘；用户从开始菜单快捷方式或 `app\feedstock-connector-tray.cmd` 自行启动；`-Start` 安装后立即启动。
+7. 首次安装默认不启动托盘；升级前若当前实例托盘在运行，更新后恢复运行；`-Start` 安装后立即启动。交互模式安装/更新完成后显示中文完成消息框，失败时显示错误消息框；`-NoPrompt` 抑制消息框。
 8. 更新保留 `data\` 中的连接器身份、PAT、证书、CA、项目快照与原文，不需要重新 `setup`；证书续期/重新配置通过 `-Reconfigure` 或 `connector.cmd setup` 完成。
 
 ## 4. 托盘应用
@@ -105,6 +107,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 
 - 单实例：按安装目录哈希创建本地互斥量；同一用户同一安装目录只运行一个托盘。
 - 后台进程：托盘以隐藏窗口启动包内 `runtime\node.exe app\dist\server.js --config data\connector.json`，不打开终端窗口；子进程 stdout/stderr 写入 `logs\connector.out.log`/`connector.err.log`。
+- 托盘图标：使用 `app\feedstock-connector.ico`（与 Web 品牌标记同源的绿色圆角方块、白色条形与黄色圆点），缺失时回退系统图标；开始菜单快捷方式使用同一图标。
 - 托盘菜单：`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Copy MCP server info`/`Exit`；菜单操作项按 Windows 显示语言（`zh-*` 中文，其他英文）切换；其他状态/错误提示消息保持英文。`Status` 使用可见消息框显示进程状态与配置路径；`Copy MCP server info` 通过实例控制入口 `mcp config --client` 生成 MCP JSON 并写入剪贴板（含 PAT，不写日志），双击托盘图标同样显示状态。
 - 启动提示：通过安装器 `-Start`、开始菜单快捷方式或 `feedstock-connector-tray.cmd` 启动时显示一次启动消息（含可读取到的 MCP 地址）；开机自启不弹窗；同一安装目录已有托盘时提示已运行。
 - 生命周期：托盘启动连接器；退出菜单时停止连接器；定时检查子进程是否退出，退出时提示查看日志（不自动无限重启，避免配置错误导致重启风暴）。
@@ -134,5 +137,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 
 - Linux 自动化能验证：包结构、文件/运行时哈希、脚本与模板存在性及编码（ASCII/UTF-8 BOM + CRLF）、marker/占位符/命令转发、安装器参数/PATH/指针/冲突/卸载归属的静态契约；`verify-package` 的 Windows 检查与宿主 Node launcher 转发；**不能执行 Windows PowerShell、WinForms 托盘、`icacls`、`certutil` 或注册表/PATH 变更**。
 - Windows 实机必须按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 完成：包结构/编码、安装/首次 `setup`/`-SetupArgs`/`-Reconfigure`、全局 CLI 位置与 PATH/重开终端、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘启动/退出/重启、多实例归属、卸载确认/`-Yes`/`-PurgeData`、数据保留、全局 CLI/配套 ps1/PATH/指针/快捷方式/注册项清理与自删除失败提示、本地 `/mcp`、`mcp config` 与 `download`；未完成前不得宣称 Windows 已验证。
-- 不包含：Windows Service、系统级安装、MSI/EXE 签名安装器、代码签名、自动更新服务、托盘图标自定义、自动崩溃重启、日志轮转、自动续期、macOS。
+- 不包含：Windows Service、系统级安装、MSI/EXE 签名安装器、代码签名、自动更新服务、自动崩溃重启、日志轮转、自动续期、macOS。
 - 托盘应用需要用户会话运行；无人登录的服务器场景应使用 Windows Service 或其他托管方式，该形态不在当前交付范围。

@@ -645,8 +645,8 @@ fallback_container_status() { # json_flag process_state
   printf '  - 查看日志：feedstock-connector logs --lines 100\n'
 }
 
-fallback_container_info() { # json_flag
-  local json_flag="$1"
+container_info_from_host() { # json_flag [show_warning]
+  local json_flag="$1" show_warning="${2:-1}"
   local cfg="$CONNECTOR_DATA_DIR/connector.json" pat="$CONNECTOR_DATA_DIR/secrets/pat.txt" center="" version
   local mcp_url="" mcp_listen_port="" mcp_port=""
   center="$(config_center_url "$cfg")"
@@ -683,10 +683,16 @@ fallback_container_info() { # json_flag
   printf '  PAT 文件:   %s\n' "$pat"
   printf '  中心地址:   %s\n' "${center:-（未知）}"
   printf '  控制入口:   %s\n' "$INSTALL_DIR/connector.sh"
-  printf '  MCP 地址:   %s\n' "${mcp_url:-（未知）}"
+  if [ -n "$mcp_url" ]; then
+    printf '  MCP 地址:   %s（仅本机 HTTP 回环；无需 CA）\n' "$mcp_url"
+  else
+    printf '  MCP 地址:   （未知）\n'
+  fi
   printf '  版本:       %s\n' "$version"
-  printf '\n提示：Docker 或连接器镜像不可用，以上信息来自安装目录。\n'
-  printf '下一步:\n'
+  if [ "$show_warning" -eq 1 ]; then
+    printf '\n提示：Docker 或连接器镜像不可用，以上信息来自安装目录。\n'
+  fi
+  printf '\n下一步:\n'
   printf '  - 查看运行状态：feedstock-connector status\n'
   printf '  - 查看日志：feedstock-connector logs --lines 100\n'
 }
@@ -712,13 +718,8 @@ cmd_info_container() {
   if [ ! -f "$cfg" ]; then
     usage_error "连接器尚未完成 setup（缺少配置文件：$cfg）" "请先完成配置：feedstock-connector setup"
   fi
-  local state
-  state="$(container_state)"
-  if container_status_query_available; then
-    run_container_instance info "$json_flag" "$state"
-    return $?
-  fi
-  fallback_container_info "$json_flag"
+  # info 只展示安装元数据；直接读取宿主配置/install.env，避免每次启动一次性容器。
+  container_info_from_host "$json_flag" 0
 }
 
 # ---------------------------------------------------------------------------

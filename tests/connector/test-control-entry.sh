@@ -1410,6 +1410,13 @@ assert_eq "install_format,install_kind,install_dir,config_path,pat_file,center_u
 assert_eq "container" "$(json_field "$TMP_ROOT/container-info.json" install_kind)" "container info install_kind"
 assert_eq "1.2.3" "$(json_field "$TMP_ROOT/container-info.json" source_version)" "container info source_version"
 assert_eq "http://127.0.0.1:19444/mcp" "$(json_field "$TMP_ROOT/container-info.json" mcp_url)" "container info --json mcp_url defaults to listen_port + 1"
+assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "container info reads install files without starting a container"
+
+run_entry "$ROOT_DIR" info
+assert_eq "0" "$RUN_RC" "container human info exits 0"
+assert_contains "$RUN_OUT" "MCP 地址" "container human info shows the MCP address"
+assert_contains "$RUN_OUT" "（仅本机 HTTP 回环；无需 CA）" "container human info describes the loopback MCP endpoint"
+assert_eq "" "$(cat "$FAKE_DOCKER_LOG")" "container human info reads install files without starting a container"
 
 # start/stop/restart/logs
 : >"$FAKE_DOCKER_LOG"

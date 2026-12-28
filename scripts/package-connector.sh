@@ -12,8 +12,8 @@
 #               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止；需要 Linux 包）。
 #   --no-build  跳过 npm 构建/打包，复用 src/connector/dist-package/ 已有产物（仅检查目标平台），
 #               并重新运行 verify-package。
-#   默认行为：若 tmp/connector-package/ 中已有与当前项目状态（HEAD 与相关文件）一致的目标平台产物和
-#               package-info，则跳过构建、校验与冒烟；用 --rebuild 强制重建。
+#   默认行为（未指定 --smoke/--no-build/--rebuild）：若 tmp/connector-package/ 中已有与当前项目状态
+#               （HEAD 与相关文件）一致的目标平台产物和 package-info，则跳过构建、校验与冒烟；用 --rebuild 强制重建。
 #
 # 运行时默认 Node v22.22.2（FEEDSTOCK_NODE_VERSION 可覆盖）；下载校验官方 SHASUMS256.txt 并缓存到
 # src/connector/tmp/node-runtime-cache/；FEEDSTOCK_NODE_MIRROR / NODE_DIST_MIRROR 可指定镜像源。

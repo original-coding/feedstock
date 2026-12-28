@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# 构建连接器自包含安装包（Linux tar.gz + Windows zip）并验证。
+# 构建连接器自包含安装包（Linux tar.gz + Windows zip，可按平台单独构建）并验证。
 #
 # 用法：
-#   bash scripts/package-connector.sh [--smoke] [--no-build]
+#   bash scripts/package-connector.sh [--platform <all|linux|windows>] [--smoke] [--no-build]
 #
-#   （默认）    调用 src/connector 的 `npm run package`：构建 dist、下载并校验官方 Node LTS 运行时、
-#               打包 Linux tar.gz 与 Windows zip、运行 verify-package；随后复制到 tmp/connector-package/
-#               并解压 Linux 包核对 setup/serve/ingest 入口与 --help/--version/setup --help。
+#   （默认）    构建 dist、下载并校验官方 Node LTS 运行时、打包目标平台、运行 verify-package；随后复制到
+#               tmp/connector-package/。默认 all（Linux + Windows）；linux/windows 只构建并验证一个平台。
+#   --platform  目标平台：all（默认）、linux 或 windows。单平台构建不会要求另一个平台的产物。
 #   --smoke     额外用解压后的 Linux 包启动连接器并对既有 `研发知识库` 执行一次真实接入（需已完成
-#               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止）。
-#   --no-build  跳过 npm 构建/打包，复用 src/connector/dist-package/ 已有产物（Linux 与 Windows 缺一即失败），
+#               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止；需要 Linux 包）。
+#   --no-build  跳过 npm 构建/打包，复用 src/connector/dist-package/ 已有产物（仅检查目标平台），
 #               并重新运行 verify-package。
 #
 # 运行时默认 Node v22.22.2（FEEDSTOCK_NODE_VERSION 可覆盖）；下载校验官方 SHASUMS256.txt 并缓存到
 # src/connector/tmp/node-runtime-cache/；FEEDSTOCK_NODE_MIRROR / NODE_DIST_MIRROR 可指定镜像源。
-# 网络不可用且缓存不完整时构建非零失败，不会省略 Windows 包。
+# 网络不可用且缓存不完整时构建非零失败；单平台构建不会下载或要求另一个平台运行时。
 # 不打印 PAT/凭据/密码；产物在 tmp/connector-package/（gitignore）。
 set -euo pipefail
 
@@ -24,7 +24,9 @@ source "$SCRIPT_DIR/lib.sh"
 
 SMOKE=0
 BUILD=1
+TARGET_PLATFORM="all"
 OUT_DIR="$ROOT/tmp/connector-package"
+CONNECTOR_VERSION="$(node -e 'const p=require(process.argv[1]); process.stdout.write(p.version || "")' "$ROOT/src/connector/package.json" 2>/dev/null || true)"
 STATE_FILE="$E2E_DIR/e2e-state.json"
 SMOKE_LOG="$OUT_DIR/smoke-connector.log"
 SMOKE_PID=""
@@ -35,6 +37,8 @@ usage() {
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --platform) TARGET_PLATFORM="${2:?--platform 需要参数}"; shift 2 ;;
+    --platform=*) TARGET_PLATFORM="${1#--platform=}"; shift ;;
     --smoke) SMOKE=1; shift ;;
     --no-build) BUILD=0; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -42,7 +46,25 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd node npm tar sha256sum python3
+case "$TARGET_PLATFORM" in
+  all|linux|windows) ;;
+  *) echo "package-connector: 无效的 --platform: $TARGET_PLATFORM（可选 all、linux、windows）" >&2; exit 2 ;;
+esac
+WANT_LINUX=0
+WANT_WINDOWS=0
+case "$TARGET_PLATFORM" in
+  all) WANT_LINUX=1; WANT_WINDOWS=1 ;;
+  linux) WANT_LINUX=1 ;;
+  windows) WANT_WINDOWS=1 ;;
+esac
+if [ "$SMOKE" -eq 1 ] && [ "$WANT_LINUX" -ne 1 ]; then
+  die "--smoke 需要 Linux 包；请使用 --platform all 或 --platform linux"
+fi
+
+require_cmd node npm sha256sum
+if [ "$WANT_LINUX" -eq 1 ]; then require_cmd tar; fi
+if [ "$WANT_WINDOWS" -eq 1 ]; then require_cmd python3; fi
+if [ "$SMOKE" -eq 1 ]; then require_cmd python3; fi
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 FINAL_TAR="$OUT_DIR/feedstock-connector-${PLATFORM}.tar.gz"
 FINAL_ZIP="$OUT_DIR/feedstock-connector-windows-x64.zip"
@@ -71,7 +93,7 @@ if [ "$BUILD" -eq 1 ]; then
   reg="${reg:-https://registry.npmjs.org}"
   fb="${fb:-https://registry.npmmirror.com}"
 
-  log "构建并打包连接器（Linux tar.gz + Windows zip；内置官方 Node LTS 运行时）..."
+  log "构建并打包连接器（目标: ${TARGET_PLATFORM}；内置官方 Node LTS 运行时）..."
   (
     cd "$ROOT/src/connector"
     if [ ! -d node_modules ]; then
@@ -82,40 +104,63 @@ if [ "$BUILD" -eq 1 ]; then
       fi
     fi
     node -e 'const p=require("./package.json"); process.exit(p.scripts && p.scripts.package ? 0 : 1)' \
-      || die "src/connector/package.json 缺少 package 脚本，无法构建 Linux/Windows 连接器包"
-    npm run package
-  ) || die "连接器打包/校验失败（含 Windows 包；网络不可用或镜像不可达时会明确报错，不会省略 Windows 包）"
+      || die "src/connector/package.json 缺少 package 脚本，无法构建连接器包"
+    npm run build
+    node scripts/package.mjs --platform "$TARGET_PLATFORM"
+  ) || die "连接器打包/校验失败（目标: ${TARGET_PLATFORM}；网络不可用或镜像不可达时会明确报错）"
 fi
 
-# 收集产物（dist-package 下最新匹配项）；缺失任一平台都视为失败。
-CONNECTOR_TAR="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-linux-x64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-CONNECTOR_ZIP="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
-[ -n "$CONNECTOR_TAR" ] && [ -s "$CONNECTOR_TAR" ] || die "未找到 Linux 连接器包（dist-package/feedstock-connector-*-linux-x64.tar.gz）"
-[ -n "$CONNECTOR_ZIP" ] && [ -s "$CONNECTOR_ZIP" ] || die "未找到 Windows 连接器包（dist-package/feedstock-connector-*-windows-x64.zip）；不会省略 Windows 包"
+# 收集目标平台产物（dist-package 下最新匹配项）；未选择的平台不要求存在。
+CONNECTOR_TAR=""
+CONNECTOR_ZIP=""
+if [ "$WANT_LINUX" -eq 1 ]; then
+  CONNECTOR_TAR="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-linux-x64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+  [ -n "$CONNECTOR_TAR" ] && [ -s "$CONNECTOR_TAR" ] || die "未找到 Linux 连接器包（dist-package/feedstock-connector-*-linux-x64.tar.gz）"
+fi
+if [ "$WANT_WINDOWS" -eq 1 ]; then
+  CONNECTOR_ZIP="$(find "$ROOT/src/connector/dist-package" -maxdepth 3 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+  [ -n "$CONNECTOR_ZIP" ] && [ -s "$CONNECTOR_ZIP" ] || die "未找到 Windows 连接器包（dist-package/feedstock-connector-*-windows-x64.zip）"
+fi
 
 if [ "$BUILD" -eq 0 ]; then
-  log "校验已有产物（scripts/verify-package.ts）..."
-  (cd "$ROOT/src/connector" && node --import tsx scripts/verify-package.ts "$CONNECTOR_TAR" "$CONNECTOR_ZIP") \
+  log "校验已有目标平台产物（scripts/verify-package.ts）..."
+  VERIFY_ARGS=()
+  [ "$WANT_LINUX" -eq 1 ] && VERIFY_ARGS+=("$CONNECTOR_TAR")
+  [ "$WANT_WINDOWS" -eq 1 ] && VERIFY_ARGS+=("$CONNECTOR_ZIP")
+  (cd "$ROOT/src/connector" && node --import tsx scripts/verify-package.ts "${VERIFY_ARGS[@]}") \
     || die "连接器包校验失败"
 fi
 
-cp -f "$CONNECTOR_TAR" "$FINAL_TAR"
-cp -f "$CONNECTOR_ZIP" "$FINAL_ZIP"
-ok "使用 Linux 打包产物: ${CONNECTOR_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
-ok "使用 Windows 打包产物: ${CONNECTOR_ZIP#$ROOT/} → ${FINAL_ZIP#$ROOT/}"
+if [ "$WANT_LINUX" -eq 1 ]; then
+  cp -f "$CONNECTOR_TAR" "$FINAL_TAR"
+  ok "使用 Linux 打包产物: ${CONNECTOR_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
+fi
+if [ "$WANT_WINDOWS" -eq 1 ]; then
+  cp -f "$CONNECTOR_ZIP" "$FINAL_ZIP"
+  ok "使用 Windows 打包产物: ${CONNECTOR_ZIP#$ROOT/} → ${FINAL_ZIP#$ROOT/}"
+fi
 
-[ -s "$FINAL_TAR" ] || die "Linux 连接器包生成失败"
-[ -s "$FINAL_ZIP" ] || die "Windows 连接器包生成失败"
-SIZE="$(stat -c %s "$FINAL_TAR" 2>/dev/null || wc -c <"$FINAL_TAR")"
-SHA="$(sha256sum "$FINAL_TAR" | awk '{print $1}')"
-WIN_SIZE="$(stat -c %s "$FINAL_ZIP" 2>/dev/null || wc -c <"$FINAL_ZIP")"
-WIN_SHA="$(sha256sum "$FINAL_ZIP" | awk '{print $1}')"
-ok "Linux 包: ${FINAL_TAR#$ROOT/}（${SIZE} 字节，sha256=${SHA}）"
-ok "Windows 包: ${FINAL_ZIP#$ROOT/}（${WIN_SIZE} 字节，sha256=${WIN_SHA}）"
+SIZE=""
+SHA=""
+WIN_SIZE=""
+WIN_SHA=""
+if [ "$WANT_LINUX" -eq 1 ]; then
+  [ -s "$FINAL_TAR" ] || die "Linux 连接器包生成失败"
+  SIZE="$(stat -c %s "$FINAL_TAR" 2>/dev/null || wc -c <"$FINAL_TAR")"
+  SHA="$(sha256sum "$FINAL_TAR" | awk '{print $1}')"
+  ok "Linux 包: ${FINAL_TAR#$ROOT/}（${SIZE} 字节，sha256=${SHA}）"
+fi
+if [ "$WANT_WINDOWS" -eq 1 ]; then
+  [ -s "$FINAL_ZIP" ] || die "Windows 连接器包生成失败"
+  WIN_SIZE="$(stat -c %s "$FINAL_ZIP" 2>/dev/null || wc -c <"$FINAL_ZIP")"
+  WIN_SHA="$(sha256sum "$FINAL_ZIP" | awk '{print $1}')"
+  ok "Windows 包: ${FINAL_ZIP#$ROOT/}（${WIN_SIZE} 字节，sha256=${WIN_SHA}）"
+fi
 
 # ---------------------------------------------------------------------------
-# 2. 解压 Linux 包并验证入口与包内容
+# 2. 解压 Linux 包并验证入口与包内容（仅 Linux 目标）
 # ---------------------------------------------------------------------------
+if [ "$WANT_LINUX" -eq 1 ]; then
 UNPACK_DIR="$OUT_DIR/unpacked"
 rm -rf "$UNPACK_DIR"
 mkdir -p "$UNPACK_DIR"
@@ -180,6 +225,10 @@ TAR_LIST="$(tar -tzf "$FINAL_TAR")"
 if printf '%s\n' "$TAR_LIST" | grep -E '(^|/)(node_modules|test|tests|secrets|src|skills)(/|$)|\.test\.[a-z]+$' >/dev/null; then
   die "Linux 包包含禁止内容（测试/依赖/秘密/源码/SKILL）"
 fi
+fi
+
+# Windows 包结构检查（仅 Windows 目标）。
+if [ "$WANT_WINDOWS" -eq 1 ]; then
 WIN_STRUCTURE="$(python3 - "$FINAL_ZIP" <<'PY'
 import sys, zipfile
 path = sys.argv[1]
@@ -226,27 +275,38 @@ print(f'ok entries={len(names)} root={root}')
 PY
 )" || die "Windows 包结构检查失败: ${WIN_STRUCTURE:0:300}"
 ok "Windows 包结构检查通过（${WIN_STRUCTURE}）"
+fi
 
 # 记录验证摘要（不含秘密）。
+if [ "$WANT_LINUX" -eq 1 ] && [ -n "${VER_OUT:-}" ]; then
+  PACKAGE_INFO_VERSION="$(printf '%s\n' "$VER_OUT" | head -n1)"
+else
+  PACKAGE_INFO_VERSION="feedstock-connector ${CONNECTOR_VERSION}"
+fi
 {
-  echo "tar: ${FINAL_TAR#$ROOT/}"
-  echo "platform: ${PLATFORM}"
-  echo "size_bytes: ${SIZE}"
-  echo "sha256: ${SHA}"
-  echo "windows_zip: ${FINAL_ZIP#$ROOT/}"
-  echo "windows_platform: windows-x64"
-  echo "windows_size_bytes: ${WIN_SIZE}"
-  echo "windows_sha256: ${WIN_SHA}"
-  echo "root: ${TOP#$ROOT/}"
-  echo "wrapper: ${WRAPPER#$ROOT/}"
-  echo "cli_js: ${CLI_JS#$ROOT/}"
-  echo "server_js: ${SERVER_JS#$ROOT/}"
-  echo "help_ok: true"
-  echo "installer_help_ok: true"
-  echo "setup_help_ok: true"
-  echo "serve_help_ok: true"
-  echo "windows_structure_ok: true"
-  echo "version: $(echo "$VER_OUT" | head -n1)"
+  echo "platform_selection: ${TARGET_PLATFORM}"
+  if [ "$WANT_LINUX" -eq 1 ]; then
+    echo "tar: ${FINAL_TAR#$ROOT/}"
+    echo "platform: ${PLATFORM}"
+    echo "size_bytes: ${SIZE}"
+    echo "sha256: ${SHA}"
+    echo "root: ${TOP#$ROOT/}"
+    echo "wrapper: ${WRAPPER#$ROOT/}"
+    echo "cli_js: ${CLI_JS#$ROOT/}"
+    echo "server_js: ${SERVER_JS#$ROOT/}"
+    echo "help_ok: true"
+    echo "installer_help_ok: true"
+    echo "setup_help_ok: true"
+    echo "serve_help_ok: true"
+  fi
+  if [ "$WANT_WINDOWS" -eq 1 ]; then
+    echo "windows_zip: ${FINAL_ZIP#$ROOT/}"
+    echo "windows_platform: windows-x64"
+    echo "windows_size_bytes: ${WIN_SIZE}"
+    echo "windows_sha256: ${WIN_SHA}"
+    echo "windows_structure_ok: true"
+  fi
+  echo "version: ${PACKAGE_INFO_VERSION}"
 } >"$OUT_DIR/package-info.txt"
 
 # ---------------------------------------------------------------------------

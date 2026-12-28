@@ -466,22 +466,25 @@ feedstock-connector --version
 cd src/connector
 npm install          # 仅开发依赖：typescript、@types/node、tsx
 npm run build        # tsc -> dist/
-npm run package      # 构建 + 获取/校验官方 Node 运行时 + 打包 Linux tar.gz 与 Windows zip + 完整校验
+npm run package                                   # 构建 + 获取/校验官方 Node 运行时 + 打包 Linux tar.gz 与 Windows zip + 完整校验
+npm run package -- --platform windows             # 只构建并校验 Windows zip
+npm run package -- --platform linux               # 只构建并校验 Linux tar.gz
 npm run verify-package
 ```
 
 `npm run package`：
 
-- 产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 与 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
-- 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会省略 Windows 包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
+- 默认 `--platform all`；也可用 `-- --platform linux` / `-- --platform windows` 只构建并校验一个平台，不下载或要求另一平台的运行时/产物。
+- 按目标平台产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 和/或 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
+- 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会静默省略所请求的平台包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
 - 平台内容：`dist/`（含 `server.js`、`cli.js`、`instance.js` 等）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json` 与两个 agent 工具（`feedstock-connector-download`、`feedstock-connector-ingest`；Windows 为 `.exe`）；不包含 `skills/`、`node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径。
 - Linux 包额外内容：`runtime/bin/node`、`runtime/LICENSE`、`bin/feedstock-connector`（包内 wrapper，支持 `setup`/`serve`/`ingest`/`--help`/`--version`）与 `feedstock-connector-download`/`feedstock-connector-ingest`，以及包顶层 5 个脚本：`install-connector.sh`（安装/升级/卸载入口）、`connector-control.sh`（实例控制入口模板）、`connector-cli.sh`（全局 CLI 模板）、`connector-cli-install.sh`（全局 CLI 安装辅助）、`connector-ca-trust.sh`（CA 系统信任辅助库）。目标机无需安装 Node/npm。
 - Windows 包额外内容：`runtime/node.exe`、`runtime/LICENSE`、`feedstock-connector-download.exe`/`feedstock-connector-ingest.exe`、根目录 `feedstock-connector.cmd`/`.ps1`（包内应用入口，转发 `setup`/`serve`/`ingest`）、`connector.cmd`/`connector.ps1`（实例控制入口模板）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`（托盘后台应用）、`install-connector-windows.cmd`/`.ps1`（安装/更新脚本）、`uninstall-connector-windows.cmd`/`.ps1`（卸载脚本）、`bin/feedstock-connector.cjs`（分发 `serve` → `server.js`，其余 → `cli.js`）。`.cmd` 为 ASCII + CRLF；含中文的 `.ps1` 为 UTF-8 BOM + CRLF。
 - `BUILD-INFO.json` 记录 `package`/`version`/`platform`/`arch`/`entrypoint`、`node_version`/`node_binary`、`runtime{version,source,archive,archive_sha256,binary,binary_sha256}`、`commit`/`commit_short`/`built_at` 与除自身外的全部文件 SHA-256（`files`）。
 - 自动解压到 `dist-package/verify-linux/` 与 `dist-package/verify-windows/` 并运行 `scripts/verify-package.ts`：Linux 包完整冒烟（`--help`/`--version`/`setup --help`/`serve --help`/`ingest --help`、入口对带空格路径的配置读取、对 fake 中心执行非交互 `setup`、独立包安装器全生命周期：安装布局/`install.env`/全局 CLI/指针/启停/`status`/`info`/升级保留数据/卸载，以及 `serve`/心跳/`ingest`/ticket 核销与流式取数、优雅退出与日志脱敏；包内不含 `skills/`）；Windows 包检查归档结构、CLI/托盘/控制入口/全局 CLI/安装与卸载脚本内容与编码、运行时 PE 头、`BUILD-INFO` 文件/运行时哈希、与缓存官方归档的校验和链、与 Linux 包共享文件的一致性，并用宿主 Node 交叉验证 launcher 的参数转发与退出码；Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/WinForms 托盘/安装更新/证书存储/交互 TTY）在 Linux 上明确标记跳过，不计为通过。任何已执行检查失败则 `npm run package` 非零退出。
-- 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 Linux tar.gz 与 Windows zip，两者缺一即失败；可传 `--linux-only`/`--windows-only` 或显式产物路径）。跳过验证：`node scripts/package.mjs --skip-verify`。
+- 单独重验：`npm run verify-package`（默认取 `dist-package/` 下最新 Linux tar.gz 与 Windows zip，两者缺一即失败；可传 `--linux-only`/`--windows-only` 或显式产物路径）。跳过验证：`node scripts/package.mjs --skip-verify`。单平台打包可用 `scripts/package-connector.sh --platform windows`，只输出/验证 Windows 包。
 - 两个 agent 工具执行（`--help`/`--version`）、`download` 与 `mcp config` 的命令面、容器任务临时目录与宿主校验/复制由 `src/internal/agentcli` 单测、`tests/connector/test-*.sh`、`src/connector/test/download.test.ts` 与 `verify-package` 的 Linux 冒烟覆盖。
-- 打包依赖系统 `tar`、`python3`（创建/检查 Windows zip）、`git`（记录 commit，缺失时记为 `unknown`）与 Go 工具链（构建两个 agent 工具，优先 `tmp/.toolchain/go/bin/go`）；验证阶段另需 `openssl` 生成测试证书与 `python3`。
+- 打包依赖系统 `git`（记录 commit，缺失时记为 `unknown`）与 Go 工具链（构建所选平台的 agent 工具，优先 `tmp/.toolchain/go/bin/go`）；Linux 目标另需 `tar`，Windows 目标另需 `python3`（创建/检查 zip）；验证阶段另需 `openssl` 生成测试证书，Windows 校验需要 `python3`。
 
 ### 7.2 安装形态、布局与升级
 
@@ -613,7 +616,7 @@ cd src/connector
 npm test             # pretest 先构建；node --import tsx --test test/*.test.ts
 npm run build        # tsc -p tsconfig.json
 npm run typecheck    # tsc --noEmit
-npm run package      # 构建 + 获取运行时 + 打包 Linux/Windows + 完整校验
+npm run package      # 默认构建 Linux/Windows；可加 -- --platform linux|windows 单独构建
 npm run verify-package
 
 # 仓库根：全局 CLI、实例控制入口、安装器与打包静态/沙箱测试（不访问网络、不触碰人工验收环境）

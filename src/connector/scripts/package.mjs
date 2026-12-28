@@ -4,7 +4,7 @@
 //   - Windows: feedstock-connector-<version>-windows-x64.zip (bundled official Windows x64 Node runtime)
 // then verify them end to end with scripts/verify-package.ts.
 //
-// Usage: node scripts/package.mjs [--skip-verify]
+// Usage: node scripts/package.mjs [--platform <all|linux|windows>] [--skip-verify]
 // (normally invoked as `npm run package`, which builds first)
 //
 // Runtime acquisition (network + cache):
@@ -14,7 +14,7 @@
 //   - Mirrors: nodejs.org first, then npmmirror and TUNA. Override/try-first: FEEDSTOCK_NODE_MIRROR or
 //     NODE_DIST_MIRROR (comma separated).
 //   - If the network is unavailable and the cache is incomplete, packaging fails with a clear error and a
-//     non-zero exit; the Windows package is never silently omitted.
+//     non-zero exit; a requested platform package is never silently omitted.
 //   - FEEDSTOCK_NODE_OFFLINE=1 builds from the cache only (fails clearly if the cache is incomplete).
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -510,7 +510,7 @@ async function ensureRuntimeArchive({ version, platform, shasums, mirrors, cache
   const reason = errors.length > 0 ? errors.join('; ') : 'offline mode enabled (FEEDSTOCK_NODE_OFFLINE=1)';
   fail(
     `unable to obtain official Node runtime archive ${archive} (official sha256 ${expected}): ${reason}. ` +
-      `Cache ${cached} was not usable and network access failed; no package was produced (the Windows package is never omitted silently). ` +
+      `Cache ${cached} was not usable and network access failed; no requested package was produced. ` +
       'Retry with network access or set FEEDSTOCK_NODE_MIRROR to a reachable mirror.',
   );
 }
@@ -772,16 +772,43 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
   return { platform: 'windows', artifactPath, packageName, info };
 }
 
+export function normalizePackagePlatform(value) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (raw === 'all' || raw === 'linux' || raw === 'windows') return raw;
+  throw new Error(`invalid --platform value: ${JSON.stringify(value)} (expected all, linux, or windows)`);
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help') || args.includes('-h')) {
-    console.log('Usage: node scripts/package.mjs [--skip-verify]');
-    console.log('Builds Linux tar.gz and Windows zip connector packages under dist-package/ with bundled official Node runtime.');
+    console.log('Usage: node scripts/package.mjs [--platform <all|linux|windows>] [--skip-verify]');
+    console.log('Builds connector packages under dist-package/ with bundled official Node runtime (default: all; linux/windows builds one platform).');
     return;
   }
-  const skipVerify = args.includes('--skip-verify');
-  const unknown = args.filter((arg) => arg !== '--skip-verify');
-  if (unknown.length > 0) fail(`unknown argument: ${unknown[0]}`);
+
+  let skipVerify = false;
+  let targetPlatform = 'all';
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--skip-verify') {
+      skipVerify = true;
+      continue;
+    }
+    if (arg === '--platform') {
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith('--')) fail('--platform requires one of: all, linux, windows');
+      targetPlatform = normalizePackagePlatform(value);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--platform=')) {
+      targetPlatform = normalizePackagePlatform(arg.slice('--platform='.length));
+      continue;
+    }
+    fail(`unknown argument: ${arg}`);
+  }
+  const wantLinux = targetPlatform === 'all' || targetPlatform === 'linux';
+  const wantWindows = targetPlatform === 'all' || targetPlatform === 'windows';
 
   const platform = process.platform;
   const arch = process.arch;
@@ -791,8 +818,8 @@ async function main() {
   if (!existsSync(join(root, 'dist', 'server.js')) || !existsSync(join(root, 'dist', 'cli.js'))) {
     fail('dist/ is missing; run "npm run build" first');
   }
-  requireTool('tar', ['--version'], 'to build the Linux tar.gz package');
-  requireTool('python3', ['--version'], 'to build and inspect the Windows zip package');
+  if (wantLinux) requireTool('tar', ['--version'], 'to build the Linux tar.gz package');
+  if (wantWindows) requireTool('python3', ['--version'], 'to build and inspect the Windows zip package');
 
   const version = normalizeNodeVersion(process.env.FEEDSTOCK_NODE_VERSION || RUNTIME_VERSION);
   const mirrors = resolveNodeMirrors(process.env);
@@ -807,9 +834,6 @@ async function main() {
   mkdirSync(extractRoot, { recursive: true });
 
   const shasums = await loadShasums({ version, mirrors, cacheDir });
-  const linuxRuntime = await ensureRuntimeArchive({ version, platform: 'linux', shasums: shasums.text, mirrors, cacheDir });
-  const windowsRuntime = await ensureRuntimeArchive({ version, platform: 'windows', shasums: shasums.text, mirrors, cacheDir });
-
   const commit = {
     full: gitValue(['rev-parse', 'HEAD']) ?? 'unknown',
     short: gitValue(['rev-parse', '--short', 'HEAD']) ?? 'unknown',
@@ -817,24 +841,30 @@ async function main() {
   const builtAt = new Date().toISOString();
 
   const results = [];
-  results.push(
-    await buildLinuxPackage({
-      stagingParent,
-      runtime: { version, archive: linuxRuntime.archive, archivePath: linuxRuntime.path, sha256: linuxRuntime.sha256 },
-      commit,
-      builtAt,
-      extractRoot,
-    }),
-  );
-  results.push(
-    await buildWindowsPackage({
-      stagingParent,
-      runtime: { version, archive: windowsRuntime.archive, archivePath: windowsRuntime.path, sha256: windowsRuntime.sha256 },
-      commit,
-      builtAt,
-      extractRoot,
-    }),
-  );
+  if (wantLinux) {
+    const linuxRuntime = await ensureRuntimeArchive({ version, platform: 'linux', shasums: shasums.text, mirrors, cacheDir });
+    results.push(
+      await buildLinuxPackage({
+        stagingParent,
+        runtime: { version, archive: linuxRuntime.archive, archivePath: linuxRuntime.path, sha256: linuxRuntime.sha256 },
+        commit,
+        builtAt,
+        extractRoot,
+      }),
+    );
+  }
+  if (wantWindows) {
+    const windowsRuntime = await ensureRuntimeArchive({ version, platform: 'windows', shasums: shasums.text, mirrors, cacheDir });
+    results.push(
+      await buildWindowsPackage({
+        stagingParent,
+        runtime: { version, archive: windowsRuntime.archive, archivePath: windowsRuntime.path, sha256: windowsRuntime.sha256 },
+        commit,
+        builtAt,
+        extractRoot,
+      }),
+    );
+  }
   rmSync(extractRoot, { recursive: true, force: true });
 
   for (const result of results) {
@@ -853,9 +883,7 @@ async function main() {
     return;
   }
   const verifyScript = join(scriptDir, 'verify-package.ts');
-  const linuxArtifact = results.find((r) => r.platform === 'linux').artifactPath;
-  const windowsArtifact = results.find((r) => r.platform === 'windows').artifactPath;
-  const verify = spawnSync(process.execPath, ['--import', 'tsx', verifyScript, linuxArtifact, windowsArtifact], {
+  const verify = spawnSync(process.execPath, ['--import', 'tsx', verifyScript, ...results.map((result) => result.artifactPath)], {
     cwd: root,
     stdio: 'inherit',
   });

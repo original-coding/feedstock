@@ -7,6 +7,7 @@ import {
   RUNTIME_VERSION,
   expectedArchiveSha256,
   normalizeNodeVersion,
+  normalizePackagePlatform,
   parseShasums,
   resolveNodeMirrors,
   runtimeArchiveName,
@@ -43,6 +44,15 @@ test('runtime selection pins official Node LTS archives for linux-x64 and win-x6
   );
   assert.throws(() => runtimeArchiveName('22.22.2', 'darwin'), /unsupported/i);
   assert.throws(() => runtimeBinaryPath('darwin'), /unsupported/i);
+});
+
+test('package platform selection accepts only all, linux and windows', () => {
+  assert.equal(normalizePackagePlatform('all'), 'all');
+  assert.equal(normalizePackagePlatform('linux'), 'linux');
+  assert.equal(normalizePackagePlatform('WINDOWS'), 'windows');
+  for (const bad of ['', 'darwin', 'win', 'linux windows', '--platform']) {
+    assert.throws(() => normalizePackagePlatform(bad), /platform/i, bad);
+  }
 });
 
 test('runtime version input rejects non-semver values so download paths cannot be injected', () => {

@@ -628,7 +628,7 @@ function main() {
       `got: ${JSON.stringify(bomEntries)}`,
     );
     const packageSource = fs.readFileSync(packageModulePath, 'utf8');
-    checkContains(packageSource, ['WINDOWS_EXTRA_ENTRIES', 'WINDOWS_BOM_ENTRIES', 'must keep a UTF-8 BOM', 'CRLF'], 'package.mjs: Windows staging 保留 BOM 并规范 CRLF');
+    checkContains(packageSource, ['WINDOWS_EXTRA_ENTRIES', 'WINDOWS_BOM_ENTRIES', 'must keep a UTF-8 BOM', 'CRLF', '--platform'], 'package.mjs: Windows staging 保留 BOM 并规范 CRLF，并支持 --platform');
 
     const verifySource = fs.readFileSync(verifyPackagePath, 'utf8');
     checkContains(verifySource, [
@@ -658,6 +658,7 @@ function main() {
     const winRequiredBlock = winRequiredStart >= 0 && winRequiredEnd > winRequiredStart
       ? packageScript.slice(winRequiredStart, winRequiredEnd)
       : '';
+    checkContains(packageScript, ['--platform', 'WANT_LINUX', 'WANT_WINDOWS'], 'package-connector.sh: 支持按 --platform 选择目标平台');
     checkContains(winRequiredBlock, [
       'connector.cmd',
       'connector.ps1',

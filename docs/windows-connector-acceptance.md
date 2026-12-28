@@ -7,7 +7,7 @@
 
 - 一台 Windows x64 机器，**不预装 Node/npm**；建议使用与目标用户一致的普通账户（非管理员）执行连接器流程，另备管理员用于证书存储导入的对比验证。
 - 可访问已安装的 Linux 中心（自签部署 CA 或组织 CA 模式均可；自动签发路径需中心已配置部署 CA 证书与私钥）。
-- 连接器包：`bash scripts/package-connector.sh` 生成 `tmp/connector-package/feedstock-connector-windows-x64.zip`；其大小与 SHA-256 以 `tmp/connector-package/package-info.txt`（`windows_zip` / `windows_sha256`）和包内 `BUILD-INFO.json` 为准。`BUILD-INFO.json` 同时记录内置 `runtime/node.exe` 的版本与哈希。
+- 连接器包：`bash scripts/package-connector.sh --platform windows` 生成 `tmp/connector-package/feedstock-connector-windows-x64.zip`；其大小与 SHA-256 以 `tmp/connector-package/package-info.txt`（`windows_zip` / `windows_sha256`）和包内 `BUILD-INFO.json` 为准。`BUILD-INFO.json` 同时记录内置 `runtime/node.exe` 的版本与哈希。
 - 记录：Windows 版本、包 SHA-256、中心部署方式与 CA 指纹（不记录私钥/密码/PAT/凭据）。
 
 ## 2. 包结构与入口

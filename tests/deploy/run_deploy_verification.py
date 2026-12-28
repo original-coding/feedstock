@@ -2218,7 +2218,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             "mcp_and_center_search_after_download": True,
         }
 
-    with ctx.suite.case("2.10", "PAT 缺失/轮换：/mcp 503 与 401 即时生效、mcp config/download 退出 2 并提示 setup、恢复后正常"):
+    with ctx.suite.case("2.10", "PAT 缺失/轮换：/mcp 503 与 401 即时生效、mcp config 退出 2 并提示 setup、download 退出 2 并交由运维、恢复后正常"):
         probe_a = connector_mcp_probe(ctx, which="a")
         pat_bytes = ctx.connector_pat.read_bytes()
         pat_mode = H.mode_of(ctx.connector_pat)
@@ -2254,7 +2254,8 @@ def phase_connector(ctx: DeployCtx) -> None:
             )
             expect_eq(dl.returncode, 2, "PAT 缺失时 download 退出码")
             dlerr = dl.stderr or ""
-            expect("PAT" in dlerr and "setup" in dlerr, "PAT 缺失时 download 应提示 PAT 与 setup")
+            expect("PAT" in dlerr and "运维" in dlerr, "PAT 缺失时 download 应提示 PAT 并交由运维处理")
+            expect("feedstock-connector setup" not in dlerr, "PAT 缺失时 download 不应给出运维命令")
             expect(not no_pat_target.exists(), "PAT 缺失时 download 不应创建目标")
             ctx.scan_text_secrets("connector:download-no-pat", (dl.stdout or "") + dlerr)
         finally:

@@ -270,7 +270,7 @@ test('Windows tray, control-entry, global-CLI and install/update entries carry W
     'ShowBalloonTip',
     'Copy MCP server info',
     'NotifyStarted',
-    'Set-Clipboard',
+    'SetDataObject',
     'Get-McpEndpoint',
     'Show-ConnectorStatus',
     'feedstock-connector.ico',

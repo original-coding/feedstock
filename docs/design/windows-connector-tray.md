@@ -108,7 +108,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 - 单实例：按安装目录哈希创建本地互斥量；同一用户同一安装目录只运行一个托盘。
 - 后台进程：托盘以隐藏窗口启动包内 `runtime\node.exe app\dist\server.js --config data\connector.json`，不打开终端窗口；子进程 stdout/stderr 写入 `logs\connector.out.log`/`connector.err.log`。
 - 托盘图标：使用 `app\feedstock-connector.ico`（与 Web 品牌标记同源的绿色圆角方块、白色条形与黄色圆点），缺失时回退系统图标；开始菜单快捷方式使用同一图标。
-- 托盘菜单：`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Copy MCP server info`/`Exit`；菜单操作项按 Windows 显示语言（`zh-*` 中文，其他英文）切换；其他状态/错误提示消息保持英文。`Status` 使用可见消息框显示进程状态与配置路径；`Copy MCP server info` 通过实例控制入口 `mcp config --client` 生成 MCP JSON 并写入剪贴板（含 PAT，不写日志），双击托盘图标同样显示状态。
+- 托盘菜单：`Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Copy MCP server info`/`Exit`；菜单操作项按 Windows 显示语言（`zh-*` 中文，其他英文）切换；其他状态/错误提示消息保持英文。`Status` 使用可见消息框显示进程状态与配置路径；`Copy MCP server info` 通过实例控制入口 `mcp config --client` 生成 MCP JSON 并写入剪贴板（剪贴板繁忙时重试；含 PAT，不写日志），双击托盘图标同样显示状态。
 - 启动提示：通过安装器 `-Start`、开始菜单快捷方式或 `feedstock-connector-tray.cmd` 启动时显示一次启动消息（含可读取到的 MCP 地址）；开机自启不弹窗；同一安装目录已有托盘时提示已运行。
 - 生命周期：托盘启动连接器；退出菜单时停止连接器；定时检查子进程是否退出，退出时提示查看日志（不自动无限重启，避免配置错误导致重启风暴）。
 - PID 文件：`logs\tray.pid`、`logs\connector.pid` 供实例控制入口/安装/卸载脚本核对归属并清理旧进程：kill 前按 CIM 命令行核对（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；托盘正常退出时删除自己的 PID 文件。

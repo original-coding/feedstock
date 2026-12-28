@@ -446,7 +446,7 @@ function main() {
     'Copy MCP server info',
     '复制 MCP 服务器信息',
     'Get-McpEndpoint',
-    'Set-Clipboard',
+    'SetDataObject',
     'Show-ConnectorStatus',
     'MessageBox',
     'Start with Windows',

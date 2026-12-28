@@ -1412,7 +1412,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Copy MCP server info',
     'NotifyStarted',
     'Get-McpEndpoint',
-    'Set-Clipboard',
+    'SetDataObject',
     'feedstock-connector.ico',
     'WScript.Shell',
   ]) {

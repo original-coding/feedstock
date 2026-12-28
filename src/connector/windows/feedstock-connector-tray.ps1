@@ -141,6 +141,29 @@ function Show-ConnectorStatus {
   Show-Message $message $icon
 }
 
+function Set-ClipboardText {
+  param([string]$Text)
+  $lastError = $null
+  for ($attempt = 0; $attempt -lt 4; $attempt++) {
+    try {
+      [System.Windows.Forms.Clipboard]::SetDataObject($Text, $true, 10, 100)
+      return
+    } catch {
+      $lastError = $_
+    }
+    try {
+      [System.Windows.Forms.Clipboard]::SetText($Text, [System.Windows.Forms.TextDataFormat]::UnicodeText)
+      return
+    } catch {
+      $lastError = $_
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if ($lastError) {
+    throw ('The clipboard is busy or unavailable. Please try again. (' + $lastError.Exception.Message + ')')
+  }
+}
+
 function Copy-McpServerInfo {
   $controlCmd = Join-Path $InstallDir 'connector.cmd'
   try {
@@ -167,7 +190,7 @@ function Copy-McpServerInfo {
     }
     $json = ([string]$stdout).Trim()
     if ([string]::IsNullOrWhiteSpace($json)) { throw 'MCP configuration output was empty.' }
-    try { Set-Clipboard -Value $json } catch { [System.Windows.Forms.Clipboard]::SetText($json) }
+    Set-ClipboardText $json
     Show-Message "MCP server information copied to the clipboard.`n`nIt contains an access token (PAT); do not share it or write it to public logs." ([System.Windows.Forms.MessageBoxIcon]::Information)
   } catch {
     Show-Message (('Unable to copy MCP server information: {0}' -f $_.Exception.Message)) ([System.Windows.Forms.MessageBoxIcon]::Error)

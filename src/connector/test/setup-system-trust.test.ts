@@ -109,7 +109,7 @@ function interactiveArgs(center: { url: string }, dir: string, port: number): st
     '127.0.0.1',
     '--listen-port',
     String(port),
-    '--public-fetch-url',
+    '--public-fetch-origin',
     `https://127.0.0.1:${port}/v1/files/content`,
     '--local-api-url',
     `https://127.0.0.1:${port}`,
@@ -128,6 +128,8 @@ function interactiveArgs(center: { url: string }, dir: string, port: number): st
 
 function interactiveAnswers(trustAnswer?: string): Record<string, string> {
   return {
+    '连接器对外固定 IP': '127.0.0.1',
+    '额外 SAN': '',
     'MCP HTTP 回环端口': '',
     'CA SHA-256 指纹': 'yes',
     ...(trustAnswer !== undefined ? { '安装到系统信任': trustAnswer } : {}),

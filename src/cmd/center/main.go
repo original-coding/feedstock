@@ -148,6 +148,10 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "config error:", err)
 		return 1
 	}
+	if err := cfg.DeriveWebOriginsFromCertificate(); err != nil {
+		fmt.Fprintln(os.Stderr, "config error:", err)
+		return 1
+	}
 	if *checkOnly {
 		fmt.Fprintln(os.Stderr, "configuration is valid")
 		return 0

@@ -98,14 +98,16 @@ test('different projects ingest in parallel (different project locks do not seri
     const beta = stack.snapshot({ name: 'beta', tags: [] }, [
       { path: 'b.md', content: 'beta', summary: 'B', classification: 'L2' },
     ]);
-    const startedAt = Date.now();
     const [ra, rb] = await Promise.all([stack.ingest(alpha.request), stack.ingest(beta.request)]);
-    const elapsed = Date.now() - startedAt;
     assert.equal(ra.status, 200, ra.text);
     assert.equal(rb.status, 200, rb.text);
     assert.equal(ra.json.status, 'created');
     assert.equal(rb.json.status, 'created');
-    assert.ok(elapsed < 600, `parallel ingests should overlap; took ${elapsed}ms (serial would be >= 700ms)`);
+    assert.equal(
+      stack.center.maxConcurrentIngest >= 2,
+      true,
+      `parallel ingests should overlap at the center handler; max concurrent=${stack.center.maxConcurrentIngest}`,
+    );
     assert.equal(currentHash(stack, 'alpha'), ra.json.snapshot_hash);
     assert.equal(currentHash(stack, 'beta'), rb.json.snapshot_hash);
     assert.equal(stack.center.ingestRequests().length, 2);

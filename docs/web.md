@@ -102,9 +102,9 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 ### 4.2 运维配置要求
 
-- **CORS**：连接器配置 `allowed_origins` 必须包含 Web 的来源（`WEB_ORIGIN`，如 `https://localhost:8443`）；连接器取数端点需对允许来源返回 `Access-Control-Allow-Origin`、`Access-Control-Expose-Headers: Content-Disposition, X-Feedstock-Content-Hash`，并响应 `OPTIONS` 预检（`Access-Control-Allow-Methods: POST`、`Access-Control-Allow-Headers: Authorization, Content-Type`）；错误响应也带 CORS 头，Web 才能读取 problem。
-- **TLS/CA**：连接器取数地址必须为 HTTPS（`public_fetch_url`，如 `https://localhost:9443/v1/files/content`）；浏览器需信任签发连接器证书的组织 CA（`tmp/certs/ca.crt`）。本地人工验收可在系统/浏览器信任库导入 CA；自动化测试通过 Playwright `ignoreHTTPSErrors: true` 忽略证书错误（仅测试环境）。
-- **地址可达**：浏览器需能解析并访问连接器的 `public_fetch_url`（跨设备时确保 DNS/防火墙/证书 SAN 正确）；`fetch_url` 由连接器心跳上报，Web/中心不重写。
+- **CORS**：连接器配置 `allowed_origins` 必须包含 Web 的实际来源；`setup` 默认从中心 TLS 证书 SAN 推导全部中心 Web origins（主 `WEB_ORIGIN`、loopback、`center.feedstock.internal` 与额外 IP/域名），手工配置时按实际 `window.location.origin` 加入。连接器取数端点需对允许来源返回 `Access-Control-Allow-Origin`、`Access-Control-Expose-Headers: Content-Disposition, X-Feedstock-Content-Hash`，并响应 `OPTIONS` 预检（`Access-Control-Allow-Methods: POST`、`Access-Control-Allow-Headers: Authorization, Content-Type`）；错误响应也带 CORS 头，Web 才能读取 problem。
+- **TLS/CA**：连接器取数地址必须为 HTTPS（`public_fetch_origin`，如 `https://127.0.0.1:9443`；固定路径 `/v1/files/content` 自动补全）；连接器证书 SAN 必须覆盖浏览器实际访问的主机名/IP，浏览器需信任签发连接器证书的部署/组织 CA（`tmp/certs/ca.crt`）。本地人工验收可在系统/浏览器信任库导入 CA；自动化测试通过 Playwright `ignoreHTTPSErrors: true` 忽略证书错误（仅测试环境）。
+- **地址可达**：浏览器需能解析并访问连接器的 `public_fetch_origin`（跨设备时确保 DNS/防火墙/证书 SAN 正确）；`fetch_url` 由连接器心跳上报，Web/中心不重写。
 - **在线判断**：连接器凭据未撤销且 `last_seen_at` 在 60 秒内才在线；离线时 ticket 签发返回 `409 connector.offline`。凭据撤销后立即离线。
 
 ## 5. 构建、开发与运行
@@ -140,7 +140,7 @@ cd web
 VITE_DEV_CENTER=https://localhost:8443 npm run dev   # http://127.0.0.1:5173，/api 代理到中心
 ```
 
-注意：OAuth 的 `redirect_uri` 固定为 `WEB_ORIGIN + "/oauth/callback"`。若用 Vite dev server 调试登录，需要把中心的 `WEB_ORIGIN` 配成 `http://127.0.0.1:5173`（并在连接器 `allowed_origins` 加入该来源）；常规验收直接使用中心同源提供的 `web/dist`，无需 dev server。
+注意：OAuth 的 `redirect_uri` 必须等于允许的 Web origin 下的 `/oauth/callback`；允许列表由主 `WEB_ORIGIN` 与中心证书 SAN 决定。若用 Vite dev server 调试登录，需要把中心的 `WEB_ORIGIN` 配成 `http://127.0.0.1:5173`（或把该来源纳入允许 origin），并在连接器 `allowed_origins` 加入该来源；常规验收直接使用中心同源提供的 `web/dist`，无需 dev server。通过中心域名或 IP 访问 Web 时，各 origin 独立登录。
 
 ### 5.4 运行时要求
 
@@ -208,7 +208,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 `global-setup` 每个 run 使用唯一 `runId`（`we2e<时间><随机>`），不修改 e2e state 中的已有项目/连接器/用户（除测试自建数据）：
 
-- 通过 alice 创建**测试专用连接器**（`connector_id` 唯一），克隆 state 的 `connector_config` 生成第二份配置（独立端口/存储/`public_fetch_url`，`allowed_origins` 含 Web 来源），启动第二个真实连接器进程。
+- 通过 alice 创建**测试专用连接器**（`connector_id` 唯一），克隆 state 的 `connector_config` 生成第二份配置（独立端口/存储/`public_fetch_origin`/`external_ip`，`allowed_origins` 含 Web 来源），启动第二个真实连接器进程。
 - 用 alice 的 setup PAT（1 天期，teardown 撤销）通过连接器本机接入接口 `POST /v1/projects/ingest` 创建 6 个测试项目（全部包含 runId；L2/L1 混合）：
   - `p1`：回款周报（L2 `收入/周报.md` + L1 `计划/安排.md`）→ 关键词/语义、申请-审批-下载-撤销；
   - `p2`：离线文档（L1 `离线/说明.md`）→ 连接器离线下载失败；

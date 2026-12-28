@@ -144,10 +144,11 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     assert.equal(rawConfig.mcp_listen_port, port + 1);
     assert.equal(rawConfig.tls_cert_file, certOut);
     assert.equal(rawConfig.tls_key_file, keyOut);
-    assert.equal(rawConfig.public_fetch_url, `https://127.0.0.1:${port}/v1/files/content`);
+    assert.equal(rawConfig.public_fetch_origin, `https://127.0.0.1:${port}`);
     assert.equal(rawConfig.local_api_url, `https://127.0.0.1:${port}`);
     assert.equal(rawConfig.storage_dir, join(dir, 'storage'));
-    assert.deepEqual(rawConfig.allowed_origins, [center.url]);
+    assert.equal(rawConfig.allowed_origins.includes(center.url), true);
+    assert.equal(rawConfig.allowed_origins.includes(`https://localhost:${new URL(center.url).port}`), true);
     assert.equal(rawConfig.software_version, '0.1.0-setup-test');
     assert.equal(rawConfig.heartbeat_interval_ms, 15000);
 
@@ -170,7 +171,7 @@ test('non-interactive setup: existing PAT + new connector + auto-issued cert wri
     handle = await startConnector(config, { logSink: () => undefined });
     await waitFor(() => center.heartbeats.length > 0, 5000, 'connector heartbeat');
     assert.equal(center.heartbeats[0].connector_id, connector.connector_id);
-    assert.equal(center.heartbeats[0].json.fetch_url, config.public_fetch_url);
+    assert.equal(center.heartbeats[0].json.fetch_url, `${config.public_fetch_origin}/v1/files/content`);
     assert.equal(center.heartbeats[0].json.software_version, '0.1.0-setup-test');
 
     // The setup-generated PAT file is directly usable by the ingest CLI.
@@ -265,7 +266,7 @@ test('non-interactive reconfigure reuses existing connector, PAT and stored conf
     assert.equal(secondConfig.listen_host, firstConfig.listen_host);
     assert.equal(secondConfig.listen_port, firstConfig.listen_port);
     assert.equal(secondConfig.mcp_listen_port, firstConfig.mcp_listen_port);
-    assert.equal(secondConfig.public_fetch_url, firstConfig.public_fetch_url);
+    assert.equal(secondConfig.public_fetch_origin, firstConfig.public_fetch_origin);
     assert.equal(secondConfig.local_api_url, firstConfig.local_api_url);
     assert.equal(secondConfig.storage_dir, firstConfig.storage_dir);
     assert.deepEqual(secondConfig.allowed_origins, firstConfig.allowed_origins);

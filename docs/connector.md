@@ -47,10 +47,12 @@
 | `mcp_listen_port` | 否 | `listen_port + 1` | 本地 MCP 独立 HTTP 回环端口，1..65535；只绑定 `127.0.0.1`，不得等于 `listen_port`；`listen_port=65535` 时必须显式设置 |
 | `tls_cert_file` | 是 | — | 服务端证书（部署 CA 或组织 CA 签发；SAN 需覆盖调用方使用的主机名/IP） |
 | `tls_key_file` | 是 | — | 服务端私钥 |
-| `public_fetch_url` | 是 | — | 上报给中心的取数地址，必须 `https://`，最长 2048；心跳中作为 `fetch_url` |
+| `public_fetch_origin` | 是 | — | 对外取数 origin，必须 `https://`，最长 2048；只能 `scheme://host[:port]`，固定路径 `/v1/files/content` 由程序补全；心跳中作为 `fetch_url = <origin>/v1/files/content` |
+| `external_ip` | 否 | `127.0.0.1` | 连接器对外固定 IP（IPv4/IPv6 字面量）；`setup` 写入证书 SAN 并作为 `public_fetch_origin` 的默认主机 |
+| `extra_sans` | 否 | `[]` | 可选额外证书 SAN，每项 `dns:<主机>` 或 `ip:<IP>`；由 `setup` 写入并参与中心签发校验 |
 | `local_api_url` | 否 | `https://127.0.0.1:<listen_port>` | CLI 调用的本机 API 基地址，必须 `https://` |
 | `storage_dir` | 是 | — | 本地存储根目录 |
-| `allowed_origins` | 否 | `[]` | 仅取数端点的 CORS 允许来源（如 `["https://localhost:8443"]`）。每项必须是 origin（无路径/查询/凭据），保存为 `URL.origin`（去掉尾部 `/`） |
+| `allowed_origins` | 否 | `[]`（`setup` 默认从中心证书 SAN 推导） | 仅取数端点的 CORS 允许来源（如 `["https://localhost:8443"]`）。每项必须是 origin（无路径/查询/凭据），保存为 `URL.origin`（去掉尾部 `/`）；`setup` 默认加入中心证书 SAN 的全部中心 Web origins，并保留已有/手工项 |
 | `software_version` | 是 | — | 心跳中的软件版本，1..128 字符，无控制字符 |
 | `heartbeat_interval_ms` | 否 | `15000` | 心跳周期（整数，1..3600000）。测试可缩短 |
 
@@ -60,7 +62,8 @@
 - 本地 MCP 与 `download` 使用 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT：`<data>` 为 `connector.json` 所在目录，运行时由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `--storage-dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config` 离线读取同一文件。PAT 文件跟随符号链接，最终目标必须为可读普通文件；内容为单个不含空白/控制字符的令牌（≤4096 字节）。缺失、不可读、为空或非法时 `/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示先完成 setup。
 - 相对路径（`storage_dir`、`tls_cert_file`、`tls_key_file`、`ca_cert_file`）相对**配置文件所在目录**解析；绝对路径按原样规范化。
 - 配置加载只做结构/格式校验，不检查证书文件是否存在或可读；缺失的证书/CA 文件在服务启动（或 CLI 初始化）时产生明确错误。
-- `allowed_origins` 只影响取数端点的 CORS 响应头；不会拒绝未知 `Origin` 的非浏览器请求（CORS 由浏览器执行）。
+- `allowed_origins` 只影响取数端点的 CORS 响应头；不会拒绝未知 `Origin` 的非浏览器请求（CORS 由浏览器执行）。浏览器访问中心时使用的域名/IP 来自中心证书 SAN（含默认 `center.feedstock.internal` 与额外 IP）；`setup` 以这些 Origin 作为默认值。
+- `public_fetch_origin` 的路径固定且不进入配置；`setup` 交互只需填写 `https://<主机>:<端口>`，即使传入带 `/v1/files/content` 的 URL 也会归一化为 origin。`public_fetch_origin` 主机、`external_ip` 与 `extra_sans` 必须与连接器证书 SAN 一致。
 - TLS 最低版本 TLS 1.2。中心 HTTP 客户端默认校验证书与主机名（`rejectUnauthorized` 开启）。
 
 ## 3. 本地存储布局与语义
@@ -224,7 +227,7 @@
 
 - 启动监听后立即发送一次，然后每 `heartbeat_interval_ms`（默认 15000）发送一次；同一时刻最多一个在途心跳。
 - `POST {center_url}/api/v1/connector/heartbeat`，头 `X-Feedstock-Connector-Token`、`X-Request-Id`（每次生成）；体符合 `spec/schemas/heartbeat.json`：
-  - `fetch_url = public_fetch_url`
+  - `fetch_url = <public_fetch_origin>/v1/files/content`（路径固定，不写入配置）
   - `software_version = config.software_version`
   - `disk_capacity_bytes` / `disk_used_bytes`：对 `storage_dir` 执行 `statfs`（容量 = `bsize * blocks`，占用 = `bsize * (blocks - bfree)`，非负整数，限制在安全整数内；`statfs` 失败时回退 `0/0`）。
 - 非 2xx 或传输失败只写 `warn` 日志（状态码/错误码，无响应体），不重试更快、不影响接入/取数，下个周期继续；成功心跳不逐条写日志。
@@ -591,7 +594,7 @@ feedstock-connector uninstall                   # 交互确认；默认保留 da
 - **Linux x64**：构建、打包、解压、`setup`（非交互，对 fake 中心）、`serve`、心跳、`ingest`、ticket 取数与取数后校验已由 `verify-package` 与 `scripts/package-connector.sh` 执行；本地 `/mcp` 协议/认证/三工具、`mcp config`、`download` 与下载校验由 `src/connector/test/mcp*.test.ts`、`download.test.ts` 覆盖；CA 系统信任检查/安装/复检（fake root 与 fake `openssl`/`sudo`/`install`/`update-*`，不修改宿主信任）与 `ca download`/`ca trust`（已信任/确认/`--yes`/非 TTY/失败/JSON/退出码/容器宿主侧/中心获取）由 `src/connector/test/setup-system-trust.test.ts`、`tests/connector/test-ca-trust.sh` 与 `test-control-entry.sh`/`test-container-install.sh`/`test-standalone-install.sh` 覆盖；全局 CLI、实例选择、指针权限、安装器（容器/独立包）、升级、卸载、容器 `ingest`/`download` 任务临时目录与 `mcp config` 由 `tests/connector/test-*.sh` 与部署实栈验证覆盖；`scripts/package-connector.sh --smoke` 另对开发栈做真实接入冒烟。真实 Docker 容器离线包安装→setup→ingest→download→卸载实栈由 `scripts/e2e-offline-packages.sh` 覆盖。
 - **Windows x64**：交付 zip 内置官方 `node.exe`、`.cmd`/PowerShell 入口、托盘应用、实例控制入口与全局 CLI 模板、安装/更新/卸载脚本；自动化检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码（ASCII/UTF-8 BOM + CRLF），并用宿主 Node 验证 launcher 的参数转发、带空格路径与退出码。真实 Windows 上的 `.cmd`/`.ps1` 执行、WinForms 托盘、全局 CLI PATH/指针 ACL/冲突、安装/更新/卸载、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上完成，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_url`、Windows 下本地 `/mcp`/`mcp config`/`download`/`ca download`/`ca trust` 与系统信任的实机行为不在本轮验证范围（Windows 仅静态断言；真实 root/管理员系统信任成功路径需在目标主机补测）；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
+- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_origin`、Windows 下本地 `/mcp`/`mcp config`/`download`/`ca download`/`ca trust` 与系统信任的实机行为不在本轮验证范围（Windows 仅静态断言；真实 root/管理员系统信任成功路径需在目标主机补测）；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 

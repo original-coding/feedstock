@@ -2,6 +2,8 @@
 
 import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { DEFAULT_EXTERNAL_IP } from './endpoints';
+import { normalizeHost } from './setup-tls';
 import type { ValidationIssue } from './types';
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -24,7 +26,9 @@ export interface ConnectorConfig {
   mcp_listen_port: number;
   tls_cert_file: string;
   tls_key_file: string;
-  public_fetch_url: string;
+  public_fetch_origin: string;
+  external_ip: string;
+  extra_sans: string[];
   local_api_url: string;
   storage_dir: string;
   allowed_origins: string[];
@@ -55,7 +59,9 @@ const ALLOWED_KEYS = new Set([
   'mcp_listen_port',
   'tls_cert_file',
   'tls_key_file',
-  'public_fetch_url',
+  'public_fetch_origin',
+  'external_ip',
+  'extra_sans',
   'local_api_url',
   'storage_dir',
   'allowed_origins',
@@ -111,6 +117,21 @@ function checkHttpsUrl(
     return undefined;
   }
   return value;
+}
+
+function checkHttpsOrigin(
+  value: unknown,
+  field: string,
+  issues: ValidationIssue[],
+): string | undefined {
+  const checked = checkHttpsUrl(value, field, issues);
+  if (checked === undefined) return undefined;
+  const parsed = new URL(checked);
+  if (parsed.pathname !== '/' || parsed.search.length > 0 || parsed.hash.length > 0) {
+    issues.push({ field, message: 'must be an origin (scheme://host[:port]) without path, query or fragment' });
+    return undefined;
+  }
+  return parsed.origin;
 }
 
 function checkPath(value: unknown, field: string, issues: ValidationIssue[]): string | undefined {
@@ -176,9 +197,56 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Con
     credential = raw.credential;
   }
 
-  // URLs
+  // URLs and connector endpoint addresses
   const centerUrl = checkHttpsUrl(raw.center_url, 'center_url', issues);
-  const publicFetchUrl = checkHttpsUrl(raw.public_fetch_url, 'public_fetch_url', issues);
+  const publicFetchOrigin = checkHttpsOrigin(raw.public_fetch_origin, 'public_fetch_origin', issues);
+
+  let externalIp = DEFAULT_EXTERNAL_IP;
+  if (raw.external_ip !== undefined) {
+    if (typeof raw.external_ip !== 'string') {
+      issues.push({ field: 'external_ip', message: 'must be an IPv4 or IPv6 literal' });
+    } else {
+      const normalized = normalizeHost(raw.external_ip);
+      if (normalized === undefined || normalized.kind !== 'ip') {
+        issues.push({ field: 'external_ip', message: 'must be an IPv4 or IPv6 literal' });
+      } else {
+        externalIp = normalized.value;
+      }
+    }
+  }
+
+  const extraSans: string[] = [];
+  if (raw.extra_sans !== undefined) {
+    if (!Array.isArray(raw.extra_sans)) {
+      issues.push({ field: 'extra_sans', message: 'must be an array of dns:<host> or ip:<literal> SAN entries' });
+    } else {
+      raw.extra_sans.forEach((entry, index) => {
+        const field = `extra_sans[${index}]`;
+        if (typeof entry !== 'string' || entry.length === 0) {
+          issues.push({ field, message: 'must be a dns:<host> or ip:<literal> SAN entry' });
+          return;
+        }
+        let kind: 'dns' | 'ip';
+        let rawHost: string;
+        if (entry.startsWith('dns:')) {
+          kind = 'dns';
+          rawHost = entry.slice('dns:'.length);
+        } else if (entry.startsWith('ip:')) {
+          kind = 'ip';
+          rawHost = entry.slice('ip:'.length);
+        } else {
+          issues.push({ field, message: 'must start with dns: or ip:' });
+          return;
+        }
+        const normalized = normalizeHost(rawHost);
+        if (normalized === undefined || normalized.kind !== kind) {
+          issues.push({ field, message: 'is not a valid SAN entry' });
+          return;
+        }
+        extraSans.push(normalized.san);
+      });
+    }
+  }
 
   // TLS / CA paths
   let caCertFile: string | undefined;
@@ -318,7 +386,9 @@ export function parseConfig(raw: unknown, options: ParseConfigOptions = {}): Con
     mcp_listen_port: mcpListenPort,
     tls_cert_file: resolvePathValue(tlsCertRaw as string, baseDir),
     tls_key_file: resolvePathValue(tlsKeyRaw as string, baseDir),
-    public_fetch_url: publicFetchUrl as string,
+    public_fetch_origin: publicFetchOrigin as string,
+    external_ip: externalIp,
+    extra_sans: extraSans,
     local_api_url: localApiUrl as string,
     storage_dir: resolvePathValue(storageRaw as string, baseDir),
     allowed_origins: allowedOrigins,

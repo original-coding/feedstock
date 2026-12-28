@@ -22,7 +22,7 @@
 # 用法：
 #   bash install-connector.sh [安装选项] [-- <setup 参数...>]
 #   默认交互式：依次询问安装目录、项目名、HTTPS 端口与 MCP 端口；已有安装会询问升级/重新配置/取消，首次安装会确认；
-#   setup 继续交互询问中心地址、CA、账户/PAT、对外取数地址等。自动化请加 --non-interactive。
+#   setup 继续交互询问中心地址、CA、账户/PAT、external_ip 与对外取数地址等。自动化请加 --non-interactive。
 #   bash install-connector.sh --non-interactive \
 #     --install-dir $HOME/.local/share/feedstock-connector --center-url https://center.example:9043 ...
 #
@@ -731,10 +731,6 @@ fi
 
 run_setup() {
   local -a args=(setup --install-dir /data --listen-port "$EFFECTIVE_PORT" --mcp-port "$EFFECTIVE_MCP_PORT")
-  # 交互模式让 setup 询问对外取数地址；非交互模式提供 loopback 默认值，跨设备时显式传 --public-fetch-url。
-  if [ "$NON_INTERACTIVE" -eq 1 ] && ! has_setup_arg '--public-fetch-url'; then
-    args+=(--public-fetch-url "https://localhost:${EFFECTIVE_PORT}/v1/files/content")
-  fi
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! has_setup_arg '--non-interactive'; then
     args+=(--non-interactive)
   fi

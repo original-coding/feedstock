@@ -2,8 +2,10 @@
 // Only bootstrap `GET /api/v1/ca` may skip TLS verification (the CA is verified out of band by
 // fingerprint before it is trusted). Every authentication and issuance call verifies TLS.
 
+import { X509Certificate } from 'node:crypto';
 import https from 'node:https';
 import type { IncomingHttpHeaders } from 'node:http';
+import type { TLSSocket } from 'node:tls';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const ISSUE_TIMEOUT_MS = 40_000;
@@ -61,6 +63,8 @@ export interface SetupApiResponse {
   headers: IncomingHttpHeaders;
   bodyText: string;
   json: unknown;
+  /** Subject Alternative Name text from the center's TLS server certificate, when available. */
+  serverSubjectAltName?: string;
 }
 
 export type SetupAuth = { kind: 'bearer'; token: string } | { kind: 'session'; cookie: string };
@@ -294,6 +298,16 @@ export class SetupCenterClient {
             headers,
           },
           (res) => {
+            let serverSubjectAltName: string | undefined;
+            try {
+              const socket = res.socket as TLSSocket | null;
+              const peer = socket?.getPeerCertificate?.();
+              if (peer !== undefined && peer.raw !== undefined) {
+                serverSubjectAltName = new X509Certificate(peer.raw).subjectAltName;
+              }
+            } catch {
+              serverSubjectAltName = undefined;
+            }
             const chunks: Buffer[] = [];
             let size = 0;
             res.on('data', (chunk: Buffer) => {
@@ -313,6 +327,7 @@ export class SetupCenterClient {
                   headers: res.headers,
                   bodyText: Buffer.concat(chunks).toString('utf8'),
                   json: undefined,
+                  ...(serverSubjectAltName !== undefined ? { serverSubjectAltName } : {}),
                 }),
               );
             });
@@ -361,9 +376,10 @@ export class SetupCenterClient {
     return { pem: response.bodyText, headerFingerprint: headerValue(response.headers, 'x-feedstock-ca-sha256') };
   }
 
-  async health(ca?: Buffer): Promise<void> {
+  async health(ca?: Buffer): Promise<string | undefined> {
     const response = await this.request({ method: 'GET', pathname: '/api/v1/health', ...(ca !== undefined ? { ca } : {}) });
     if (response.status !== 200) throw parseProblem(response);
+    return response.serverSubjectAltName;
   }
 
   async login(username: string, password: string): Promise<LoginResult> {

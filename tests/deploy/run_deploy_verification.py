@@ -765,6 +765,7 @@ def assert_center_cert_and_ca(ctx: DeployCtx, ca_path: Path, expected_fp: str, s
     expect(H.key_matches_cert(center_crt, center_key), f"{stage} 中心证书与私钥不匹配")
     dns, ips = H.cert_san(center_crt)
     expect("localhost" in dns, f"{stage} 中心证书 SAN 缺少 DNS:localhost（实际 dns={sorted(dns)}）")
+    expect("center.feedstock.internal" in dns, f"{stage} 中心证书 SAN 缺少 DNS:center.feedstock.internal（实际 dns={sorted(dns)}）")
     expect("127.0.0.1" in ips, f"{stage} 中心证书 SAN 缺少 IP:127.0.0.1（实际 ip={sorted(ips)}）")
     expect(ctx.access_host in ips or ctx.access_host in dns, f"{stage} 中心证书 SAN 缺少访问主机 {ctx.access_host}")
     ok, out = H.verify_cert_chain(ca_path, center_crt, hostname="localhost", ip=ctx.access_host)
@@ -1009,7 +1010,7 @@ def phase_install(ctx: DeployCtx) -> None:
     with ctx.suite.case("1.7", "启用签发：CA 私钥只读挂载进 center、容器内可读、配置自检通过"):
         cid, env = assert_container_mounts(ctx, "主安装", issuance_enabled=True)
         ctx.cid_main = cid
-        expect_eq(env.get("CONNECTOR_CERT_ALLOWED_DOMAINS", ""), "", "loopback 主机默认允许域名应为空")
+        expect_eq(env.get("CONNECTOR_CERT_ALLOWED_DOMAINS", ""), "feedstock-connector.internal", "默认允许域名应包含连接器自动域名后缀")
         expect_eq(env.get("CONNECTOR_CERT_MAX_SANS", "8"), "8", "默认 max-sans")
         expect_eq(env.get("CONNECTOR_OFFLINE_AFTER", ""), CONNECTOR_OFFLINE_AFTER,
                   "验收栈中心 CONNECTOR_OFFLINE_AFTER 应生效（用于验证 online=false）")
@@ -1138,8 +1139,6 @@ def setup_args_for_instance(ctx: DeployCtx, *, pat_file: Path | None = None,
         args += ["--pat-file", str(pat_file)]
     if pat_name:
         args += ["--pat-name", pat_name]
-    if port is not None:
-        args += ["--public-fetch-url", f"https://localhost:{port}/v1/files/content"]
     return args
 
 
@@ -1503,7 +1502,7 @@ def phase_connector(ctx: DeployCtx) -> None:
                 "--password-file", str(ctx.secrets_dir / "alice-initial-password"),
                 "--new-password-file", str(ctx.secrets_dir / "alice-new-password"),
                 "--listen-host", "127.0.0.1", "--listen-port", str(ctx.connector_port),
-                "--public-fetch-url", f"https://localhost:{ctx.connector_port}/v1/files/content",
+                "--public-fetch-origin", f"https://127.0.0.1:{ctx.connector_port}",
             ],
             timeout=120,
         )
@@ -1648,11 +1647,19 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(cfg.get("listen_port"), ctx.connector_port, "connector.json listen_port")
         expect_eq(cfg.get("mcp_listen_port"), ctx.connector_mcp_port,
                   "connector.json mcp_listen_port 默认应为 listen_port + 1")
-        expect_eq(cfg.get("public_fetch_url"), f"https://localhost:{ctx.connector_port}/v1/files/content",
-                  "connector.json public_fetch_url")
+        expect_eq(cfg.get("public_fetch_origin"), f"https://127.0.0.1:{ctx.connector_port}",
+                  "connector.json public_fetch_origin")
+        expect_eq(cfg.get("external_ip"), "127.0.0.1", "connector.json external_ip")
         expect_eq(cfg.get("local_api_url"), f"https://127.0.0.1:{ctx.connector_port}", "connector.json local_api_url")
         expect_eq(cfg.get("storage_dir"), str(ctx.connector_storage), "connector.json storage_dir")
-        expect_eq(cfg.get("allowed_origins"), [ctx.web_origin], "connector.json allowed_origins")
+        allowed_origins = cfg.get("allowed_origins") or []
+        for origin in (
+            ctx.web_origin,
+            f"https://localhost:{ctx.center_port}",
+            f"https://127.0.0.1:{ctx.center_port}",
+            f"https://center.feedstock.internal:{ctx.center_port}",
+        ):
+            expect(origin in allowed_origins, f"connector.json allowed_origins 缺少 {origin}: {allowed_origins}")
         expect_eq(cfg.get("heartbeat_interval_ms"), int(CONNECTOR_HEARTBEAT_MS), "connector.json heartbeat_interval_ms")
         expect(ctx.alice_initial_pw not in cfg_text and ctx.alice_new_pw not in cfg_text, "connector.json 不得包含密码")
         expect("fspat_" not in cfg_text, "connector.json 不得包含 PAT")
@@ -1670,6 +1677,9 @@ def phase_connector(ctx: DeployCtx) -> None:
         dns, ips = H.cert_san(ctx.connector_secrets / "tls.crt")
         expect("localhost" in dns, f"连接器证书 SAN 缺少 localhost: {sorted(dns)}")
         expect("127.0.0.1" in ips, f"连接器证书 SAN 缺少 127.0.0.1: {sorted(ips)}")
+        expected_connector_domain = hashlib.sha256(cid.encode("utf-8")).hexdigest()[:8] + ".feedstock-connector.internal"
+        expect(expected_connector_domain in dns,
+               f"连接器证书 SAN 缺少自动域名 {expected_connector_domain}: {sorted(dns)}")
         expect(ctx.access_host not in dns and ctx.access_host not in ips, "连接器证书 SAN 不应包含中心访问身份")
         # 连接器归属 alice（数据源账户），且签发审计存在
         detail = connector_detail(ctx)

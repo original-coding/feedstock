@@ -20,7 +20,7 @@ type ConnectorConfig struct {
 	ListenPort           int      `json:"listen_port"`
 	TLSCertFile          string   `json:"tls_cert_file"`
 	TLSKeyFile           string   `json:"tls_key_file"`
-	PublicFetchURL       string   `json:"public_fetch_url"`
+	PublicFetchOrigin    string   `json:"public_fetch_origin"`
 	LocalAPIURL          string   `json:"local_api_url"`
 	StorageDir           string   `json:"storage_dir"`
 	AllowedOrigins       []string `json:"allowed_origins"`
@@ -46,7 +46,7 @@ func loadConnectorConfig(inst *Instance) (*LoadedConfig, error) {
 		return nil, usageFailure("连接器部署配置格式无效："+configPath, "请交由运维处理。")
 	}
 	if cfg.ConnectorID == "" || cfg.Credential == "" || cfg.CenterURL == "" || cfg.ListenPort < 1 || cfg.ListenPort > 65535 ||
-		cfg.PublicFetchURL == "" || cfg.StorageDir == "" || cfg.SoftwareVersion == "" {
+		cfg.PublicFetchOrigin == "" || cfg.StorageDir == "" || cfg.SoftwareVersion == "" {
 		return nil, usageFailure("连接器部署配置缺少必需字段："+configPath, "请交由运维处理。")
 	}
 	configDir := filepath.Dir(configPath)

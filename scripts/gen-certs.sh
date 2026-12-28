@@ -24,8 +24,8 @@
 #
 # 环境变量：
 #   FEEDSTOCK_CA_CERT / FEEDSTOCK_CA_KEY  自定义 CA 来源（默认 docker/certs/test-ca.{crt,key}）；须同时设置
-#   CENTER_EXTRA_SAN_DNS                  逗号分隔的额外 center DNS SAN（合法主机名；小写去重；保留默认 localhost）
-#   CENTER_EXTRA_SAN_IPS                  逗号分隔的额外 center IP SAN（IPv4/IPv6 字面量；规范化去重；保留默认 127.0.0.1）
+#   CENTER_EXTRA_SAN_DNS                  逗号分隔的额外 center DNS SAN（合法主机名；小写去重；默认已含 localhost 与 center.feedstock.internal）
+#   CENTER_EXTRA_SAN_IPS                  逗号分隔的额外 center IP SAN（IPv4/IPv6 字面量；规范化去重；默认已含 127.0.0.1）
 #   EXTRA_SAN_IPS                         逗号/空格分隔的额外 connector IP SAN（仅连接器开发/验收；不加入 center）
 #
 # 产物（默认 tmp/certs/）：
@@ -33,7 +33,7 @@
 #
 # 约定：
 #   - 测试 CA 有效期 20 年（7300 天，2026-12-15 至 2046-12-10）；叶子证书有效期 365 天。
-#   - center SAN: 默认 DNS:localhost, IP:127.0.0.1，再加 CENTER_EXTRA_SAN_DNS / CENTER_EXTRA_SAN_IPS。
+#   - center SAN: 默认 DNS:localhost、IP:127.0.0.1、DNS:center.feedstock.internal，再加 CENTER_EXTRA_SAN_DNS / CENTER_EXTRA_SAN_IPS。
 #   - connector SAN: 默认 DNS:localhost, IP:127.0.0.1，加本机非回环 IPv4 与 EXTRA_SAN_IPS；
 #     不复用 center 的额外 SAN（避免连接器开发证书携带中心访问身份）。
 #   - 无效 SAN 项（空项、通配符、下划线、端口、CIDR、非法 IP 等）在写任何文件前报错并非零退出。
@@ -327,7 +327,7 @@ detect_local_ips() {
 }
 
 # center 与 connector 各自从默认 SAN 出发：CENTER_EXTRA_* 只进 center，EXTRA_SAN_IPS 只进 connector。
-CENTER_SANS=("DNS:localhost" "IP:127.0.0.1")
+CENTER_SANS=("DNS:localhost" "IP:127.0.0.1" "DNS:center.feedstock.internal")
 CONNECTOR_SANS=("DNS:localhost" "IP:127.0.0.1")
 mapfile -t LOCAL_IPS < <(detect_local_ips | awk '!seen[$0]++')
 for ip in "${LOCAL_IPS[@]}"; do

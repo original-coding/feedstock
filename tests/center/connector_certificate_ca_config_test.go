@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +16,21 @@ import (
 )
 
 // 本文件覆盖公开 CA 下载接口、部署 CA/私钥配置组合（签发开关）、启动配置校验与审计写入失败。
+
+func unsetEnvForTest(t *testing.T, key string) {
+	t.Helper()
+	old, ok := os.LookupEnv(key)
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatalf("unset %s: %v", key, err)
+	}
+	t.Cleanup(func() {
+		if ok {
+			_ = os.Setenv(key, old)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+}
 
 func auditRowCount(t *testing.T, h *Harness) int {
 	t.Helper()
@@ -277,9 +293,10 @@ func TestConnectorCertificateStartupConfig(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Run("defaults-and-unset", func(t *testing.T) {
+		unsetEnvForTest(t, "CONNECTOR_CERT_ALLOWED_DOMAINS")
 		for _, k := range []string{
 			"CONNECTOR_CA_CERT_FILE", "CONNECTOR_CA_KEY_FILE", "CONNECTOR_CERT_TTL",
-			"CONNECTOR_CERT_ALLOWED_DOMAINS", "CONNECTOR_CERT_ALLOWED_CIDRS", "CONNECTOR_CERT_MAX_SANS",
+			"CONNECTOR_CERT_ALLOWED_CIDRS", "CONNECTOR_CERT_MAX_SANS",
 		} {
 			t.Setenv(k, "")
 		}
@@ -294,8 +311,11 @@ func TestConnectorCertificateStartupConfig(t *testing.T) {
 		if cfg.ConnectorCertMaxSANs != 8 {
 			t.Errorf("default CONNECTOR_CERT_MAX_SANS=%d want 8", cfg.ConnectorCertMaxSANs)
 		}
-		if len(cfg.ConnectorCertAllowedDomains) != 0 || len(cfg.ConnectorCertAllowedCIDRs) != 0 {
-			t.Errorf("allowed domains/cidrs must default empty: %v %v", cfg.ConnectorCertAllowedDomains, cfg.ConnectorCertAllowedCIDRs)
+		if len(cfg.ConnectorCertAllowedDomains) != 1 || cfg.ConnectorCertAllowedDomains[0] != app.DefaultConnectorAllowedDomainSuffix {
+			t.Errorf("allowed domains default=%v want [%s]", cfg.ConnectorCertAllowedDomains, app.DefaultConnectorAllowedDomainSuffix)
+		}
+		if len(cfg.ConnectorCertAllowedCIDRs) != 0 {
+			t.Errorf("allowed cidrs must default empty: %v", cfg.ConnectorCertAllowedCIDRs)
 		}
 		if err := cfg.ValidateForServe(); err != nil {
 			t.Errorf("unconfigured connector cert feature must not fail startup: %v", err)

@@ -14,7 +14,9 @@ const VALID = {
   listen_port: 9443,
   tls_cert_file: '/abs/connector.crt',
   tls_key_file: '/abs/connector.key',
-  public_fetch_url: 'https://localhost:9443/v1/files/content',
+  public_fetch_origin: 'https://127.0.0.1:9443',
+  external_ip: '127.0.0.1',
+  extra_sans: [],
   local_api_url: 'https://127.0.0.1:9443',
   storage_dir: '/abs/storage',
   allowed_origins: ['https://localhost:8443'],
@@ -47,6 +49,8 @@ test('valid config parses and keeps all fields', () => {
   assert.equal(config.listen_port, 9443);
   assert.deepEqual(config.allowed_origins, ['https://localhost:8443']);
   assert.equal(config.heartbeat_interval_ms, 15000);
+  assert.equal(config.public_fetch_origin, 'https://127.0.0.1:9443');
+  assert.equal(config.external_ip, '127.0.0.1');
   assert.equal(config.local_api_url, 'https://127.0.0.1:9443');
   assert.equal(config.storage_dir, '/abs/storage');
   assert.equal(config.mcp_listen_port, 9444, 'mcp_listen_port defaults to listen_port + 1');
@@ -69,6 +73,8 @@ test('optional fields get documented defaults', () => {
   delete raw.allowed_origins;
   delete raw.ca_cert_file;
   const config = parseConfig(raw);
+  assert.equal(config.public_fetch_origin, 'https://127.0.0.1:9443');
+  assert.equal(config.external_ip, '127.0.0.1');
   assert.equal(config.local_api_url, 'https://127.0.0.1:9443');
   assert.equal(config.heartbeat_interval_ms, 15000);
   assert.deepEqual(config.allowed_origins, []);
@@ -157,7 +163,7 @@ test('rejects missing required fields', () => {
     'listen_port',
     'tls_cert_file',
     'tls_key_file',
-    'public_fetch_url',
+    'public_fetch_origin',
     'storage_dir',
     'software_version',
   ]) {
@@ -175,8 +181,11 @@ test('rejects unknown fields (typos) and never echoes credential values', () => 
 test('rejects non-https endpoints and malformed URLs', () => {
   expectConfigError(() => parse({ center_url: 'http://localhost:8443' }), 'center_url');
   expectConfigError(() => parse({ center_url: 'not a url' }), 'center_url');
-  expectConfigError(() => parse({ public_fetch_url: 'http://localhost:9443/v1/files/content' }), 'public_fetch_url');
-  expectConfigError(() => parse({ public_fetch_url: 'https://localhost:9443/' + 'a'.repeat(2100) }), 'public_fetch_url');
+  expectConfigError(() => parse({ public_fetch_origin: 'http://127.0.0.1:9443' }), 'public_fetch_origin');
+  expectConfigError(() => parse({ public_fetch_origin: 'https://127.0.0.1:9443/' + 'a'.repeat(2100) }), 'public_fetch_origin');
+  expectConfigError(() => parse({ public_fetch_origin: 'https://127.0.0.1:9443/v1/files/content' }), 'public_fetch_origin');
+  expectConfigError(() => parse({ external_ip: 'not-an-ip' }), 'external_ip');
+  expectConfigError(() => parse({ extra_sans: ['connector.example.test'] }), 'extra_sans[0]');
   expectConfigError(() => parse({ local_api_url: 'http://127.0.0.1:9443' }), 'local_api_url');
   expectConfigError(() => parse({ local_api_url: 'not a url' }), 'local_api_url');
 });

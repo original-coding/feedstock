@@ -317,7 +317,8 @@ export function ConnectorsPage() {
   "center_url": "${window.location.origin}",
   "ca_cert_file": "/path/to/ca.crt",
   "listen_port": 9443,
-  "public_fetch_url": "https://localhost:9443/v1/files/content",
+  "public_fetch_origin": "https://127.0.0.1:9443",
+  "external_ip": "127.0.0.1",
   "allowed_origins": ["${window.location.origin}"],
   "storage_dir": "/path/to/storage"
 }`}</pre>

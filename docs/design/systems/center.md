@@ -50,7 +50,7 @@
 
 ### 2.4 部署 CA 与连接器证书签发
 
-- 中心读取部署 CA 证书/私钥（只读文件挂载）与 SAN 策略配置；仅当证书与私钥同时有效时启用签发，未启用时返回 503 `connector.certificate_unavailable`，不静默生成 CA 或降级。
+- 中心读取部署 CA 证书/私钥（只读文件挂载）与 SAN 策略配置；仅当证书与私钥同时有效时启用签发，未启用时返回 503 `connector.certificate_unavailable`，不静默生成 CA 或降级。默认允许连接器自动域名后缀 `feedstock-connector.internal`；允许的浏览器 Origin 由主 `WEB_ORIGIN` 与中心证书 SAN 推导。
 - `GET /api/v1/ca` 公开返回部署 CA/信任链（无认证、不写审计）；`POST /api/v1/connectors/certificate/issue` 仅连接器所有者或管理员调用，校验证书请求与受限 SAN（loopback、请求来源 IP、部署允许域名/CIDR，排除中心自身访问身份与保留名），在内存签发短期 `serverAuth` 叶子证书，不保存证书/私钥、不提供 CRL/OCSP。
 - 签发动作写 `connector.certificate_issue` 审计（成功 allow/已认证失败 deny，不记录公钥、证书、SAN、私钥或 CA 路径）；签发不改变连接器所有权或业务权限（[ADR-0011](../../adr/0011-deployment-ca-and-connector-enrollment.md)）。
 

@@ -13,6 +13,7 @@
 5. **SAN 只按受限范围签发**：证书 SAN 与请求（规范化后）完全一致，不自动追加名字；中心按“loopback、请求来源 IP、部署允许域名后缀、部署允许 CIDR”的并集放行，并强制排除中心自身访问身份与保留名/IP。中心侧校验是权威控制，部署 CA 的 X.509 name constraints 仅作纵深防御。
 6. **指纹与信任引导固定**：证书指纹统一为 DER 编码的 SHA-256 小写十六进制（64 字符、无冒号、无前缀）。`GET /api/v1/ca` 响应头 `X-Feedstock-CA-SHA256` 给出部署 CA（PEM 首张证书）指纹；签发响应 `fingerprint_sha256` 给出叶子证书指纹。连接器 `setup`/安装器必须把 CA 指纹与安装器输出的指纹或预先提供的 CA 文件/指纹核对后再信任，或显式选择已配置的系统信任库（`--ca-source system`，以系统信任根校验中心 TLS）；仅下载成功不构成信任。
 7. **签发接口写审计**：`connector.certificate_issue` 记录成功 `allow`/失败 `deny`，resource 为 `connector`（`id=<connector_id>`），不记录公钥、证书、SAN 或私钥内容；`GET /api/v1/ca` 是公开非秘密端点，不写审计。
+8. **自动连接器域名与证书 SAN 派生**：连接器证书 SAN 由 `setup` 自动派生为 loopback、`<SHA-256(connector_id)[:8]>.feedstock-connector.internal`、`external_ip`（默认 `127.0.0.1`）及可选 `extra_sans`；中心与安装器默认允许 `feedstock-connector.internal` 后缀。`public_fetch_origin` 默认 `https://<external_ip>:<listen_port>`，固定路径 `/v1/files/content` 不进入配置。中心证书始终包含 loopback 与 `center.feedstock.internal`；证书 SAN 中的全部中心地址同时作为允许的浏览器 Origin（连接器 `allowed_origins` 默认据此推导，可手工增补），各 Origin 会话按 host-only Cookie 独立。
 
 ## 1. 信任模式与材料
 
@@ -59,25 +60,32 @@
 
 补充约束：
 
-- `CONNECTOR_CERT_ALLOWED_DOMAINS` 与 `CONNECTOR_CERT_ALLOWED_CIDRS` 默认均为空；空值只允许 loopback 与请求来源 IP，不隐式允许任何部署域名或网段。
+- 中心进程未设置 `CONNECTOR_CERT_ALLOWED_DOMAINS` 时默认允许连接器自动域名后缀 `feedstock-connector.internal`；显式设置为空串可清空默认允许域名。`CONNECTOR_CERT_ALLOWED_CIDRS` 默认为空。安装器默认同样包含该后缀，并按非 loopback DNS 访问主机补充该主机。
 - 配置校验必须拒绝 `0.0.0.0/0`、`::/0`、通配符/前导点/空项等宽松项，避免把受限签发退化为任意域名/IP；非法配置在启动时失败，不静默忽略。
-- SAN 请求不提供任意输入入口：连接器 `setup` 只从实际 `public_fetch_url` 主机/监听地址与 loopback 派生 SAN，不提供“任意 SAN”参数。
+- 连接器 `setup` 不提供任意 SAN 输入：主 SAN 集合由 loopback、自动连接器域名、`external_ip`、非通配 `listen_host` 与已配置的 `extra_sans` 自动派生；`--extra-san` 仅用于显式追加其他可达 DNS/IP，仍须通过中心的允许域名/CIDR 与中心身份排除规则。`public_fetch_origin` 的主机必须落在派生集合中。
 - 默认不允许公网任意域名或无法验证控制权的域名；需要这类证书或部署域名必须与中心访问主机名共用且无法使用独立连接器主机名/IP 时，改用组织 CA 预签证书。
 
 ### 4.2 同机 Linux 部署与“中心访问主机名 == 部署域名”的取舍
 
 同一 CA 既签中心证书又签连接器证书。如果连接器证书可以携带中心自身访问主机名/IP，被攻陷的连接器就可能以中心身份对客户端冒充中心；因此**非 loopback 的中心访问主机名/IP 一律不得作为连接器 SAN**，即使它等于部署域名或请求来源 IP。取舍如下：
 
-- **同机默认可用**：中心与连接器同机时，Linux 容器连接器的 `public_fetch_url` 默认使用 `https://localhost:9044/v1/files/content`，Windows 独立包连接器默认使用 `9045`（或 `127.0.0.1`/`::1`）。loopback 属于 4.1 的例外，不受中心访问身份限制，因此即使中心 `WEB_ORIGIN` 为 `https://localhost:8443` 也能正常签发并访问。
-- **中心访问主机名与部署域名相同**（例如中心 `https://feedstock.example.internal:8443`，部署域名为 `feedstock.example.internal`）：该裸主机名是中心访问身份，**不能**作为连接器 SAN。跨设备访问连接器应使用部署域名下独立的连接器主机名（如 `connector.feedstock.example.internal`，需 DNS/主机记录指向连接器主机；域名后缀配置 `feedstock.example.internal` 即允许其子域），或使用不属于中心访问身份、且在允许 CIDR 内的主机 IP。`setup` 必须按实际 `public_fetch_url` 派生 SAN；中心拒绝时返回 `connector.certificate_san_not_allowed` 并给出可操作提示（改用独立主机名/loopback 或已有证书）。
+- **同机默认可用**：中心与连接器同机时，连接器 `external_ip` 默认 `127.0.0.1`，`public_fetch_origin` 默认 `https://127.0.0.1:<端口>`（Linux 容器默认 `9044`、Windows 独立包默认 `9045`）。loopback 属于 4.1 的例外，不受中心访问身份限制，因此即使中心主 `WEB_ORIGIN` 为 `https://localhost:8443` 也能正常签发并访问；证书同时包含确定性连接器自动域名与 loopback。
+- **中心访问主机名与部署域名相同**（例如中心 `https://feedstock.example.internal:8443`，部署域名为 `feedstock.example.internal`）：该裸主机名是中心访问身份，**不能**作为连接器 SAN。跨设备访问连接器应使用部署域名下独立的连接器主机名（如 `connector.feedstock.example.internal`，需 DNS/主机记录指向连接器主机；域名后缀配置 `feedstock.example.internal` 即允许其子域），或使用不属于中心访问身份、且在允许 CIDR 内的主机 IP。`setup` 必须按自动派生集合覆盖实际 `public_fetch_origin` 的主机（默认用 `external_ip`；独立主机名/IP 通过 `extra_sans` 追加），中心拒绝时返回 `connector.certificate_san_not_allowed` 并给出可操作提示（改用独立主机名/loopback、追加 extra SAN 或已有证书）。
 - **中心按 IP 访问**（如 `https://192.168.1.10:8443`）：同机连接器使用 loopback 仍可用；跨设备若连接器也必须使用 `192.168.1.10`，该 IP 属中心访问身份，不能签发，应改用独立连接器主机名、另一个 IP，或组织 CA 预签证书。
-- **安装器配置**：安装器应把部署域名写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`（供连接器子域使用），把连接器所在网段/主机 IP 写入 `CONNECTOR_CERT_ALLOWED_CIDRS`（不包含中心身份 IP 的冲突仍会被中心自身身份规则拒绝）；仅需同机 loopback 时可留空。`WEB_ORIGIN` 与中心证书 SAN 应包含中心实际访问主机名，中心据此计算禁止集合。
+- **安装器配置**：安装器默认把 `feedstock-connector.internal` 写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`；访问主机为非 loopback DNS 时再加入该主机（供连接器子域使用）。连接器额外使用的网段/主机 IP 写入 `CONNECTOR_CERT_ALLOWED_CIDRS`（命中中心身份的 IP 仍会被中心自身身份规则拒绝）。`--allowed-cidrs` 是连接器 IP SAN 白名单，不是 mTLS；中心自身证书的额外固定 IP SAN 由安装器 `--extra-san-ips` 加入中心证书，与连接器白名单分开。`WEB_ORIGIN` 与中心证书 SAN 应包含中心实际访问主机名及默认 `center.feedstock.internal`，中心据此计算禁止集合与允许的浏览器 Origin。
 
 ### 4.3 name constraints 纵深防御
 
 - 自签部署 CA 可在 CA 证书中携带 X.509 name constraints（permitted DNS/IP），与部署允许域名/CIDR 对齐，作为客户端校验的纵深防御；组织 CA 由其自身策略决定。name constraints 不是唯一控制，**中心侧 SAN 裁决始终权威**：部分客户端不强制 IP name constraints 或忽略约束扩展，且同一 CA 也签发中心证书。
 - 若部署 CA 带 name constraints，必须同时覆盖中心证书 SAN（否则中心证书会被严格客户端拒绝）与允许的连接器范围；中心访问身份排除仍由第 4.1 节执行。
 - name constraints 的具体生成由部署安装器/组织 CA 决定，不改变本契约的请求、响应与错误码。
+
+### 4.4 浏览器 Origin 与连接器 `allowed_origins`
+
+- 中心主 `WEB_ORIGIN` 默认 `https://localhost:9043`；中心证书始终包含 loopback、`center.feedstock.internal`、通过 `--host` 指定的访问主机与 `--extra-san-ips` 追加的固定 IP。中心启动时把证书中全部 DNS/IP SAN（按主 `WEB_ORIGIN` 的 scheme 与端口）加入允许的浏览器 Origin；Web 登录、写接口 `Origin` 校验、OAuth 授权回调与 token 换票均接受这些 Origin。
+- 浏览器 Cookie 按 host-only 作用域隔离，因此通过中心域名与不同 IP 访问时各自独立登录；中心不要求所有访问都经过单一 origin 或反向代理。
+- 连接器 `setup` 从中心 TLS 证书 SAN 推导全部中心 Origin 作为默认 `allowed_origins`，允许保留已有/手工增补；浏览器直连连接器取数时，连接器证书 SAN 需覆盖实际访问地址，浏览器需信任部署 CA。
+- 程序不修改客户端 hosts；需要在客户端解析 `center.feedstock.internal`、连接器自动域名或自定义域名时，由用户按输出提示在 Windows `C:\Windows\System32\drivers\etc\hosts` 或 Linux/macOS `/etc/hosts` 添加 `<IP> <域名>`。
 
 ## 5. 指纹定义与信任引导
 
@@ -134,13 +142,13 @@ fp := hex.EncodeToString(sum[:])
 | `CONNECTOR_CERT_ALLOWED_CIDRS` | 空 | 逗号分隔的 IPv4/IPv6 CIDR；必须拒绝 `0.0.0.0/0`、`::/0` 与空项。空值不额外允许任何网段（loopback 与请求来源 IP 仍按 4.1 允许）。非法项启动失败。 |
 | `CONNECTOR_CERT_MAX_SANS` | `8` | 单次请求允许的 SAN 数量上限；整数 `1..8`（契约 JSON Schema 固定上限 8）；配置更小值时超出返回 `422 validation.failed`（`code=too_many`）；越界启动失败。 |
 
-中心自身访问身份不需要新增变量：由 `WEB_ORIGIN` 的主机名与 `TLS_CERT_FILE` 中非 loopback SAN 推导（未配置 `TLS_CERT_FILE` 时仅使用 `WEB_ORIGIN` 主机名）。`CONNECTOR_CA_CERT_FILE`、`CONNECTOR_CA_KEY_FILE`、`CONNECTOR_CERT_TTL`、`CONNECTOR_CERT_ALLOWED_DOMAINS`、`CONNECTOR_CERT_ALLOWED_CIDRS`、`CONNECTOR_CERT_MAX_SANS` 仅由中心进程读取。
+中心自身访问身份不需要新增变量：由 `WEB_ORIGIN` 的主机名与 `TLS_CERT_FILE` 中非 loopback SAN 推导（未配置 `TLS_CERT_FILE` 时仅使用 `WEB_ORIGIN` 主机名）。允许的浏览器 Origin 同样从 `TLS_CERT_FILE` 的 DNS/IP SAN 推导（未配置时仅有 `WEB_ORIGIN`）。`CONNECTOR_CA_CERT_FILE`、`CONNECTOR_CA_KEY_FILE`、`CONNECTOR_CERT_TTL`、`CONNECTOR_CERT_ALLOWED_DOMAINS`、`CONNECTOR_CERT_ALLOWED_CIDRS`、`CONNECTOR_CERT_MAX_SANS` 仅由中心进程读取。
 
 证书脚本与安装器约定：
 
-- `CENTER_EXTRA_SAN_DNS`、`CENTER_EXTRA_SAN_IPS`：`scripts/gen-certs.sh` 为中心证书追加的 DNS/IP SAN（逗号分隔，去重、校验基本格式；不替代默认 `localhost`/`127.0.0.1`）。安装器把中心实际访问主机写入这两个变量，并令 `WEB_ORIGIN` 与访问地址一致。
+- `CENTER_EXTRA_SAN_DNS`、`CENTER_EXTRA_SAN_IPS`：`scripts/gen-certs.sh` 为中心证书追加的 DNS/IP SAN（逗号分隔，去重、校验基本格式；不替代默认 `localhost`/`127.0.0.1`/`center.feedstock.internal`）。`gen-certs.sh` 默认已包含 `center.feedstock.internal`；安装器再把访问主机与 `--extra-san-ips` 写入对应变量。`WEB_ORIGIN` 以访问主机为准，证书其他 SAN 作为额外允许的浏览器 Origin。
 - `FEEDSTOCK_CA_CERT`、`FEEDSTOCK_CA_KEY`：`scripts/gen-certs.sh` 的 CA 来源覆盖（自签部署 CA 或组织 CA）；安装器生成/提供部署 CA 时通过它们让中心证书与连接器证书由同一 CA 签发。
-- `EXTRA_SAN_IPS`：`scripts/gen-certs.sh` 连接器开发/验收证书的额外 IP SAN，保持既有测试用途；自动签发路径的连接器 SAN 由 `setup` 按实际访问地址派生，不使用任意 SAN 输入。
+- `EXTRA_SAN_IPS`：`scripts/gen-certs.sh` 连接器开发/验收证书的额外 IP SAN，保持既有测试用途；自动签发路径的连接器 SAN 由 `setup` 按实际访问地址派生；`--extra-san` 仅追加显式额外 SAN。
 
 ## 7. 后果与限制
 

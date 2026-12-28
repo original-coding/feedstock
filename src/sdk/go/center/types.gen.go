@@ -491,7 +491,9 @@ type AuthorizationCodeTokenRequest struct {
 	Code         string                                 `json:"code"`
 	CodeVerifier string                                 `json:"code_verifier"`
 	GrantType    AuthorizationCodeTokenRequestGrantType `json:"grant_type"`
-	RedirectUri  string                                 `json:"redirect_uri"`
+
+	// RedirectUri 必须与授权请求使用的允许 Web origin 回调地址一致。
+	RedirectUri string `json:"redirect_uri"`
 }
 
 // AuthorizationCodeTokenRequestClientId defines model for AuthorizationCodeTokenRequest.ClientId.
@@ -1154,8 +1156,10 @@ type PatchGroupParams struct {
 
 // OauthAuthorizeParams defines parameters for OauthAuthorize.
 type OauthAuthorizeParams struct {
-	ResponseType        OauthAuthorizeParamsResponseType        `form:"response_type" json:"response_type"`
-	ClientId            OauthAuthorizeParamsClientId            `form:"client_id" json:"client_id"`
+	ResponseType OauthAuthorizeParamsResponseType `form:"response_type" json:"response_type"`
+	ClientId     OauthAuthorizeParamsClientId     `form:"client_id" json:"client_id"`
+
+	// RedirectUri 必须等于允许的 Web origin 下的 /oauth/callback；允许列表由 WEB_ORIGIN 与中心证书 SAN 决定。
 	RedirectUri         string                                  `form:"redirect_uri" json:"redirect_uri"`
 	CodeChallenge       string                                  `form:"code_challenge" json:"code_challenge"`
 	CodeChallengeMethod OauthAuthorizeParamsCodeChallengeMethod `form:"code_challenge_method" json:"code_challenge_method"`

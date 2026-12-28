@@ -41,6 +41,7 @@ import { getFreePort } from '../test/helpers/stack';
 import { makeTempDir, removeDir } from '../test/helpers/tmp';
 import { loadConfig } from '../src/config';
 import { certificateFingerprint } from '../src/setup-tls';
+import { fetchUrlFromOrigin } from '../src/endpoints';
 import {
   expectedArchiveSha256,
   forbiddenPackageViolations,
@@ -736,7 +737,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     );
     const hb = setupCenter.heartbeats[0];
     if (hb.connector_id !== connector.connector_id) throw new Error('heartbeat used the wrong connector id');
-    if (hb.json?.fetch_url !== cfg.public_fetch_url) throw new Error('heartbeat fetch_url does not match connector.json');
+    if (hb.json?.fetch_url !== fetchUrlFromOrigin(cfg.public_fetch_origin)) throw new Error('heartbeat fetch_url does not match connector.json');
 
     const setupDataDir = join(setupBase, 'ingest files');
     mkdirSync(setupDataDir, { recursive: true });
@@ -810,7 +811,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       mcp_listen_port: mcpPort,
       tls_cert_file: certs.connectorCert,
       tls_key_file: certs.connectorKey,
-      public_fetch_url: `https://localhost:${port}/v1/files/content`,
+      public_fetch_origin: `https://127.0.0.1:${port}`,
       storage_dir: storageDir,
       allowed_origins: ['https://web.test'],
       software_version: pkg.version,

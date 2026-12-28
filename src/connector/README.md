@@ -98,7 +98,9 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
   --ca-fingerprint <64位小写hex> \
   --username alice --password-file /run/secrets/center-password \
   --listen-host 0.0.0.0 --listen-port 9044 --mcp-port 9045 \
-  --public-fetch-url https://connector.example.internal:9044/v1/files/content
+  --external-ip 192.168.1.20 \
+  --public-fetch-origin https://connector.example.internal:9044 \
+  --extra-san dns:connector.example.internal
 ./bin/feedstock-connector serve --config "/etc/feedstock/connector/connector.json"
 ./bin/feedstock-connector ingest \
   --config "/etc/feedstock/connector/connector.json" \
@@ -109,7 +111,7 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
 - 包内 CLI 的 `serve` 与 `ingest` 使用 `--config`/`--pat-file`，属于未安装/手工排障入口；agent 接入使用 `feedstock-connector-ingest --request`（配置与 PAT 由工具自己读取），运维管理使用全局 CLI `feedstock-connector`。
 - `--request -` 从 stdin 读取；PAT 优先级 `--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`。成功时 stdout 输出 ingest-result JSON（退出码 0）；请求/API/网络错误退出码 1；用法或配置错误退出码 2。
 - `setup` 不启动服务；CA 指纹核对、系统信任、已有证书/组织 CA、所有权约束与续期见 `docs/connector-setup.md`。
-- 取数由中心签发一次性 ticket 后，调用方直连 `POST <public_fetch_url>?file_id=<uuid>`，请求头 `Authorization: Bearer <ticket>`；连接器先向中心核销再流式返回完整文件。宿主机下载由 agent 工具 `feedstock-connector-download` 完成（校验 SHA-256 并原子写入 `--out` 目标；统一入口 `feedstock-connector download` 委托同一实现）；本地 MCP 不提供下载工具。
+- 取数由中心签发一次性 ticket 后，调用方直连 `POST <public_fetch_origin>/v1/files/content?file_id=<uuid>`，请求头 `Authorization: Bearer <ticket>`；固定路径由连接器发布版本定义、不进入配置；连接器先向中心核销再流式返回完整文件。宿主机下载由 agent 工具 `feedstock-connector-download` 完成（校验 SHA-256 并原子写入 `--out` 目标；统一入口 `feedstock-connector download` 委托同一实现）；本地 MCP 不提供下载工具。
 - 本地 MCP 与 `feedstock-connector-download`/`feedstock-connector-ingest` 使用 `data/secrets/pat.txt` 中的连接器 PAT；`feedstock-connector mcp config [--client|--json]` 离线输出本地 MCP 配置（HTTP 回环 URL、PAT、数据目录、下载命令与 `mcpServers` 片段，含敏感 PAT；`--json` 的 CA 字段供 CLI HTTPS 与手动 CA 信任，不用于 MCP）；MCP 端口取 `connector.json` 的 `mcp_listen_port`，默认 `listen_port + 1`（Linux 9045，Windows 9046）。
 - `local_disk_path` 位于连接器主机；容器形态由 `feedstock-connector-ingest` 把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求后经 serve 本地 API 提交（不挂载宿主源文件；相对路径按当前工作目录解析，`/data` 或 `/data/...` 保持原样；该写入由调用方沙箱授权）；独立包/Windows 直接读取宿主路径。控制入口的 `ingest` 保留供运维直接使用。
 

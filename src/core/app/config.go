@@ -22,6 +22,7 @@ type Config struct {
 	TLSCertFile string
 	TLSKeyFile  string
 	WebOrigin   string
+	WebOrigins  []string
 	WebDistDir  string
 
 	// 认证与令牌
@@ -89,53 +90,56 @@ const (
 	DefaultConnectorOfflineAfter = 60 * time.Second
 	DefaultConnectorCertTTL      = 720 * time.Hour
 	DefaultConnectorCertMaxSANs  = 8
-	DefaultAdminUsername         = "admin"
-	DefaultAdminPasswordFile     = "tmp/admin-initial-password"
-	DefaultEmbeddingURL          = "http://127.0.0.1:8080"
-	DefaultEmbeddingTimeout      = 10 * time.Second
-	DefaultSemanticMinScore      = 0.50
-	DefaultMetadataMinScore      = 0.58
-	DefaultRRFK                  = 5
-	DefaultCandidateK            = 100
-	DefaultLexicalWeight         = 1.0
-	DefaultMetadataWeight        = 1.0
-	DefaultSemanticWeight        = 1.0
-	DefaultLogLevel              = "info"
-	DefaultDatabaseURL           = "postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable"
+	// DefaultConnectorAllowedDomainSuffix 是连接器自动域名后缀；安装器与中心默认允许该后缀。
+	DefaultConnectorAllowedDomainSuffix = "feedstock-connector.internal"
+	DefaultAdminUsername                = "admin"
+	DefaultAdminPasswordFile            = "tmp/admin-initial-password"
+	DefaultEmbeddingURL                 = "http://127.0.0.1:8080"
+	DefaultEmbeddingTimeout             = 10 * time.Second
+	DefaultSemanticMinScore             = 0.50
+	DefaultMetadataMinScore             = 0.58
+	DefaultRRFK                         = 5
+	DefaultCandidateK                   = 100
+	DefaultLexicalWeight                = 1.0
+	DefaultMetadataWeight               = 1.0
+	DefaultSemanticWeight               = 1.0
+	DefaultLogLevel                     = "info"
+	DefaultDatabaseURL                  = "postgres://feedstock:feedstock@127.0.0.1:55432/feedstock_test?sslmode=disable"
 )
 
 // DefaultConfig 返回一份带默认值的配置（不含环境变量读取）。
 func DefaultConfig() *Config {
 	return &Config{
-		DatabaseURL:           DefaultDatabaseURL,
-		HTTPAddr:              DefaultHTTPAddr,
-		WebOrigin:             DefaultWebOrigin,
-		WebDistDir:            DefaultWebDistDir,
-		JWTIssuer:             DefaultJWTIssuer,
-		JWTAudience:           DefaultJWTAudience,
-		JWTAccessTTL:          DefaultJWTAccessTTL,
-		RefreshTTL:            DefaultRefreshTTL,
-		SessionTTL:            DefaultSessionTTL,
-		OAuthCodeTTL:          DefaultOAuthCodeTTL,
-		CookieSecure:          true,
-		GrantPendingTTL:       DefaultGrantPendingTTL,
-		GrantDefaultDays:      DefaultGrantDefaultDays,
-		TicketTTL:             DefaultTicketTTL,
-		ConnectorOfflineAfter: DefaultConnectorOfflineAfter,
-		ConnectorCertTTL:      DefaultConnectorCertTTL,
-		ConnectorCertMaxSANs:  DefaultConnectorCertMaxSANs,
-		AdminUsername:         DefaultAdminUsername,
-		AdminPasswordFile:     DefaultAdminPasswordFile,
-		EmbeddingURL:          DefaultEmbeddingURL,
-		EmbeddingTimeout:      DefaultEmbeddingTimeout,
-		SemanticMinScore:      DefaultSemanticMinScore,
-		MetadataMinScore:      DefaultMetadataMinScore,
-		RRFK:                  DefaultRRFK,
-		CandidateK:            DefaultCandidateK,
-		LexicalWeight:         DefaultLexicalWeight,
-		MetadataWeight:        DefaultMetadataWeight,
-		SemanticWeight:        DefaultSemanticWeight,
-		LogLevel:              DefaultLogLevel,
+		DatabaseURL:                 DefaultDatabaseURL,
+		HTTPAddr:                    DefaultHTTPAddr,
+		WebOrigin:                   DefaultWebOrigin,
+		WebDistDir:                  DefaultWebDistDir,
+		JWTIssuer:                   DefaultJWTIssuer,
+		JWTAudience:                 DefaultJWTAudience,
+		JWTAccessTTL:                DefaultJWTAccessTTL,
+		RefreshTTL:                  DefaultRefreshTTL,
+		SessionTTL:                  DefaultSessionTTL,
+		OAuthCodeTTL:                DefaultOAuthCodeTTL,
+		CookieSecure:                true,
+		GrantPendingTTL:             DefaultGrantPendingTTL,
+		GrantDefaultDays:            DefaultGrantDefaultDays,
+		TicketTTL:                   DefaultTicketTTL,
+		ConnectorOfflineAfter:       DefaultConnectorOfflineAfter,
+		ConnectorCertTTL:            DefaultConnectorCertTTL,
+		ConnectorCertMaxSANs:        DefaultConnectorCertMaxSANs,
+		ConnectorCertAllowedDomains: []string{DefaultConnectorAllowedDomainSuffix},
+		AdminUsername:               DefaultAdminUsername,
+		AdminPasswordFile:           DefaultAdminPasswordFile,
+		EmbeddingURL:                DefaultEmbeddingURL,
+		EmbeddingTimeout:            DefaultEmbeddingTimeout,
+		SemanticMinScore:            DefaultSemanticMinScore,
+		MetadataMinScore:            DefaultMetadataMinScore,
+		RRFK:                        DefaultRRFK,
+		CandidateK:                  DefaultCandidateK,
+		LexicalWeight:               DefaultLexicalWeight,
+		MetadataWeight:              DefaultMetadataWeight,
+		SemanticWeight:              DefaultSemanticWeight,
+		LogLevel:                    DefaultLogLevel,
 	}
 }
 
@@ -150,6 +154,7 @@ func LoadConfig() (*Config, error) {
 	cfg.TLSCertFile = envString("TLS_CERT_FILE", "")
 	cfg.TLSKeyFile = envString("TLS_KEY_FILE", "")
 	cfg.WebOrigin = strings.TrimRight(envString("WEB_ORIGIN", cfg.WebOrigin), "/")
+	cfg.WebOrigins = []string{cfg.WebOrigin}
 	cfg.WebDistDir = envString("WEB_DIST_DIR", cfg.WebDistDir)
 
 	cfg.JWTSecret = os.Getenv("JWT_SECRET")
@@ -184,13 +189,17 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	// 部署 CA 与连接器证书签发（默认全部关闭；显式配置非法在 ValidateForServe 中启动失败）。
+	// 部署 CA 与连接器证书签发（CA 材料默认未配置，签发功能关闭；默认允许连接器自动域名后缀；
+	// 显式配置非法在 ValidateForServe 中启动失败）。
 	cfg.ConnectorCACertFile = envString("CONNECTOR_CA_CERT_FILE", "")
 	cfg.ConnectorCAKeyFile = envString("CONNECTOR_CA_KEY_FILE", "")
 	if cfg.ConnectorCertTTL, err = envDuration("CONNECTOR_CERT_TTL", cfg.ConnectorCertTTL); err != nil {
 		return nil, err
 	}
-	cfg.ConnectorCertAllowedDomains = envList("CONNECTOR_CERT_ALLOWED_DOMAINS")
+	// 未设置时使用默认连接器自动域名后缀；显式设置为空串可清空默认允许域名。
+	if _, ok := os.LookupEnv("CONNECTOR_CERT_ALLOWED_DOMAINS"); ok {
+		cfg.ConnectorCertAllowedDomains = envList("CONNECTOR_CERT_ALLOWED_DOMAINS")
+	}
 	cfg.ConnectorCertAllowedCIDRs = envList("CONNECTOR_CERT_ALLOWED_CIDRS")
 	if cfg.ConnectorCertMaxSANs, err = envInt("CONNECTOR_CERT_MAX_SANS", cfg.ConnectorCertMaxSANs); err != nil {
 		return nil, err

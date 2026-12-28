@@ -136,7 +136,7 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
   - Chrome/Edge 设置 → 隐私和安全 → 安全 → 管理证书 → 受信任的根证书颁发机构 → 导入，然后**重启浏览器**。
   - 如使用 NSS 共享库（`~/.pki/nssdb`）：`certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n feedstock-test-ca -i docker/certs/test-ca.crt`（`libnss3-tools`）。
 - **Edge 人工导入（Windows）**：与 Chrome 共用 Windows 证书存储；导入后重启 Edge。
-- **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://localhost:9443`（或 `public_fetch_url`）；`connector.crt` 与 `center.crt` 由同一测试 CA 签发，因此信任该 CA 后两者都受信任。
+- **浏览器直接访问连接器**：Web 下载由浏览器直连 `https://127.0.0.1:9443`（或 `public_fetch_origin`/证书覆盖的其他地址）；`connector.crt` 与 `center.crt` 由同一测试 CA 签发，因此信任该 CA 后两者都受信任。
 - **Playwright/自动化**：仅测试环境使用 `ignoreHTTPSErrors: true` 或 `--ignore-certificate-errors`；**不得**把忽略证书校验带入生产/人工验收结论。
 - 跨设备访问：连接器证书 SAN 需包含调用方访问使用的 IP/DNS（`EXTRA_SAN_IPS` 或 `setup` 自动签发），且防火墙放行 9443/9444；见第 11 节。
 
@@ -144,7 +144,7 @@ openssl x509 -in tmp/certs/connector.crt -noout -ext subjectAltName
 
 真实/人工部署不使用仓库固定测试 CA，而由中心安装器或部署方管理信任根（完整步骤见 [center-install.md](center-install.md) 与 [connector-setup.md](connector-setup.md)）：
 
-- **自签部署 CA（快速部署默认）**：安装器生成部署独占 CA（`CN=feedstock Deployment CA`），用同一 CA 签发中心 TLS 证书（SAN 含实际访问主机）与连接器短期证书；`WEB_ORIGIN` 与访问地址一致。
+- **自签部署 CA（快速部署默认）**：安装器生成部署独占 CA（`CN=feedstock Deployment CA`），用同一 CA 签发中心 TLS 证书（SAN 含 loopback、`center.feedstock.internal`、实际访问主机与 `--extra-san-ips`）与连接器短期证书；主 `WEB_ORIGIN` 与访问地址一致，证书全部 SAN 同时作为允许的浏览器 Origin。
 - **组织 CA（生产推荐）**：使用组织 CA 签发中心证书；提供 CA 证书与私钥时中心可自动签发连接器证书，只提供 CA 证书时关闭签发（连接器使用组织预签证书或外部签发流程，`--tls-cert-file`/`--tls-key-file`）。
 - **公开 CA 下载**：`GET /api/v1/ca`（无认证、`application/pem-certificate-chain`、`Cache-Control: no-store`、响应头 `X-Feedstock-CA-SHA256`），只返回 CA 证书/信任链，不含私钥，不写审计；连接器 `setup`、本地 MCP 客户端与 `download` 运维必须核对指纹后再信任。
 - **签发接口**：`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`，仅连接器所有者或管理员可调用（JWT/PAT；连接器凭据不能调用）；校验请求与受限 SAN 后签发 `serverAuth` 叶子证书，写 `connector.certificate_issue` 审计，不保存证书/私钥、不提供查询/吊销。SAN 只允许 loopback、请求来源 IP、部署允许域名后缀与允许 CIDR，并排除中心自身访问身份与保留名；完整规则与错误码见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/errors.md](../spec/errors.md)。
@@ -222,7 +222,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | --- | --- | --- |
 | `CENTER_PORT` | `8443` | center 宿主机发布端口（容器内固定 8443） |
 | `HOST_GID` | 运行 `dev-up.sh` 的用户主组（`id -g`，通常 `1000`） | center 容器主组（uid 固定 10001），使容器可读取 `tmp/certs` 下 `0640` 私钥；换用户/重跑 `gen-certs.sh` 后保持一致 |
-| `WEB_ORIGIN` | `https://localhost:${CENTER_PORT}` | 浏览器/Origin 校验基准；cookie 写接口带 `Origin` 时必须等于它；OAuth redirect_uri 固定为 `${WEB_ORIGIN}/oauth/callback` |
+| `WEB_ORIGIN` | `https://localhost:${CENTER_PORT}` | 主浏览器 Origin；允许的 Origin 列表为主 `WEB_ORIGIN` 与中心证书 SAN 全部中心地址；Cookie 写接口的 `Origin` 与 OAuth `redirect_uri` 必须命中该列表，各 Origin 独立登录 |
 | `JWT_SECRET` | 随机 64 hex（首次生成） | HS256 签名密钥，≥32 字符；必须保密；更换后旧 access token 失效 |
 | `ADMIN_USERNAME` | `admin` | 预置管理员用户名 |
 | `ADMIN_INITIAL_PASSWORD` | 随机（首次生成） | 仅首次初始化 admin 生效；须满足密码策略；为空时由中心随机生成 |
@@ -248,16 +248,17 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 | --- | --- | --- |
 | `CENTER_EXTRA_SAN_DNS` / `CENTER_EXTRA_SAN_IPS` | 空 | `scripts/gen-certs.sh` 为中心证书追加的 DNS/IP SAN（逗号分隔、去重、校验格式）；不替代默认 `localhost`/`127.0.0.1`；安装器把实际访问主机写入 |
 | `FEEDSTOCK_CA_CERT` / `FEEDSTOCK_CA_KEY` | 仓库固定测试 CA | `scripts/gen-certs.sh` 的 CA 来源（自签部署 CA 或组织 CA）；须同时设置；安装器用同一 CA 签发中心与连接器证书 |
-| `EXTRA_SAN_IPS` | 空 | 连接器开发/验收证书的额外 IP SAN；自动签发路径的连接器 SAN 由 `setup` 按实际访问地址派生，不使用任意 SAN 输入 |
+| `CENTER_EXTRA_SAN_DNS` / `CENTER_EXTRA_SAN_IPS` | 空 | `gen-certs.sh` 为中心证书追加的额外 SAN；中心安装器默认把 `center.feedstock.internal` 与访问主机写入 DNS、把 `--extra-san-ips` 写入 IP；这些 SAN 同时成为允许的浏览器 Origin |
+| `EXTRA_SAN_IPS` | 空 | 连接器开发/验收证书的额外 IP SAN；自动签发路径的连接器 SAN 由 `setup` 按自动域名、`external_ip`、loopback 与 `--extra-san` 派生，不接受任意 SAN 输入 |
 | `CONNECTOR_CA_CERT_FILE` | 空 | 中心读取的部署 CA/信任链 PEM（只读挂载；签发 CA 在首）；`GET /api/v1/ca` 与签发使用；未配置时 `/ca` 与签发均返回 `503 connector.certificate_unavailable` |
 | `CONNECTOR_CA_KEY_FILE` | 空 | 中心读取的 CA 私钥 PEM（只读挂载，与证书首张匹配；支持未加密 RSA/ECDSA/Ed25519）；仅与证书同时配置且有效时启用签发；显式配置但不可读/解析失败/类型不支持/不匹配时启动失败，不静默生成 CA 或降级 |
 | `CONNECTOR_CERT_TTL` | `720h` | 连接器叶证书有效期（`1h..8760h`；Go duration 或整数秒）；越界启动失败 |
-| `CONNECTOR_CERT_ALLOWED_DOMAINS` | 空 | 逗号分隔的小写 LDH DNS 后缀（允许自身及子域）；空值不额外允许任何非 loopback 域名；非法项启动失败 |
+| `CONNECTOR_CERT_ALLOWED_DOMAINS` | `feedstock-connector.internal` | 逗号分隔的小写 LDH DNS 后缀（允许自身及子域）；未设置时默认允许连接器自动域名后缀；显式空串清空默认值；非法项启动失败 |
 | `CONNECTOR_CERT_ALLOWED_CIDRS` | 空 | 逗号分隔 IPv4/IPv6 CIDR；拒绝 `0.0.0.0/0`、`::/0` 与空项；空值不额外允许网段；非法项启动失败 |
 | `CONNECTOR_CERT_MAX_SANS` | `8` | 单次请求允许的 SAN 数量上限（`1..8`）；超限返回 `422 validation.failed`（`code=too_many`） |
 | `CONNECTOR_CA_CERT_HOST_FILE` / `CONNECTOR_CA_KEY_HOST_FILE` | `../tmp/certs/ca.crt` / `../tmp/certs/ca.key` | `docker/compose.connector-ca.yaml` 的宿主机 CA 材料路径；实际部署应显式传绝对路径，CA 私钥只读挂载 |
 
-- 中心访问身份（`WEB_ORIGIN` 主机名 + `TLS_CERT_FILE` 非 loopback SAN）无需额外变量，由中心自动推导并作为禁止签发的 SAN 集合。
+- 中心访问身份（`WEB_ORIGIN` 主机名 + `TLS_CERT_FILE` 非 loopback SAN）无需额外变量，由中心自动推导并作为禁止签发的 SAN 集合；允许的浏览器 Origin 同样由 `WEB_ORIGIN` 与 `TLS_CERT_FILE` 的 DNS/IP SAN 推导。连接器自动域名后缀默认允许，`setup` 的 `--extra-san` 需落入允许域名/CIDR。
 - 证书签发与 SAN 策略的完整规则、错误码与信任引导见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/errors.md](../spec/errors.md) 与 [docs/connector-setup.md](connector-setup.md)。
 
 ### 6.2 数据库与 embedding（仅内部网络）
@@ -575,9 +576,9 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
   - `POST /v1/projects/ingest`：本机接入，仅接受回环直连；需要用户 PAT + 连接器凭据；非回环来源一律 `403 access.denied`（不信任 `X-Forwarded-For`/`Forwarded`）。
   - `POST /v1/files/content?file_id=`：跨设备取数；`Authorization: Bearer <ticket>`；连接器先向中心核销，中心二次校验通过后才流式返回原文；支持 CORS（`allowed_origins`）、`Content-Disposition`、`X-Feedstock-Content-Hash`；不支持 Range/多文件/ZIP；不回传下载结果。
 - 跨设备取数：
-  1. 连接器 `public_fetch_url` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443/v1/files/content`）；
+  1. 连接器 `public_fetch_origin` 使用调用方可达的地址（如 `https://<数据源主机IP或DNS>:9443`，固定路径 `/v1/files/content` 自动补全），并把该主机纳入证书 SAN（`external_ip` / 自动连接器域名 / `--extra-san`）；浏览器需能在 hosts/DNS 解析该主机；
   2. 连接器证书 SAN 包含该 IP/DNS：优先在 `setup` 中使用独立连接器主机名（部署域名子域）或允许 CIDR 内的主机 IP 由中心自动签发（`CONNECTOR_CERT_ALLOWED_DOMAINS`/`CONNECTOR_CERT_ALLOWED_CIDRS`），或使用组织 CA 预签证书；开发/验收证书用 `EXTRA_SAN_IPS` 或重签证书；调用方信任部署 CA/组织 CA；
-  3. 防火墙放行 9443；`allowed_origins` 包含 Web 的 `WEB_ORIGIN`；
+  3. 防火墙放行 9443；`allowed_origins` 包含 Web 实际 Origin（`setup` 默认从中心证书 SAN 推导全部中心 origins）；
   4. 调用方按中心返回的 `connector_url` + `ticket` 直连取数，并用 `file_hash` 校验完整性；宿主机 agent 工具 `feedstock-connector-download`（统一入口 `feedstock-connector download` 委托）同样直连连接器并校验 SHA-256 后写入宿主目标。
 - 反向代理/TLS 终止：当前不内置；如前置反向代理，需保持 `WEB_ORIGIN`、Origin 校验、cookie `Secure`、`/oauth/callback`、`/api/v1` 路径与 `X-Request-Id` 语义一致（未验证，见第 13 节）。
 - 连接器 IP 白名单不在当前范围；互联网暴露时请自行加网络层访问控制。
@@ -596,7 +597,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | Windows 页面可打开但下载报 `[network.error]` / `[connector.unreachable]` | 浏览器未信任测试 CA、旧标签页未重开、或 Windows→WSL 端口/证书链问题 | 运行 `scripts/windows-demo-setup.ps1` 看三项 `[ok]`（CA、端口、HTTPS），完全重启 Chrome/Edge 后重新打开页面；详见 `docs/demo.md` 2.1/FAQ |
 | 登录后一直要求改密/改密失败 | 使用初始密码或重置后密码；弱密码 | 用初始密码登录后按策略改密（≥8 位、字母+数字、ASCII 可打印）；`e2e-state.json` 只保存改密后的当前密码 |
 | 取数返回 `409 connector.offline` | 连接器未运行/心跳超过 60s/凭据被撤销/`fetch_url` 不可达 | 看中心 `/connectors/detail` 的 `online`/`last_seen_at`；检查连接器进程与日志、`center_url`、CA、时钟偏移（验收时 `CLOCK_OFFSET` 须恢复 `0s`） |
-| 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 `WEB_ORIGIN`；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json` 与证书 SAN；`EXTRA_SAN_IPS` 重签；信任 CA |
+| 浏览器下载报 CORS/证书错误 | `allowed_origins` 不含 Web 实际 Origin；连接器证书 SAN 不含访问地址；CA 未信任 | 检查 `connector.json`、中心证书 SAN 与 `allowed_origins`；按需增加 `--extra-san`/`--extra-san-ips` 重签；信任 CA |
 | 非回环接入负向测试未按预期（返回 200） | 连接器监听在 127.0.0.1 或测试连的是回环；或证书 SAN 缺主机 IP | 确认 `listen_host: 0.0.0.0`、证书 SAN 含主机非回环 IP、测试连 `https://<主机IP>:9443`；重跑 `scripts/gen-certs.sh` |
 | 检索 semantic/hybrid 返回 503 | embedding 未就绪/模型下载失败/embedding 容器被停 | 看 `logs embedding`；首次启动模型加载需要时间；`compose ps` 等健康；不要静默降级（设计如此）；`keyword` 模式与无 q 不调用 embedding |
 | 检索结果为空/语义或元数据不命中 | 准入下限过高（摘要 `SEMANTIC_MIN_SCORE=0.50`、元数据 `METADATA_MIN_SCORE=0.58`）、组权重被设为 0、q 为空被当无 q、hidden/restricted 不可见；换模型后未重置并重新接入导致模型/版本不一致 | 检查 q、`search_mode`、过滤条件 AND、项目 discoverability/授权；确认 `EMBEDDING_MODEL_ID`/`EMBEDDING_MODEL_VERSION` 与库内向量一致（换模型或向量方案变化时按 6.4 节重置数据卷并重新接入，不提供回填工具）；按 [semantic-recall.md](semantic-recall.md) 跑 `./demo.sh eval` 看召回与参数扫描 |

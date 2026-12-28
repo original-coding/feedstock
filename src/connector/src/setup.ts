@@ -22,6 +22,7 @@ import { hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { ConfigError, deriveMcpListenPort, loadConfig, parseConfig } from './config';
+import { CONNECTOR_DOMAIN_SUFFIX, DEFAULT_EXTERNAL_IP, connectorDomainFor, fetchUrlFromOrigin, isConnectorDomainCandidate } from './endpoints';
 import {
   SetupCenterClient,
   SetupHttpError,
@@ -40,6 +41,7 @@ import {
   inspectSystemTrust,
   installSystemTrust,
   normalizeFingerprint,
+  normalizeHost,
   normalizePem,
   parseCaPem,
   validateExistingCertificate,
@@ -58,6 +60,8 @@ const MAX_CREDENTIAL_LENGTH = 512;
 const MAX_PAT_LENGTH = 1024;
 const PASSWORD_POLICY = /^(?=.*[A-Za-z])(?=.*[0-9])[\x20-\x7E]{8,}$/;
 const DEFAULT_CENTER_URL = 'https://localhost:9043';
+const CENTER_PUBLIC_DOMAIN = 'center.feedstock.internal';
+const CENTER_PUBLIC_URL = `https://${CENTER_PUBLIC_DOMAIN}:9043`;
 const DEFAULT_LISTEN_HOST = '0.0.0.0';
 const DEFAULT_HEARTBEAT_MS = 15_000;
 // Linux 容器生产端口；Windows 独立包使用 9045，避免与 Linux 生产/各环境端口冲突。
@@ -237,7 +241,9 @@ export interface SetupArgs {
   listenHost?: string;
   listenPort?: number;
   mcpPort?: number;
-  publicFetchUrl?: string;
+  publicFetchOrigin?: string;
+  externalIp?: string;
+  extraSans?: string[];
   localApiUrl?: string;
   storageDir?: string;
   allowedOrigins?: string[];
@@ -325,7 +331,8 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
       case '--ca-file':
       case '--ca-fingerprint':
       case '--listen-host':
-      case '--public-fetch-url':
+      case '--external-ip':
+      case '--public-fetch-origin':
       case '--local-api-url':
       case '--storage-dir':
       case '--software-version':
@@ -365,8 +372,11 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
           case '--listen-host':
             args.listenHost = taken.value;
             break;
-          case '--public-fetch-url':
-            args.publicFetchUrl = taken.value;
+          case '--external-ip':
+            args.externalIp = taken.value;
+            break;
+          case '--public-fetch-origin':
+            args.publicFetchOrigin = taken.value;
             break;
           case '--local-api-url':
             args.localApiUrl = taken.value;
@@ -451,6 +461,14 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
         args.allowedOrigins = list;
         break;
       }
+      case '--extra-san': {
+        const taken = takeValue(flag, inline, index);
+        index = taken.next;
+        const list = args.extraSans ?? [];
+        list.push(taken.value);
+        args.extraSans = list;
+        break;
+      }
       default:
         throw new ArgError(`未知选项: ${flag}`);
     }
@@ -494,6 +512,7 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
 
 中心与 CA 信任:
   --center-url <url>                    中心基地址（默认 ${DEFAULT_CENTER_URL}；环境变量 FEEDSTOCK_CENTER_URL）
+                                        交互模式可选 localhost、${CENTER_PUBLIC_DOMAIN} 或自定义 URL
   --ca-source <download|file|system>    部署 CA 信任来源（默认: 有 --ca-file 用 file，否则 download）
   --ca-file <path>                      已有部署 CA/信任链 PEM（环境变量 FEEDSTOCK_CA_FILE）
   --ca-fingerprint <hex>                期望的部署 CA SHA-256 指纹（64 位十六进制；环境变量 FEEDSTOCK_CA_FINGERPRINT）
@@ -511,17 +530,19 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --listen-port <port>                  监听端口（默认 Linux 9044 / Windows 9045）
   --mcp-port <port>                     本地 MCP HTTP 回环端口（默认 listen_port + 1；仅绑定 127.0.0.1；
                                         不得与 --listen-port 相同；Linux 默认 9045 / Windows 默认 9046）
-  --public-fetch-url <url>              对外取数地址（默认 https://localhost:<port>/v1/files/content）
+  --external-ip <ip>                    连接器对外固定 IP（默认 ${DEFAULT_EXTERNAL_IP}；写入证书 SAN，并作为默认对外取数地址主机）
+  --public-fetch-origin <url>           对外取数 origin（只填 https://主机:端口；固定路径 /v1/files/content 由程序补全）
+  --extra-san <dns:<host>|ip:<ip>>      额外证书 SAN（可重复）；用于多个可达地址，需在中心允许范围内
   --local-api-url <url>                 本机 API 地址（默认 https://127.0.0.1:<port> 或监听地址）
   --storage-dir <dir>                   本地存储目录（默认 <install-dir>/storage）
-  --allowed-origins <list>              浏览器 CORS 允许来源，逗号分隔（默认中心 origin）
+  --allowed-origins <list>              浏览器 CORS 允许来源，逗号分隔（默认从中心证书 SAN 推导全部中心 Web origins）
   --software-version <ver>              心跳中的软件版本（默认 ${RELEASE_VERSION}）
   --heartbeat-interval-ms <ms>          心跳周期（默认 ${DEFAULT_HEARTBEAT_MS}）
 
 TLS 证书:
   --tls-cert-file <path>                使用已有证书（组织 CA 预签/手动签发）而非自动申请
   --tls-key-file <path>                 已有证书对应的私钥（必须与 --tls-cert-file 同时提供）
-  默认: 本机生成密钥对，向部署 CA 申请证书（SAN 从 public_fetch_url / listen_host / loopback 派生）
+  默认: 本机生成密钥对，向部署 CA 申请证书（SAN 自动包含 loopback、连接器自动域名、external_ip 与可选额外 SAN）
 
 环境变量:
   FEEDSTOCK_CENTER_URL                  中心基地址（--center-url 优先）
@@ -628,7 +649,9 @@ interface ExistingSetupConfig {
     listenHost?: string;
     listenPort?: number;
     mcpListenPort?: number;
-    publicFetchUrl?: string;
+    publicFetchOrigin?: string;
+    externalIp?: string;
+    extraSans?: string[];
     localApiUrl?: string;
     storageDir?: string;
     allowedOrigins?: string[];
@@ -667,7 +690,11 @@ function readExistingSetupConfig(layout: SetupLayout): ExistingSetupConfig {
   if (typeof raw.mcp_listen_port === 'number' && Number.isInteger(raw.mcp_listen_port) && raw.mcp_listen_port >= 1 && raw.mcp_listen_port <= 65535) {
     defaults.mcpListenPort = raw.mcp_listen_port;
   }
-  if (typeof raw.public_fetch_url === 'string') defaults.publicFetchUrl = safe(() => normalizePublicFetchUrl(raw.public_fetch_url as string));
+  if (typeof raw.public_fetch_origin === 'string') defaults.publicFetchOrigin = safe(() => normalizePublicFetchOrigin(raw.public_fetch_origin as string));
+  if (typeof raw.external_ip === 'string') defaults.externalIp = safe(() => normalizeExternalIp(raw.external_ip as string));
+  if (Array.isArray(raw.extra_sans) && raw.extra_sans.every((item) => typeof item === 'string')) {
+    defaults.extraSans = safe(() => normalizeExtraSans(raw.extra_sans as string[]));
+  }
   if (typeof raw.local_api_url === 'string') defaults.localApiUrl = safe(() => normalizeLocalApiUrl(raw.local_api_url as string));
   if (typeof raw.storage_dir === 'string' && raw.storage_dir.length > 0) defaults.storageDir = raw.storage_dir;
   if (Array.isArray(raw.allowed_origins) && raw.allowed_origins.every((item) => typeof item === 'string')) {
@@ -814,30 +841,57 @@ function normalizeIpLiteral(value: string): string | undefined {
   }
 }
 
-function defaultPublicFetchUrl(listenHost: string, listenPort: number): string {
-  const wildcard = listenHost === '0.0.0.0' || listenHost === '::';
-  const host = wildcard ? 'localhost' : listenHost.includes(':') ? `[${listenHost}]` : listenHost;
-  return `https://${host}:${listenPort}/v1/files/content`;
+function defaultPublicFetchOrigin(externalIp: string, listenPort: number): string {
+  const host = isIP(externalIp) === 6 ? `[${externalIp}]` : externalIp;
+  return `https://${host}:${listenPort}`;
 }
 
-function normalizePublicFetchUrl(raw: string): string {
+function normalizePublicFetchOrigin(raw: string): string {
   const value = raw.trim();
-  if (value.length === 0 || value.length > 2048) throw new SetupError('public_fetch_url 必须是非空 https URL（最长 2048）', 2);
+  if (value.length === 0 || value.length > 2048) throw new SetupError('public_fetch_origin 必须是非空 https URL（最长 2048）', 2);
   let url: URL;
   try {
     url = new URL(value);
   } catch {
-    throw new SetupError('public_fetch_url 不是合法 URL', 2);
+    throw new SetupError('public_fetch_origin 不是合法 URL', 2);
   }
-  if (url.protocol !== 'https:') throw new SetupError('public_fetch_url 必须使用 https://', 2);
-  if (url.username.length > 0 || url.password.length > 0) throw new SetupError('public_fetch_url 不得包含凭据', 2);
-  if (url.search.length > 0 || url.hash.length > 0) throw new SetupError('public_fetch_url 不得包含查询串或片段', 2);
-  if (url.hostname.length === 0) throw new SetupError('public_fetch_url 必须包含主机', 2);
+  if (url.protocol !== 'https:') throw new SetupError('public_fetch_origin 必须使用 https://', 2);
+  if (url.username.length > 0 || url.password.length > 0) throw new SetupError('public_fetch_origin 不得包含凭据', 2);
+  if (url.search.length > 0 || url.hash.length > 0) throw new SetupError('public_fetch_origin 不得包含查询串或片段', 2);
+  if (url.hostname.length === 0) throw new SetupError('public_fetch_origin 必须包含主机', 2);
   const path = url.pathname.replace(/\/+$/, '');
   if (path !== '' && path !== '/' && path !== '/v1/files/content') {
-    throw new SetupError('public_fetch_url 的路径必须为 /v1/files/content', 2);
+    throw new SetupError('public_fetch_origin 只能填写 https://主机:端口；路径 /v1/files/content 由程序自动补全', 2);
   }
-  return `${url.origin}/v1/files/content`;
+  if (normalizeHost(url.hostname) === undefined) {
+    throw new SetupError('public_fetch_origin 的主机名不是合法 DNS 名称或 IP 地址', 2);
+  }
+  return url.origin;
+}
+
+function normalizeExternalIp(raw: string): string {
+  const value = raw.trim();
+  const normalized = normalizeHost(value);
+  if (normalized === undefined || normalized.kind !== 'ip') {
+    throw new SetupError('external_ip 必须是 IPv4 或 IPv6 地址', 2);
+  }
+  return normalized.value;
+}
+
+function normalizeExtraSans(rawList: string[]): string[] {
+  const result: string[] = [];
+  for (const raw of rawList) {
+    for (const part of raw.split(',')) {
+      const value = part.trim();
+      if (value.length === 0) continue;
+      const match = /^(dns|ip):(.+)$/.exec(value);
+      if (match === null) throw new SetupError('额外 SAN 必须使用 dns:<主机名> 或 ip:<IP>', 2);
+      const host = normalizeHost(match[2]);
+      if (host === undefined || host.kind !== match[1]) throw new SetupError(`额外 SAN 无效：${value}`, 2);
+      if (!result.includes(host.san)) result.push(host.san);
+    }
+  }
+  return result;
 }
 
 function defaultLocalApiUrl(listenHost: string, listenPort: number): string {
@@ -862,6 +916,47 @@ function normalizeLocalApiUrl(raw: string): string {
   if (url.pathname !== '/' && url.pathname !== '') throw new SetupError('local_api_url 只能是 scheme://host[:port]，不得包含路径', 2);
   if (url.hostname.length === 0) throw new SetupError('local_api_url 必须包含主机', 2);
   return url.origin;
+}
+
+async function promptCenterUrl(io: SetupIo, canPrompt: boolean, defaultUrl: string): Promise<string> {
+  if (!canPrompt) return defaultUrl;
+  const answer = (
+    await io.prompt(
+      `中心 URL（1=localhost，2=${CENTER_PUBLIC_URL}，3=自定义 URL）[${defaultUrl}]: `,
+    )
+  ).trim();
+  if (answer === '') return defaultUrl;
+  if (answer === '1') return DEFAULT_CENTER_URL;
+  if (answer === '2') return CENTER_PUBLIC_URL;
+  if (answer === '3') {
+    const custom = (await io.prompt('自定义中心 URL: ')).trim();
+    if (custom.length === 0) throw new SetupError('自定义中心 URL 不能为空', 2);
+    return custom;
+  }
+  return answer;
+}
+
+function centerOriginsFromSubjectAltName(centerUrl: string, subjectAltName: string | undefined): string[] {
+  const base = new URL(centerUrl);
+  const origins = new Set<string>([base.origin]);
+  if (subjectAltName !== undefined) {
+    for (const part of subjectAltName.split(',')) {
+      const match = /^\s*(DNS|IP Address|IP):(.+?)\s*$/.exec(part);
+      if (match === null) continue;
+      const host = normalizeHost(match[2]);
+      if (host === undefined) continue;
+      const hostPart = host.kind === 'ip' && host.value.includes(':') ? `[${host.value}]` : host.value;
+      origins.add(`${base.protocol}//${hostPart}${base.port !== '' ? `:${base.port}` : ''}`);
+    }
+  }
+  return [...origins];
+}
+
+function hostsFileHint(platform: NodeJS.Platform): string {
+  if (platform === 'win32') {
+    return 'Windows hosts 文件：C:\\Windows\\System32\\drivers\\etc\\hosts（Administrator 编辑，添加 "<IP> <域名>"）';
+  }
+  return 'hosts 文件：/etc/hosts（Linux/macOS，添加 "<IP> <域名>"）';
 }
 
 function parseAllowedOrigins(rawList: string[]): string[] {
@@ -906,7 +1001,8 @@ function validateCredentialValue(value: string): string {
 function validateConnectorId(value: string): string {
   const trimmed = value.trim();
   if (!UUID_PATTERN.test(trimmed)) throw new SetupError('connector_id 必须是 UUID', 2);
-  return trimmed;
+  // UUID 大小写不敏感；自动连接器域名按中心规范的小写 connector_id 计算。
+  return trimmed.toLowerCase();
 }
 
 function validateSoftwareVersion(raw: string): string {
@@ -1113,10 +1209,10 @@ function describeNetworkFailure(err: SetupNetworkError): string {
   }
   switch (code) {
     case 'ECONNREFUSED':
-      return '无法连接中心（ECONNREFUSED）：请确认中心已启动且地址/端口正确';
+      return '无法连接中心（ECONNREFUSED）：请确认中心已启动、地址/端口正确，且跨设备/WSL 端口转发与防火墙已放行';
     case 'ENOTFOUND':
     case 'EAI_AGAIN':
-      return '无法解析中心主机名（ENOTFOUND/EAI_AGAIN）：请检查 --center-url 与 DNS';
+      return '无法解析中心主机名（ENOTFOUND/EAI_AGAIN）：请检查 --center-url 与 DNS；若使用固定域名，请在客户端 hosts 添加解析（Windows: C:\\Windows\\System32\\drivers\\etc\\hosts；Linux/macOS: /etc/hosts）';
     case 'ETIMEDOUT':
       return '连接中心超时（ETIMEDOUT）：请检查网络与防火墙';
     case 'ECONNRESET':
@@ -1180,7 +1276,7 @@ function certificateIssueErrorMessage(err: SetupHttpError, connectorId: string, 
     }
     const detail = reasons.length > 0 ? `：${reasons.join('；')}` : '';
     return (
-      `中心拒绝了请求的 SAN${detail}。可采取：同机部署请把 public_fetch_url 改为 loopback` +
+      `中心拒绝了请求的 SAN${detail}。可采取：同机部署请把 public_fetch_origin 改为 loopback` +
       '（https://localhost:<port>/v1/files/content）；跨设备请使用部署域名下独立的连接器主机名' +
       '（如 connector.<domain>）或部署允许 CIDR 内的主机 IP，并请管理员配置 ' +
       'CONNECTOR_CERT_ALLOWED_DOMAINS / CONNECTOR_CERT_ALLOWED_CIDRS；也可以改用已有/组织 CA ' +
@@ -1212,6 +1308,8 @@ interface TrustedCa {
   /** Trust bundle passed to the HTTPS client; undefined means the OS trust store. */
   tlsCa?: Buffer;
   writeFile: boolean;
+  /** Subject Alternative Name text from the center's TLS certificate, when available. */
+  centerSubjectAltName?: string;
 }
 
 function validateCaResponse(pem: string, headerFingerprint: string | undefined): { caPem: string; fingerprint: string } {
@@ -1237,9 +1335,9 @@ function validateCaResponse(pem: string, headerFingerprint: string | undefined):
   return { caPem: normalizePem(chain.blocks), fingerprint: chain.fingerprint };
 }
 
-async function verifyCenterHealth(client: SetupCenterClient, tlsCa: Buffer | undefined, systemTrust: boolean): Promise<void> {
+async function verifyCenterHealth(client: SetupCenterClient, tlsCa: Buffer | undefined, systemTrust: boolean): Promise<string | undefined> {
   try {
-    await client.health(tlsCa);
+    return await client.health(tlsCa);
   } catch (err) {
     if (err instanceof SetupNetworkError) {
       const prefix = systemTrust
@@ -1367,13 +1465,13 @@ async function acquireTrustedCa(
     }
     const caPem = normalizePem(chain.blocks);
     const tlsCa = Buffer.from(caPem, 'utf8');
-    await verifyCenterHealth(client, tlsCa, false);
-    return { source: 'file', caPem, fingerprint: chain.fingerprint, tlsCa, writeFile: true };
+    const centerSubjectAltName = await verifyCenterHealth(client, tlsCa, false);
+    return { source: 'file', caPem, fingerprint: chain.fingerprint, tlsCa, writeFile: true, centerSubjectAltName };
   }
 
   if (mode === 'system') {
     io.stdout('使用系统信任库：部署 CA 必须已安装到当前操作系统的受信任根证书存储，setup 不会写入 ca_cert_file。\n');
-    await verifyCenterHealth(client, undefined, true);
+    const centerSubjectAltName = await verifyCenterHealth(client, undefined, true);
     let downloaded: { pem: string; headerFingerprint?: string };
     try {
       downloaded = await client.downloadCaVerified(undefined);
@@ -1408,7 +1506,7 @@ async function acquireTrustedCa(
         1,
       );
     }
-    return { source: 'system', caPem: validated.caPem, fingerprint: validated.fingerprint, writeFile: false };
+    return { source: 'system', caPem: validated.caPem, fingerprint: validated.fingerprint, writeFile: false, centerSubjectAltName };
   }
 
   // Download bootstrap: the CA itself is not yet trusted, so this single GET is unverified and
@@ -1447,8 +1545,8 @@ async function acquireTrustedCa(
   const validated = validateCaResponse(downloaded.pem, downloaded.headerFingerprint);
   await confirmDownloadedFingerprint(io, canPrompt, validated.fingerprint, expected);
   const tlsCa = Buffer.from(validated.caPem, 'utf8');
-  await verifyCenterHealth(client, tlsCa, false);
-  return { source: 'download', caPem: validated.caPem, fingerprint: validated.fingerprint, tlsCa, writeFile: true };
+  const centerSubjectAltName = await verifyCenterHealth(client, tlsCa, false);
+  return { source: 'download', caPem: validated.caPem, fingerprint: validated.fingerprint, tlsCa, writeFile: true, centerSubjectAltName };
 }
 
 // ---------------------------------------------------------------------------
@@ -1671,6 +1769,10 @@ function buildSummary(options: {
   connectorId: string;
   connectorCreated: boolean;
   username: string;
+  publicFetchOrigin: string;
+  externalIp: string;
+  connectorDomain: string;
+  hostsHint: string;
   tlsInfo: ValidatedCertificate;
   tlsMode: 'issue' | 'existing';
   mcpPort: number;
@@ -1692,6 +1794,10 @@ function buildSummary(options: {
   lines.push(`  TLS 私钥:    ${options.layout.tlsKeyOutputFile} (0600)`);
   lines.push(`  存储目录:    ${options.storageDir}`);
   lines.push(`  MCP 地址:    ${mcpEndpointUrl(options.mcpPort)}（仅本机 HTTP 回环；无需 CA）`);
+  lines.push(`  对外取数:    ${fetchUrlFromOrigin(options.publicFetchOrigin)}`);
+  lines.push(`  对外 IP:     ${options.externalIp}`);
+  lines.push(`  自动域名:    ${options.connectorDomain}（可选；需要在客户端添加 hosts 解析）`);
+  lines.push(`  hosts 提示:  ${options.hostsHint}`);
   lines.push(`  连接器:      ${options.connectorId}（${options.connectorCreated ? '新建' : '复用'}）；账户 <${options.username}>`);
   if (options.trusted.source === 'system') {
     lines.push('  系统信任:    使用系统信任库作为 CA 来源（无需再安装）');
@@ -1765,8 +1871,14 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   const centerInput =
     args.centerUrl ??
     envValue(io, 'FEEDSTOCK_CENTER_URL') ??
-    (await promptWithDefault(io, canPrompt, '中心 URL', existing.defaults.centerUrl ?? DEFAULT_CENTER_URL));
+    (await promptCenterUrl(io, canPrompt, existing.defaults.centerUrl ?? DEFAULT_CENTER_URL));
   const centerUrl = normalizeCenterUrl(centerInput);
+  const centerHost = new URL(centerUrl).hostname;
+  if (centerHost !== 'localhost' && centerHost !== '127.0.0.1' && centerHost !== '::1' && isIP(centerHost) === 0) {
+    io.stdout(
+      `中心域名 ${centerHost} 需要客户端能够解析；如使用 hosts 映射，请添加一条中心 IP 到该域名的解析。${hostsFileHint(io.platform)}\n`,
+    );
+  }
 
   // --- listen / fetch / storage configuration and SAN derivation
   const listenHost = normalizeListenHost(
@@ -1874,15 +1986,40 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     );
   }
 
-  const publicFetchInput =
-    args.publicFetchUrl ??
+  const externalIpInput =
+    args.externalIp ??
     (await promptWithDefault(
       io,
       canPrompt,
-      '对外取数地址（public_fetch_url）',
-      existing.defaults.publicFetchUrl ?? defaultPublicFetchUrl(listenHost, listenPort),
+      '连接器对外固定 IP（external_ip）',
+      existing.defaults.externalIp ?? DEFAULT_EXTERNAL_IP,
     ));
-  const publicFetchUrl = normalizePublicFetchUrl(publicFetchInput);
+  const externalIp = normalizeExternalIp(externalIpInput);
+
+  const publicFetchInput =
+    args.publicFetchOrigin ??
+    (await promptWithDefault(
+      io,
+      canPrompt,
+      '对外取数地址（仅 https://主机:端口，/v1/files/content 自动补全）',
+      existing.defaults.publicFetchOrigin ?? defaultPublicFetchOrigin(externalIp, listenPort),
+    ));
+  const publicFetchOrigin = normalizePublicFetchOrigin(publicFetchInput);
+
+  let extraSans: string[];
+  if (args.extraSans !== undefined) {
+    extraSans = normalizeExtraSans(args.extraSans);
+  } else if (canPrompt) {
+    const answer = await promptWithDefault(
+      io,
+      canPrompt,
+      '额外 SAN（可选，逗号分隔 dns:<主机> 或 ip:<IP>）',
+      existing.defaults.extraSans?.join(',') ?? '',
+    );
+    extraSans = normalizeExtraSans([answer]);
+  } else {
+    extraSans = existing.defaults.extraSans ?? [];
+  }
 
   const localApiInput =
     args.localApiUrl ??
@@ -1894,23 +2031,28 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     ));
   const localApiUrl = normalizeLocalApiUrl(localApiInput);
 
+  // Validate explicit allowed origins early as well; defaults are derived from the center certificate
+  // only after the CA trust step.
+  if (args.allowedOrigins !== undefined) parseAllowedOrigins(args.allowedOrigins);
+
+  // Validate endpoint/SAN scope before contacting the center. The connector ID (and therefore its
+  // automatic domain) is only known after connector creation, so accept the automatic-domain shape
+  // here; the exact SAN set is validated again once the connector ID is known.
+  try {
+    const publicHost = normalizeHost(new URL(publicFetchOrigin).hostname);
+    const earlyDomain =
+      publicHost !== undefined && publicHost.kind === 'dns' && isConnectorDomainCandidate(publicHost.value)
+        ? publicHost.value
+        : `00000000.${CONNECTOR_DOMAIN_SUFFIX}`;
+    deriveSubjectAltNames({ publicFetchOrigin, connectorDomain: earlyDomain, externalIp, listenHost, localApiUrl, extraSans });
+  } catch (err) {
+    if (err instanceof TlsValidationError) throw new SetupError(err.message, 2);
+    throw err;
+  }
+
   const storageInput =
     args.storageDir ?? (await promptWithDefault(io, canPrompt, '存储目录（storage_dir）', existing.defaults.storageDir ?? layout.storageDir));
   const storageDir = resolveCwd(io, storageInput);
-
-  let allowedOrigins: string[];
-  if (args.allowedOrigins !== undefined) {
-    allowedOrigins = parseAllowedOrigins(args.allowedOrigins);
-  } else if (canPrompt) {
-    const defaultOrigins =
-      existing.defaults.allowedOrigins !== undefined && existing.defaults.allowedOrigins.length > 0
-        ? existing.defaults.allowedOrigins.join(',')
-        : new URL(centerUrl).origin;
-    const answer = await promptWithDefault(io, canPrompt, '允许的浏览器来源（allowed_origins，逗号分隔）', defaultOrigins);
-    allowedOrigins = parseAllowedOrigins([answer]);
-  } else {
-    allowedOrigins = existing.defaults.allowedOrigins ?? [new URL(centerUrl).origin];
-  }
 
   const softwareVersionInput =
     args.softwareVersion ??
@@ -1932,15 +2074,6 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     heartbeatIntervalMs = existing.defaults.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS;
   }
 
-  let sans: string[];
-  try {
-    sans = deriveSubjectAltNames({ publicFetchUrl, listenHost, localApiUrl });
-  } catch (err) {
-    if (err instanceof TlsValidationError) throw new SetupError(err.message, 2);
-    throw err;
-  }
-  io.stdout(`证书 SAN：${sans.join(', ')}\n`);
-
   // --- preflight local paths and ports before contacting the center or creating side effects
   preflightLocalTargets(layout, storageDir, false);
   await assertPortAvailable(listenHost, listenPort);
@@ -1950,6 +2083,24 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   const trusted = await acquireTrustedCa(io, canPrompt, args, centerUrl, existing.defaults.caCertFile);
   if (trusted.writeFile) assertFileTargetUsable(layout.caOutputFile, 'CA 文件');
   assertDistinctArtifactPaths(layout, trusted.writeFile);
+
+  // --- browser origins: derive all center origins from its TLS certificate SANs.
+  const certOrigins = centerOriginsFromSubjectAltName(centerUrl, trusted.centerSubjectAltName);
+  const defaultOrigins = [...new Set([...(existing.defaults.allowedOrigins ?? []), ...certOrigins])];
+  let allowedOrigins: string[];
+  if (args.allowedOrigins !== undefined) {
+    allowedOrigins = parseAllowedOrigins(args.allowedOrigins);
+  } else if (canPrompt) {
+    const answer = await promptWithDefault(
+      io,
+      canPrompt,
+      '允许的浏览器来源（allowed_origins，逗号分隔；默认来自中心证书 SAN）',
+      defaultOrigins.join(','),
+    );
+    allowedOrigins = parseAllowedOrigins([answer]);
+  } else {
+    allowedOrigins = defaultOrigins;
+  }
 
   // --- system trust decision: inspect first; prompt only when untrusted and interactive.
   // A trust failure never aborts setup; the summary reports the real outcome and manual command.
@@ -2043,20 +2194,6 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     }
     existingCertPem = readUtf8File(io, certPath, 'TLS 证书文件');
     existingKeyPem = readUtf8File(io, keyPath, 'TLS 私钥文件');
-    try {
-      existingTlsInfo = validateExistingCertificate({
-        certificatePem: existingCertPem,
-        privateKeyPem: existingKeyPem,
-        caPem: trusted.caPem,
-        requiredSans: sans,
-      });
-    } catch (err) {
-      if (err instanceof TlsValidationError) {
-        throw new SetupError(`已有 TLS 证书校验失败：${err.message}；未写入任何配置`, 2);
-      }
-      throw err;
-    }
-    io.stdout(`已有 TLS 证书校验通过（SHA-256 ${existingTlsInfo.leafFingerprint}）；SAN: ${existingTlsInfo.sans.join(', ')}\n`);
   }
 
   // --- connector identity decision (create vs reuse)
@@ -2309,6 +2446,45 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
   }
   if (connectorCredential === undefined) throw new SetupError('缺少连接器凭据', 2);
   if (patToken === undefined) throw new SetupError('缺少 PAT', 2);
+  if (connectorId === undefined) throw new SetupError('缺少连接器身份', 2);
+
+  // --- Certificate SAN set (the connector ID is now known, so its automatic domain is stable).
+  const connectorDomain = connectorDomainFor(connectorId);
+  let sans: string[];
+  try {
+    sans = deriveSubjectAltNames({
+      publicFetchOrigin,
+      connectorDomain,
+      externalIp,
+      listenHost,
+      localApiUrl,
+      extraSans,
+    });
+  } catch (err) {
+    if (err instanceof TlsValidationError) throw new SetupError(err.message, 2);
+    throw err;
+  }
+  io.stdout(`证书 SAN（自动派生，无需填写）：${sans.join(', ')}\n`);
+
+  if (tlsMode === 'existing') {
+    if (existingCertPem === undefined || existingKeyPem === undefined) {
+      throw new SetupError('已有 TLS 证书未完成读取', 2);
+    }
+    try {
+      existingTlsInfo = validateExistingCertificate({
+        certificatePem: existingCertPem,
+        privateKeyPem: existingKeyPem,
+        caPem: trusted.caPem,
+        requiredSans: sans,
+      });
+    } catch (err) {
+      if (err instanceof TlsValidationError) {
+        throw new SetupError(`已有 TLS 证书校验失败：${err.message}；未写入任何配置`, 2);
+      }
+      throw err;
+    }
+    io.stdout(`已有 TLS 证书校验通过（SHA-256 ${existingTlsInfo.leafFingerprint}）；SAN: ${existingTlsInfo.sans.join(', ')}\n`);
+  }
 
   // --- TLS material: auto-issue or already validated
   let tlsCertPem: string;
@@ -2371,7 +2547,9 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
     mcp_listen_port: mcpPort,
     tls_cert_file: layout.tlsCertOutputFile,
     tls_key_file: layout.tlsKeyOutputFile,
-    public_fetch_url: publicFetchUrl,
+    public_fetch_origin: publicFetchOrigin,
+    external_ip: externalIp,
+    extra_sans: extraSans,
     local_api_url: localApiUrl,
     storage_dir: storageDir,
     allowed_origins: allowedOrigins,
@@ -2462,6 +2640,10 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
       connectorId,
       connectorCreated,
       username: actingUser.username,
+      publicFetchOrigin,
+      externalIp,
+      connectorDomain,
+      hostsHint: `${hostsFileHint(io.platform)}；示例：${externalIp} ${connectorDomain}`,
       tlsInfo,
       tlsMode,
       mcpPort,

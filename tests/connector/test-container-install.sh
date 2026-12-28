@@ -453,7 +453,9 @@ case "$cmd" in
   "mcp_listen_port": $mcp_port,
   "tls_cert_file": "/data/secrets/tls.crt",
   "tls_key_file": "/data/secrets/tls.key",
-  "public_fetch_url": "https://127.0.0.1:$listen_port/v1/files/content",
+  "public_fetch_origin": "https://127.0.0.1:$listen_port",
+  "external_ip": "127.0.0.1",
+  "extra_sans": [],
   "local_api_url": "https://127.0.0.1:$listen_port",
   "storage_dir": "/data/storage",
   "allowed_origins": [],
@@ -656,7 +658,7 @@ printf 'pre-existing data\n' >"$INSTALL_A/data/keep.txt"
 run_with_env bash "$PKG/install-connector.sh" --non-interactive \
   --install-dir "$INSTALL_A" --project-name "$PROJECT_A" --port "$PORT_A" --cli-dir "$CLI_A"
 assert_rc "首次安装退出 0" 0
-assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --mcp-port $MCP_A --public-fetch-url https://localhost:$PORT_A/v1/files/content --non-interactive --no-install-system-ca"
+assert_contains "首次安装以一次性容器运行 setup（固定 /data 与端口）" "$(cat "$DOCKER_LOG")" "setup --install-dir /data --listen-port $PORT_A --mcp-port $MCP_A --non-interactive --no-install-system-ca"
 assert_no_secrets "首次安装输出" "$OUT$ERR"
 assert_contains "首次安装提示全局 CLI 已安装" "$OUT$ERR" "全局 CLI 已安装"
 assert_contains "安装输出显示全局 CLI 路径" "$OUT$ERR" "$CLI_A/feedstock-connector"

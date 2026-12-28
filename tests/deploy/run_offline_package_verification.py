@@ -643,13 +643,13 @@ def main() -> int:
         os.chmod(alice_pw_file, 0o600)
         os.chmod(alice_new_file, 0o600)
         conn_url = f"https://127.0.0.1:{args.connector_port}"
-        public_fetch_url = f"{conn_url}/v1/files/content"
+        public_fetch_origin = conn_url
         setup_args = [
             "--non-interactive",
             "--center-url", center_url, "--ca-fingerprint", ca_fp,
             "--username", "alice", "--password-file", "/data/alice.pw",
             "--new-password-file", "/data/alice-new.pw",
-            "--public-fetch-url", public_fetch_url,
+            "--public-fetch-origin", public_fetch_origin,
             "--heartbeat-interval-ms", CONNECTOR_HEARTBEAT_MS,
         ]
         install_proc = run_connector_installer("connector:install", connector_install, port=args.connector_port,
@@ -1729,7 +1729,7 @@ def main() -> int:
         reinstall_args = [
             "--non-interactive",
             "--center-url", center_url,
-            "--public-fetch-url", public_fetch_url,
+            "--public-fetch-origin", public_fetch_origin,
             "--heartbeat-interval-ms", CONNECTOR_HEARTBEAT_MS,
             "--tls-cert-file", "/data/secrets/tls.crt",
             "--tls-key-file", "/data/secrets/tls.key",

@@ -30,7 +30,7 @@
 #   --trust-system-ca       显式将部署 CA 安装到宿主系统信任（不询问确认；非交互需 root 或 sudo -n）
 #   --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；可稍后运行 feedstock-connector ca trust）
 #   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
-#   --non-interactive       非交互模式；setup 也以非交互运行（补默认 --public-fetch-url 与 --non-interactive）
+#   --non-interactive       非交互模式；setup 也以非交互运行（补 --non-interactive）
 #   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin）
 #   --force-cli             全局 CLI 目标为其他程序文件时显式覆盖（不询问）
 #   --                      其后的参数原样传给连接器 setup
@@ -110,7 +110,6 @@ feedstock 连接器独立包安装器（Linux；内置 Node 运行时；无需 D
   --no-trust-system-ca    跳过宿主系统信任检查与安装（显式关闭；环境变量 CONNECTOR_INSTALL_TRUST_CA=0）
   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
   --non-interactive       非交互模式（环境变量 CONNECTOR_INSTALL_NON_INTERACTIVE=1）；setup 也以非交互运行，
-                          未指定时自动补 --public-fetch-url https://localhost:<端口>/v1/files/content
   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin；
                           环境变量 CONNECTOR_INSTALL_CLI_DIR）
   --force-cli             全局 CLI 目标为其他程序文件时显式覆盖（不询问；环境变量 CONNECTOR_INSTALL_FORCE_CLI=1）
@@ -121,7 +120,8 @@ setup 参数（放在 `--` 之后，原样透传）:
   --center-url <url>            中心基地址
   --ca-fingerprint <sha256>     部署 CA 指纹（或 --ca-file <PEM>）
   --pat-file <文件>             已有 PAT 文件（或 --username 与 --password-file 登录创建/复用）
-  --public-fetch-url <url>      对外取数地址（非交互默认 https://localhost:<端口>/v1/files/content）
+  --public-fetch-origin <url>   对外取数 origin（例如 https://127.0.0.1:<端口>；路径由程序补全）
+  --external-ip <ip>            连接器对外固定 IP（默认 127.0.0.1）
   --install-system-ca           映射为宿主系统信任请求并从透传参数中剥离（等价于 --trust-system-ca）
   --no-install-system-ca        映射为跳过宿主系统信任并从透传参数中剥离（等价于 --no-trust-system-ca）
   以下参数由安装器管理，放在 `--` 之后会被拒绝：--install-dir、--config、--secrets-dir、--storage-dir、--listen-port、--mcp-port。
@@ -187,8 +187,8 @@ setup 参数（放在 `--` 之后，原样透传）:
 
 说明:
   - 交互式安装需要 TTY；自动化请加 --non-interactive。
-  - 非交互模式未提供 --public-fetch-url 时默认使用 https://localhost:<端口>/v1/files/content；
-    跨设备访问请显式传 --public-fetch-url。
+  - 非交互模式默认 external_ip=127.0.0.1，对外取数 origin 为 https://127.0.0.1:<端口>；
+    跨设备访问请通过 setup 参数传 --external-ip 与 --public-fetch-origin。
   - 安装器不打印密码、PAT、连接器凭据或私钥；所有输出中的路径均不包含秘密。
 HELP_EOF
 }
@@ -936,9 +936,6 @@ cleanup_stage() {
 
 run_setup() {
   local -a args=(setup --install-dir "$DATA_DIR" --listen-port "$EFFECTIVE_PORT" --mcp-port "$EFFECTIVE_MCP_PORT")
-  if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--public-fetch-url'; then
-    args+=(--public-fetch-url "https://localhost:${EFFECTIVE_PORT}/v1/files/content")
-  fi
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--non-interactive'; then
     args+=(--non-interactive)
   fi

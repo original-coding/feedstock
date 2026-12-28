@@ -280,7 +280,7 @@ function argValue(name) {
 }
 const cmd = argv[0];
 if (cmd === 'setup' && argv.includes('--help')) {
-  console.log('stub setup help: --non-interactive --ca-fingerprint --pat-file --public-fetch-url');
+  console.log('stub setup help: --non-interactive --ca-fingerprint --pat-file --public-fetch-origin --external-ip --extra-san');
   process.exit(0);
 }
 if (cmd === 'setup') {
@@ -315,7 +315,9 @@ if (cmd === 'setup') {
     listen_host: argValue('--listen-host') || previous.listen_host || '127.0.0.1',
     listen_port: port,
     mcp_listen_port: mcpPort,
-    public_fetch_url: argValue('--public-fetch-url') || previous.public_fetch_url || ('https://localhost:' + port + '/v1/files/content'),
+    public_fetch_origin: argValue('--public-fetch-origin') || previous.public_fetch_origin || ('https://127.0.0.1:' + port),
+    external_ip: argValue('--external-ip') || previous.external_ip || '127.0.0.1',
+    extra_sans: [],
     storage_dir: path.join(installDir, 'storage'),
     allowed_origins: [],
     software_version: argValue('--software-version') || '0.1.0-test',
@@ -746,14 +748,14 @@ assert_contains "不在 PATH 时给出 PATH 配置提示" "$ERR" "export PATH="
 assert_contains "PATH 提示包含 CLI 目录" "$ERR" "$CLI_DIR"
 assert_no_file "安装器不自动修改 shell profile" "$C_HOME/.bashrc"
 
-# setup 调用参数：由安装器管理数据目录/端口，非交互默认 public-fetch-url 与 --non-interactive。
+# setup 调用参数：由安装器管理数据目录/端口，非交互补 --non-interactive；对外地址默认由 setup 派生。
 SETUP_CALLS="$(grep -c '"cmd":"setup"' "$C_STUB_LOG" || true)"
 assert_eq "首次安装运行一次 setup" "1" "$SETUP_CALLS"
 LOG_TEXT="$(cat "$C_STUB_LOG")"
 assert_contains "setup 传入 --install-dir data 目录" "$LOG_TEXT" "\"--install-dir\",\"$C_INSTALL/data\""
 assert_contains "setup 传入 --listen-port" "$LOG_TEXT" "\"--listen-port\",\"$PORT\""
 assert_contains "setup 传入 --mcp-port" "$LOG_TEXT" "\"--mcp-port\",\"$MCP_PORT\""
-assert_contains "非交互 setup 默认 public-fetch-url" "$LOG_TEXT" "\"--public-fetch-url\",\"https://localhost:$PORT/v1/files/content\""
+assert_not_contains "非交互 setup 不自动追加 public-fetch-origin" "$LOG_TEXT" "\"--public-fetch-origin\""
 assert_contains "非交互 setup 传入 --non-interactive" "$LOG_TEXT" "\"--non-interactive\""
 assert_contains "安装器让 setup 不再检查/提示系统信任（--no-install-system-ca）" "$LOG_TEXT" "\"--no-install-system-ca\""
 assert_not_contains "安装器不向 setup 透传 --install-system-ca" "$LOG_TEXT" "\"--install-system-ca\""
@@ -1229,11 +1231,11 @@ new_case spaces
 C_INSTALL="$C_CASE/install dir with spaces"
 SPACE_CLI_DIR="$C_CASE/cli dir with spaces"
 PORT="$(free_port)"
-run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$SPACE_CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt" --public-fetch-url "https://connector.example/v1/files/content"
+run_case - bash "$PKG/install-connector.sh" --non-interactive --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$SPACE_CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt" --public-fetch-origin "https://connector.example"
 assert_rc "含空格安装目录/CLI 目录安装退出 0" 0
 LOG_TEXT="$(cat "$C_STUB_LOG")"
-assert_contains "显式 --public-fetch-url 原样透传" "$LOG_TEXT" "\"--public-fetch-url\",\"https://connector.example/v1/files/content\""
-assert_not_contains "显式 --public-fetch-url 时不追加默认值" "$LOG_TEXT" "https://localhost:"
+assert_contains "显式 --public-fetch-origin 原样透传" "$LOG_TEXT" "\"--public-fetch-origin\",\"https://connector.example\""
+assert_not_contains "显式 --public-fetch-origin 时不追加默认值" "$LOG_TEXT" "https://127.0.0.1:"
 assert_eq "含空格 INSTALL_DIR 正确写入" "$C_INSTALL" "$(envv "$C_INSTALL/install.env" INSTALL_DIR)"
 assert_eq "含空格 DATA_DIR 正确写入" "$C_INSTALL/data" "$(envv "$C_INSTALL/install.env" DATA_DIR)"
 assert_eq "含空格 GLOBAL_CLI_PATH 正确写入" "$SPACE_CLI_DIR/feedstock-connector" "$(envv "$C_INSTALL/install.env" GLOBAL_CLI_PATH)"
@@ -1278,7 +1280,7 @@ if command -v script >/dev/null 2>&1; then
   assert_file "交互模式安装全局 CLI" "$C_CLI/feedstock-connector"
   LOG_TEXT="$(cat "$C_STUB_LOG")"
   assert_not_contains "交互模式不自动追加 --non-interactive" "$LOG_TEXT" "\"--non-interactive\""
-  assert_not_contains "交互模式不自动追加 --public-fetch-url" "$LOG_TEXT" "\"--public-fetch-url\""
+  assert_not_contains "交互模式不自动追加 --public-fetch-origin" "$LOG_TEXT" "\"--public-fetch-origin\""
   C_PATH="$C_CLI:$BASE_PATH"
   run_case - feedstock-connector status --json
   assert_rc "交互安装后 status --json 退出 0" 0

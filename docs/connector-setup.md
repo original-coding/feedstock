@@ -50,7 +50,7 @@ node dist/cli.js setup [选项...]                       # 源码构建产物等
 - 容器形态的控制入口任务临时目录 `<data>/.ingest-tmp/`、`<data>/.download-tmp/` 由实例在运行时按需创建，不放入 `storage/`；不属于 setup 产物。
 
 - `setup` 不安装、不读取任何技能目录；连接器包与安装布局不包含 `skills/`。数据治理 SKILL 独立打包交付（见 [data-governance.md](data-governance.md)），只通过 agent 接入/下载工具使用连接器。
-- `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`mcp_listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_url`、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。`mcp_listen_port` 为 1..65535 且不得等于 `listen_port`；未配置时默认 `listen_port + 1`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
+- `connector.json` 字段：`connector_id`、`credential`、`center_url`、`ca_cert_file`（系统信任模式省略）、`listen_host`、`listen_port`、`mcp_listen_port`、`tls_cert_file`、`tls_key_file`、`public_fetch_origin`（对外取数 origin：`https://<主机>:<端口>`；固定路径 `/v1/files/content` 不写入配置）、`external_ip`（默认 `127.0.0.1`）、`extra_sans`（可选额外证书 SAN，`dns:<主机>`/`ip:<IP>`）、`local_api_url`、`storage_dir`、`allowed_origins`、`software_version`、`heartbeat_interval_ms`。`mcp_listen_port` 为 1..65535 且不得等于 `listen_port`；未配置时默认 `listen_port + 1`。字段含义与 `loadConfig` 校验规则见 [connector.md](connector.md) 第 2 节与 [`config.example.json`](../src/connector/config.example.json)。
 - 写入后 setup 立即用连接器现有 `loadConfig` 重新加载生成的配置做本地校验；任一校验失败则不认为配置可用。
 - 所有秘密文件以 `0600` 写入（临时文件写入后原子重命名）；目录路径、文件位置与 CA/证书指纹会输出，密码、PAT、连接器凭据、私钥与 CA 私钥不会出现在输出、错误或日志中。
 - setup 不启动连接器服务，也不写入 `storage/` 之外的数据。成功后输出启动命令与各文件路径。安装布局下使用全局 CLI 管理：
@@ -78,8 +78,8 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 交互式流程允许对四项来源分别选择“终端创建/自动申请”或“复用已有/手动提供”，可任意混合：
 
 1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
-2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
-3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认发布版本，即 `<应用版本>-<短提交>`）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
+2. **中心 URL**：默认 `https://localhost:9043`；交互菜单提供 `1) https://localhost:9043`、`2) https://center.feedstock.internal:9043`、`3) 自定义 URL`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。选域名时客户端需能解析该域名，setup 会提示 hosts 文件位置（Windows `C:\Windows\System32\drivers\etc\hosts`；Linux/macOS `/etc/hosts`），程序不修改 hosts。
+3. **监听、取数与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`external_ip`（连接器对外固定 IP，默认 `127.0.0.1`；写入证书 SAN）、`public_fetch_origin`（对外取数 origin，交互只需填写 `https://<主机>:<端口>`，路径 `/v1/files/content` 自动补全；默认 `https://<external_ip>:<listen_port>`）、`extra_sans`（可选额外 SAN，如 `dns:connector.example.internal`；可重复/逗号分隔）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（在 CA 信任步骤之后提示；默认取中心 TLS 证书 SAN 中的全部中心 Web origins，可手工增删）、`software_version`（默认发布版本，即 `<应用版本>-<短提交>`）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
 4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，连接器 `listen_port` 与 MCP `mcp_listen_port` 两端口均未被占用。预检失败不会访问中心、不会创建中心资源。
 5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后检查部署 CA 是否已受系统信任：已信任不提示；未信任时交互确认是否安装到系统信任（默认是，空回车=是；EOF/读取失败取消），确认后请求权限安装并复检；拒绝/失败给出中文手工命令并继续完成配置（见第 5.4 节）。`--no-install-system-ca` 真正跳过检查与安装（不读系统 bundle，输出“已跳过/未检查”），`--install-system-ca` 显式安装（不再询问）。
 6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。
@@ -100,7 +100,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 | --- | --- | --- |
 | 输出位置 | `--install-dir <dir>`、`--config <path>`、`--secrets-dir <dir>`、`--pat-output-file <path>` | 默认布局见第 2 节；`--config` 可单独指定配置文件路径 |
 | 中心与 CA | `--center-url <url>`、`--ca-source <download\|file\|system>`、`--ca-file <path>`、`--ca-fingerprint <hex>`、`--install-system-ca`、`--no-install-system-ca` | 环境变量 `FEEDSTOCK_CENTER_URL`、`FEEDSTOCK_CA_FILE`、`FEEDSTOCK_CA_FINGERPRINT`；系统信任默认检查/尝试安装，显式选项用于强制安装或跳过 |
-| 监听与配置 | `--listen-host`、`--listen-port`、`--mcp-port`、`--public-fetch-url`、`--local-api-url`、`--storage-dir`、`--allowed-origins <逗号分隔>`、`--software-version`、`--heartbeat-interval-ms` | 不传时使用默认值；`--mcp-port` 也可用环境变量 `CONNECTOR_MCP_PORT`，默认 `listen_port + 1`，不得等于 `listen_port` |
+| 监听与配置 | `--listen-host`、`--listen-port`、`--mcp-port`、`--external-ip`、`--public-fetch-origin`、`--extra-san <dns:主机\|ip:IP>`、`--local-api-url`、`--storage-dir`、`--allowed-origins <逗号分隔>`、`--software-version`、`--heartbeat-interval-ms` | 不传时使用默认值；`--external-ip` 默认 `127.0.0.1`，`--public-fetch-origin` 默认 `https://<external_ip>:<listen_port>`；`--extra-san` 可重复；`--allowed-origins` 默认从中心证书 SAN 推导；`--mcp-port` 也可用环境变量 `CONNECTOR_MCP_PORT`，默认 `listen_port + 1`，不得等于 `listen_port` |
 | 连接器身份 | `--connector-id <uuid>`、`--connector-credential <secret>`、`--connector-credential-file <path>` | 两者都不传则新建；复用必须同时提供 id 与凭据；优先使用文件避免秘密进入命令行 |
 | PAT | `--pat <token>`、`--pat-file <path>`、`--pat-name <name>` | 环境变量 `FEEDSTOCK_PAT`、`FEEDSTOCK_PAT_FILE`；不提供时通过登录创建（`--pat-name` 默认 `feedstock-connector-<hostname>`） |
 | 登录 | `--username <name>`、`--password-file <path>`、`--password-stdin`、`--new-password-file <path>` | 环境变量 `FEEDSTOCK_USERNAME`；密码只从文件、stdin 或交互式提示读取，不接受环境变量或命令行明文；`--new-password-file` 仅用于账户被要求改密时 |
@@ -117,7 +117,9 @@ feedstock-connector setup --non-interactive \
   --ca-fingerprint <64位小写hex> \
   --pat-file /run/secrets/feedstock-pat \
   --listen-host 0.0.0.0 --listen-port 9044 --mcp-port 9045 \
-  --public-fetch-url https://connector.example.internal:9044/v1/files/content \
+  --external-ip 192.168.1.20 \
+  --public-fetch-origin https://connector.example.internal:9044 \
+  --extra-san dns:connector.example.internal \
   --storage-dir /var/lib/feedstock-connector
 
 # 2) 使用数据源账户登录，创建 PAT 与连接器（密码从文件读取；被要求改密时额外传 --new-password-file）
@@ -265,11 +267,13 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 ### 8.1 自动向部署 CA 申请（默认）
 
 1. setup 在本机用 Node `crypto` 生成 RSA 2048 密钥对，只把 SPKI 公钥 PEM（`BEGIN PUBLIC KEY`）与 SAN 列表发给中心，私钥不出本机。
-2. SAN 仅从实际访问地址派生，**不提供任意 SAN 输入**：
+2. SAN 由连接器自动派生，用户无需填写；只允许通过 `--extra-san`/`extra_sans` 追加可选的额外 SAN：
    - 始终包含 loopback：`dns:localhost`、`ip:127.0.0.1`（以及实际使用的其他 loopback 地址，如 `::1`）。
-   - `public_fetch_url` 的主机（DNS 小写或 IP 规范化）。
+   - 自动连接器域名：`<SHA-256(connector_id) 小写 hex 前 8 位>.feedstock-connector.internal`；连接器创建/复用确定 `connector_id` 后计算。中心默认允许 `feedstock-connector.internal` 后缀。
+   - `external_ip`（默认 `127.0.0.1`）与 `extra_sans` 中的可选 SAN。
+   - `public_fetch_origin` 的主机必须在上述 SAN 集合中（loopback、自动连接器域名、`external_ip` 或额外 SAN）；`https://127.0.0.1:<port>` 默认可用。
    - `listen_host` 为非通配地址时加入该主机/IP（`0.0.0.0`/`::` 不加入）。
-   - `local_api_url` 的主机必须是 loopback，或已被 `public_fetch_url`/`listen_host` 覆盖；否则作为输入错误拒绝，避免证书 SAN 与本地调用地址不一致。
+   - `local_api_url` 的主机必须是 loopback，或已被上述 SAN 覆盖；否则作为输入错误拒绝，避免证书 SAN 与本地调用地址不一致。
    - SAN 规范化：DNS 小写 LDH（无通配符、尾点、端口、下划线），IPv4 点分十进制，IPv6 压缩小写；IPv4-mapped IPv6 归一为 IPv4；最多 8 项。
 3. 调用 `POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`（`Authorization: Bearer <PAT>`）。
 4. 写入前校验证书响应（见 [响应 schema](../spec/schemas/connector-certificate-response.json) 与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 5.2 节）：响应字段与版本、`ca_certificate_pem` 首张指纹等于已信任部署 CA、叶子证书链到该 CA、`CA:FALSE`、EKU 含 `serverAuth`、SAN 与请求集合完全一致、`fingerprint_sha256` 等于独立计算值、`expires_at` 等于叶子 `notAfter`、叶子公钥与本机私钥匹配、证书在有效期内。全部通过后才以 `0600` 写入 `tls.crt`/`tls.key`。
@@ -283,7 +287,7 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 
 使用 `--tls-cert-file <path> --tls-key-file <path>` 时 setup 不调用签发接口，改为校验证书与私钥：
 
-- 证书链到已信任 CA（`ca_certificate` 信任锚来自下载、`--ca-file` 或系统信任模式取得的 `/api/v1/ca`）；支持“签发 CA 在首、上级/根在后”的证书链。
+- 证书链到已信任 CA（`ca_certificate` 信任锚来自下载、`--ca-file` 或系统信任模式取得的 `/api/v1/ca`）；支持“签发 CA 在首、上级/根在后”的证书链。证书须覆盖 setup 自动派生的全部必需 SAN，包括自动连接器域名；用外部/组织 CA 预签时请先生成连接器以取得 `connector_id`，并把 `<hash>.feedstock-connector.internal`、`external_ip` 与 loopback 加入证书 SAN。
 - 叶子为 `CA:FALSE`；若存在扩展密钥用法则必须包含 `serverAuth`；证书在有效期内；私钥未加密且为 RSA 2048/3072/4096 或 ECDSA P-256/P-384；证书公钥与私钥匹配；证书 SAN **覆盖**全部必需 SAN（允许组织证书携带额外 SAN）。
 - 校验通过后把证书与私钥复制到 `secrets/tls.crt`、`secrets/tls.key`（`0600`），配置指向复制后的文件；不把私钥发给中心。
 
@@ -314,17 +318,32 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 - Windows 安装/卸载：运行 `install-connector-windows.cmd` 把包安装到用户目录（默认 `%LOCALAPPDATA%\feedstock-connector`，`-InstallDir` 可指定），首次调用 `setup --install-dir <InstallDir>\data --listen-port <端口> --mcp-port <端口>`（并传 `--no-install-system-ca`，由安装器在宿主处理系统信任），保留 `data\` 中的配置与秘密，并以托盘应用后台运行。安装器支持 `-ListenPort`、`-McpPort`、`-TrustSystemCa`/`-NoTrustSystemCa`，以及 `-CliDir`/`-ForceCli`；安装前预检两端口范围/不等/可用，交互冲突重输，setup 后回读 `connector.json` 校准 `CONNECTOR_PORT`/`MCP_PORT`/`install.env`；`-SetupArgs` 中的 `--listen-port`/`--mcp-port` 被拒绝。安装全局 CLI 到用户 PATH 目录（优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`；回退 `<InstallDir>\bin` 并追加 HKCU `Path`）并写入当前实例指针 `%LOCALAPPDATA%\feedstock-connector\current`（当前用户 ACL）。升级未显式传 `-CliDir` 时，若旧 `install.env` 记录的 CLI 位置存在且为本项目 marker CLI 则沿用该位置；显式 `-CliDir` 以新值为准。卸载使用 `feedstock-connector uninstall`（或 `uninstall-connector-windows.cmd`）：默认保留 `data\`，`--purge-data`/`-PurgeData` 删除数据，`--yes`/`-Yes` 跳过确认；按归属清理本项目全局 CLI、PATH 项、快捷方式与卸载注册项，并仅在当前指针指向本安装时清理全局 CLI 与指针（指针缺失/无效/指向其他安装时保留并提示）。设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)。
 - 不提供 systemd/Windows Service 注册；前台运行与手工服务化示例见 [deployment.md](deployment.md) 第 7.4 节。
 
-## 10. SAN 与同机部署限制
+## 10. SAN、自动域名、中心访问与 hosts
 
 中心对连接器证书 SAN 做范围裁决（完整规则见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节与 [errors.md](../spec/errors.md) 第 3.1 节）：
 
 - loopback（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）始终允许，不受中心访问身份限制；同机默认可用。
 - 中心自身访问主机名/IP（`WEB_ORIGIN` 主机与中心 TLS 证书中非 loopback SAN）一律拒绝；保留名/IP 拒绝；其余仅允许请求来源 IP、部署允许域名后缀（`CONNECTOR_CERT_ALLOWED_DOMAINS`）与允许 CIDR（`CONNECTOR_CERT_ALLOWED_CIDRS`）。
-- 因此：
-  - **同机部署**：`public_fetch_url` 使用 `https://localhost:<port>/v1/files/content`（或 `127.0.0.1`/`::1`）即可自动签发并访问；`listen_host` 为 `0.0.0.0`/`::` 时不会把通配地址加入 SAN。
-  - **跨设备访问**：使用部署域名下独立的连接器主机名（如 `connector.<domain>`，需 DNS/主机记录指向连接器主机，并由管理员把部署域名加入 `CONNECTOR_CERT_ALLOWED_DOMAINS`），或使用不属于中心访问身份且在允许 CIDR 内的主机 IP。
-  - 若只能使用中心访问主机名/IP（例如中心与连接器同名或同 IP 访问），自动签发会被拒绝；请改用 loopback（同机）或组织 CA 预签证书（`--tls-cert-file`/`--tls-key-file`）。
-- setup 只从实际 `public_fetch_url`、非通配 `listen_host` 与 loopback 派生 SAN；不提供 `--san` 等任意输入参数。`public_fetch_url` 的路径固定为 `/v1/files/content`。
+- 连接器自动派生的证书 SAN 为：loopback、`<SHA-256(connector_id)[:8]>.feedstock-connector.internal`、`external_ip`（默认 `127.0.0.1`）以及 `extra_sans`。`public_fetch_origin` 的主机必须在这个集合内（默认 `https://127.0.0.1:<port>` 的主机 `127.0.0.1` 已包含）；`listen_host` 为非通配地址时也会加入。`--extra-san` 用于追加其他可达地址，需同时满足中心的允许域名或 CIDR 策略。
+- `--allowed-cidrs` 是连接器证书的 IP 签发白名单（例如 `10.10.0.51/32,10.10.0.52/32`），不是 mTLS，也不是中心自身证书的额外 SAN。中心自身证书额外 IP SAN 在中心安装器用 `--extra-san-ips` 配置；中心证书 SAN 会反过来成为允许的浏览器 Origin（见 [center-install.md](center-install.md)）。
+- 中心连接器访问来源 IP 可能因 NAT/WSL portproxy 与连接器局域网 IP 不同；此时中心需把连接器所在网段加入 `--allowed-cidrs`，自动连接器域名则由默认 `feedstock-connector.internal` 允许。
+
+**同机部署**：`external_ip` 默认 `127.0.0.1`，`public_fetch_origin` 默认 `https://127.0.0.1:<port>`；证书 SAN 自动包含 loopback 与连接器自动域名，中心默认允许该域名后缀。自动域名是可选上报地址；如需通过它访问，请把 `<external_ip> <自动域名>` 加入客户端 hosts。
+
+**跨设备访问**：
+
+- 内网/固定 IP：把 `external_ip` 设为连接器主机可达 IP，并让 `public_fetch_origin` 使用 `https://<该IP>:<port>`；中心把该 IP 或网段加入 `--allowed-cidrs`（或使用中心允许的域名）。
+- 独立主机名：`public_fetch_origin` 使用 `https://connector.example.internal:<port>`，并传 `--extra-san dns:connector.example.internal`；中心 `--allowed-domains` 需允许对应域名后缀。也可直接使用连接器自动域名（`--public-fetch-origin https://<hash>.feedstock-connector.internal:<port>`），但该域名需在 DNS/hosts 中指向连接器主机。
+- 不要只把 `public_fetch_origin` 改成另一个主机名而不加入 `extra_sans`；setup 会在接触中心前拒绝未包含的主机。若只能使用中心访问主机名/IP（例如中心与连接器同名或同 IP 访问），自动签发会被拒绝；请改用 loopback（同机）或组织 CA 预签证书（证书仍需覆盖全部必需 SAN）。
+
+**浏览器访问中心与连接器**：
+
+- 中心证书的每个 SAN（loopback、`center.feedstock.internal`、`--host`、额外 IP）都会成为中心 Web 允许的浏览器 Origin；通过中心 IP 或域名均可登录和操作 Web，各 origin 的 Cookie 由浏览器按 host-only 隔离，需要分别登录。
+- 连接器 `allowed_origins` 默认从中心证书 SAN 推导全部中心 Web origins，可再通过 `--allowed-origins` 手工增加/覆盖；浏览器直连连接器取数时，连接器证书 SAN 必须覆盖实际访问的 IP/域名，且浏览器需信任部署 CA（或手动信任连接器证书）。
+- 连接器自动域名或中心域名需要客户端解析时，程序不会修改 hosts；请按以下位置添加 `<IP> <域名>` 解析：
+  - Windows：`C:\Windows\System32\drivers\etc\hosts`（一般需 Administrator 编辑）
+  - Linux/macOS：`/etc/hosts`
+- DNS 解析失败（`ENOTFOUND`/`EAI_AGAIN`）时 setup 也会在错误中提示 hosts 位置；主机名选择 `center.feedstock.internal` 时请在客户端 hosts 添加中心 IP。
 
 ## 11. 已知限制与故障排查
 
@@ -349,6 +368,9 @@ CA 轮换需要重新分发新 CA 并更新指纹；连接器与客户端需要�
 | `中心未提供部署 CA（503 connector.certificate_unavailable）` | 中心未配置 `CONNECTOR_CA_CERT_FILE`；用 `--ca-file` 提供 CA 或联系管理员 |
 | `中心未启用连接器证书自动签发（503…）` | 中心未同时配置 CA 证书与私钥；改用已有/组织 CA 预签证书或由管理员启用签发 |
 | `中心拒绝了请求的 SAN…` | SAN 属于中心身份/保留名/允许范围外；按提示改用 loopback、独立连接器主机名、允许域/CIDR 或已有证书 |
+| `public_fetch_origin 的主机不在证书 SAN 中` | 对外主机既不是 loopback/自动连接器域名/`external_ip`，也没有加入 `--extra-san`；改用可达 IP 并设为 `--external-ip`，或显式追加 DNS/IP 额外 SAN |
+| 无法解析中心域名（`ENOTFOUND`/`EAI_AGAIN`） | 客户端缺少 hosts/DNS；按错误提示在 Windows `C:\Windows\System32\drivers\etc\hosts` 或 Linux/macOS `/etc/hosts` 添加 `<中心IP> <域名>`，或改用中心 IP |
+| 浏览器访问中心 IP/域名时未登录 | 各 Origin 的 host-only Cookie 隔离；在目标 Origin 单独登录；确认该地址在中心证书 SAN 中（额外 IP 用中心 `--extra-san-ips` 并重签） |
 | `连接器…属于账户…管理员不能…` / `所有者不是当前登录账户` | 使用了非所有者（含管理员）账户；改用连接器所属数据源账户 |
 | `监听端口…已被占用` | 停止占用进程或换 `--listen-port`；续期时先停止旧连接器 |
 | `MCP 端口…已被占用` / `MCP 端口不能与连接器监听端口相同` | 停止占用进程或换 `--mcp-port`（或 `CONNECTOR_MCP_PORT`）；设置 `mcp_listen_port` 为不同端口；续期时先停止旧连接器 |

@@ -95,7 +95,7 @@ bash scripts/install-center.sh --non-interactive \
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--install-dir <目录>` | `CENTER_INSTALL_DIR` | `$HOME/.local/share/feedstock-center` | 安装目录；须为空目录、已有安装目录，或仅含失败安装残留的已知条目 |
-| `--host <DNS/IP>` | `CENTER_INSTALL_HOST` | `localhost` | 访问主机（DNS 或 IPv4/IPv6）；写入中心证书 SAN 与 `WEB_ORIGIN`；不接受协议/端口/路径/通配符；`0.0.0.0`、`::` 拒绝 |
+| `--host <DNS/IP>` | `CENTER_INSTALL_HOST` | `localhost` | 访问主机（DNS 或 IPv4/IPv6）；写入中心证书 SAN 与主 `WEB_ORIGIN`；证书还始终包含 loopback 与 `center.feedstock.internal`；不接受协议/端口/路径/通配符；`0.0.0.0`、`::` 拒绝 |
 | `--port <端口>` | `CENTER_INSTALL_PORT` | `9043` | 中心 HTTPS 宿主机端口（容器内固定 8443）；默认避开开发 8443 与人工验收 8543 |
 | `--project-name <名称>` | `CENTER_INSTALL_PROJECT` | `feedstock-center` | Compose 项目名（小写字母/数字/`_`/`-`，1..48 位）；禁止 `feedstock`、`feedstock-demo` |
 | `--network <名称>` | `CENTER_INSTALL_NETWORK` | 同项目名 | Compose 网络名；禁止保留名；已有安装不可更改 |
@@ -108,8 +108,9 @@ bash scripts/install-center.sh --non-interactive \
 | `--tls-cert <PEM>` | `CENTER_INSTALL_TLS_CERT` | 空 | 预签发的中心 TLS 证书；与 `--tls-key` 成对 |
 | `--tls-key <PEM>` | `CENTER_INSTALL_TLS_KEY` | 空 | 预签发的中心 TLS 私钥；与 `--tls-cert` 成对 |
 | `--issuance <auto\|on\|off>` | `CENTER_INSTALL_ISSUANCE` | `auto` | 连接器证书签发开关；`auto`：`self-signed` 开启，`org-ca` 关闭；已有安装且模式未变时沿用既有开关 |
-| `--allowed-domains <列表>` | `CENTER_INSTALL_ALLOWED_DOMAINS` | 非 loopback DNS 访问主机时取该主机，否则空 | 允许签发的部署域名后缀（逗号分隔、小写 LDH、不含通配符/前导点/端口）；子域按 `.` 边界允许 |
-| `--allowed-cidrs <列表>` | `CENTER_INSTALL_ALLOWED_CIDRS` | 空 | 允许签发的连接器网段 CIDR（逗号分隔）；禁止 `0.0.0.0/0`、`::/0` |
+| `--allowed-domains <列表>` | `CENTER_INSTALL_ALLOWED_DOMAINS` | 访问主机为 DNS 且非 loopback 时含该主机，并始终含 `feedstock-connector.internal` | 允许签发的部署域名后缀（逗号分隔、小写 LDH、不含通配符/前导点/端口）；子域按 `.` 边界允许；默认允许连接器自动域名后缀 |
+| `--allowed-cidrs <列表>` | `CENTER_INSTALL_ALLOWED_CIDRS` | 空 | 允许签发的连接器网段 CIDR（逗号分隔）；禁止 `0.0.0.0/0`、`::/0`；这是连接器证书 IP SAN 白名单，不是 mTLS |
+| `--extra-san-ips <列表>` | `CENTER_EXTRA_SAN_IPS` | 空 | 中心自身证书的额外固定 IP SAN（逗号分隔，IPv4/IPv6 字面量；例如 `10.10.0.5,10.10.0.6`）；仅安装器生成/重签中心证书时生效；这些 IP 也会成为允许的中心 Web origins |
 | `--cert-ttl <时长>` | `CENTER_INSTALL_CERT_TTL` | `720h` | 连接器证书有效期；`1h..8760h`（也接受整数秒） |
 | `--max-sans <1..8>` | `CENTER_INSTALL_MAX_SANS` | `8` | 单次签发最大 SAN 数 |
 | `--trust-system-ca` / `--no-trust-system-ca` | `CENTER_INSTALL_TRUST_CA=1\|0` | 自动检查；未信任时交互确认默认是，非交互尝试安装 | 部署 CA 系统信任：`--trust-system-ca` 显式安装（不再询问确认），`--no-trust-system-ca` 真正跳过检查与安装（不读系统 bundle，输出“已跳过/未检查”，记录 `CA_TRUST_STATE=skipped`）；未设置时先检查已信任（已信任不提示），未信任时交互确认（默认是，空回车=是；EOF/读取失败取消）或非交互尝试安装（仅 root 或 `sudo -n`）；失败/拒绝警告+手工命令并继续，不阻塞安装 |
@@ -198,8 +199,10 @@ Compose 服务与端口：
 
 - CA 证书：`CN=feedstock Deployment CA, O=feedstock, OU=Linux Deployment`；RSA 3072；`basicConstraints=critical,CA:TRUE,pathlen:0`；`keyUsage=critical,keyCertSign,cRLSign`；有效期 3650 天（10 年）。
 - CA 材料：`app/tmp/certs/ca.crt`（0644）、`app/tmp/certs/ca.key`（启用签发时 0640，不启用时 0600；属组为 `HOST_GID`，与中心容器运行组一致）。
-- 中心证书：由 `scripts/gen-certs.sh` 用该 CA 签发，SAN 为 `localhost`、`127.0.0.1` 加实际访问主机（DNS 或 IP）；有效期 365 天；位于 `app/tmp/certs/center.crt`（0644）、`center.key`（0640）。
-- `WEB_ORIGIN` 固定为 `https://<访问主机>:<端口>`，与证书 SAN 及实际访问地址一致；IPv6 访问主机在 URL 中使用方括号。
+- 中心证书：由 `scripts/gen-certs.sh` 用该 CA 签发，SAN 始终包含 `localhost`、`127.0.0.1`、`center.feedstock.internal`，并加入实际访问主机（DNS 或 IP）与 `--extra-san-ips` 列表；有效期 365 天；位于 `app/tmp/certs/center.crt`（0644）、`center.key`（0640）。
+- 主 `WEB_ORIGIN` 为 `https://<访问主机>:<端口>`（默认 `https://localhost:9043`，IPv6 访问主机使用方括号）；访问主机即默认 `localhost`。中心启动时读取 `TLS_CERT_FILE`，把证书中的全部 DNS/IP SAN（loopback、`center.feedstock.internal`、访问主机、`--extra-san-ips`）都作为允许的浏览器 Origin。
+- 因此浏览器既可通过默认 `https://localhost:<端口>`，也可通过 `https://center.feedstock.internal:<端口>` 或证书中的固定 IP 登录和操作完整 Web；各 Origin 的 Cookie 由浏览器按 host-only 隔离，**每个 Origin 需要分别登录**。OAuth 回调与写接口 `Origin` 校验接受证书 SAN 推导出的任一 origin。
+- 客户端如需通过域名访问中心，请在 hosts 中添加 `<中心IP> center.feedstock.internal`（或所选的 `--host` 域名）；程序不修改 hosts：Windows 为 `C:\Windows\System32\drivers\etc\hosts`，Linux/macOS 为 `/etc/hosts`。安装器输出与 `center.sh info` 会打印该提示和默认域名。
 
 部署 CA 指纹规范（见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md)）：
 
@@ -218,10 +221,13 @@ openssl x509 -in app/tmp/certs/ca.crt -outform DER | sha256sum | awk '{print $1}
 
 签发范围与同机取舍（权威规则见 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md)）：
 
-- 默认只允许 loopback（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）与请求来源 IP；`--allowed-domains` 允许部署域名及子域；`--allowed-cidrs` 允许网段。
-- 访问主机为非 loopback DNS 时，默认把该主机写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`，便于使用其子域（如 `connector.<访问主机>`）作为连接器主机名；IP 访问主机或 loopback 默认留空；仅同机 loopback 时可留空，或显式传 `--allowed-domains ""`。
-- **中心自身访问身份（`WEB_ORIGIN` 主机与中心证书非 loopback SAN）不能作为连接器 SAN**，即使它等于部署域名或落在允许 CIDR 内；裸访问主机名/IP 会被拒绝，跨设备连接器请使用独立子域（如 `connector.<部署域名>`）或允许 CIDR 内且不属于中心身份的主机 IP。
+- 默认只允许 loopback（`localhost`、`*.localhost`、`127.0.0.0/8`、`::1`）、请求来源 IP 与 `feedstock-connector.internal`（连接器自动域名 `<SHA-256(connector_id)[:8]>.feedstock-connector.internal`）；`--allowed-domains` 允许部署域名及子域；`--allowed-cidrs` 允许网段。
+- 访问主机为非 loopback DNS 时，默认把该主机也写入 `CONNECTOR_CERT_ALLOWED_DOMAINS`，便于使用其子域（如 `connector.<访问主机>`）作为连接器主机名；IP 访问主机或 loopback 时默认只含 `feedstock-connector.internal`；可显式传 `--allowed-domains ""` 清空全部默认允许域名。
+- 连接器自动域名由 setup 按 `connector_id` 确定性计算并写入证书 SAN，默认 public fetch origin 则是 `https://127.0.0.1:<端口>`（`external_ip` 默认 `127.0.0.1`）；中心 `--allowed-domains` 默认包含 `feedstock-connector.internal` 即可签发。连接器需要额外主机名/IP 时由 setup 的 `--extra-san` 显式追加，并需落入 `--allowed-domains` 或 `--allowed-cidrs`。
+- `--extra-san-ips` 只扩展中心自身证书的 IP SAN，让浏览器/连接器可用固定 IP 访问中心；它不是连接器 SAN 白名单。连接器 IP SAN 的签发白名单仍是 `--allowed-cidrs`。
+- **中心自身访问身份（主 `WEB_ORIGIN` 主机与中心证书非 loopback SAN）不能作为连接器 SAN**，即使它等于部署域名或落在允许 CIDR 内；裸访问主机名/IP 会被拒绝，跨设备连接器请使用自动连接器域名、独立子域（如 `connector.<部署域名>`）或允许 CIDR 内且不属于中心身份的主机 IP。
 - 本安装器生成的部署 CA **不嵌入 X.509 name constraints**；中心侧 SAN 裁决是权威控制。需要 name constraints 时使用组织 CA 自行配置。
+- **WSL2 跨设备访问**：中心在 WSL2 内监听 `0.0.0.0` 并不等于 Windows 宿主机的局域网地址可直接访问；需在 Windows 宿主机把目标端口转发到当前 WSL IP（例如 `netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=9043 connectaddress=<WSL-IP> connectport=9043`）并放行防火墙。WSL IP 重启可能变化，需重建转发规则，或使用 Windows 11 mirrored 网络。跨设备连接器的 `center_url` 必须使用中心实际可达的 `--host` 地址（或证书中的 `center.feedstock.internal`/额外 IP，并配置相应 hosts），连接器的 `public_fetch_origin`/`external_ip` 则使用连接器自身可达地址；`--host` 或 `--extra-san-ips` 改变后中心证书 SAN/允许的 Web origins 也会变化，需重跑安装器（必要时 `--force-certs`），并把连接器网段/域名加入 `--allowed-cidrs`/`--allowed-domains`。
 
 连接器 `setup` 的信任引导：
 
@@ -323,7 +329,7 @@ $HOME/.local/share/feedstock-center/center.sh up              # 重新启动并�
   5. 保留 `<安装目录>/data` 与连接器/中心数据，不重置数据。
 - **仅重启/重建**：`center.sh up`（源码包默认构建，离线镜像包固定加载包内镜像）；仅重启容器不会丢数据。
 - **不重建镜像**：`--no-build`；源码包要求对应版本标签的镜像已存在（同版本重复运行或预先构建），否则 Compose 会报镜像缺失，安装器输出诊断与日志位置；离线镜像包本身固定加载包内镜像。
-- **已有安装的约束**：`--project-name`/`--network` 不可更改（会切换数据目录/网络，安装器拒绝并提示先清理旧安装）；`--host`/`--port` 可改，证书会按新 SAN/`WEB_ORIGIN` 重签（CA 不变；原有 SAN 可能保留，需要精确收缩时加 `--force-certs`）；`--tls-mode` 可切换，会重新准备证书并提示客户端重新信任。
+- **已有安装的约束**：`--project-name`/`--network` 不可更改（会切换数据目录/网络，安装器拒绝并提示先清理旧安装）；`--host`/`--port`/`--extra-san-ips` 可改，证书会按新 SAN 重签（CA 不变；原有 SAN 可能保留，需要精确收缩时加 `--force-certs`），允许的 Web origins 随证书 SAN 更新；`--tls-mode` 可切换，会重新准备证书并提示客户端重新信任。
 - **系统信任**：重跑时先检查；CA 未变且已信任则安静通过（不提示不重复安装）；若 CA 变化或系统信任缺失，按默认流程（交互确认默认是/非交互尝试）或显式 `--trust-system-ca` 更新；`--no-trust-system-ca` 跳过。
 - **发布包升级**：把新发布包解压到新目录，对其 `install-center.sh` 传入原 `--install-dir` 即可；不要从 `<安装目录>/app` 内运行安装器（安装器会拒绝，避免覆盖自身）。
 

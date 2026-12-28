@@ -212,7 +212,7 @@ foreach ($p in 8443,9443,9444) {
 | 打开 `https://localhost:8443` 报证书错误 | 导入仓库固定测试 CA `docker/certs/test-ca.crt`（步骤见 2.1），完全重启浏览器；或临时用 `--ignore-certificate-errors` 的演示 Chrome 窗口；不要用 HTTP |
 | 页面能打开，但点下载报 `[network.error]`（无法连接中心服务）和/或 `[connector.unreachable]`（无法直连连接器） | 典型原因是 **Windows 浏览器尚未信任测试 CA**（或页面是在安装 CA / 切换 CA 之前打开的旧标签页）：① 运行 2.1 的 `windows-demo-setup.ps1`；② **完全关闭并重启 Chrome/Edge**（不是只刷新）；③ 重新打开 `https://localhost:8443/`。脚本会同时确认 8443/9443/9444 从 Windows 可达与 Windows 侧 TLS 可信。 |
 | Windows PowerShell 里 `curl.exe` 报 `CRYPT_E_NO_REVOCATION_CHECK` | 测试 CA 没有 CRL/OCSP，Schannel 默认吊销检查会失败；用 `Invoke-WebRequest` 或 `curl.exe --ssl-no-revoke`；不影响浏览器/演示系统 |
-| 为什么“设计和 WSL 有关”吗？ | 核心设计不变：浏览器仍直连连接器取数、中心不代理原文。WSL2 场景下 Windows 浏览器通过 `localhost`（WSL2 端口转发或 `netsh portproxy` 兜底）访问 8443/9443/9444；真正需要的是 Windows 信任测试 CA 与浏览器重启。真实部署时连接器在数据源机器上，`public_fetch_url` 用调用方可达的地址与对应 SAN 即可（见 deployment.md 第 11 节）。 |
+| 为什么“设计和 WSL 有关”吗？ | 核心设计不变：浏览器仍直连连接器取数、中心不代理原文。WSL2 场景下 Windows 浏览器通过 `localhost`（WSL2 端口转发或 `netsh portproxy` 兜底）访问 8443/9443/9444；真正需要的是 Windows 信任测试 CA 与浏览器重启。真实部署时连接器在数据源机器上，`public_fetch_origin`/`external_ip` 使用调用方可达的地址并与证书 SAN 一致即可（见 deployment.md 第 11 节）。 |
 | 登录报密码错误 | 演示账号固定密码见上表；若环境被改动，执行 `bash scripts/demo-up.sh` 重置演示数据 |
 | 下载失败 / 连接器离线 | 确认连接器容器在运行（开发演示 `docker ps --filter name=feedstock-dev-demo-connector`；独立部署 `docker ps --filter name=feedstock-demo-connector`）；日志 `docker logs feedstock-dev-demo-connector-zhangwei` / `...-wangqiang`（独立部署用 `./demo.sh logs`）；`bash scripts/demo-up.sh` 或独立部署的 `./demo.sh up` 可重置演示数据并重启全部容器 |
 | 端口被占用（8443/9443/9444，或 MCP 回环 9445/9446） | 先 `bash scripts/demo-down.sh --volumes --purge`；确认没有其它 E2E/连接器进程占用；MCP 端口可用 `DEMO_CONNECTOR_MCP_PORTS` 覆盖 |

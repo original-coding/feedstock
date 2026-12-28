@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
@@ -19,6 +20,7 @@ import {
 import { loadConfig } from '../src/config';
 import { startConnector } from '../src/app';
 import { certificateFingerprint } from '../src/setup-tls';
+import { connectorDomainFor } from '../src/endpoints';
 import type { IssueFault } from './helpers/fake-setup-center';
 
 let certDir: string;
@@ -386,7 +388,9 @@ test('certificate issuance SAN rejection reports the offending SAN with loopback
         ...baseSetupArgs({ center, dir, port, caFingerprint: caFingerprintOf(certs) }),
         '--listen-host',
         '0.0.0.0',
-        '--public-fetch-url',
+        '--extra-san',
+        `${isIP(identityHost) === 0 ? 'dns' : 'ip'}:${identityHost}`,
+        '--public-fetch-origin',
         publicUrl,
         '--pat-file',
         patFile,
@@ -423,7 +427,9 @@ test('certificate issuance SAN not allowed reports the domain and actionable hin
         ...baseSetupArgs({ center, dir, port, caFingerprint: caFingerprintOf(certs) }),
         '--listen-host',
         '0.0.0.0',
-        '--public-fetch-url',
+        '--extra-san',
+        'dns:connector.example.test',
+        '--public-fetch-origin',
         `https://connector.example.test:${port}/v1/files/content`,
         '--pat-file',
         patFile,
@@ -455,14 +461,16 @@ test('certificate issuance succeeds for an allowed independent connector hostnam
         ...baseSetupArgs({ center, dir, port, caFingerprint: caFingerprintOf(certs) }),
         '--listen-host',
         '0.0.0.0',
-        '--public-fetch-url',
+        '--extra-san',
+        'dns:connector.example.test',
+        '--public-fetch-origin',
         `https://connector.example.test:${port}/v1/files/content`,
         '--pat-file',
         patFile,
       ]);
       assert.equal(out.code, 0, out.stderr);
       const config = loadConfig(join(dir, 'connector.json'));
-      assert.equal(config.public_fetch_url, `https://connector.example.test:${port}/v1/files/content`);
+      assert.equal(config.public_fetch_origin, `https://connector.example.test:${port}`);
       const cert = new X509Certificate(readFileSync(join(dir, 'secrets', 'tls.crt')));
       assert.match(cert.subjectAltName ?? '', /DNS:connector\.example\.test/);
       assert.match(cert.subjectAltName ?? '', /IP Address:127\.0\.0\.1/);
@@ -524,12 +532,13 @@ test('existing certificate path: validates an external certificate, copies it, s
   try {
     const pat = center.mintPat('alice', 'existing-cert-pat');
     const connector = center.mintConnector('alice');
+    const connectorDomain = connectorDomainFor(connector.connector_id);
     const leaf = createExternalLeaf({
       dir: keyDir,
       name: 'existing',
       caCert: certs.caCert,
       caKey: certs.caKey,
-      sans: ['dns:localhost', 'ip:127.0.0.1'],
+      sans: ['dns:localhost', 'ip:127.0.0.1', `dns:${connectorDomain}`],
     });
     await withDir(async (dir) => {
       const port = await getFreePort('127.0.0.1');
@@ -582,6 +591,7 @@ test('existing certificate path: missing SAN, key mismatch, wrong CA, expired ce
   try {
     const pat = center.mintPat('alice', 'existing-neg-pat');
     const connector = center.mintConnector('alice');
+    const connectorDomain = connectorDomainFor(connector.connector_id);
     const goodKey = generateExternalKey(workDir, 'good-key');
     const otherKey = generateExternalKey(workDir, 'other-key');
     const missingSan = createExternalLeaf({
@@ -597,7 +607,7 @@ test('existing certificate path: missing SAN, key mismatch, wrong CA, expired ce
       name: 'wrong-key',
       caCert: certs.caCert,
       caKey: certs.caKey,
-      sans: ['dns:localhost', 'ip:127.0.0.1'],
+      sans: ['dns:localhost', 'ip:127.0.0.1', `dns:${connectorDomain}`],
       key: otherKey,
     });
     const alternateCa = createSelfSignedCa(workDir, 'alt-ca');
@@ -606,14 +616,14 @@ test('existing certificate path: missing SAN, key mismatch, wrong CA, expired ce
       name: 'wrong-ca',
       caCert: alternateCa.certPath,
       caKey: alternateCa.keyPath,
-      sans: ['dns:localhost', 'ip:127.0.0.1'],
+      sans: ['dns:localhost', 'ip:127.0.0.1', `dns:${connectorDomain}`],
     });
     const expired = createExternalLeaf({
       dir: workDir,
       name: 'expired',
       caCert: certs.caCert,
       caKey: certs.caKey,
-      sans: ['dns:localhost', 'ip:127.0.0.1'],
+      sans: ['dns:localhost', 'ip:127.0.0.1', `dns:${connectorDomain}`],
       days: 0,
     });
     await sleep(1100);

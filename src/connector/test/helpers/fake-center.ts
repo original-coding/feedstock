@@ -145,6 +145,10 @@ export class FakeCenter {
   ingestFailureQueue: FailureMode[] = [];
   redeemFailureQueue: FailureMode[] = [];
   ingestDelayMs = 0;
+  /** Number of ingest requests currently inside the fake center handler (before response). */
+  ingestActive = 0;
+  /** Highest observed ingest concurrency; used to prove project locks do not serialize projects. */
+  maxConcurrentIngest = 0;
   redeemDelayMs = 0;
   heartbeatFailuresRemaining = 0;
   heartbeatFailureMode: 'error' | 'destroy' = 'error';
@@ -492,6 +496,21 @@ export class FakeCenter {
   }
 
   private async handleIngest(
+    req: IncomingMessage,
+    res: ServerResponse,
+    json: any,
+    _bodyText: string,
+  ): Promise<void> {
+    this.ingestActive += 1;
+    if (this.ingestActive > this.maxConcurrentIngest) this.maxConcurrentIngest = this.ingestActive;
+    try {
+      await this.handleIngestRequest(req, res, json, _bodyText);
+    } finally {
+      this.ingestActive -= 1;
+    }
+  }
+
+  private async handleIngestRequest(
     req: IncomingMessage,
     res: ServerResponse,
     json: any,

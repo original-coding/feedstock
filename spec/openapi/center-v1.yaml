@@ -167,7 +167,8 @@ paths:
       - loginSession: []
       summary: OAuth2 Authorization Code + PKCE 授权
       description: '要求已通过 /auth/login 建立会话且已完成强制改密。成功时 302 重定向到 redirect_uri，并携带
-        code 和 state。
+        code 和 state。redirect_uri 必须等于允许的 Web origin（主 WEB_ORIGIN 或中心 TLS 证书 SAN
+        推导出的中心地址）下的 /oauth/callback。
 
         '
       parameters:
@@ -186,6 +187,7 @@ paths:
       - name: redirect_uri
         in: query
         required: true
+        description: 必须等于允许的 Web origin 下的 /oauth/callback；允许列表由 WEB_ORIGIN 与中心证书 SAN 决定。
         schema:
           type: string
           format: uri
@@ -713,7 +715,7 @@ paths:
         非所有者按不可见处理（404 resource.not_found）；管理员可为任意连接器签发且不改变所有权。
         中心使用部署 CA 私钥在内存中签发 TLS 服务器叶子证书（serverAuth，CA:FALSE，EKU 仅 serverAuth；SAN 与请求规范化后完全一致，不自动追加）：
         连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；中心不接收、不保存私钥，不保存证书，不提供查询或吊销（无 CRL/OCSP）。
-        证书有效期由部署配置 CONNECTOR_CERT_TTL 决定；notBefore 为签发时刻减 5 分钟时钟偏差，notAfter 为签发时刻加 TTL，expires_at 等于 notAfter。部署配置项固定为 CONNECTOR_CA_CERT_FILE、CONNECTOR_CA_KEY_FILE、CONNECTOR_CERT_TTL、CONNECTOR_CERT_ALLOWED_DOMAINS、CONNECTOR_CERT_ALLOWED_CIDRS、CONNECTOR_CERT_MAX_SANS（默认值与校验见 ADR 0011）；中心访问身份由 WEB_ORIGIN 与 TLS_CERT_FILE（若配置）推导。
+        证书有效期由部署配置 CONNECTOR_CERT_TTL 决定；notBefore 为签发时刻减 5 分钟时钟偏差，notAfter 为签发时刻加 TTL，expires_at 等于 notAfter。部署配置项固定为 CONNECTOR_CA_CERT_FILE、CONNECTOR_CA_KEY_FILE、CONNECTOR_CERT_TTL、CONNECTOR_CERT_ALLOWED_DOMAINS、CONNECTOR_CERT_ALLOWED_CIDRS、CONNECTOR_CERT_MAX_SANS（默认值与校验见 ADR 0011；未设置 CONNECTOR_CERT_ALLOWED_DOMAINS 时默认允许连接器自动域名后缀 feedstock-connector.internal）；中心访问身份由 WEB_ORIGIN 与 TLS_CERT_FILE（若配置）推导。
         签发开关由部署配置决定：仅当同时配置部署 CA 证书与私钥时启用；未配置/未启用时返回 503 connector.certificate_unavailable，不静默签发或降级。
         SAN 范围校验（不是只校验字符串格式）：允许 loopback、请求的 TCP 对端来源 IP、部署配置的允许域名后缀与允许 CIDR；中心自身访问身份（WEB_ORIGIN 主机及中心 TLS 证书中的非 loopback SAN）与保留名/IP 一律拒绝，超出允许范围或属于中心身份/保留名时返回 422 connector.certificate_san_not_allowed（errors[] 定位到具体 SAN）；loopback 例外仅限 localhost/*.localhost、127.0.0.0/8、::1，且该例外不受中心自身访问身份限制。若部署域名与中心访问主机名相同，连接器不能使用该主机名，同机使用 loopback 或部署域名下独立的连接器主机名（如 connector.<domain>）或非中心身份 IP；详见 docs/adr/0011-deployment-ca-and-connector-enrollment.md。
         成功（allow，reason=ok）与已认证请求的失败（deny，reason 为 not_found 或对应错误码）写审计动作 connector.certificate_issue，resource 为 connector（id=connector_id）；不记录公钥、证书、SAN 或私钥内容。审计写入失败时不返回证书。认证失败的 401 不写本动作审计。
@@ -1582,6 +1584,7 @@ components:
         redirect_uri:
           type: string
           format: uri
+          description: 必须与授权请求使用的允许 Web origin 回调地址一致。
         code_verifier:
           type: string
           minLength: 43

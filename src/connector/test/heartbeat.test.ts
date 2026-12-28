@@ -44,7 +44,7 @@ test('heartbeat: sent immediately on startup with the documented fields, then ev
       'software_version',
     ]);
     assert.equal(first.json.schema_version, '1');
-    assert.equal(first.json.fetch_url, `https://localhost:${stack.port}/v1/files/content`);
+    assert.equal(first.json.fetch_url, `https://127.0.0.1:${stack.port}/v1/files/content`);
     assert.equal(first.json.software_version, '0.1.0-test');
     assert.ok(Number.isInteger(first.json.disk_capacity_bytes));
     assert.ok(first.json.disk_capacity_bytes > 0, 'disk capacity comes from statfs on storage_dir');

@@ -24,7 +24,7 @@
 
 ## 3. 交互式 `setup`
 
-Windows 生产默认监听 HTTPS 端口 `9045` 与本地 MCP HTTP 回环端口 `9046`（`listen_port + 1`）；Linux 容器/独立包默认 HTTPS `9044`、MCP `9045`；开发/验收端口另见部署文档。可用 `--listen-port`/`--mcp-port`（安装器 `-ListenPort`/`-McpPort`）显式覆盖，MCP 端口只绑定 `127.0.0.1`。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行。包未安装时可先用包根应用入口验证 `setup`；安装后请用全局 CLI 或 `<InstallDir>\connector.cmd`：
+Windows 生产默认监听 HTTPS 端口 `9045` 与本地 MCP HTTP 回环端口 `9046`（`listen_port + 1`）；Linux 容器/独立包默认 HTTPS `9044`、MCP `9045`；开发/验收端口另见部署文档。可用 `--listen-port`/`--mcp-port`（安装器 `-ListenPort`/`-McpPort`）显式覆盖，MCP 端口只绑定 `127.0.0.1`。setup 默认 `external_ip=127.0.0.1`、`public_fetch_origin=https://127.0.0.1:<端口>`；中心 URL 菜单提供 localhost、`center.feedstock.internal` 与自定义 URL，跨设备或域名访问时按提示配置 hosts（Windows `C:\Windows\System32\drivers\etc\hosts`）与 `--extra-san`。本验收使用连接器所属**数据源账户**（不是管理员或共享服务账号）执行。包未安装时可先用包根应用入口验证 `setup`；安装后请用全局 CLI 或 `<InstallDir>\connector.cmd`：
 
 ```powershell
 # 包内直接运行
@@ -82,7 +82,7 @@ feedstock-connector status                       # 中文状态与下一步
 feedstock-connector-ingest --request "C:\data\ingest-request.json"
 ```
 
-- [ ] `feedstock-connector start` 启动托盘应用与连接器（不新增 Windows Service）；`status --json` 显示 `process_state=running`；中心连接器详情 `online=true`、`fetch_url` 与 `public_fetch_url` 一致。
+- [ ] `feedstock-connector start` 启动托盘应用与连接器（不新增 Windows Service）；`status --json` 显示 `process_state=running`；中心连接器详情 `online=true`、`fetch_url` 与 `public_fetch_origin + /v1/files/content` 一致；`external_ip` 默认 `127.0.0.1`，证书 SAN 包含自动连接器域名 `<SHA-256(connector_id)[:8]>.feedstock-connector.internal`。
 - [ ] `<InstallDir>\connector.cmd` 公共命令可直接调用：`status [--json]`、`info [--json]`、`start [--timeout <秒>]`、`stop`、`restart [--timeout <秒>]`、`logs [--lines N] [-f]`、`setup`、`ingest --request`、`uninstall`、`help`；帮助退 0、未知命令/参数退 2；`start`/`stop`/`restart` 不删除 `data\`。
 - [ ] `start` 复用托盘应用与 `logs\tray.pid`/`logs\connector.pid`；停止 pid 文件指向的进程前按 CIM 命令行核对归属（connector：`node.exe` + `server.js` + 本安装 `data\connector.json`；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配时只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；`stop` 同时停止托盘与连接器且保留 `data\`；`restart` 更换 pid 并恢复 online；手工构造陈旧/错配 pid 文件与 PID 复用场景验证不误杀。
 - [ ] `logs --lines 100` 读取 `logs\connector.out.log`/`connector.err.log`；`-f` 可持续跟随；目录不存在时给出下一步。
@@ -158,4 +158,4 @@ feedstock-connector-ingest --request "C:\data\ingest-request.json"
 - Windows 交付包含自带 Node 运行时的包、托盘后台应用、实例控制入口、全局 CLI 与安装/卸载脚本；WinForms 托盘、PowerShell 入口、全局 CLI PATH 生效、指针 `icacls`、安装/更新/卸载与自删除行为、本地 `/mcp`、`mcp config`、`download`、`ca download`/`ca trust` 与系统信任（CurrentUser/LocalMachine 根）必须在真实 Windows 上按本清单验收。Linux 自动化只做静态检查，不宣称 Windows 已通过。
 - 不提供 Windows Service 注册、自动续期、CRL/OCSP；托盘应用需要用户登录会话运行，无人登录的服务器场景的服务化仍由部署方自行托管。
 - 多个实例共享固定名快捷方式与卸载注册项：安装会覆盖为本安装，卸载按归属核对避免误删；多个实例同时存在时 Windows 设置只显示最后安装的实例。
-- Windows 连接器的 `public_fetch_url` 与证书 SAN 需与实际访问地址一致；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。
+- Windows 连接器的 `public_fetch_origin`、`external_ip`、`extra_sans` 与证书 SAN 需与实际访问地址一致；自动连接器域名需在客户端 hosts/DNS 可解析，域名访问中心时同样需要 hosts；同机/跨设备限制见 [docs/connector-setup.md](connector-setup.md) 第 10 节与 [ADR 0011](adr/0011-deployment-ca-and-connector-enrollment.md) 第 4 节。

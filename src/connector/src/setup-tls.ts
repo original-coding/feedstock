@@ -182,19 +182,44 @@ function hostFromUrl(value: string, field: string): NormalizedHost {
 }
 
 export interface SanDerivationInput {
-  publicFetchUrl: string;
+  publicFetchOrigin: string;
+  connectorDomain: string;
+  externalIp: string;
   listenHost: string;
   localApiUrl: string;
+  extraSans?: string[];
+}
+
+function addSanEntry(
+  required: Map<string, NormalizedHost>,
+  value: string,
+  field: string,
+): void {
+  const match = /^(dns|ip):(.+)$/.exec(value.trim());
+  if (match === null) throw new TlsValidationError(`${field} 必须使用 dns:<主机名> 或 ip:<IP>`);
+  const normalized = normalizeHost(match[2]);
+  if (normalized === undefined || normalized.kind !== match[1]) {
+    throw new TlsValidationError(`${field} 不是合法的 SAN 项`);
+  }
+  required.set(normalized.san, normalized);
 }
 
 /**
- * Derive the certificate SAN set from the actual public fetch URL host, listen address and
- * loopback. There is deliberately no arbitrary SAN input: a local API host outside this scope
- * is rejected instead of silently added.
+ * Derive the certificate SAN set. The primary external identity is the deterministic connector
+ * domain plus the configured external IP; the chosen public fetch origin must be one of these
+ * (or an explicit extra SAN), because clients validate the server certificate against that URL.
  */
 export function deriveSubjectAltNames(input: SanDerivationInput): string[] {
-  const publicHost = hostFromUrl(input.publicFetchUrl, 'public_fetch_url');
+  const publicHost = hostFromUrl(input.publicFetchOrigin, 'public_fetch_origin');
   const localApiHost = hostFromUrl(input.localApiUrl, 'local_api_url');
+  const connectorHost = normalizeHost(input.connectorDomain);
+  if (connectorHost === undefined || connectorHost.kind !== 'dns') {
+    throw new TlsValidationError('连接器自动域名无效');
+  }
+  const externalHost = normalizeHost(input.externalIp);
+  if (externalHost === undefined || externalHost.kind !== 'ip') {
+    throw new TlsValidationError('external_ip 必须是 IPv4 或 IPv6 地址');
+  }
 
   const required = new Map<string, NormalizedHost>();
   const add = (host: NormalizedHost): void => {
@@ -203,7 +228,11 @@ export function deriveSubjectAltNames(input: SanDerivationInput): string[] {
   // Loopback is always reachable from the connector host and is required for local access.
   add({ kind: 'dns', value: 'localhost', san: 'dns:localhost' });
   add({ kind: 'ip', value: '127.0.0.1', san: 'ip:127.0.0.1' });
-  add(publicHost);
+  add(connectorHost);
+  add(externalHost);
+  for (let i = 0; i < (input.extraSans ?? []).length; i += 1) {
+    addSanEntry(required, (input.extraSans ?? [])[i], `extra_sans[${i}]`);
+  }
 
   const rawListen = input.listenHost.trim();
   const listenHost = rawListen.replace(/^\[|\]$/g, '');
@@ -215,17 +244,23 @@ export function deriveSubjectAltNames(input: SanDerivationInput): string[] {
     add(normalizedListen);
   }
 
+  if (!required.has(publicHost.san)) {
+    throw new TlsValidationError(
+      'public_fetch_origin 的主机不在证书 SAN 中：请使用自动连接器域名、external_ip，' +
+        '或将该主机加入 extra_sans',
+    );
+  }
   if (isLoopbackHost(localApiHost)) {
     add(localApiHost);
   } else if (!required.has(localApiHost.san)) {
     throw new TlsValidationError(
-      'local_api_url 的主机既不是 loopback，也不在 public_fetch_url / listen_host 派生范围内；' +
-        '请让 local_api_url 使用 127.0.0.1/localhost，或与 public_fetch_url 使用同一主机',
+      'local_api_url 的主机既不是 loopback，也不在证书 SAN 范围内；' +
+        '请让 local_api_url 使用 127.0.0.1/localhost，或使用已包含的主机',
     );
   }
 
   if (required.size > 8) {
-    throw new TlsValidationError('派生的证书 SAN 超过 8 项，请简化 public_fetch_url / listen_host');
+    throw new TlsValidationError('派生的证书 SAN 超过 8 项，请简化额外 SAN 或 listen_host');
   }
 
   const values = [...required.values()];

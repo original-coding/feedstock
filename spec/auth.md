@@ -27,7 +27,7 @@
 3. SPA 使用 PKCE S256 调用 `GET /oauth/authorize`：
    - `response_type=code`
    - `client_id=feedstock-web`
-   - `redirect_uri` 为同源 SPA 回调地址（草案为 `/oauth/callback`）
+   - `redirect_uri` 为任一允许的 Web origin 下的同源 SPA 回调地址（`<origin>/oauth/callback`）；允许的 origin 为主 `WEB_ORIGIN` 与中心 TLS 证书 SAN 推导出的全部中心地址（loopback、`center.feedstock.internal`、访问主机与额外固定 IP）
    - `code_challenge` 与 `code_challenge_method=S256`
    - `state`
 4. 授权成功后，浏览器被重定向到 `redirect_uri?code=...&state=...`。
@@ -35,6 +35,8 @@
 6. 刷新时 SPA 调用 `POST /oauth/token`，使用 `grant_type=refresh_token`；refresh token 从 cookie 读取并轮换。
 
 `/oauth/authorize` 要求有效登录会话且已完成强制改密；缺少会话时返回 `401 auth.login_required`，由 SPA 引导重新登录。当前不把它作为未登录用户的自动登录入口。
+
+中心可接受多个浏览器 Origin（由 `WEB_ORIGIN` 与中心证书 SAN 决定）：登录/登出/改密、OAuth 授权与 token 交换的 `Origin` 校验和 `redirect_uri` 校验都使用同一允许列表；任何不在列表中的 `Origin` 或 `redirect_uri` 均拒绝。Cookie 为 host-only（不设置 `Domain`），因此通过不同 origin 访问时各自独立登录、独立刷新 token，服务端不要求跨 origin 共享会话。
 
 ### 2.2 Token 生命周期
 
@@ -51,7 +53,7 @@
 | `feedstock_session` | HttpOnly、Secure、SameSite=Strict；Path=/api/v1 | 登录会话 |
 | `feedstock_refresh` | HttpOnly、Secure、SameSite=Strict；Path=/api/v1 | refresh token |
 
-cookie 写入/刷新接口和带 cookie 的状态变更接口应做 Origin/CSRF 校验。SPA 不使用 localStorage/sessionStorage 保存 token。
+cookie 写入/刷新接口和带 cookie 的状态变更接口应做 Origin/CSRF 校验（允许列表同上）；Cookie 为 host-only，不设置 `Domain`。SPA 不使用 localStorage/sessionStorage 保存 token。
 
 ### 2.4 密码
 

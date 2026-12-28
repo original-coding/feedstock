@@ -31,6 +31,20 @@ function localNonLoopbackIPv4(): string[] {
   return [...result];
 }
 
+function waitForCertValidity(path: string): void {
+  const text = execFileSync('openssl', ['x509', '-in', path, '-noout', '-startdate'], { encoding: 'utf8' });
+  const match = /notBefore=(.+)/.exec(text);
+  if (match === null) return;
+  const notBefore = Date.parse(match[1].trim());
+  if (Number.isNaN(notBefore)) return;
+  // Extra margin tolerates small backward clock steps on virtualized hosts.
+  for (;;) {
+    const remaining = notBefore + 5000 - Date.now();
+    if (remaining <= 0) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(remaining, 1000));
+  }
+}
+
 export function generateTestCerts(dir: string): TestCerts {
   mkdirSync(dir, { recursive: true });
   const caKey = join(dir, 'ca.key');
@@ -79,6 +93,9 @@ export function generateTestCerts(dir: string): TestCerts {
       '-out', certPath, '-days', '2', '-sha256', '-extfile', extPath,
     ]);
   }
+  // OpenSSL sets notBefore to the issuing second; virtualized clocks can also step back
+  // slightly. Wait until all generated certs are valid before running TLS/verification.
+  for (const certPath of [caCert, centerCert, connectorCert]) waitForCertValidity(certPath);
   // Sanity: leaf certificates verify against the generated CA.
   openssl(['verify', '-CAfile', caCert, centerCert]);
   openssl(['verify', '-CAfile', caCert, connectorCert]);

@@ -7,6 +7,7 @@ import { makeTempDir, removeDir } from './helpers/tmp';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { getFreePort } from './helpers/stack';
 import { createExternalLeaf } from './helpers/setup-certs';
+import { connectorDomainFor } from '../src/endpoints';
 import { caFingerprintOf, makeFakeTrustRoot, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
 import { loadConfig } from '../src/config';
 import { RELEASE_VERSION } from '../src/version';
@@ -49,7 +50,10 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
         interactive: true,
         env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
         answers: {
-          '中心 URL': center.url,
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
+          '自定义中心 URL': center.url,
+          '中心 URL': '3',
           '监听地址': '127.0.0.1',
           '监听端口': String(port),
           'MCP HTTP 回环端口': '',
@@ -73,7 +77,12 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       });
       assert.equal(out.code, 0, out.stderr);
       assert.equal(out.stderr, '');
-      assert.equal(out.prompts.length >= 19, true, `expected at least 19 prompts, got ${out.prompts.length}`);
+      assert.equal(out.prompts.length >= 20, true, `expected at least 20 prompts, got ${out.prompts.length}`);
+      assert.equal(
+        out.prompts.some((question) => question.includes('1=localhost') && question.includes('center.feedstock.internal')),
+        true,
+        'center URL prompt should present localhost, center.feedstock.internal and custom choices',
+      );
       for (const fragment of ['中心 URL', '监听端口', 'MCP HTTP 回环端口', '对外取数地址', 'CA 信任来源', 'CA SHA-256 指纹', '安装到系统信任', '密码（不回显）', '新密码', '再次输入新密码']) {
         assert.equal(
           out.prompts.some((question) => question.includes(fragment)),
@@ -98,10 +107,11 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       assert.equal(rawConfig.listen_host, '127.0.0.1');
       assert.equal(rawConfig.listen_port, port);
       assert.equal(rawConfig.mcp_listen_port, port + 1, 'interactive default MCP port is connector port + 1');
-      assert.equal(rawConfig.public_fetch_url, `https://127.0.0.1:${port}/v1/files/content`);
+      assert.equal(rawConfig.public_fetch_origin, `https://127.0.0.1:${port}`);
       assert.equal(rawConfig.local_api_url, `https://127.0.0.1:${port}`);
       assert.equal(rawConfig.storage_dir, join(dir, 'storage'));
-      assert.deepEqual(rawConfig.allowed_origins, [center.url]);
+      assert.equal(rawConfig.allowed_origins.includes(center.url), true);
+      assert.equal(rawConfig.allowed_origins.includes(`https://localhost:${new URL(center.url).port}`), true);
       assert.equal(rawConfig.software_version, RELEASE_VERSION);
       assert.equal(rawConfig.heartbeat_interval_ms, 15000);
       assert.equal(rawConfig.connector_id, connector.connector_id);
@@ -130,12 +140,13 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
   try {
     const patToken = center.mintPat('alice', 'pasted-pat');
     const connector = center.mintConnector('alice', 'fsc_interactive_existing_0123456789');
+    const connectorDomain = connectorDomainFor(connector.connector_id);
     const leaf = createExternalLeaf({
       dir: keyDir,
       name: 'interactive-existing',
       caCert: certs.caCert,
       caKey: certs.caKey,
-      sans: ['dns:localhost', 'ip:127.0.0.1'],
+      sans: ['dns:localhost', 'ip:127.0.0.1', `dns:${connectorDomain}`],
     });
     await withDir(async (dir) => {
       const port = await getFreePort('127.0.0.1');
@@ -149,7 +160,7 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
           '127.0.0.1',
           '--listen-port',
           String(port),
-          '--public-fetch-url',
+          '--public-fetch-origin',
           `https://127.0.0.1:${port}/v1/files/content`,
           '--local-api-url',
           `https://127.0.0.1:${port}`,
@@ -168,6 +179,8 @@ test('interactive flow: existing CA confirmation, pasted PAT, reused connector a
           interactive: true,
           env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
             'MCP HTTP 回环端口': '',
             'CA SHA-256 指纹': 'yes',
             '安装到系统信任': 'n',
@@ -221,6 +234,8 @@ test('interactive flow: declining the CA fingerprint confirmation aborts before 
       const out = await runSetupWithIo(['--install-dir', dir], {
         interactive: true,
         answers: {
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
           '中心 URL': center.url,
           '监听地址': '127.0.0.1',
           '监听端口': String(port),
@@ -266,7 +281,7 @@ test('interactive flow: a weak new password is rejected and re-prompted before t
           '127.0.0.1',
           '--listen-port',
           String(port),
-          '--public-fetch-url',
+          '--public-fetch-origin',
           `https://127.0.0.1:${port}/v1/files/content`,
           '--local-api-url',
           `https://127.0.0.1:${port}`,
@@ -287,6 +302,8 @@ test('interactive flow: a weak new password is rejected and re-prompted before t
           interactive: true,
           env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
             'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
             '密码（不回显）': 'AlicePassw0rd!',
@@ -337,7 +354,7 @@ test('interactive flow: choosing an existing PAT file skips login and PAT creati
           '127.0.0.1',
           '--listen-port',
           String(port),
-          '--public-fetch-url',
+          '--public-fetch-origin',
           `https://127.0.0.1:${port}/v1/files/content`,
           '--local-api-url',
           `https://127.0.0.1:${port}`,
@@ -356,6 +373,8 @@ test('interactive flow: choosing an existing PAT file skips login and PAT creati
           interactive: true,
           env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
             'MCP HTTP 回环端口': '',
             '安装到系统信任': 'n',
             'TLS 证书来源': '',
@@ -410,7 +429,7 @@ test('interactive flow: MCP port defaults to listen_port + 1, rejects conflicts/
           '127.0.0.1',
           '--listen-port',
           String(port),
-          '--public-fetch-url',
+          '--public-fetch-origin',
           `https://127.0.0.1:${port}/v1/files/content`,
           '--local-api-url',
           `https://127.0.0.1:${port}`,
@@ -431,6 +450,8 @@ test('interactive flow: MCP port defaults to listen_port + 1, rejects conflicts/
           interactive: true,
           env: { CONNECTOR_CA_TRUST_ROOT: makeFakeTrustRoot(dir, certs).root },
           answers: {
+          '连接器对外固定 IP': '127.0.0.1',
+          '额外 SAN': '',
             'MCP HTTP 回环端口': (question) => {
               mcpAttempts += 1;
               assert.ok(question.includes(`[${port + 1}]`), `default MCP port should be listen_port + 1 in ${question}`);

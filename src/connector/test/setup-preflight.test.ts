@@ -85,18 +85,18 @@ test('local configuration validation fails before any center request', async () 
     const cases: Array<{ name: string; args: string[]; pattern: RegExp }> = [
       {
         name: 'public fetch path',
-        args: baseArgsFor(dir, ['--public-fetch-url', 'https://localhost:9443/not-the-api']),
+        args: baseArgsFor(dir, ['--public-fetch-origin', 'https://localhost:9443/not-the-api']),
         pattern: /\/v1\/files\/content/,
       },
       {
         name: 'public fetch scheme',
-        args: baseArgsFor(dir, ['--public-fetch-url', 'http://localhost:9443/v1/files/content']),
+        args: baseArgsFor(dir, ['--public-fetch-origin', 'http://localhost:9443/v1/files/content']),
         pattern: /https/,
       },
       {
         name: 'public fetch invalid host',
-        args: baseArgsFor(dir, ['--public-fetch-url', 'https://bad_host.example:9443/v1/files/content']),
-        pattern: /public_fetch_url/,
+        args: baseArgsFor(dir, ['--public-fetch-origin', 'https://bad_host.example:9443/v1/files/content']),
+        pattern: /public_fetch_origin/,
       },
       {
         name: 'local API outside SAN scope',

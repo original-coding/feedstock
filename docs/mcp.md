@@ -329,7 +329,7 @@ feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report
 | `access.denied` / `grant.*` | 没有有效访问权或申请状态不满足规则；按 `access_status` 申请并等待审批 |
 | `connector.offline` | 连接器离线；恢复后重试（中心在签发 ticket 时返回） |
 | `mcp.center_unreachable` / `mcp.center_invalid_response` | 无法连接中心/CA 校验失败，或中心返回非预期响应；检查 `center_url`、CA 信任、网络与中心日志 |
-| `mcp.connector_unreachable` | 连接器主机无法连接中心返回的取数地址，或 TLS 校验失败；检查 `public_fetch_url`、证书 SAN、防火墙与 CA 信任 |
+| `mcp.connector_unreachable` | 连接器主机无法连接中心返回的取数地址，或 TLS 校验失败；检查 `public_fetch_origin`、证书 SAN、防火墙与 CA 信任 |
 | `mcp.connector_invalid_response` | 直连连接器取数返回非预期状态/响应头/响应体；检查连接器日志与网络，失败不会留下最终文件 |
 | `ticket.expired` / `ticket.used` | ticket 过期或已核销；重新执行下载命令获取新 ticket |
 | 其他中心/连接器 problem（`auth.*`、`validation.failed`、`service.unavailable` 等） | 按透传的稳定错误码与安全说明处理；`auth.*` 由运维确认连接器使用的 PAT/凭据 |

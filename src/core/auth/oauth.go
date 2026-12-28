@@ -36,8 +36,17 @@ func OAuthRedirectURI(webOrigin string) string {
 	return strings.TrimRight(webOrigin, "/") + OAuthCallbackPath
 }
 
-// RedirectURI 返回当前配置的 redirect_uri。
+// RedirectURI 返回主 Web origin 对应的 redirect_uri（兼容单 origin 调用方）。
 func (s *Service) RedirectURI() string { return OAuthRedirectURI(s.cfg.WebOrigin) }
+
+func (s *Service) isAllowedRedirectURI(uri string) bool {
+	for _, origin := range s.cfg.AllowedWebOrigins() {
+		if uri == OAuthRedirectURI(origin) {
+			return true
+		}
+	}
+	return false
+}
 
 // oauthServer 封装 go-oauth2 的 Server/Manager。
 type oauthServer struct {
@@ -114,7 +123,7 @@ func newOAuthServer(s *Service) *oauthServer {
 		IsRemoveRefreshing: false,
 	})
 	mgr.SetValidateURIHandler(func(baseURI, redirectURI string) error {
-		if redirectURI == OAuthRedirectURI(s.cfg.WebOrigin) {
+		if s.isAllowedRedirectURI(redirectURI) {
 			return nil
 		}
 		return oautherrors.ErrInvalidRedirectURI
@@ -157,8 +166,8 @@ func (s *Service) Authorize(ctx context.Context, user *model.User, r *http.Reque
 	if req.ClientID != OAuthClientID {
 		fields = append(fields, apperr.FieldError{Field: "client_id", Message: "must be " + OAuthClientID})
 	}
-	if req.RedirectURI != s.RedirectURI() {
-		fields = append(fields, apperr.FieldError{Field: "redirect_uri", Message: "must equal the configured redirect URI"})
+	if !s.isAllowedRedirectURI(req.RedirectURI) {
+		fields = append(fields, apperr.FieldError{Field: "redirect_uri", Message: "must equal one of the configured Web origin redirect URIs"})
 	}
 	if req.CodeChallenge == "" {
 		fields = append(fields, apperr.FieldError{Field: "code_challenge", Message: "is required"})
@@ -230,8 +239,8 @@ func (s *Service) ExchangeCode(ctx context.Context, code, codeVerifier, clientID
 	}
 	if redirectURI == "" {
 		fields = append(fields, apperr.FieldError{Field: "redirect_uri", Message: "is required"})
-	} else if redirectURI != s.RedirectURI() {
-		fields = append(fields, apperr.FieldError{Field: "redirect_uri", Message: "must equal the configured redirect URI"})
+	} else if !s.isAllowedRedirectURI(redirectURI) {
+		fields = append(fields, apperr.FieldError{Field: "redirect_uri", Message: "must equal one of the configured Web origin redirect URIs"})
 	}
 	if code == "" {
 		fields = append(fields, apperr.FieldError{Field: "code", Message: "is required"})

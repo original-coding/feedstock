@@ -994,7 +994,9 @@ def run(ctx: Ctx) -> int:
             "listen_port": 9443,
             "tls_cert_file": os.path.join(CERT_DIR, "connector.crt"),
             "tls_key_file": os.path.join(CERT_DIR, "connector.key"),
-            "public_fetch_url": "https://localhost:9443/v1/files/content",
+            "public_fetch_origin": "https://127.0.0.1:9443",
+            "external_ip": "127.0.0.1",
+            "extra_sans": [],
             "local_api_url": "https://127.0.0.1:9443",
             "storage_dir": ctx.storage,
             "allowed_origins": [ctx.origin],
@@ -1009,7 +1011,7 @@ def run(ctx: Ctx) -> int:
             pass
         ctx.connector.start()
         detail = ctx.wait_connector_online("alice", True, timeout=40)
-        expect_eq(detail.get("fetch_url"), cfg["public_fetch_url"], "心跳 fetch_url")
+        expect_eq(detail.get("fetch_url"), cfg["public_fetch_origin"] + "/v1/files/content", "心跳 fetch_url")
         expect(detail.get("software_version") == "0.1.0-e2e", f"心跳 software_version={detail.get('software_version')}")
         expect(isinstance(detail.get("disk_capacity_bytes"), int) and detail["disk_capacity_bytes"] > 0, "心跳 disk_capacity_bytes")
         expect(isinstance(detail.get("disk_used_bytes"), int), "心跳 disk_used_bytes")
@@ -3207,7 +3209,7 @@ def run(ctx: Ctx) -> int:
             cj = json.load(f)
         expect(ctx.origin in cj.get("allowed_origins", []), "connector.json allowed_origins 应含 WEB_ORIGIN")
         expect_eq(cj.get("listen_port"), 9443, "connector.json listen_port")
-        expect_eq(cj.get("public_fetch_url"), "https://localhost:9443/v1/files/content", "connector.json public_fetch_url")
+        expect_eq(cj.get("public_fetch_origin"), "https://127.0.0.1:9443", "connector.json public_fetch_origin")
         expect_eq(cj.get("storage_dir"), ctx.storage, "connector.json storage_dir")
         expect(os.path.isfile(ctx.scan_secrets_path), "scan-secrets.json 未生成")
         # 权限检查（0600）。

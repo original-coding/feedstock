@@ -837,13 +837,14 @@ func (s *Server) loadGrants(ctx context.Context, user *model.User) (*policy.User
 }
 
 // checkOrigin 校验 cookie 认证的写接口（login/logout/password/oauth token）：
-// 若带 Origin 头必须等于 WEB_ORIGIN，否则 403 auth.forbidden（docs/current.md）。
+// 若带 Origin 头必须属于中心允许的 Web origins（主域名及证书 SAN 中的中心地址），
+// 否则 403 auth.forbidden（docs/current.md）。
 func (s *Server) checkOrigin(r *http.Request) *apperr.Error {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return nil
 	}
-	if origin != s.cfg.WebOrigin {
+	if !s.cfg.IsAllowedWebOrigin(origin) {
 		return apperr.FromCode(apperr.CodeAuthForbidden)
 	}
 	return nil

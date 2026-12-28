@@ -8,6 +8,7 @@ import { Logger, errorMeta } from './logger';
 import { parseProblemBody } from './problem';
 import { generateRequestId } from './request-id';
 import type { Heartbeat } from './types';
+import { fetchUrlFromOrigin } from './endpoints';
 
 export interface DiskStats {
   capacity: number;
@@ -85,7 +86,7 @@ export class HeartbeatScheduler {
       const disk = await collectDiskStats(this.config.storage_dir);
       const body: Heartbeat = {
         schema_version: '1',
-        fetch_url: this.config.public_fetch_url,
+        fetch_url: fetchUrlFromOrigin(this.config.public_fetch_origin),
         software_version: this.config.software_version,
         disk_capacity_bytes: disk.capacity,
         disk_used_bytes: disk.used,

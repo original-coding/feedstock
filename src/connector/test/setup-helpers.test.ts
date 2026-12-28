@@ -25,60 +25,86 @@ test('生产默认端口按平台隔离：Linux 9044、Windows 9045', () => {
   assert.notEqual(defaultListenPortFor('linux'), defaultListenPortFor('win32'));
 });
 
-test('SAN derivation: loopback defaults and public/listen/local API hosts', () => {
+const CONNECTOR_DOMAIN = 'a1b2c3d4.feedstock-connector.internal';
+
+test('SAN derivation: required connector identity, loopback and listen/local API hosts', () => {
   assert.deepEqual(
     deriveSubjectAltNames({
-      publicFetchUrl: 'https://localhost:9443/v1/files/content',
+      publicFetchOrigin: 'https://127.0.0.1:9443',
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '127.0.0.1',
       listenHost: '0.0.0.0',
       localApiUrl: 'https://127.0.0.1:9443',
     }),
-    LOOPBACK,
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`],
   );
 
   assert.deepEqual(
     deriveSubjectAltNames({
-      publicFetchUrl: 'https://connector.example.test:9443/v1/files/content',
+      publicFetchOrigin: `https://${CONNECTOR_DOMAIN}:9443`,
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '127.0.0.1',
       listenHost: '0.0.0.0',
       localApiUrl: 'https://127.0.0.1:9443',
     }),
-    [...LOOPBACK, 'dns:connector.example.test'],
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`],
   );
 
   assert.deepEqual(
     deriveSubjectAltNames({
-      publicFetchUrl: 'https://192.168.1.20:9443/v1/files/content',
+      publicFetchOrigin: 'https://192.168.1.20:9443',
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '192.168.1.20',
       listenHost: '0.0.0.0',
       localApiUrl: 'https://127.0.0.1:9443',
     }),
-    [...LOOPBACK, 'ip:192.168.1.20'],
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`, 'ip:192.168.1.20'],
   );
 
-  // A specific non-loopback listen address is derived, and the local API URL can use it.
   assert.deepEqual(
     deriveSubjectAltNames({
-      publicFetchUrl: 'https://localhost:9443/v1/files/content',
+      publicFetchOrigin: 'https://127.0.0.1:9443',
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '127.0.0.1',
       listenHost: '192.168.1.21',
       localApiUrl: 'https://192.168.1.21:9443',
     }),
-    [...LOOPBACK, 'ip:192.168.1.21'],
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`, 'ip:192.168.1.21'],
   );
 
   // IPv6 literals are canonicalized; wildcard listen hosts are not added.
   assert.deepEqual(
     deriveSubjectAltNames({
-      publicFetchUrl: 'https://[2001:DB8:0:0:0:0:0:1]:9443/v1/files/content',
+      publicFetchOrigin: 'https://[2001:DB8::1]:9443',
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '2001:DB8::1',
       listenHost: '::',
       localApiUrl: 'https://[::1]:9443',
     }),
-    [...LOOPBACK, 'ip:2001:db8::1', 'ip:::1'],
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`, 'ip:2001:db8::1', 'ip:::1'],
+  );
+
+  // Optional extra SANs are accepted only when explicitly supplied.
+  assert.deepEqual(
+    deriveSubjectAltNames({
+      publicFetchOrigin: 'https://connector.example.test:9443',
+      connectorDomain: CONNECTOR_DOMAIN,
+      externalIp: '192.168.1.20',
+      listenHost: '0.0.0.0',
+      localApiUrl: 'https://127.0.0.1:9443',
+      extraSans: ['dns:connector.example.test'],
+    }),
+    [...LOOPBACK, `dns:${CONNECTOR_DOMAIN}`, 'dns:connector.example.test', 'ip:192.168.1.20'],
   );
 });
 
-test('SAN derivation: rejects local API hosts outside the derived scope and invalid names', () => {
+test('SAN derivation: rejects public/local API hosts outside the derived scope and invalid names', () => {
   assert.throws(
     () =>
       deriveSubjectAltNames({
-        publicFetchUrl: 'https://localhost:9443/v1/files/content',
+        publicFetchOrigin: 'https://127.0.0.1:9443',
+        connectorDomain: CONNECTOR_DOMAIN,
+        externalIp: '127.0.0.1',
         listenHost: '0.0.0.0',
         localApiUrl: 'https://192.168.1.30:9443',
       }),
@@ -88,17 +114,21 @@ test('SAN derivation: rejects local API hosts outside the derived scope and inva
   assert.throws(
     () =>
       deriveSubjectAltNames({
-        publicFetchUrl: 'https://bad_host.example:9443/v1/files/content',
+        publicFetchOrigin: 'https://connector.example.test:9443',
+        connectorDomain: CONNECTOR_DOMAIN,
+        externalIp: '127.0.0.1',
         listenHost: '0.0.0.0',
         localApiUrl: 'https://127.0.0.1:9443',
       }),
-    /public_fetch_url/,
+    /public_fetch_origin.*SAN/,
   );
 
   assert.throws(
     () =>
       deriveSubjectAltNames({
-        publicFetchUrl: 'https://localhost:9443/v1/files/content',
+        publicFetchOrigin: 'https://127.0.0.1:9443',
+        connectorDomain: CONNECTOR_DOMAIN,
+        externalIp: '127.0.0.1',
         listenHost: 'bad host',
         localApiUrl: 'https://127.0.0.1:9443',
       }),

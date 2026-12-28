@@ -378,6 +378,8 @@ DEFAULT_INSTALL_DIR="${HOME:-/root}/.local/share/feedstock-center"
 DEFAULT_PROJECT="feedstock-center"
 DEFAULT_PORT="9043"
 DEFAULT_HOST="localhost"
+DEFAULT_CENTER_EXTRA_SAN_DOMAIN="center.feedstock.internal"
+DEFAULT_CONNECTOR_ALLOWED_DOMAIN="feedstock-connector.internal"
 DEFAULT_ADMIN_USER="admin"
 DEFAULT_CERT_TTL="720h"
 DEFAULT_MAX_SANS="8"
@@ -397,6 +399,7 @@ SET_CA_CERT=0; CLI_CA_CERT=""
 SET_CA_KEY=0; CLI_CA_KEY=""
 SET_TLS_CERT=0; CLI_TLS_CERT=""
 SET_TLS_KEY=0; CLI_TLS_KEY=""
+SET_EXTRA_SAN_IPS=0; CLI_EXTRA_SAN_IPS=""
 SET_ISSUANCE=0; CLI_ISSUANCE=""
 SET_ALLOWED_DOMAINS=0; CLI_ALLOWED_DOMAINS=""
 SET_ALLOWED_CIDRS=0; CLI_ALLOWED_CIDRS=""
@@ -432,8 +435,9 @@ usage_full() {
   --ca-key <PEM>                组织 CA 私钥（org-ca 可选；用于签发中心证书和/或启用连接器证书签发）
   --tls-cert <PEM>              预签发的中心 TLS 证书（org-ca 无 CA 私钥或由组织单独签发时使用）
   --tls-key <PEM>               预签发的中心 TLS 私钥（须与 --tls-cert 同时提供）
+  --extra-san-ips <列表>        中心自身证书的额外固定 IP SAN（逗号分隔；例如 10.10.0.5,10.10.0.6；仅自签中心证书时生效）
   --issuance <auto|on|off>      是否启用连接器证书签发（默认 auto：self-signed 开启；org-ca 关闭）
-  --allowed-domains <列表>      允许签发连接器证书的部署域名后缀（逗号分隔；默认：非 loopback DNS 访问主机本身，否则空）
+  --allowed-domains <列表>      允许签发连接器证书的部署域名后缀（逗号分隔；默认：访问主机为 DNS 且非 loopback 时含该主机，并始终含 feedstock-connector.internal）
   --allowed-cidrs <列表>        允许签发的连接器网段 CIDR（逗号分隔；默认空；禁止 0.0.0.0/0、::/0）
   --cert-ttl <时长>             连接器证书有效期（默认 720h；1h..8760h）
   --max-sans <1..8>             单次签发最大 SAN 数（默认 8）
@@ -463,6 +467,7 @@ usage_full() {
   CENTER_INSTALL_CA_KEY                   组织 CA 私钥路径
   CENTER_INSTALL_TLS_CERT                 预签发中心 TLS 证书路径
   CENTER_INSTALL_TLS_KEY                  预签发中心 TLS 私钥路径
+  CENTER_EXTRA_SAN_IPS                    中心自身证书的额外固定 IP SAN（逗号分隔）
   CENTER_INSTALL_ISSUANCE                 auto | on | off
   CENTER_INSTALL_ALLOWED_DOMAINS          允许签发的部署域名后缀（空串表示显式留空）
   CENTER_INSTALL_ALLOWED_CIDRS            允许签发的网段 CIDR（空串表示显式留空）
@@ -505,6 +510,7 @@ while [ $# -gt 0 ]; do
     --ca-key) CLI_CA_KEY="${2:?--ca-key 需要私钥文件}"; SET_CA_KEY=1; shift 2 ;;
     --tls-cert) CLI_TLS_CERT="${2:?--tls-cert 需要证书文件}"; SET_TLS_CERT=1; shift 2 ;;
     --tls-key) CLI_TLS_KEY="${2:?--tls-key 需要私钥文件}"; SET_TLS_KEY=1; shift 2 ;;
+    --extra-san-ips) CLI_EXTRA_SAN_IPS="${2-}"; SET_EXTRA_SAN_IPS=1; shift 2 ;;
     --issuance) CLI_ISSUANCE="${2:?--issuance 需要 auto、on 或 off}"; SET_ISSUANCE=1; shift 2 ;;
     --allowed-domains) CLI_ALLOWED_DOMAINS="${2-}"; SET_ALLOWED_DOMAINS=1; shift 2 ;;
     --allowed-cidrs) CLI_ALLOWED_CIDRS="${2-}"; SET_ALLOWED_CIDRS=1; shift 2 ;;
@@ -625,6 +631,9 @@ CA_CERT_RAW="${CENTER_INSTALL_CA_CERT:-}"
 CA_KEY_RAW="${CENTER_INSTALL_CA_KEY:-}"
 TLS_CERT_RAW="${CENTER_INSTALL_TLS_CERT:-}"
 TLS_KEY_RAW="${CENTER_INSTALL_TLS_KEY:-}"
+EXTRA_SAN_IPS_RAW="${CENTER_EXTRA_SAN_IPS-}"
+SET_EXTRA_SAN_IPS_ENV=0
+[ "${CENTER_EXTRA_SAN_IPS+x}" = "x" ] && SET_EXTRA_SAN_IPS_ENV=1
 ISSUANCE_RAW="${CENTER_INSTALL_ISSUANCE:-auto}"
 ALLOWED_DOMAINS_RAW="${CENTER_INSTALL_ALLOWED_DOMAINS-}"
 SET_ALLOWED_DOMAINS_ENV=0
@@ -653,6 +662,7 @@ HEALTH_TIMEOUT_RAW="${CENTER_INSTALL_HEALTH_TIMEOUT:-$DEFAULT_HEALTH_TIMEOUT}"
 [ "$SET_CA_KEY" -eq 1 ] && CA_KEY_RAW="$CLI_CA_KEY"
 [ "$SET_TLS_CERT" -eq 1 ] && TLS_CERT_RAW="$CLI_TLS_CERT"
 [ "$SET_TLS_KEY" -eq 1 ] && TLS_KEY_RAW="$CLI_TLS_KEY"
+if [ "$SET_EXTRA_SAN_IPS" -eq 1 ]; then EXTRA_SAN_IPS_RAW="$CLI_EXTRA_SAN_IPS"; SET_EXTRA_SAN_IPS_ENV=1; fi
 [ "$SET_ISSUANCE" -eq 1 ] && ISSUANCE_RAW="$CLI_ISSUANCE"
 if [ "$SET_ALLOWED_DOMAINS" -eq 1 ]; then ALLOWED_DOMAINS_RAW="$CLI_ALLOWED_DOMAINS"; SET_ALLOWED_DOMAINS_ENV=1; fi
 if [ "$SET_ALLOWED_CIDRS" -eq 1 ]; then ALLOWED_CIDRS_RAW="$CLI_ALLOWED_CIDRS"; SET_ALLOWED_CIDRS_ENV=1; fi
@@ -706,7 +716,7 @@ load_existing_state() {
   HAD_EXISTING=0
   EX_INSTALLED_AT=""
   EX_TLS_MODE=""; EX_PROJECT_NAME=""; EX_NETWORK_NAME=""; EX_CENTER_PORT=""; EX_ACCESS_HOST=""; EX_ACCESS_HOST_KIND=""
-  EX_WEB_ORIGIN=""; EX_ISSUANCE=""; EX_ALLOWED_DOMAINS=""; EX_ALLOWED_CIDRS=""; EX_CERT_TTL=""; EX_MAX_SANS=""
+  EX_WEB_ORIGIN=""; EX_ISSUANCE=""; EX_ALLOWED_DOMAINS=""; EX_ALLOWED_CIDRS=""; EX_EXTRA_SAN_IPS=""; EX_CERT_TTL=""; EX_MAX_SANS=""
   EX_CA_FINGERPRINT=""; EX_CA_TRUST_STORE=""; EX_CA_TRUST_STATE=""; EX_SOURCE_VERSION=""
   EX_ADMIN_USERNAME=""; EX_ADMIN_PASSWORD=""; EX_JWT_SECRET=""; EX_DB_PASSWORD=""
   if [ -f "$TARGET/install.env" ] || [ -f "$TARGET/center.env" ]; then
@@ -727,6 +737,7 @@ load_existing_state() {
     EX_ISSUANCE="$(env_file_get "$TARGET/install.env" ISSUANCE_ENABLED)"
     EX_ALLOWED_DOMAINS="$(env_file_get "$TARGET/install.env" ALLOWED_DOMAINS)"
     EX_ALLOWED_CIDRS="$(env_file_get "$TARGET/install.env" ALLOWED_CIDRS)"
+    EX_EXTRA_SAN_IPS="$(env_file_get "$TARGET/install.env" CENTER_EXTRA_SAN_IPS)"
     EX_CERT_TTL="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_TTL)"
     EX_MAX_SANS="$(env_file_get "$TARGET/install.env" CONNECTOR_CERT_MAX_SANS)"
     EX_CA_FINGERPRINT="$(env_file_get "$TARGET/install.env" CA_FINGERPRINT)"
@@ -793,6 +804,8 @@ EFFECTIVE_CERT_TTL="${HAD_EXISTING:+$EX_CERT_TTL}"
 EFFECTIVE_CERT_TTL="${EFFECTIVE_CERT_TTL:-$DEFAULT_CERT_TTL}"
 EFFECTIVE_MAX_SANS="${HAD_EXISTING:+$EX_MAX_SANS}"
 EFFECTIVE_MAX_SANS="${EFFECTIVE_MAX_SANS:-$DEFAULT_MAX_SANS}"
+EFFECTIVE_EXTRA_SAN_IPS="${HAD_EXISTING:+$EX_EXTRA_SAN_IPS}"
+EFFECTIVE_EXTRA_SAN_IPS="${EFFECTIVE_EXTRA_SAN_IPS:-}"
 EFFECTIVE_TRUST_CA="$TRUST_CA_RAW"
 EFFECTIVE_BUILD="$BUILD_RAW"
 EFFECTIVE_FORCE_CERTS="$FORCE_CERTS_RAW"
@@ -816,6 +829,7 @@ if env_is_set CENTER_INSTALL_HEALTH_TIMEOUT; then EFFECTIVE_HEALTH_TIMEOUT="$CEN
 [ "$SET_NETWORK" -eq 1 ] && EFFECTIVE_NETWORK="$CLI_NETWORK"
 [ "$SET_PORT" -eq 1 ] && EFFECTIVE_PORT="$CLI_PORT"
 [ "$SET_HOST" -eq 1 ] && EFFECTIVE_HOST="$CLI_HOST"
+if [ "$SET_EXTRA_SAN_IPS" -eq 1 ] || [ "$SET_EXTRA_SAN_IPS_ENV" -eq 1 ]; then EFFECTIVE_EXTRA_SAN_IPS="$EXTRA_SAN_IPS_RAW"; fi
 [ "$SET_TLS_MODE" -eq 1 ] && EFFECTIVE_TLS_MODE="$CLI_TLS_MODE"
 [ "$SET_ADMIN_USER" -eq 1 ] && EFFECTIVE_ADMIN_USER="$CLI_ADMIN_USER"
 [ "$SET_CERT_TTL" -eq 1 ] && EFFECTIVE_CERT_TTL="$CLI_CERT_TTL"
@@ -929,9 +943,16 @@ normalize_host() {
 }
 
 derive_allowed_domains_default() {
+  local out=""
   if [ "$HOST_KIND" = "dns" ] && [ "$ACCESS_HOST" != "localhost" ] && [[ "$ACCESS_HOST" != *.localhost ]]; then
-    printf '%s' "$ACCESS_HOST"
+    out="$ACCESS_HOST"
   fi
+  if [ -n "$out" ] && [ "$out" != "$DEFAULT_CONNECTOR_ALLOWED_DOMAIN" ]; then
+    out="${out},${DEFAULT_CONNECTOR_ALLOWED_DOMAIN}"
+  elif [ -z "$out" ]; then
+    out="$DEFAULT_CONNECTOR_ALLOWED_DOMAIN"
+  fi
+  printf '%s' "$out"
 }
 
 validate_project_network() {
@@ -1062,6 +1083,24 @@ validate_allowed_cidrs() {
   ALLOWED_CIDRS="$out"
 }
 
+validate_extra_san_ips() {
+  local raw="$1" trimmed item canon out=""
+  trimmed="$(trim "$raw")"
+  if [ -z "$trimmed" ]; then CENTER_EXTRA_SAN_IPS_VALUE=""; return 0; fi
+  [ "${trimmed:0:1}" != "," ] && [ "${trimmed: -1}" != "," ] || die "中心额外 SAN IP 列表不能有前导/尾随逗号: $raw"
+  local -a items=()
+  IFS=',' read -r -a items <<<"$trimmed"
+  for item in "${items[@]}"; do
+    item="$(trim "$item")"
+    [ -n "$item" ] || die "中心额外 SAN IP 列表不能有空项: $raw"
+    case "$item" in */*) die "中心额外 SAN IP 需为单个 IPv4/IPv6 地址，不能是 CIDR: $item" ;; esac
+    canon="$(canonical_ip "$item")" || die "中心额外 SAN IP 无效: $item"
+    if [ -n "$out" ]; then out+=","; fi
+    out+="$canon"
+  done
+  CENTER_EXTRA_SAN_IPS_VALUE="$out"
+}
+
 validate_bool() {
   local name="$1" val="$2"
   case "$val" in
@@ -1115,6 +1154,7 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
   prompt_value "访问主机（DNS 或 IP，用于证书 SAN 与 WEB_ORIGIN）[$EFFECTIVE_HOST]: " "$EFFECTIVE_HOST" EFFECTIVE_HOST
   prompt_value "HTTPS 端口 [$EFFECTIVE_PORT]: " "$EFFECTIVE_PORT" EFFECTIVE_PORT
   normalize_host "$EFFECTIVE_HOST"
+  prompt_value "中心证书额外固定 IP SAN（逗号分隔，可留空）[$EFFECTIVE_EXTRA_SAN_IPS]: " "$EFFECTIVE_EXTRA_SAN_IPS" EFFECTIVE_EXTRA_SAN_IPS
 
   if [ "$EFFECTIVE_TLS_MODE" = "self-signed" ]; then tls_default=1; elif [ "$EFFECTIVE_TLS_MODE" = "org-ca" ]; then tls_default=2; else die "TLS 模式无效：$EFFECTIVE_TLS_MODE（需为 self-signed 或 org-ca）"; fi
   prompt_value "TLS 模式 [1) 自签部署 CA（默认）  2) 组织 CA] [$tls_default]: " "$tls_default" tls_choice
@@ -1281,6 +1321,7 @@ elif [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_ALLOWED_CIDRS" ]; then
 else
   validate_allowed_cidrs ""
 fi
+validate_extra_san_ips "$EFFECTIVE_EXTRA_SAN_IPS"
 
 # 项目/网络在已有安装上不可变更（会切换数据目录/网络）。
 if [ "$HAD_EXISTING" -eq 1 ]; then
@@ -1553,12 +1594,20 @@ fi
 run_gen_certs() {
   local ca_src="$1" ca_key_src="$2" force="$3"
   local -a gen_env=(env -u CENTER_EXTRA_SAN_DNS -u CENTER_EXTRA_SAN_IPS -u EXTRA_SAN_IPS -u FEEDSTOCK_CA_CERT -u FEEDSTOCK_CA_KEY -u CERT_DIR)
+  local extra_dns="$DEFAULT_CENTER_EXTRA_SAN_DOMAIN"
+  local extra_ips="$CENTER_EXTRA_SAN_IPS_VALUE"
   gen_env+=("FEEDSTOCK_CA_CERT=$ca_src" "FEEDSTOCK_CA_KEY=$ca_key_src")
   if [ "$HOST_KIND" = "dns" ]; then
-    if [ "$ACCESS_HOST" != "localhost" ]; then gen_env+=("CENTER_EXTRA_SAN_DNS=$ACCESS_HOST"); fi
+    if [ "$ACCESS_HOST" != "localhost" ] && [ "$ACCESS_HOST" != "$DEFAULT_CENTER_EXTRA_SAN_DOMAIN" ]; then
+      extra_dns="${extra_dns},${ACCESS_HOST}"
+    fi
   else
-    if [ "$ACCESS_HOST" != "127.0.0.1" ]; then gen_env+=("CENTER_EXTRA_SAN_IPS=$ACCESS_HOST"); fi
+    if [ "$ACCESS_HOST" != "127.0.0.1" ]; then
+      if [ -n "$extra_ips" ]; then extra_ips="${extra_ips},${ACCESS_HOST}"; else extra_ips="$ACCESS_HOST"; fi
+    fi
   fi
+  gen_env+=("CENTER_EXTRA_SAN_DNS=$extra_dns")
+  [ -n "$extra_ips" ] && gen_env+=("CENTER_EXTRA_SAN_IPS=$extra_ips")
   local -a args=(--dir "$CERTS_DIR")
   [ "$force" -eq 1 ] && args+=(--force)
   if ! "${gen_env[@]}" bash "$APP_DIR/scripts/gen-certs.sh" "${args[@]}" >"$TMP_WORK/gen-certs.log" 2>&1; then
@@ -1801,6 +1850,7 @@ write_install_state() {
     printf 'ISSUANCE_ENABLED=%s\n' "$(env_quote "$EFFECTIVE_ISSUANCE")"
     printf 'ALLOWED_DOMAINS=%s\n' "$(env_quote "$ALLOWED_DOMAINS")"
     printf 'ALLOWED_CIDRS=%s\n' "$(env_quote "$ALLOWED_CIDRS")"
+    printf 'CENTER_EXTRA_SAN_IPS=%s\n' "$(env_quote "$CENTER_EXTRA_SAN_IPS_VALUE")"
     printf 'CONNECTOR_CERT_TTL=%s\n' "$(env_quote "$CERT_TTL")"
     printf 'CONNECTOR_CERT_MAX_SANS=%s\n' "$(env_quote "$MAX_SANS")"
     printf 'CA_FINGERPRINT=%s\n' "$(env_quote "${CA_FINGERPRINT:-${EX_CA_FINGERPRINT:-}}")"
@@ -1904,6 +1954,7 @@ CA_FINGERPRINT="$(env_file_get "$STATE_FILE" CA_FINGERPRINT)"
 CA_TRUST_STORE="$(env_file_get "$STATE_FILE" CA_TRUST_STORE)"
 CA_TRUST_STATE="$(env_file_get "$STATE_FILE" CA_TRUST_STATE)"
 SOURCE_VERSION="$(env_file_get "$STATE_FILE" SOURCE_VERSION)"
+CENTER_EXTRA_SAN_IPS="$(env_file_get "$STATE_FILE" CENTER_EXTRA_SAN_IPS)"
 IMAGE_SOURCE="$(env_file_get "$STATE_FILE" IMAGE_SOURCE)"
 ADMIN_USERNAME="$(env_file_get "$ENV_FILE" ADMIN_USERNAME)"
 PUBLIC_CA_URL="${WEB_ORIGIN}/api/v1/ca"
@@ -1994,6 +2045,9 @@ print_info() {
   printf '  Commit     %s\n' "$SOURCE_COMMIT"
   printf '  访问地址   %s/\n' "$WEB_ORIGIN"
   printf '  访问主机   %s（%s）\n' "$ACCESS_HOST" "$ACCESS_HOST_KIND"
+  printf '  默认域名   center.feedstock.internal（如需使用：在客户端 hosts 添加 "<中心IP> center.feedstock.internal"）\n'
+  printf '  额外 SAN IP %s\n' "${CENTER_EXTRA_SAN_IPS:-（无）}"
+  printf '  hosts 位置 Windows: C:\\Windows\\System32\\drivers\\etc\\hosts；Linux/macOS: /etc/hosts\n'
   printf '  Compose    project=%s network=%s port=%s\n' "$PROJECT_NAME" "$NETWORK_NAME" "$CENTER_PORT"
   printf '  数据目录   %s（升级保留；down --volumes 删除）\n' "$DATA_DIR"
   printf '  数据库目录 %s\n' "$CENTER_POSTGRES_DATA_DIR"
@@ -2709,6 +2763,9 @@ feedstock 中心部署信息（非秘密；由安装器生成）
 Commit:         $SOURCE_COMMIT
 访问地址:       $WEB_ORIGIN/
 访问主机:       $ACCESS_HOST（$HOST_KIND）
+默认域名:       center.feedstock.internal
+额外 SAN IP:    ${CENTER_EXTRA_SAN_IPS_VALUE:-（无）}
+hosts 提示:     如需通过域名访问，请在客户端 Windows C:\Windows\System32\drivers\etc\hosts 或 Linux/macOS /etc/hosts 添加 "<中心IP> <中心域名>" 解析
 Compose:        project=$EFFECTIVE_PROJECT network=$NETWORK_NAME port=$CENTER_PORT
 镜像来源:       $IMAGE_SOURCE（package=安装包离线镜像，build=目标机构建，existing=复用已有镜像）
 数据目录:       $DATA_DIR（数据库 $CENTER_POSTGRES_DATA_DIR、中心 $CENTER_DATA_DIR）
@@ -2735,6 +2792,8 @@ cat >&2 <<EOF
 feedstock 中心安装完成：
   安装目录   ${TARGET}
   访问地址   ${WEB_ORIGIN}/
+  默认域名   center.feedstock.internal（在客户端 Windows C:\Windows\System32\drivers\etc\hosts 或 Linux/macOS /etc/hosts 添加 "<中心IP> center.feedstock.internal"）
+  额外 SAN IP ${CENTER_EXTRA_SAN_IPS_VALUE:-（无）}
   健康检查   curl --cacert ${CA_CERT_FILE} ${WEB_ORIGIN}/api/v1/health
   Compose    project=${EFFECTIVE_PROJECT} network=${NETWORK_NAME} port=${CENTER_PORT}
   数据目录   ${DATA_DIR}

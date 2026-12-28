@@ -38,7 +38,9 @@ bash install-connector.sh --non-interactive \
   --center-url https://center.example.internal:9043 \
   --ca-fingerprint <64位小写hex> \
   --username alice --password-file /data/password \
-  --public-fetch-url https://connector.example.internal:9044/v1/files/content
+  --external-ip 192.168.1.20 \
+  --public-fetch-origin https://connector.example.internal:9044 \
+  --extra-san dns:connector.example.internal
 ```
 
 安装选项：
@@ -71,7 +73,8 @@ bash install-connector.sh --non-interactive \
 - 宿主系统信任由安装器统一处理（容器内不执行）；`--trust-system-ca`/`--no-trust-system-ca`、交互确认默认是（空回车=是；EOF/读取失败取消）、非交互 `sudo -n`、失败继续与手工命令见第 2 节与 [connector-setup.md](connector-setup.md) 第 5.4 节。显式跳过真正跳过检查/安装，不误报已信任；安装器在 `install.env` 统一记录 `CA_TRUST_STATE`（`trusted`/`installed`/`skipped`/`missing`/`declined`/`not_installed`）与 `CA_TRUST_STORE`（锚文件路径/实际目标）。
 - 手动下载/信任可在宿主运行 `feedstock-connector ca download` / `ca trust`（不进入容器、不要求连接器运行）；系统信任未就绪时浏览器/HTTPS 客户端需重启或单独信任。
 - 默认向部署 CA 自动申请连接器证书；中心未启用签发时，使用已有证书路径：`--tls-cert-file`/`--tls-key-file`（证书与私钥须在数据目录内，容器路径如 `/data/connector.crt`）。完整规则见 [connector-setup.md](connector-setup.md)。
-- 自动签发的 SAN 由 `setup` 按实际 `public_fetch_url`、非通配 `listen_host` 与 loopback 派生；跨设备调用时把 `public-fetch-url` 设为调用方可达的 IP/DNS，并确保中心允许该 SAN。
+- 自动签发的 SAN 由 `setup` 自动派生：loopback、`<SHA-256(connector_id)[:8]>.feedstock-connector.internal`、`external_ip`（默认 `127.0.0.1`）、非通配 `listen_host` 与 `--extra-san`；`public_fetch_origin` 主机必须在其中。跨设备调用时把 `external_ip` 设为连接器可达 IP，或把独立主机名加入 `--extra-san` 并把 `public-fetch-origin` 设为对应 origin，同时确保中心允许该 SAN（默认允许 `feedstock-connector.internal` 后缀）；详见 [connector-setup.md](connector-setup.md) 第 10 节。
+- 非交互安装未显式传 `--public-fetch-origin` 时，`setup` 默认使用 `https://127.0.0.1:<连接器端口>`（`external_ip=127.0.0.1`）；需要其他对外地址时通过 `--` 传 `--external-ip` / `--public-fetch-origin` / `--extra-san`。
 
 ### 2.2 全局 CLI、PATH 与当前实例指针
 

@@ -193,7 +193,7 @@ export class FakeSetupCenter {
     this.certs = options.certs;
     this.issueFault = options.issueFault ?? null;
     this.caFault = options.caFault ?? null;
-    this.allowedDomains = options.allowedDomains ?? [];
+    this.allowedDomains = [...(options.allowedDomains ?? []), 'feedstock-connector.internal'];
     this.allowedCidrs = options.allowedCidrs ?? [];
     this.issueTtlDays = options.issueTtlDays ?? 30;
     this.serverCert = readFileSync(options.certs.centerCert);

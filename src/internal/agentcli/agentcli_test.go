@@ -85,7 +85,7 @@ func setupTestInstance(t *testing.T, kind, centerURL, localAPIURL string, server
 		"listen_port":           9044,
 		"tls_cert_file":         cfgTLSCert,
 		"tls_key_file":          cfgTLSKey,
-		"public_fetch_url":      localAPIURL + "/v1/files/content",
+		"public_fetch_origin":   localAPIURL,
 		"local_api_url":         localAPIURL,
 		"storage_dir":           cfgStorage,
 		"allowed_origins":       []string{},

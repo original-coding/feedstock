@@ -268,13 +268,6 @@ def fail(message: str) -> None:
     raise PackageError(message)
 
 
-def rel(path: Path) -> str:
-    try:
-        return path.resolve().relative_to(ROOT).as_posix()
-    except ValueError:
-        return str(path)
-
-
 def info(message: str) -> None:
     print(f"    {message}")
 
@@ -295,9 +288,9 @@ def run_source_tests() -> None:
     tests = ROOT / ".agents/skills/feedstock-data-governance/tests/run-tests.py"
     schema = ROOT / "spec/schemas/ingest-request.json"
     if not tests.is_file():
-        fail(f"缺少固定用例: {rel(tests)}")
+        fail(f"缺少固定用例: {str(tests)}")
     if not schema.is_file():
-        fail(f"缺少 schema: {rel(schema)}")
+        fail(f"缺少 schema: {str(schema)}")
     result = subprocess.run(
         [sys.executable, str(tests), "--schema", str(schema)],
         cwd=str(tests.parent.parent),
@@ -469,7 +462,7 @@ def stage_skill(spec: dict) -> Path:
 
     src_root = ROOT / ".agents" / "skills" / name
     if not src_root.is_dir():
-        fail(f"缺少 skill 目录: {rel(src_root)}")
+        fail(f"缺少 skill 目录: {str(src_root)}")
 
     origins: Dict[str, str] = {}
     exclude = tuple(spec.get("exclude", []))
@@ -850,11 +843,11 @@ def extract_archive(archive: Path, skill_name: str, unpack_root: Path) -> Path:
         try:
             zf = zipfile.ZipFile(archive)
         except zipfile.BadZipFile as exc:
-            fail(f"压缩包损坏: {rel(archive)}: {exc}")
+            fail(f"压缩包损坏: {str(archive)}: {exc}")
         with zf:
             bad = zf.testzip()
             if bad is not None:
-                fail(f"压缩包 CRC 校验失败: {rel(archive)} 内 {bad}")
+                fail(f"压缩包 CRC 校验失败: {str(archive)} 内 {bad}")
             infos = zf.infolist()
             names = [item.filename for item in infos]
             for item in infos:
@@ -875,7 +868,7 @@ def extract_archive(archive: Path, skill_name: str, unpack_root: Path) -> Path:
         try:
             tf = tarfile.open(archive, "r:gz")
         except tarfile.TarError as exc:
-            fail(f"压缩包损坏: {rel(archive)}: {exc}")
+            fail(f"压缩包损坏: {str(archive)}: {exc}")
         with tf:
             members = tf.getmembers()
             names = [item.name for item in members]
@@ -953,14 +946,14 @@ def main() -> int:
         stage_root.mkdir(parents=True, exist_ok=True)
         stage_skill(spec)
         archive = build_archive(stage_root, name, fmt)
-        info(f"压缩包: {rel(archive)}")
+        info(f"压缩包: {str(archive)}")
 
         unpack_root = OUT_DIR / "unpacked" / name
         unpacked_skill = extract_archive(archive, name, unpack_root)
         # 校验解压后的包内容（链接、frontmatter、秘密、路径、连接器内容、辅助脚本）
         validate_package(unpacked_skill, spec)
         file_count, size, sha = archive_summary(archive, unpacked_skill)
-        summary_lines.append(f"{rel(archive)}  {file_count} 个文件  {size} 字节  sha256={sha}")
+        summary_lines.append(f"{str(archive)}  {file_count} 个文件  {size} 字节  sha256={sha}")
         ok(f"{name}: 结构/解压校验通过（{file_count} 个文件，{size} 字节，sha256={sha}）")
 
     for path in (OUT_DIR / ".stage", OUT_DIR / "unpacked"):

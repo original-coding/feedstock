@@ -123,6 +123,7 @@ run_with_env() {
       TRUST_STUB_FAIL_FLAG="${RUN_TRUST_FAIL_FLAG:-}" \
       HOST_TRUST_GUARD_LOG="$HOST_TRUST_GUARD_LOG" \
       PKG_VERSION="$PKG_VERSION" \
+      PKG_RELEASE_VERSION="$PKG_RELEASE_VERSION" \
       "$@" ) >"$out" 2>"$err"
   RC=$?
   OUT="$(cat "$out")"
@@ -306,6 +307,7 @@ case "$ARCH" in
 esac
 PKG_VERSION="1.2.3-test"
 PKG_COMMIT="0123456789abcdef0123456789abcdef01234567"
+PKG_RELEASE_VERSION="${PKG_VERSION}-${PKG_COMMIT:0:9}"
 
 # ---------------------------------------------------------------------------
 # 伪造 docker 与容器内 node 扫描器
@@ -455,7 +457,7 @@ case "$cmd" in
   "local_api_url": "https://127.0.0.1:$listen_port",
   "storage_dir": "/data/storage",
   "allowed_origins": [],
-  "software_version": "$PKG_VERSION",
+  "software_version": "$PKG_RELEASE_VERSION",
   "heartbeat_interval_ms": 15000
 }
 JSON
@@ -567,16 +569,17 @@ EOF
 name=feedstock-connector
 format=1
 version=${PKG_VERSION}
+release_version=${PKG_RELEASE_VERSION}
 commit=${PKG_COMMIT}
 created_at=2026-01-01T00:00:00Z
 pattern=container
-image=feedstock-connector:${PKG_VERSION}
+image=feedstock-connector:${PKG_RELEASE_VERSION}
 platform=linux/${HOST_ARCH}
 EOF
   cat >"$pkg/images/manifest.env" <<EOF
 IMAGE_FORMAT=1
 IMAGE_ARCH=linux/${HOST_ARCH}
-IMAGE_CONNECTOR_NAME=feedstock-connector:${PKG_VERSION}
+IMAGE_CONNECTOR_NAME=feedstock-connector:${PKG_RELEASE_VERSION}
 IMAGE_CONNECTOR_FILE=images/connector.tar
 EOF
 }
@@ -686,11 +689,12 @@ assert_eq "install.env CONNECTOR_PORT" "$PORT_A" "$(env_get "$STATE_A" CONNECTOR
 assert_eq "install.env MCP_PORT" "$MCP_A" "$(env_get "$STATE_A" MCP_PORT)"
 assert_eq "connector.json mcp_listen_port" "$MCP_A" "$(json_field "$INSTALL_A/data/connector.json" mcp_listen_port)"
 assert_eq "install.env PROJECT_NAME" "$PROJECT_A" "$(env_get "$STATE_A" PROJECT_NAME)"
-assert_eq "install.env CONNECTOR_IMAGE" "${PROJECT_A}-connector:${PKG_VERSION}" "$(env_get "$STATE_A" CONNECTOR_IMAGE)"
+assert_eq "install.env CONNECTOR_IMAGE" "${PROJECT_A}-connector:${PKG_RELEASE_VERSION}" "$(env_get "$STATE_A" CONNECTOR_IMAGE)"
 assert_eq "install.env CONNECTOR_UID" "$(id -u)" "$(env_get "$STATE_A" CONNECTOR_UID)"
 assert_eq "install.env HOST_GID" "$(id -g)" "$(env_get "$STATE_A" HOST_GID)"
 assert_eq "install.env HOST_UID" "$(id -u)" "$(env_get "$STATE_A" HOST_UID)"
-assert_eq "install.env SOURCE_VERSION" "$PKG_VERSION" "$(env_get "$STATE_A" SOURCE_VERSION)"
+assert_eq "install.env SOURCE_VERSION" "$PKG_RELEASE_VERSION" "$(env_get "$STATE_A" SOURCE_VERSION)"
+assert_eq "install.env SOURCE_APP_VERSION" "$PKG_VERSION" "$(env_get "$STATE_A" SOURCE_APP_VERSION)"
 assert_eq "install.env SOURCE_COMMIT" "$PKG_COMMIT" "$(env_get "$STATE_A" SOURCE_COMMIT)"
 assert_eq "install.env GLOBAL_CLI_PATH" "$CLI_A/feedstock-connector" "$(env_get "$STATE_A" GLOBAL_CLI_PATH)"
 INSTALLED_AT_A="$(env_get "$STATE_A" INSTALLED_AT)"
@@ -742,13 +746,13 @@ assert_rc "全局 CLI info --json 退出 0" 0
 printf '%s' "$OUT" >"$TMP/info-a.json"
 assert_valid_json "$TMP/info-a.json" "info --json 输出合法 JSON"
 assert_eq "info install_kind" "container" "$(json_field "$TMP/info-a.json" install_kind)"
-assert_eq "info source_version" "$PKG_VERSION" "$(json_field "$TMP/info-a.json" source_version)"
+assert_eq "info source_version" "$PKG_RELEASE_VERSION" "$(json_field "$TMP/info-a.json" source_version)"
 assert_eq "info mcp_url 使用默认 MCP 端口" "http://127.0.0.1:$MCP_A/mcp" "$(json_field "$TMP/info-a.json" mcp_url)"
 
 # PATH 调用：模拟新终端在任意目录直接调用 feedstock-connector。
 RUN_PATH="$CLI_A:$STUB_BIN:$BASE_PATH" run_with_env bash -c 'feedstock-connector --version'
 assert_rc "PATH 中 feedstock-connector --version 退出 0" 0
-assert_contains "全局 CLI --version 使用安装版本" "$OUT" "feedstock-connector $PKG_VERSION"
+assert_contains "全局 CLI --version 使用安装版本" "$OUT" "feedstock-connector $PKG_RELEASE_VERSION"
 RUN_PATH="$CLI_A:$STUB_BIN:$BASE_PATH" run_with_env bash -c 'feedstock-connector status --json'
 assert_rc "PATH 中 feedstock-connector status --json 退出 0" 0
 printf '%s' "$OUT" >"$TMP/path-status.json"
@@ -826,7 +830,7 @@ else
   assert_no_file "PATH 提示不改写 ~/.profile" "$HOME_DEFAULT/.profile"
   RUN_HOME="$HOME_DEFAULT" run_with_env "$DEFAULT_CLI" --version
   assert_rc "默认位置全局 CLI 可运行" 0
-  assert_contains "默认位置 CLI 版本正确" "$OUT" "feedstock-connector $PKG_VERSION"
+  assert_contains "默认位置 CLI 版本正确" "$OUT" "feedstock-connector $PKG_RELEASE_VERSION"
 fi
 
 # ---------------------------------------------------------------------------
@@ -968,7 +972,7 @@ CONNECTOR_PORT=19050
 EOF
 cat >"$INSTALL_SWITCH/connector.env" <<EOF
 COMPOSE_PROJECT_NAME=fc-switch
-CONNECTOR_IMAGE=fc-switch-connector:${PKG_VERSION}
+CONNECTOR_IMAGE=fc-switch-connector:${PKG_RELEASE_VERSION}
 CONNECTOR_PORT=19050
 CONNECTOR_DATA_DIR=$INSTALL_SWITCH/data
 CONNECTOR_UID=$(id -u)
@@ -1172,7 +1176,7 @@ assert_eq "冲突后 --force-cli 写入 GLOBAL_CLI_PATH" "$CLI_B/feedstock-conne
 assert_eq "冲突后 --force-cli 更新当前指针" "$INSTALL_B" "$(cat "$POINTER_A")"
 run_with_env "$CLI_B/feedstock-connector" --version
 assert_rc "冲突解决后全局 CLI 可运行" 0
-assert_contains "冲突解决后版本正确" "$OUT" "feedstock-connector $PKG_VERSION"
+assert_contains "冲突解决后版本正确" "$OUT" "feedstock-connector $PKG_RELEASE_VERSION"
 assert_no_secrets "冲突与覆盖输出" "$OUT$ERR"
 
 # --cli-dir 含空格（独立 HOME，避免影响当前指针场景）。
@@ -1210,6 +1214,7 @@ exec env -i \\
   FAKE_DOCKER_STDIN="$DOCKER_STDIN" \\
   FAKE_DOCKER_STUB_DIR="$STUB_BIN" \\
   PKG_VERSION="$PKG_VERSION" \\
+  PKG_RELEASE_VERSION="$PKG_RELEASE_VERSION" \\
   bash "$PKG/install-connector.sh" "\$@"
 EOF
 chmod 0755 "$PTY_WRAPPER"

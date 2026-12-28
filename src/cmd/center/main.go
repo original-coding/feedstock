@@ -49,6 +49,9 @@ func run(args []string) int {
 		return runMigrate(args[1:])
 	case "health":
 		return runHealth(args[1:])
+	case "-v", "--version", "version":
+		fmt.Fprintf(os.Stdout, "feedstock-center %s\n", releaseVersion())
+		return 0
 	case "-h", "--help", "help":
 		usage(os.Stdout)
 		return 0
@@ -67,6 +70,7 @@ Usage:
   center migrate                     apply embedded database migrations and exit
   center health   --url <health-url> [--ca <ca-file>] [--timeout 10s]
                                      GET the center health endpoint; exit 0 on 2xx, non-zero otherwise
+  center --version | -v             show the center release version
 
 Configuration is read from environment variables (DATABASE_URL, HTTP_ADDR, TLS_CERT_FILE,
 TLS_KEY_FILE, WEB_ORIGIN, WEB_DIST_DIR, JWT_SECRET, ADMIN_*, EMBEDDING_URL, ...).`)

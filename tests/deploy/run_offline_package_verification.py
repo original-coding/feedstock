@@ -509,6 +509,9 @@ def main() -> int:
     host_hash = ""
     mcp_spec = M.load_mcp_spec(ROOT)
     connector_app_version = M.connector_package_version(ROOT)
+    center_app_version = (ROOT / "src" / "cmd" / "center" / "VERSION").read_text(encoding="utf-8").strip()
+    center_release_version = f"{center_app_version}-{head_version}"
+    connector_release_version = f"{connector_app_version}-{head_version}"
     uniq_tag = uuid.uuid4().hex[:8]
     mcp_q_token = f"MCPQ-{uuid.uuid4().hex[:8].upper()}"
     mcp_tag_token = f"MCPTAG-{uuid.uuid4().hex[:8].upper()}"
@@ -522,8 +525,8 @@ def main() -> int:
         build_args = ["--rebuild"] if args.rebuild else []
         run(["bash", "scripts/package-center-offline.sh", *build_args])
         run(["bash", "scripts/package-connector-container.sh", *build_args])
-        center_tar = existing_package(ROOT / "tmp" / "center-package-offline", "feedstock-center", head_version)
-        connector_tar = existing_package(ROOT / "tmp" / "connector-container-package", "feedstock-connector", head_version)
+        center_tar = existing_package(ROOT / "tmp" / "center-package-offline", "feedstock-center", center_release_version)
+        connector_tar = existing_package(ROOT / "tmp" / "connector-container-package", "feedstock-connector", connector_release_version)
         expect(center_tar.is_file(), f"中心离线包不存在: {center_tar}")
         expect(connector_tar.is_file(), f"连接器容器包不存在: {connector_tar}")
         center_pkg = extract(center_tar, work / "extract" / "center")
@@ -554,21 +557,26 @@ def main() -> int:
             expect(token in ctl_text, f"容器包 connector-control.sh 缺少当前 MCP/download/ingest 实现 {token!r}")
         pinfo = load_package_info(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
         expect_eq(pinfo.get("contents"), "installer-control-cli-and-image", "连接器容器包 package-info contents")
-        expect_eq(pinfo.get("version"), head_version, "连接器容器包 package-info version")
+        expect_eq(pinfo.get("version"), connector_app_version, "连接器容器包 package-info version")
+        expect_eq(pinfo.get("release_version"), connector_release_version, "连接器容器包 package-info release_version")
         expect_eq(pinfo.get("mode"), "container-offline-image", "连接器容器包 package-info mode")
-        expect_eq(pinfo.get("image"), f"feedstock-connector:{head_version}", "连接器容器包 package-info image")
+        expect_eq(pinfo.get("image"), f"feedstock-connector:{connector_release_version}", "连接器容器包 package-info image")
         for path in H.CONTAINER_PACKAGE_INPUT_PATHS:
             dirty = run(["git", "status", "--porcelain", "--", path], check=False).stdout.strip()
             expect(not dirty, f"容器包输入存在未提交修改（{path}）；请提交后重新构建离线包")
-        center_version = H.load_env_file(center_pkg / "RELEASE-INFO").get("version", "")
-        connector_version = H.load_env_file(connector_pkg / "RELEASE-INFO").get("version", "")
+        center_info = H.load_env_file(center_pkg / "RELEASE-INFO")
+        connector_info = H.load_env_file(connector_pkg / "RELEASE-INFO")
+        center_version = center_info.get("version", "")
+        connector_version = connector_info.get("version", "")
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")
-        expect_eq(center_version, head_version, "中心离线包版本与当前 HEAD 匹配")
-        expect_eq(connector_version, head_version, "连接器容器包版本与当前 HEAD 匹配")
+        expect_eq(center_version, center_app_version, "中心离线包应用版本与 VERSION 一致")
+        expect_eq(connector_version, connector_app_version, "连接器容器包应用版本与 package.json 一致")
+        expect_eq(center_info.get("release_version"), center_release_version, "中心离线包发布版本与当前 HEAD 匹配")
+        expect_eq(connector_info.get("release_version"), connector_release_version, "连接器容器包发布版本与当前 HEAD 匹配")
         project_images = [
-            f"{center_project}-center:{center_version}",
-            f"{center_project}-embedding:{center_version}",
-            f"{connector_project}-connector:{connector_version}",
+            f"{center_project}-center:{center_release_version}",
+            f"{center_project}-embedding:{center_release_version}",
+            f"{connector_project}-connector:{connector_release_version}",
         ]
         ok(f"离线包就绪：中心 {center_tar.name}，连接器 {connector_tar.name}")
 
@@ -691,7 +699,8 @@ def main() -> int:
         expect_eq(state.get("MCP_PORT"), str(args.mcp_port), "install.env MCP_PORT 应为自定义端口")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "容器安装 install.env CA_TRUST_STATE")
         expect_eq(state.get("CONNECTOR_DATA_DIR"), str(connector_data), "install.env CONNECTOR_DATA_DIR")
-        expect_eq(state.get("SOURCE_VERSION"), head_version, "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_VERSION"), connector_release_version, "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_APP_VERSION"), connector_app_version, "install.env SOURCE_APP_VERSION")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(cli_path), "install.env GLOBAL_CLI_PATH")
         install_info_txt = (connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace")
@@ -744,7 +753,7 @@ def main() -> int:
         vp = run_cli(["--version"], label="connector:cli-version")
         vtxt = (vp.stdout or "").strip()
         expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
-        expect(head_version in vtxt, "全局 CLI --version 未包含版本")
+        expect(connector_release_version in vtxt, "全局 CLI --version 未包含发布版本")
         for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
             bp = run_cli(bad, label="connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad))
             assert_rc(bp, 2, f"全局 CLI 非法命令/参数: {' '.join(bad)}")
@@ -756,7 +765,7 @@ def main() -> int:
         st_proc, st = cli_json(["status", "--json"], label="connector:status-running")
         check_status(st, install_dir=connector_install, process_state="running", online=True, center_url=center_url)
         info_proc, info = cli_json(["info", "--json"], label="connector:info")
-        check_info(info, install_dir=connector_install, version=head_version, center_url=center_url)
+        check_info(info, install_dir=connector_install, version=connector_release_version, center_url=center_url)
         # 直接调用实例控制入口 status/info --json 同样返回固定字段
         direct = run(["bash", str(connector_install / "connector.sh"), "status", "--json"], env=conn_env(), check=False)
         capture_proc("connector:direct-status-json", direct)
@@ -1640,7 +1649,8 @@ def main() -> int:
         expect_eq(state.get("INSTALL_KIND"), "container", "升级后 INSTALL_KIND")
         expect_eq(state.get("MCP_PORT"), str(args.mcp_port), "升级未传 --mcp-port 应保留自定义 MCP 端口")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "升级（CONNECTOR_INSTALL_TRUST_CA=0）CA_TRUST_STATE")
-        expect_eq(state.get("SOURCE_VERSION"), head_version, "升级后 SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_VERSION"), connector_release_version, "升级后 SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_APP_VERSION"), connector_app_version, "升级后 SOURCE_APP_VERSION")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(cli_path), "升级未显式 --cli-dir 时应保留全局 CLI 位置")
         expect(cli_path.is_file() and os.access(cli_path, os.X_OK), "升级后全局 CLI 应仍在原位置且可执行")
         expect_eq(pointer_path.read_text(encoding="utf-8").strip(), str(connector_install), "升级后当前指针仍指向本实例")

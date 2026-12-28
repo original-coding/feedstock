@@ -13,6 +13,7 @@ ARG NODE_IMAGE=node:20-slim
 FROM ${NODE_IMAGE} AS build
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ARG NPM_REGISTRY_FALLBACK=https://registry.npmmirror.com
+ARG APP_COMMIT=unknown
 WORKDIR /build
 COPY src/connector/package*.json ./
 RUN set -eux; \
@@ -24,6 +25,7 @@ RUN set -eux; \
         || npm install --no-audit --no-fund --registry="$NPM_REGISTRY_FALLBACK"; \
     fi
 COPY src/connector/ ./
+ENV FEEDSTOCK_BUILD_COMMIT=${APP_COMMIT}
 RUN npm run build
 
 FROM ${NODE_IMAGE} AS runtime

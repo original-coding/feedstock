@@ -20,7 +20,7 @@ import {
   SetupNetworkError,
   SetupProtocolError,
 } from './setup-center';
-import { PACKAGE_NAME, VERSION } from './version';
+import { PACKAGE_NAME, RELEASE_VERSION } from './version';
 
 export type InstallKind = 'container' | 'standalone' | 'windows';
 export type ProcessState = 'running' | 'stopped' | 'unknown';
@@ -922,7 +922,7 @@ export async function runInstance(
     }
   }
   if (parsed.command === 'version') {
-    io.stdout(`${PACKAGE_NAME} ${VERSION}\n`);
+    io.stdout(`${PACKAGE_NAME} ${RELEASE_VERSION}\n`);
     return 0;
   }
   if (parsed.help === true) {

@@ -56,7 +56,11 @@ require_cmd git tar sha256sum stat bash
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
-VERSION="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+APP_VERSION="$(tr -d '\r\n' < "$ROOT/src/cmd/center/VERSION")"
+[ -n "$APP_VERSION" ] || die "无法读取 src/cmd/center/VERSION"
+PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+VERSION="${APP_VERSION}-${COMMIT_SHORT}"
 [[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "版本号包含不适合文件名的字符: $VERSION"
 
 case "$(uname -m)" in
@@ -124,6 +128,7 @@ if [ "$need_center" -eq 1 ]; then
     --build-arg "GOSUMDB=${GOSUMDB:-off}" \
     --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmjs.org}" \
     --build-arg "NPM_REGISTRY_FALLBACK=${NPM_REGISTRY_FALLBACK:-https://registry.npmmirror.com}" \
+    --build-arg "APP_COMMIT=${COMMIT}" \
     "$PKG" >"$WORK/center-build.log" 2>&1 || {
       tail -n 40 "$WORK/center-build.log" >&2 || true
       die "中心镜像构建失败（完整日志在临时目录，已清理；请重跑或设置 NODE_IMAGE/GOPROXY/NPM_REGISTRY 等构建参数）"
@@ -192,7 +197,9 @@ CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$RUNTIME_PKG/RELEASE-INFO" <<EOF
 name=feedstock-center
 format=1
-version=${VERSION}
+version=${APP_VERSION}
+release_version=${VERSION}
+project_version=${PROJECT_VERSION}
 commit=${COMMIT}
 created_at=${CREATED_AT}
 pattern=offline-images
@@ -233,7 +240,9 @@ INFO="$OUT_DIR/package-info.txt"
 {
   printf 'package: %s\n' "$ARCHIVE"
   printf 'name: feedstock-center-%s\n' "$VERSION"
-  printf 'version: %s\n' "$VERSION"
+  printf 'version: %s\n' "$APP_VERSION"
+  printf 'release_version: %s\n' "$VERSION"
+  printf 'project_version: %s\n' "$PROJECT_VERSION"
   printf 'commit: %s\n' "$COMMIT"
   printf 'arch: %s\n' "$PLATFORM"
   printf 'mode: offline-images\n'
@@ -250,7 +259,8 @@ chmod 0644 "$INFO"
 
 printf '\n中心离线安装/更新包已生成：\n' >&2
 printf '  文件    %s\n' "$ARCHIVE"
-printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
+printf '  应用版本 %s\n' "$APP_VERSION"
+printf '  发布版本 %s（%s）\n' "$VERSION" "$COMMIT"
 printf '  架构    %s\n' "$PLATFORM"
 printf '  sha256  %s\n' "$SHA"
 printf '  安装    tar -xzf %s && cd feedstock-center-%s && bash install-center.sh --non-interactive --install-dir <目录> ...\n' "$(basename "$ARCHIVE")" "$VERSION" >&2

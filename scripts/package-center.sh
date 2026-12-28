@@ -62,11 +62,16 @@ done
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
-VERSION="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
-case "$VERSION" in
-  *[!A-Za-z0-9_.-]*) die "版本号包含不适合文件名的字符: $VERSION" ;;
+COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+APP_VERSION="$(tr -d '\r\n' < "$ROOT/src/cmd/center/VERSION")"
+[ -n "$APP_VERSION" ] || die "无法读取 src/cmd/center/VERSION"
+PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+[ -n "$PROJECT_VERSION" ] || die "无法读取项目 VERSION"
+RELEASE_VERSION="${APP_VERSION}-${COMMIT_SHORT}"
+case "$RELEASE_VERSION" in
+  *[!A-Za-z0-9_.-]*) die "版本号包含不适合文件名的字符: $RELEASE_VERSION" ;;
 esac
-PKG_NAME="feedstock-center-${VERSION}"
+PKG_NAME="feedstock-center-${RELEASE_VERSION}"
 TAR="$OUT_DIR/${PKG_NAME}.tar.gz"
 TAR_TMP="$OUT_DIR/.${PKG_NAME}.tar.gz.tmp.$$"
 
@@ -75,14 +80,14 @@ OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
 TAR="$OUT_DIR/${PKG_NAME}.tar.gz"
 TAR_TMP="$OUT_DIR/.${PKG_NAME}.tar.gz.tmp.$$"
 
-INCLUDE_PATHS=(README.md AGENTS.md go.mod go.sum .dockerignore docker src web scripts docs spec)
+INCLUDE_PATHS=(README.md AGENTS.md VERSION go.mod go.sum .dockerignore docker src web scripts docs spec)
 STAGE="$(mktemp -d "$OUT_DIR/.stage.XXXXXX")"
 PKG_DIR="$STAGE/$PKG_NAME"
 mkdir -p "$PKG_DIR"
 
-log "导出已提交源码快照 ${REF}@${VERSION}（不含未提交改动、tmp/、构建产物与秘密）..."
+log "导出已提交源码快照 ${REF}@${COMMIT_SHORT}（不含未提交改动、tmp/、构建产物与秘密）..."
 git -C "$ROOT" archive --format=tar "$COMMIT" -- "${INCLUDE_PATHS[@]}" | tar -xf - -C "$PKG_DIR" \
-  || die "git archive 失败；请确认提交 ${VERSION} 包含完整源码"
+  || die "git archive 失败；请确认提交 ${COMMIT_SHORT} 包含完整源码"
 # 安装脚本放在解压后的一级目录；源码仓库仍保留 scripts/install-center.sh。
 if [ -f "$PKG_DIR/scripts/install-center.sh" ]; then
   mv "$PKG_DIR/scripts/install-center.sh" "$PKG_DIR/install-center.sh"
@@ -98,7 +103,9 @@ CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$PKG_DIR/RELEASE-INFO" <<EOF
 name=feedstock-center
 format=1
-version=${VERSION}
+version=${APP_VERSION}
+release_version=${RELEASE_VERSION}
+project_version=${PROJECT_VERSION}
 commit=${COMMIT}
 created_at=${CREATED_AT}
 EOF
@@ -106,9 +113,9 @@ chmod 0644 "$PKG_DIR/RELEASE-INFO"
 
 # 必需文件检查（安装/构建/文档）。
 for req in install-center.sh scripts/gen-certs.sh scripts/package-center.sh docker/compose.yaml \
-  docker/compose.connector-ca.yaml docker/compose.host-data.yaml docker/center.Dockerfile src/cmd/center web/package.json web/package-lock.json \
+  docker/compose.connector-ca.yaml docker/compose.host-data.yaml docker/center.Dockerfile src/cmd/center/VERSION VERSION web/package.json web/package-lock.json \
   go.mod go.sum .dockerignore docs/center-install.md RELEASE-INFO; do
-  [ -e "$PKG_DIR/$req" ] || die "发布包缺少必需文件: $req（请确认提交 ${VERSION} 包含该文件）"
+  [ -e "$PKG_DIR/$req" ] || die "发布包缺少必需文件: $req（请确认提交 ${COMMIT_SHORT} 包含该文件）"
 done
 
 # 打包（顶层目录 feedstock-center-<version>/）。
@@ -158,7 +165,9 @@ INFO_FILE="$OUT_DIR/package-info.txt"
 cat >"$INFO_FILE" <<EOF
 package: ${TAR}
 name: ${PKG_NAME}
-version: ${VERSION}
+version: ${APP_VERSION}
+release_version: ${RELEASE_VERSION}
+project_version: ${PROJECT_VERSION}
 commit: ${COMMIT}
 ref: ${REF}
 created_at: ${CREATED_AT}
@@ -177,7 +186,8 @@ ok "发布包: ${TAR}（${SIZE} 字节，${ENTRY_COUNT} 个文件，sha256=${SHA
 ok "包信息: ${INFO_FILE}"
 printf '\n发布包已生成（仅源码/脚本/文档；不含 tmp、构建产物、测试与秘密）：\n' >&2
 printf '  文件    %s\n' "$TAR"
-printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
+printf '  应用版本 %s\n' "$APP_VERSION"
+printf '  发布版本 %s（%s）\n' "$RELEASE_VERSION" "$COMMIT"
 printf '  sha256  %s\n' "$SHA"
 printf '  验证    tar -xzf %s && cd %s && bash install-center.sh --help\n' "$(basename "$TAR")" "$PKG_NAME"
 printf '  安装    bash install-center.sh --non-interactive --install-dir <目录> ...（见 --help 与 docs/center-install.md）\n' >&2

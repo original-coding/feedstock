@@ -60,6 +60,8 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDir, '..');
 const repoRoot = resolve(root, '../..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string };
+const projectVersionPath = join(repoRoot, 'VERSION');
+const projectVersion = existsSync(projectVersionPath) ? readFileSync(projectVersionPath, 'utf8').trim() : '';
 const distPackageDir = join(root, 'dist-package');
 
 const PKG_CREDENTIAL = 'fsc_package_verify_credential_0123456789';
@@ -344,6 +346,7 @@ function verifyBuildInfo(packageDir: string, platform: 'linux' | 'windows', labe
   const checks: Array<[string, unknown, unknown]> = [
     ['package', info.package, 'feedstock-connector'],
     ['version', info.version, pkg.version],
+    ['project_version', info.project_version, projectVersion],
     ['platform', info.platform, platform],
     ['arch', info.arch, 'x64'],
     ['node_version', info.node_version, expectedTag],
@@ -360,6 +363,14 @@ function verifyBuildInfo(packageDir: string, platform: 'linux' | 'windows', labe
   }
   if (typeof info.commit !== 'string' || !/^[0-9a-f]{40}$|^unknown$/.test(info.commit)) {
     throw new Error(`${label} BUILD-INFO commit is missing or invalid`);
+  }
+  const expectedCommitShort = info.commit === 'unknown' ? 'unknown' : info.commit.slice(0, 9);
+  if (info.commit_short !== expectedCommitShort) {
+    throw new Error(`${label} BUILD-INFO commit_short mismatch: expected ${expectedCommitShort}, got ${String(info.commit_short)}`);
+  }
+  const expectedReleaseVersion = info.commit === 'unknown' ? pkg.version : `${pkg.version}-${expectedCommitShort}`;
+  if (info.release_version !== expectedReleaseVersion) {
+    throw new Error(`${label} BUILD-INFO release_version mismatch: expected ${expectedReleaseVersion}, got ${String(info.release_version)}`);
   }
   if (typeof info.built_at !== 'string' || Number.isNaN(Date.parse(info.built_at))) {
     throw new Error(`${label} BUILD-INFO built_at is missing or invalid`);
@@ -475,16 +486,21 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   for (const entry of tarEntries) {
     if (entry.startsWith('/') || entry.split('/').includes('..')) throw new Error(`unsafe tar entry: ${entry}`);
   }
-  const expectedTop = `feedstock-connector-${pkg.version}-linux-x64`;
   const topLevel = new Set(tarEntries.map((entry) => entry.split('/')[0]));
-  if (topLevel.size !== 1 || !topLevel.has(expectedTop)) {
-    throw new Error(`unexpected Linux tar layout: top-level ${[...topLevel].join(', ')} (expected ${expectedTop})`);
+  if (topLevel.size !== 1) {
+    throw new Error(`unexpected Linux tar layout: top-level ${[...topLevel].join(', ')}`);
   }
+  const actualTop = [...topLevel][0];
   assertAllowedEntries(tarEntries, 'Linux package');
 
   execFileSync('tar', ['-xzf', tarPath, '-C', verifyRoot]);
-  const packageDir = join(verifyRoot, expectedTop);
+  const packageDir = join(verifyRoot, actualTop);
   if (!existsSync(packageDir)) throw new Error('extracted Linux package directory missing');
+  const preliminaryInfo = JSON.parse(readFileSync(join(packageDir, 'BUILD-INFO.json'), 'utf8')) as { release_version?: string };
+  const expectedTop = `feedstock-connector-${String(preliminaryInfo.release_version)}-linux-x64`;
+  if (actualTop !== expectedTop) {
+    throw new Error(`unexpected Linux tar layout: top-level ${actualTop} (expected ${expectedTop})`);
+  }
   const files = walkFiles(packageDir);
   assertAllowedEntries(files, 'Linux package');
   assertRequiredEntries(packageDir, LINUX_REQUIRED, 'Linux package');
@@ -535,9 +551,9 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
   for (const word of ['setup', 'serve', 'ingest']) {
     if (!help.stdout.includes(word)) throw new Error(`packaged --help does not list ${word}`);
   }
-  if (!help.stdout.includes(pkg.version)) throw new Error('packaged --help does not include the package version');
+  if (!help.stdout.includes(info.release_version)) throw new Error('packaged --help does not include the package release version');
   const version = await runCapture(wrapper, ['--version'], { cwd: packageDir, env });
-  if (version.status !== 0 || version.stdout.trim() !== `feedstock-connector ${pkg.version}`) {
+  if (version.status !== 0 || version.stdout.trim() !== `feedstock-connector ${info.release_version}`) {
     throw new Error(`packaged --version failed: ${tail(version.stdout)} ${tail(version.stderr)}`);
   }
   const setupHelp = await runCapture(wrapper, ['setup', '--help'], { cwd: packageDir, env });
@@ -986,7 +1002,8 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
       'INSTALL_KIND=standalone',
       `CONNECTOR_PORT=${port}`,
       `MCP_PORT=${mcpPort}`,
-      `SOURCE_VERSION=${pkg.version}`,
+      `SOURCE_VERSION=${info.release_version}`,
+      `SOURCE_APP_VERSION=${pkg.version}`,
       `GLOBAL_CLI_PATH=${cli}`,
       'CA_TRUST_STATE=skipped',
     ]) {
@@ -1048,7 +1065,7 @@ async function verifyLinux(tarPath: string, certs: TestCerts): Promise<VerifyRes
     const installerInfo = JSON.parse(infoRes.stdout) as any;
     if (
       installerInfo.install_kind !== 'standalone' ||
-      installerInfo.source_version !== pkg.version ||
+      installerInfo.source_version !== info.release_version ||
       installerInfo.mcp_url !== `http://127.0.0.1:${mcpPort}/mcp`
     ) {
       throw new Error(`installer info --json unexpected: ${tail(infoRes.stdout)}`);
@@ -1224,17 +1241,22 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   for (const entry of entries) {
     if (entry.split('/').includes('..')) throw new Error(`unsafe zip entry: ${entry}`);
   }
-  const expectedTop = `feedstock-connector-${pkg.version}-windows-x64`;
   const topLevel = new Set(entries.map((entry) => entry.split('/')[0]));
-  if (topLevel.size !== 1 || !topLevel.has(expectedTop)) {
-    throw new Error(`unexpected Windows zip layout: top-level ${[...topLevel].join(', ')} (expected ${expectedTop})`);
+  if (topLevel.size !== 1) {
+    throw new Error(`unexpected Windows zip layout: top-level ${[...topLevel].join(', ')}`);
   }
+  const actualTop = [...topLevel][0];
   assertAllowedEntries(entries, 'Windows package');
 
   const extract = execFileSync('python3', ['-m', 'zipfile', '-e', zipPath, verifyRoot], { encoding: 'utf8' });
   void extract;
-  const packageDir = join(verifyRoot, expectedTop);
+  const packageDir = join(verifyRoot, actualTop);
   if (!existsSync(packageDir)) throw new Error('extracted Windows package directory missing');
+  const preliminaryInfo = JSON.parse(readFileSync(join(packageDir, 'BUILD-INFO.json'), 'utf8')) as { release_version?: string };
+  const expectedTop = `feedstock-connector-${String(preliminaryInfo.release_version)}-windows-x64`;
+  if (actualTop !== expectedTop) {
+    throw new Error(`unexpected Windows zip layout: top-level ${actualTop} (expected ${expectedTop})`);
+  }
   const files = walkFiles(packageDir);
   assertAllowedEntries(files, 'Windows package');
   assertRequiredEntries(packageDir, WINDOWS_REQUIRED, 'Windows package');
@@ -1610,11 +1632,11 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
   const runLauncher = (args: string[]) => runCapture(process.execPath, [launcherPath, ...args], { cwd: packageDir, env });
   const help = await runLauncher(['--help']);
   if (help.status !== 0) throw new Error(`Windows launcher --help failed: status=${help.status} ${tail(help.stderr)}`);
-  for (const word of ['setup', 'serve', 'ingest', pkg.version]) {
+  for (const word of ['setup', 'serve', 'ingest', info.release_version]) {
     if (!help.stdout.includes(word)) throw new Error(`Windows launcher --help missing ${word}`);
   }
   const version = await runLauncher(['--version']);
-  if (version.status !== 0 || version.stdout.trim() !== `feedstock-connector ${pkg.version}`) {
+  if (version.status !== 0 || version.stdout.trim() !== `feedstock-connector ${info.release_version}`) {
     throw new Error(`Windows launcher --version failed: ${tail(version.stdout)} ${tail(version.stderr)}`);
   }
   const setupHelp = await runLauncher(['setup', '--help']);
@@ -1746,8 +1768,8 @@ async function main(): Promise<void> {
     wantWindows = windowsTarget !== undefined;
   }
   if (!explicitPaths) {
-    if (wantLinux && linuxTarget === undefined) linuxTarget = newestArtifact(/^feedstock-connector-\d+\.\d+\.\d+-linux-x64\.tar\.gz$/);
-    if (wantWindows && windowsTarget === undefined) windowsTarget = newestArtifact(/^feedstock-connector-\d+\.\d+\.\d+-windows-x64\.zip$/);
+    if (wantLinux && linuxTarget === undefined) linuxTarget = newestArtifact(/^feedstock-connector-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-linux-x64\.tar\.gz$/);
+    if (wantWindows && windowsTarget === undefined) windowsTarget = newestArtifact(/^feedstock-connector-\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?-windows-x64\.zip$/);
     if (wantLinux && linuxTarget === undefined) {
       throw new Error('no Linux tar.gz found under dist-package/; run "npm run package" first');
     }

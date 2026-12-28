@@ -35,6 +35,7 @@ FROM ${NODE_IMAGE} AS go-build
 ARG GO_DOWNLOAD_URL=https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz
 ARG GOPROXY=https://goproxy.cn,direct
 ARG GOSUMDB=off
+ARG APP_COMMIT=unknown
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
@@ -52,7 +53,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY src/ ./src/
 RUN set -eux; \
-    go build -trimpath -ldflags "-s -w" -o /out/feedstock-center ./src/cmd/center; \
+    go build -trimpath -ldflags "-s -w -X main.appCommit=${APP_COMMIT}" -o /out/feedstock-center ./src/cmd/center; \
     /out/feedstock-center --help >/dev/null 2>&1 || true
 
 # ---------- 阶段 3：运行镜像 ----------

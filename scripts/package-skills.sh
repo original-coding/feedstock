@@ -83,6 +83,7 @@ case "$FORMAT" in
 esac
 
 command -v python3 >/dev/null 2>&1 || { echo "package-skills: 需要 python3（3.8+）" >&2; exit 2; }
+command -v git >/dev/null 2>&1 || { echo "package-skills: 需要 git 以生成发布版本" >&2; exit 2; }
 
 TMP_SRC=""
 cleanup() {
@@ -91,8 +92,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
+PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION" 2>/dev/null || true)"
 if [ -n "$REF" ]; then
-  command -v git >/dev/null 2>&1 || { echo "package-skills: --ref 需要 git" >&2; exit 2; }
   command -v tar >/dev/null 2>&1 || { echo "package-skills: --ref 需要 tar" >&2; exit 2; }
   COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
   [ -n "$COMMIT" ] || { echo "package-skills: 无法解析 git 引用: $REF" >&2; exit 2; }
@@ -103,10 +104,12 @@ if [ -n "$REF" ]; then
     | tar -xf - -C "$TMP_SRC" || { echo "package-skills: 导出技能快照失败: $REF" >&2; exit 2; }
   SOURCE_ROOT="$TMP_SRC"
 else
+  COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$COMMIT" ] || { echo "package-skills: 无法解析当前 git 提交" >&2; exit 2; }
   SOURCE_ROOT="$ROOT"
 fi
 
-python3 - "$SOURCE_ROOT" "$OUT_DIR" "$FORMAT" <<'PY'
+python3 - "$SOURCE_ROOT" "$OUT_DIR" "$FORMAT" "$COMMIT" "$PROJECT_VERSION" <<'PY'
 from __future__ import annotations
 
 import gzip
@@ -127,6 +130,10 @@ from typing import Dict, List, Optional, Tuple
 ROOT = Path(sys.argv[1]).resolve()
 OUT_DIR = Path(sys.argv[2]).resolve()
 REQUESTED_FORMAT = sys.argv[3]
+COMMIT = sys.argv[4]
+PROJECT_VERSION = sys.argv[5]
+SKILL_VERSION = ''
+RELEASE_VERSION = ''
 
 FIXED_MTIME = 1704067200  # 2024-01-01T00:00:00Z，固定时间戳便于重复构建
 SKILL_MD_MAX_LINES = 260
@@ -146,6 +153,7 @@ SKILL_SPECS = [
         "required_dirs": ["references", "scripts", "assets"],
         "required": [
             "SKILL.md",
+            "RELEASE-INFO",
             "references/data-governance.md",
             "references/commit-checklist.md",
             "references/ingest-request.schema.json",
@@ -504,6 +512,18 @@ def stage_skill(spec: dict) -> Path:
                 handle.write(new_text)
             changed += 1
 
+    (skill_stage / 'RELEASE-INFO').write_text(
+        "\n".join([
+            "name=" + name,
+            "format=1",
+            "version=" + SKILL_VERSION,
+            "release_version=" + RELEASE_VERSION,
+            "project_version=" + PROJECT_VERSION,
+            "commit=" + COMMIT,
+            "",
+        ]),
+        encoding="utf-8",
+    )
     set_fixed_mtimes(skill_stage)
     info(f"{name}: 复制 {len(origins)} 个文件，改写 {changed} 个 Markdown 的跨文档链接")
     return skill_stage
@@ -635,6 +655,9 @@ def check_frontmatter(skill_root: Path, spec: dict) -> None:
         fail(f"SKILL.md frontmatter name 应为 {spec['name']!r}，实际为 {name!r}")
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name or "") or len(name or "") > 64:
         fail(f"SKILL.md frontmatter name 不符合 Agent Skills 命名约定: {name!r}")
+    version = data.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+        fail(f"SKILL.md frontmatter version 缺失或非法: {version!r}")
     description = data.get("description")
     if not isinstance(description, str) or not description.strip():
         fail("SKILL.md frontmatter 缺少非空 description")
@@ -809,16 +832,17 @@ def write_tar_gz(stage_root: Path, skill_name: str, archive: Path) -> None:
 
 
 def build_archive(stage_root: Path, skill_name: str, fmt: str) -> Path:
+    archive_stem = f"{skill_name}-{RELEASE_VERSION}"
     if fmt == "zip":
-        archive = OUT_DIR / f"{skill_name}.zip"
+        archive = OUT_DIR / f"{archive_stem}.zip"
         write_python_zip(stage_root, skill_name, archive)
         return archive
     if fmt == "tar.gz":
-        archive = OUT_DIR / f"{skill_name}.tar.gz"
+        archive = OUT_DIR / f"{archive_stem}.tar.gz"
         write_tar_gz(stage_root, skill_name, archive)
         return archive
     fail(f"未知压缩格式: {fmt}")
-    return OUT_DIR / skill_name  # 不可达
+    return OUT_DIR / archive_stem  # 不可达
 
 
 def safe_target(base: Path, name: str) -> Path:
@@ -920,6 +944,7 @@ def choose_format(requested: str) -> str:
 
 
 def main() -> int:
+    global SKILL_VERSION, RELEASE_VERSION
     fmt = choose_format(REQUESTED_FORMAT)
     if fmt == "zip":
         info("使用 Python zipfile 生成 .zip")
@@ -942,6 +967,14 @@ def main() -> int:
     for spec in SKILL_SPECS:
         name = spec["name"]
         heading(f"{name}")
+        skill_md = ROOT / '.agents' / 'skills' / name / 'SKILL.md'
+        if not skill_md.is_file():
+            fail(f"缺少 skill 目录: {str(skill_md.parent)}")
+        frontmatter = parse_frontmatter(skill_md.read_text(encoding='utf-8'), 'SKILL.md')
+        SKILL_VERSION = str(frontmatter.get('version', '')).strip()
+        if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", SKILL_VERSION):
+            fail(f"SKILL.md frontmatter version 缺失或非法: {SKILL_VERSION!r}")
+        RELEASE_VERSION = f"{SKILL_VERSION}-{COMMIT[:9]}"
         stage_root = OUT_DIR / ".stage"
         stage_root.mkdir(parents=True, exist_ok=True)
         stage_skill(spec)
@@ -954,7 +987,7 @@ def main() -> int:
         validate_package(unpacked_skill, spec)
         file_count, size, sha = archive_summary(archive, unpacked_skill)
         summary_lines.append(f"{str(archive)}  {file_count} 个文件  {size} 字节  sha256={sha}")
-        ok(f"{name}: 结构/解压校验通过（{file_count} 个文件，{size} 字节，sha256={sha}）")
+        ok(f"{name}: {SKILL_VERSION} / {RELEASE_VERSION}（{file_count} 个文件，{size} 字节，sha256={sha}）")
 
     for path in (OUT_DIR / ".stage", OUT_DIR / "unpacked"):
         if path.exists():
@@ -963,7 +996,7 @@ def main() -> int:
     heading("结果")
     for line in summary_lines:
         print(f"  - {line}")
-    ok(f"数据治理 SKILL 包已生成并完成解压校验；输出目录只保留本次归档（{OUT_DIR}，不入库）")
+    ok(f"数据治理 SKILL 包已生成并完成解压校验（应用版本 {SKILL_VERSION}，发布版本 {RELEASE_VERSION}）；输出目录只保留本次归档（{OUT_DIR}，不入库）")
     return 0
 
 

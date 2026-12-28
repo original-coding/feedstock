@@ -50,7 +50,7 @@ import {
   type ValidatedCertificate,
 } from './setup-tls';
 import { MCP_LOOPBACK_HOST, mcpEndpointUrl } from './mcp-contract';
-import { VERSION } from './version';
+import { RELEASE_VERSION } from './version';
 
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const CREDENTIAL_PATTERN = /^fsc_[A-Za-z0-9_-]+$/;
@@ -515,7 +515,7 @@ export const SETUP_USAGE = `feedstock-connector setup — 连接器终端配置
   --local-api-url <url>                 本机 API 地址（默认 https://127.0.0.1:<port> 或监听地址）
   --storage-dir <dir>                   本地存储目录（默认 <install-dir>/storage）
   --allowed-origins <list>              浏览器 CORS 允许来源，逗号分隔（默认中心 origin）
-  --software-version <ver>              心跳中的软件版本（默认 ${VERSION}）
+  --software-version <ver>              心跳中的软件版本（默认 ${RELEASE_VERSION}）
   --heartbeat-interval-ms <ms>          心跳周期（默认 ${DEFAULT_HEARTBEAT_MS}）
 
 TLS 证书:
@@ -1914,7 +1914,7 @@ async function executeSetup(args: SetupArgs, io: SetupIo): Promise<void> {
 
   const softwareVersionInput =
     args.softwareVersion ??
-    (await promptWithDefault(io, canPrompt, '软件版本（software_version）', existing.defaults.softwareVersion ?? VERSION));
+    (await promptWithDefault(io, canPrompt, '软件版本（software_version）', existing.defaults.softwareVersion ?? RELEASE_VERSION));
   const softwareVersion = validateSoftwareVersion(softwareVersionInput);
 
   let heartbeatIntervalMs: number;

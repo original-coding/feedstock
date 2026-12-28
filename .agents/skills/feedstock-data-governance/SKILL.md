@@ -1,5 +1,6 @@
 ---
 name: feedstock-data-governance
+version: 0.1.0
 description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过 feedstock-connector-ingest 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（检索与访问申请由本地 MCP 或中心 Web 提供，原文下载由 `feedstock-connector-download` 完成）。
 ---
 

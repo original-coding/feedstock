@@ -32,6 +32,7 @@ TEST_BASE_PATH="$PATH"
 PKG_NAME="feedstock-connector-0.1.0-test-linux-x64"
 TEST_VERSION="0.1.0-test"
 TEST_COMMIT="0123456789abcdef0123456789abcdef01234567"
+TEST_RELEASE_VERSION="${TEST_VERSION}-${TEST_COMMIT:0:9}"
 
 if [ -z "$NODE_BIN" ]; then
   echo "node is required for tests/connector/test-standalone-install.sh" >&2
@@ -354,7 +355,7 @@ if (cmd === 'ingest') {
   process.exit(0);
 }
 if (cmd === '--version' || cmd === '-V') {
-  console.log('feedstock-connector 0.1.0-test');
+  console.log('feedstock-connector 0.1.0-test-012345678');
   process.exit(0);
 }
 if (cmd === '--help' || cmd === '-h' || cmd === undefined) {
@@ -511,6 +512,7 @@ stage_fake_package() {
 {
   "package": "feedstock-connector",
   "version": "$TEST_VERSION",
+  "release_version": "$TEST_RELEASE_VERSION",
   "platform": "linux",
   "arch": "x64",
   "commit": "$TEST_COMMIT"
@@ -727,14 +729,15 @@ assert_eq "CONNECTOR_PORT 写入端口" "$PORT" "$(envv "$C_INSTALL/install.env"
 assert_eq "MCP_PORT 写入默认推导的 MCP 端口" "$MCP_PORT" "$(envv "$C_INSTALL/install.env" MCP_PORT)"
 assert_eq "connector.json 写入默认 mcp_listen_port" "$MCP_PORT" "$(json_get "$C_INSTALL/data/connector.json" 'data.mcp_listen_port')"
 assert_contains "安装器输出 MCP 地址" "$ERR" "http://127.0.0.1:$MCP_PORT/mcp"
-assert_eq "SOURCE_VERSION 来自 BUILD-INFO" "$TEST_VERSION" "$(envv "$C_INSTALL/install.env" SOURCE_VERSION)"
+assert_eq "SOURCE_VERSION 来自 BUILD-INFO" "$TEST_RELEASE_VERSION" "$(envv "$C_INSTALL/install.env" SOURCE_VERSION)"
+assert_eq "SOURCE_APP_VERSION 来自 BUILD-INFO" "$TEST_VERSION" "$(envv "$C_INSTALL/install.env" SOURCE_APP_VERSION)"
 assert_eq "SOURCE_COMMIT 来自 BUILD-INFO" "$TEST_COMMIT" "$(envv "$C_INSTALL/install.env" SOURCE_COMMIT)"
 assert_eq "GLOBAL_CLI_PATH 写入全局 CLI 路径" "$CLI_DIR/feedstock-connector" "$(envv "$C_INSTALL/install.env" GLOBAL_CLI_PATH)"
 
 assert_file "全局 CLI 已安装" "$CLI_DIR/feedstock-connector"
 assert_exec "全局 CLI 可执行" "$CLI_DIR/feedstock-connector"
 assert_contains "全局 CLI 带项目 marker" "$(cat "$CLI_DIR/feedstock-connector")" "# feedstock-connector-managed: v1"
-assert_eq "全局 CLI 版本占位符已替换" "feedstock-connector $TEST_VERSION" "$(env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" "$CLI_DIR/feedstock-connector" --version 2>/dev/null)"
+assert_eq "全局 CLI 版本占位符已替换" "feedstock-connector $TEST_RELEASE_VERSION" "$(env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" "$CLI_DIR/feedstock-connector" --version 2>/dev/null)"
 assert_file "当前实例指针已写入" "$C_XDG/feedstock-connector/current"
 assert_eq "当前实例指针指向安装目录" "$C_INSTALL" "$(cat "$C_XDG/feedstock-connector/current")"
 assert_mode "当前实例指针文件 600" "$C_XDG/feedstock-connector/current" "600"
@@ -788,7 +791,7 @@ assert_not_contains "status 输出不含 stub 凭据" "$OUT$ERR" "fsc_stub_crede
 run_case - feedstock-connector info --json
 assert_rc "全局 CLI info --json 退出 0" 0
 printf '%s\n' "$OUT" >"$TMP/info.json"
-assert_eq "info source_version" "$TEST_VERSION" "$(json_get "$TMP/info.json" 'data.source_version')"
+assert_eq "info source_version" "$TEST_RELEASE_VERSION" "$(json_get "$TMP/info.json" 'data.source_version')"
 assert_eq "info install_kind" "standalone" "$(json_get "$TMP/info.json" 'data.install_kind')"
 assert_eq "info mcp_url 使用 HTTP 回环默认端口" "http://127.0.0.1:$MCP_PORT/mcp" "$(json_get "$TMP/info.json" 'data.mcp_url')"
 run_case - feedstock-connector info
@@ -1214,7 +1217,7 @@ assert_eq "冲突拒绝后未运行 setup" "0" "$(grep -c '"cmd":"setup"' "$C_ST
 run_case - bash "$PKG/install-connector.sh" --non-interactive --force-cli --install-dir "$C_INSTALL" --port "$PORT" --cli-dir "$CONFLICT_CLI_DIR" -- --center-url https://center.test:9043 --ca-fingerprint "deadbeef" --pat-file "$C_CASE/pat.txt"
 assert_rc "--force-cli 显式覆盖退出 0" 0
 assert_contains "--force-cli 后文件带项目 marker" "$(cat "$CONFLICT_CLI")" "# feedstock-connector-managed: v1"
-assert_eq "--force-cli 后全局 CLI 可用" "feedstock-connector $TEST_VERSION" "$(env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" "$CONFLICT_CLI" --version 2>/dev/null)"
+assert_eq "--force-cli 后全局 CLI 可用" "feedstock-connector $TEST_RELEASE_VERSION" "$(env HOME="$C_HOME" XDG_CONFIG_HOME="$C_XDG" PATH="$C_PATH" "$CONFLICT_CLI" --version 2>/dev/null)"
 C_PATH="$CONFLICT_CLI_DIR:$BASE_PATH"
 run_case - feedstock-connector status --json
 assert_rc "覆盖安装后 status --json 退出 0" 0

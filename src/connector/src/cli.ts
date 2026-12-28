@@ -11,9 +11,9 @@ import { resolve } from 'node:path';
 import { ConfigError, loadConfig, type ConnectorConfig } from './config';
 import { runDownload } from './download';
 import { runSetup } from './setup';
-import { PACKAGE_NAME, VERSION } from './version';
+import { PACKAGE_NAME, RELEASE_VERSION } from './version';
 
-export const CLI_USAGE = `${PACKAGE_NAME} ${VERSION}
+export const CLI_USAGE = `${PACKAGE_NAME} ${RELEASE_VERSION}
 
 Usage:
   ${PACKAGE_NAME} ingest --config <path> --request <path|-> [--pat <PAT> | --pat-file <path>]
@@ -281,7 +281,7 @@ export async function runCli(argv: string[], io: CliIo = defaultIo): Promise<num
     return 0;
   }
   if (parsed.command === 'version') {
-    io.stdout(`${PACKAGE_NAME} ${VERSION}\n`);
+    io.stdout(`${PACKAGE_NAME} ${RELEASE_VERSION}\n`);
     return 0;
   }
   if (parsed.command === 'setup') {

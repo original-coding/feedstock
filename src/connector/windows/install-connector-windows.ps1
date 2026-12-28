@@ -1031,6 +1031,7 @@ function Show-InstallStatus {
   param(
     [string]$StatusDir,
     [string]$NewVersion = '',
+    [string]$NewAppVersion = '',
     [string]$NewCommit = '',
     [switch]$Reconfigure
   )
@@ -1055,6 +1056,7 @@ function Show-InstallStatus {
   if ($hasEnv) {
     $kind = Get-EnvValue -Map $envMap -Key 'INSTALL_KIND'
     $installedVersion = Get-EnvValue -Map $envMap -Key 'SOURCE_VERSION'
+    $installedAppVersion = Get-EnvValue -Map $envMap -Key 'SOURCE_APP_VERSION'
     $installedCommit = Get-EnvValue -Map $envMap -Key 'SOURCE_COMMIT'
     $updatedAt = Get-EnvValue -Map $envMap -Key 'UPDATED_AT'
     $globalCli = Get-EnvValue -Map $envMap -Key 'GLOBAL_CLI_PATH'
@@ -1062,9 +1064,13 @@ function Show-InstallStatus {
     $trustStore = Get-EnvValue -Map $envMap -Key 'CA_TRUST_STORE'
     if ($kind) { Write-Host ("  安装类型:     " + $kind) }
     if ($installedVersion) {
-      $versionLine = [string]$installedVersion
-      if ($installedCommit) { $versionLine = $versionLine + ' (' + $installedCommit + ')' }
-      Write-Host ("  已安装版本:   " + $versionLine)
+      Write-Host ("  已安装版本:   " + [string]$installedVersion)
+    }
+    if ($installedAppVersion) {
+      Write-Host ("  应用版本:     " + [string]$installedAppVersion)
+    }
+    if ($installedCommit) {
+      Write-Host ("  Commit:       " + [string]$installedCommit)
     }
     if ($updatedAt) { Write-Host ("  更新时间:     " + $updatedAt) }
     if ($globalCli) { Write-Host ("  全局 CLI:     " + $globalCli) }
@@ -1077,10 +1083,10 @@ function Show-InstallStatus {
     Write-Host '  安装记录:     未发现 install.env'
   }
 
-  if ($NewVersion -or $NewCommit) {
-    $newLine = [string]$NewVersion
-    if ($NewCommit) { $newLine = $newLine + ' (' + $NewCommit + ')' }
-    Write-Host ("  待安装包:     " + $newLine)
+  if ($NewVersion -or $NewAppVersion -or $NewCommit) {
+    Write-Host ("  待安装版本:   " + [string]$NewVersion)
+    if ($NewAppVersion) { Write-Host ("  待安装应用:   " + [string]$NewAppVersion) }
+    if ($NewCommit) { Write-Host ("  待安装 Commit: " + [string]$NewCommit) }
   }
 
   $cfg = $null
@@ -1135,11 +1141,22 @@ try {
     throw '请从解压后的 feedstock 连接器包目录运行本脚本（缺少 BUILD-INFO.json）。'
   }
   $buildInfo = Get-Content -LiteralPath $buildInfoPath -Raw | ConvertFrom-Json
-  $version = [string]$buildInfo.version
-  if ([string]::IsNullOrWhiteSpace($version)) { throw 'BUILD-INFO.json 缺少 version。' }
-  if ($version -match '[\r\n\x00]') { throw 'BUILD-INFO.json 的 version 含非法字符。' }
+  $appVersion = [string]$buildInfo.version
+  if ([string]::IsNullOrWhiteSpace($appVersion)) { throw 'BUILD-INFO.json 缺少 version。' }
+  if ($appVersion -match '[\r\n\x00]') { throw 'BUILD-INFO.json 的 version 含非法字符。' }
   $commit = [string]$buildInfo.commit
   if ([string]::IsNullOrWhiteSpace($commit)) { $commit = 'unknown' }
+  $releaseVersion = [string]$buildInfo.release_version
+  if ([string]::IsNullOrWhiteSpace($releaseVersion)) {
+    if ($commit -match '^[0-9a-fA-F]{7,40}$') {
+      $shortCommit = if ($commit.Length -ge 9) { $commit.Substring(0, 9) } else { $commit }
+      $releaseVersion = $appVersion + '-' + $shortCommit
+    } else {
+      $releaseVersion = $appVersion
+    }
+  }
+  if ($releaseVersion -match '[\r\n\x00]') { throw 'BUILD-INFO.json 的 release_version 含非法字符。' }
+  $version = $releaseVersion
 
   foreach ($requiredEntry in @('connector.cmd', 'connector.ps1', 'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1', 'feedstock-connector-download.exe', 'feedstock-connector-ingest.exe', 'feedstock-connector.ico', 'uninstall-connector-windows.ps1', 'uninstall-connector-windows.cmd')) {
     if (-not (Test-Path -LiteralPath (Join-Path $PackageDir $requiredEntry) -PathType Leaf)) {
@@ -1186,7 +1203,7 @@ try {
   $oldEnv = Read-InstallEnv -Path $envFile
   $hasExistingRecord = (Test-Path -LiteralPath $envFile -PathType Leaf) -or (Test-Path -LiteralPath $ConfigPath -PathType Leaf)
   if ((Test-Interactive) -and $hasExistingRecord) {
-    Show-InstallStatus -StatusDir $InstallDir -NewVersion $version -NewCommit $commit -Reconfigure:$Reconfigure
+    Show-InstallStatus -StatusDir $InstallDir -NewVersion $version -NewAppVersion $appVersion -NewCommit $commit -Reconfigure:$Reconfigure
   }
 
   # 先完成 CLI 目标目录与冲突判定（含交互确认），避免装了一半才发现冲突；此时尚未改动安装目录。
@@ -1537,6 +1554,7 @@ try {
     "MCP_PORT=$effectiveMcpPort",
     "CONTROL_ENTRY=$ControlCmd",
     "SOURCE_VERSION=$version",
+    "SOURCE_APP_VERSION=$appVersion",
     "SOURCE_COMMIT=$commit",
     "UPDATED_AT=$now",
     "GLOBAL_CLI_PATH=$cliCmdPath",
@@ -1566,6 +1584,7 @@ try {
     '卸载参数:     --purge-data 删除数据（默认保留）；--yes 跳过交互确认',
     '常用命令:     feedstock-connector status / start / stop / restart / logs / setup / ingest',
     "版本:         $version",
+    "应用版本:     $appVersion",
     "Commit:       $commit",
     '托盘启动:     开始菜单快捷方式或 app\feedstock-connector-tray.cmd（用户启动）',
     '自动启动:     可选：安装时传 -AutoStart，或托盘菜单 "随 Windows 启动/Start with Windows"'
@@ -1580,6 +1599,9 @@ try {
   }
 
   Write-Host 'feedstock 连接器安装完成。'
+  Write-Host "  版本:         $version"
+  Write-Host "  应用版本:     $appVersion"
+  Write-Host "  Commit:       $commit"
   Write-Host "  安装目录:     $InstallDir"
   Write-Host "  数据目录:     $DataDir"
   Write-Host "  MCP 地址:     http://127.0.0.1:$effectiveMcpPort/mcp（HTTP 回环，仅 127.0.0.1）"
@@ -1607,7 +1629,7 @@ try {
     $offerStart = -not ($Start -or $trayWasRunning)
     $trayNotice = if ($Start) { '已启动' } elseif ($trayWasRunning) { '已恢复运行' } elseif ($offerStart) { '未启动（可点击“立即启动”）' } else { '未启动' }
     $nextStep = if ($offerStart) { '启动后可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。' } else { '可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。' }
-    $message = "feedstock 连接器安装/更新完成。`n`n安装目录：$InstallDir`nMCP 地址：http://127.0.0.1:$effectiveMcpPort/mcp`n托盘：$trayNotice`n`n$nextStep"
+    $message = "feedstock 连接器安装/更新完成。`n`n版本：$version`n安装目录：$InstallDir`nMCP 地址：http://127.0.0.1:$effectiveMcpPort/mcp`n托盘：$trayNotice`n`n$nextStep"
     $startRequested = Show-InstallCompleteDialog -Message $message -OfferStart $offerStart -IconPath (Join-Path $AppDir 'feedstock-connector.ico')
     if ($startRequested) {
       try {

@@ -531,7 +531,8 @@ class DeployCtx:
     def artifact_summary(self) -> dict:
         return {
             "center_package": mask_path(self.center_package),
-            "center_version": self.release_info.get("version", ""),
+            "center_version": self.release_info.get("release_version", ""),
+            "center_app_version": self.release_info.get("version", ""),
             "center_commit": self.release_info.get("commit", ""),
             "center_sha256": H.sha256_file(self.center_package) if self.center_package.is_file() else "",
             "connector_linux": mask_path(self.connector_linux),
@@ -575,7 +576,9 @@ def preflight(ctx: DeployCtx) -> None:
         expect(ctx.release_info.get("name") == "feedstock-center", "RELEASE-INFO name 非 feedstock-center")
         commit = ctx.release_info.get("commit", "").lower()
         must(bool(re.match(r"^[0-9a-f]{40}$", commit)), "RELEASE-INFO commit 非 40 位 SHA-1")
-        expect_eq(ctx.release_info.get("version"), commit[:9], "RELEASE-INFO version 与 commit 不一致")
+        center_app_version = (ROOT / "src" / "cmd" / "center" / "VERSION").read_text(encoding="utf-8").strip()
+        expect_eq(ctx.release_info.get("version"), center_app_version, "RELEASE-INFO 应用版本与 VERSION 一致")
+        expect_eq(ctx.release_info.get("release_version"), f"{center_app_version}-{commit[:9]}", "RELEASE-INFO 发布版本与 commit 不一致")
 
         # 解压 Linux 连接器包：顶层安装器/控制入口/CLI 模板 + 运行时入口；不含 skills/源码/测试。
         ldst = ctx.work / "connector-pkg"
@@ -664,7 +667,8 @@ def preflight(ctx: DeployCtx) -> None:
 
         # 记录预检摘要（非秘密；不写日志文件内容）。
         summary = {
-            "center_version": ctx.release_info.get("version"),
+            "center_version": ctx.release_info.get("release_version"),
+            "center_app_version": ctx.release_info.get("version"),
             "center_commit": ctx.release_info.get("commit"),
             "connector_build_commit": ctx.connector_build.get("commit"),
             "connector_node_version": ctx.connector_build.get("node_version"),
@@ -724,7 +728,8 @@ def assert_state_identity(ctx: DeployCtx, state: dict[str, str], stage: str) -> 
     expect_eq(state.get("CENTER_PORT"), str(ctx.center_port), f"{stage} CENTER_PORT")
     expect_eq(state.get("ACCESS_HOST"), ctx.access_host, f"{stage} ACCESS_HOST")
     expect_eq(state.get("WEB_ORIGIN"), ctx.web_origin, f"{stage} WEB_ORIGIN")
-    expect_eq(state.get("SOURCE_VERSION"), ctx.release_info.get("version"), f"{stage} SOURCE_VERSION")
+    expect_eq(state.get("SOURCE_VERSION"), ctx.release_info.get("release_version"), f"{stage} SOURCE_VERSION")
+    expect_eq(state.get("SOURCE_APP_VERSION"), ctx.release_info.get("version"), f"{stage} SOURCE_APP_VERSION")
     expect_eq(state.get("SOURCE_COMMIT"), ctx.release_info.get("commit"), f"{stage} SOURCE_COMMIT")
 
 
@@ -1568,7 +1573,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         store_skip = state.get("CA_TRUST_STORE", "")
         expect(store_skip == "" or store_skip.endswith("feedstock-connector-ca.crt"),
                "跳过时 CA_TRUST_STORE 应为空或锚文件路径（不应记录已安装）")
-        expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("release_version", ""), "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_APP_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_APP_VERSION")
         expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "install.env GLOBAL_CLI_PATH")
@@ -1601,7 +1607,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(vp.returncode, 0, "全局 CLI --version 退出码")
         vtxt = (vp.stdout or "").strip()
         expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
-        expect(ctx.connector_build.get("version", "") in vtxt, "全局 CLI --version 未包含版本")
+        expect(ctx.connector_build.get("release_version", "") in vtxt, "全局 CLI --version 未包含发布版本")
         for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
             bp = connector_cli(ctx, "connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad), bad)
             expect_eq(bp.returncode, 2, f"全局 CLI 非法命令/参数应退出 2: {' '.join(bad)}")
@@ -1698,7 +1704,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         assert_status_json(ctx, "connector:status-running", install_dir=ctx.connector_install,
                            process_state="running", online=True)
         assert_info_json(ctx, "connector:info", install_dir=ctx.connector_install,
-                         version=ctx.connector_build.get("version", ""))
+                         version=ctx.connector_build.get("release_version", ""))
         hum = connector_cli(ctx, "connector:status-human", ["status"])
         expect_eq(hum.returncode, 0, "status 人类输出退出码")
         htext = (hum.stdout or "") + (hum.stderr or "")
@@ -3394,11 +3400,11 @@ def write_report(ctx: DeployCtx, fatal: str | None = None) -> None:
         "artifacts": ctx.artifact_summary(),
         "install_state": {k: v for k, v in ctx.state_main.items() if k in (
             "PROJECT_NAME", "COMPOSE_NETWORK", "CENTER_PORT", "ACCESS_HOST", "WEB_ORIGIN",
-            "TLS_MODE", "ISSUANCE_ENABLED", "CA_FINGERPRINT", "SOURCE_VERSION", "SOURCE_COMMIT",
+            "TLS_MODE", "ISSUANCE_ENABLED", "CA_FINGERPRINT", "SOURCE_VERSION", "SOURCE_APP_VERSION", "SOURCE_COMMIT",
         )},
         "connector_install_state": {k: v for k, v in ctx.connector_state.items() if k in (
             "INSTALL_FORMAT", "INSTALL_KIND", "INSTALL_DIR", "DATA_DIR", "CONNECTOR_DATA_DIR",
-            "CONNECTOR_PORT", "MCP_PORT", "CA_TRUST_STATE", "CA_TRUST_STORE", "SOURCE_VERSION", "SOURCE_COMMIT",
+            "CONNECTOR_PORT", "MCP_PORT", "CA_TRUST_STATE", "CA_TRUST_STORE", "SOURCE_VERSION", "SOURCE_APP_VERSION", "SOURCE_COMMIT",
             "INSTALLED_AT", "GLOBAL_CLI_PATH",
         )},
         "connector_observed": {

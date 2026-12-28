@@ -58,8 +58,13 @@ fi
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
-VERSION="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
+APP_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$ROOT/src/connector/package.json")"
+[ -n "$APP_VERSION" ] || die "无法读取 src/connector/package.json 的 version"
+[[ "$APP_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "连接器应用版本号包含不适合文件名的字符: $APP_VERSION"
+VERSION="${APP_VERSION}-${COMMIT_SHORT}"
 [[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "版本号包含不适合文件名的字符: $VERSION"
+PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
 
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
@@ -106,6 +111,7 @@ if [ "$need_build" -eq 1 ]; then
     --build-arg "NODE_IMAGE=${NODE_IMAGE:-node:20-slim}" \
     --build-arg "NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmjs.org}" \
     --build-arg "NPM_REGISTRY_FALLBACK=${NPM_REGISTRY_FALLBACK:-https://registry.npmmirror.com}" \
+    --build-arg "APP_COMMIT=${COMMIT}" \
     "$BUILD_SRC" >"$WORK/connector-build.log" 2>&1 || {
       tail -n 40 "$WORK/connector-build.log" >&2 || true
       die "连接器镜像构建失败（请检查 NODE_IMAGE/NPM_REGISTRY 等构建参数与网络）"
@@ -162,7 +168,9 @@ CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat >"$PKG/RELEASE-INFO" <<EOF
 name=feedstock-connector
 format=1
-version=${VERSION}
+version=${APP_VERSION}
+release_version=${VERSION}
+project_version=${PROJECT_VERSION}
 commit=${COMMIT}
 created_at=${CREATED_AT}
 pattern=container
@@ -210,7 +218,9 @@ INFO="$OUT_DIR/package-info.txt"
 {
   printf 'package: %s\n' "$ARCHIVE"
   printf 'name: feedstock-connector-%s\n' "$VERSION"
-  printf 'version: %s\n' "$VERSION"
+  printf 'version: %s\n' "$APP_VERSION"
+  printf 'release_version: %s\n' "$VERSION"
+  printf 'project_version: %s\n' "$PROJECT_VERSION"
   printf 'commit: %s\n' "$COMMIT"
   printf 'arch: %s\n' "$PLATFORM"
   printf 'mode: container-offline-image\n'
@@ -225,7 +235,8 @@ chmod 0644 "$INFO"
 
 printf '\n连接器 Linux 容器离线安装/更新包已生成：\n' >&2
 printf '  文件    %s\n' "$ARCHIVE"
-printf '  版本    %s（%s）\n' "$VERSION" "$COMMIT"
+printf '  应用版本 %s\n' "$APP_VERSION"
+printf '  发布版本 %s（%s）\n' "$VERSION" "$COMMIT"
 printf '  架构    %s\n' "$PLATFORM"
 printf '  镜像    %s\n' "$IMAGE_REF"
 printf '  sha256  %s\n' "$SHA"

@@ -1008,7 +1008,7 @@ test('dist/instance.js: help/version/unknown command/option exit codes and JSON-
 
   const version = await runEntry(['--version']);
   assert.equal(version.code, 0, version.stderr);
-  assert.match(version.stdout, /^feedstock-connector \d+\.\d+\.\d+\n$/);
+  assert.match(version.stdout, /^feedstock-connector \d+\.\d+\.\d+(?:-[0-9a-f]{7,40})?\n$/);
 
   for (const argv of [['bogus'], ['help', 'bogus'], ['status', '--bogus'], ['status', 'extra'], ['--version', 'extra']]) {
     const res = await runEntry(argv);

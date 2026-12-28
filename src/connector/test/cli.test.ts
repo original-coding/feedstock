@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONNECTOR_ROOT, makeTempDir, removeDir } from './helpers/tmp';
+import { RELEASE_VERSION } from '../src/version';
 import { generateTestCerts, type TestCerts } from './helpers/certs';
 import { getFreePort, sha256, startStack, TEST_CREDENTIAL, TEST_PAT, type Stack } from './helpers/stack';
 
@@ -18,7 +19,6 @@ after(() => removeDir(certDir));
 
 const CLI_ENTRY = join(CONNECTOR_ROOT, 'dist', 'cli.js');
 const SERVER_ENTRY = join(CONNECTOR_ROOT, 'dist', 'server.js');
-const PACKAGE_VERSION = JSON.parse(readFileSync(join(CONNECTOR_ROOT, 'package.json'), 'utf8')).version as string;
 
 interface CliRun {
   status: number | null;
@@ -108,7 +108,7 @@ test('CLI surface: help/version expose ingest and the internal download command 
 
   const version = await runCli(['--version']);
   assert.equal(version.status, 0, version.stderr);
-  assert.equal(version.stdout.trim(), `feedstock-connector ${PACKAGE_VERSION}`);
+  assert.equal(version.stdout.trim(), `feedstock-connector ${RELEASE_VERSION}`);
 
   const ingestHelp = await runCli(['ingest', '--help']);
   assert.equal(ingestHelp.status, 0, ingestHelp.stderr);
@@ -418,7 +418,7 @@ test('server entrypoint: --help/--version and invalid arguments', () => {
 
   const version = runServer(['--version']);
   assert.equal(version.status, 0);
-  assert.equal(version.stdout.trim(), `feedstock-connector ${PACKAGE_VERSION}`);
+  assert.equal(version.stdout.trim(), `feedstock-connector ${RELEASE_VERSION}`);
 
   const noArgs = runServer([]);
   assert.equal(noArgs.status, 2);

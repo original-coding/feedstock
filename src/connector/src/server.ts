@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { startConnector, type ConnectorHandle } from './app';
 import { ConfigError, loadConfig } from './config';
 import { Logger } from './logger';
-import { PACKAGE_NAME, VERSION } from './version';
+import { PACKAGE_NAME, RELEASE_VERSION } from './version';
 
 export const SERVER_USAGE = `Usage:
   ${PACKAGE_NAME} serve --config <path>     Start the connector service
@@ -71,7 +71,7 @@ async function main(): Promise<number> {
     return 0;
   }
   if (args.version) {
-    process.stdout.write(`${PACKAGE_NAME} ${VERSION}\n`);
+    process.stdout.write(`${PACKAGE_NAME} ${RELEASE_VERSION}\n`);
     return 0;
   }
   if (args.configPath === undefined) {

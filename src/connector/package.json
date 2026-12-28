@@ -12,7 +12,10 @@
     "feedstock-connector": "dist/cli.js"
   },
   "scripts": {
+    "gen-version": "node scripts/gen-version.mjs",
+    "prebuild": "node scripts/gen-version.mjs",
     "build": "tsc -p tsconfig.json",
+    "pretypecheck": "node scripts/gen-version.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "pretest": "npm run build",
     "test": "node --import tsx --test test/*.test.ts",

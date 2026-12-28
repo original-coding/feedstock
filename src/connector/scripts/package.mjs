@@ -42,6 +42,8 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDir, '..');
 const repoRoot = resolve(root, '../..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const projectVersionPath = join(repoRoot, 'VERSION');
+const projectVersion = existsSync(projectVersionPath) ? readFileSync(projectVersionPath, 'utf8').trim() : '';
 
 /** Official Node.js LTS runtime bundled into both packages. */
 export const RUNTIME_VERSION = '22.22.2';
@@ -605,6 +607,8 @@ async function finalizePackage({ stagingDir, stagingParent, platform, runtime, c
   const info = {
     package: pkg.name,
     version: pkg.version,
+    release_version: releaseVersionFor(commit),
+    project_version: projectVersion,
     platform,
     arch: 'x64',
     node_version: runtimeVersionTag(runtime.version),
@@ -629,6 +633,10 @@ async function finalizePackage({ stagingDir, stagingParent, platform, runtime, c
   return { info, top };
 }
 
+function releaseVersionFor(commit) {
+  return commit && commit.short && commit.short !== 'unknown' ? `${pkg.version}-${commit.short}` : pkg.version;
+}
+
 function buildAgentCLI(stagingDir, goos, version) {
   const script = join(repoRoot, 'scripts', 'build-agent-cli.sh');
   if (!existsSync(script)) fail('missing scripts/build-agent-cli.sh');
@@ -647,9 +655,10 @@ function buildAgentCLI(stagingDir, goos, version) {
 }
 
 async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extractRoot }) {
-  const packageName = `feedstock-connector-${pkg.version}-linux-x64`;
+  const releaseVersion = releaseVersionFor(commit);
+  const packageName = `feedstock-connector-${releaseVersion}-linux-x64`;
   const stagingDir = join(stagingParent, packageName);
-  await stageCommon(stagingDir, pkg.version);
+  await stageCommon(stagingDir, releaseVersion);
 
   // Extract the official Linux runtime binary and license, then verify the binary runs.
   const extractDir = join(extractRoot, 'linux');
@@ -684,7 +693,7 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
 
   const wrapper = join(stagingDir, 'bin', 'feedstock-connector');
   mkdirSync(join(stagingDir, 'bin'), { recursive: true });
-  writeFileSync(wrapper, linuxWrapperSource(pkg.version));
+  writeFileSync(wrapper, linuxWrapperSource(releaseVersion));
   chmodSync(wrapper, 0o755);
 
   // Top-level standalone installer, instance control entry and global CLI templates (Linux only).
@@ -696,7 +705,7 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
     copyFileSync(source, join(stagingDir, name));
     chmodSync(join(stagingDir, name), 0o755);
   }
-  buildAgentCLI(stagingDir, 'linux', pkg.version);
+  buildAgentCLI(stagingDir, 'linux', releaseVersion);
 
   const { info } = await finalizePackage({
     stagingDir,
@@ -715,9 +724,10 @@ async function buildLinuxPackage({ stagingParent, runtime, commit, builtAt, extr
 }
 
 async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, extractRoot }) {
-  const packageName = `feedstock-connector-${pkg.version}-windows-x64`;
+  const releaseVersion = releaseVersionFor(commit);
+  const packageName = `feedstock-connector-${releaseVersion}-windows-x64`;
   const stagingDir = join(stagingParent, packageName);
-  await stageCommon(stagingDir, pkg.version);
+  await stageCommon(stagingDir, releaseVersion);
 
   const extractDir = join(extractRoot, 'windows');
   rmSync(extractDir, { recursive: true, force: true });
@@ -741,7 +751,7 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
   writeFileSync(join(stagingDir, 'feedstock-connector.ps1'), windowsPs1Source());
   chmodSync(join(stagingDir, 'feedstock-connector.ps1'), 0o644);
   mkdirSync(join(stagingDir, 'bin'), { recursive: true });
-  writeFileSync(join(stagingDir, 'bin', 'feedstock-connector.cjs'), windowsLauncherSource(pkg.version));
+  writeFileSync(join(stagingDir, 'bin', 'feedstock-connector.cjs'), windowsLauncherSource(releaseVersion));
   chmodSync(join(stagingDir, 'bin', 'feedstock-connector.cjs'), 0o755);
   for (const name of WINDOWS_EXTRA_ENTRIES) {
     const source = join(root, 'windows', name);
@@ -769,7 +779,7 @@ async function buildWindowsPackage({ stagingParent, runtime, commit, builtAt, ex
     writeFileSync(join(stagingDir, name), content);
     chmodSync(join(stagingDir, name), 0o644);
   }
-  buildAgentCLI(stagingDir, 'windows', pkg.version);
+  buildAgentCLI(stagingDir, 'windows', releaseVersion);
 
   const { info } = await finalizePackage({
     stagingDir,
@@ -850,7 +860,7 @@ async function main() {
   const shasums = await loadShasums({ version, mirrors, cacheDir });
   const commit = {
     full: gitValue(['rev-parse', 'HEAD']) ?? 'unknown',
-    short: gitValue(['rev-parse', '--short', 'HEAD']) ?? 'unknown',
+    short: gitValue(['rev-parse', '--short=9', 'HEAD']) ?? 'unknown',
   };
   const builtAt = new Date().toISOString();
 

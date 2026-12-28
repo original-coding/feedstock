@@ -31,6 +31,14 @@ REBUILD=0
 TARGET_PLATFORM="all"
 OUT_DIR="$ROOT/tmp/connector-package"
 CONNECTOR_VERSION="$(node -e 'const p=require(process.argv[1]); process.stdout.write(p.version || "")' "$ROOT/src/connector/package.json" 2>/dev/null || true)"
+CONNECTOR_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+CONNECTOR_COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 HEAD 2>/dev/null || true)"
+if [ -n "$CONNECTOR_COMMIT_SHORT" ]; then
+  CONNECTOR_RELEASE_VERSION="${CONNECTOR_VERSION}-${CONNECTOR_COMMIT_SHORT}"
+else
+  CONNECTOR_RELEASE_VERSION="${CONNECTOR_VERSION}"
+fi
+PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION" 2>/dev/null || true)"
 STATE_FILE="$E2E_DIR/e2e-state.json"
 SMOKE_LOG="$OUT_DIR/smoke-connector.log"
 SMOKE_PID=""
@@ -69,13 +77,13 @@ if [ "$REBUILD" -eq 1 ] && [ "$BUILD" -eq 0 ]; then
   die "--rebuild 与 --no-build 不能同时使用"
 fi
 
-require_cmd node npm sha256sum
+require_cmd node npm sha256sum git
 if [ "$WANT_LINUX" -eq 1 ]; then require_cmd tar; fi
 if [ "$WANT_WINDOWS" -eq 1 ]; then require_cmd python3; fi
 if [ "$SMOKE" -eq 1 ]; then require_cmd python3; fi
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
-FINAL_TAR="$OUT_DIR/feedstock-connector-${PLATFORM}.tar.gz"
-FINAL_ZIP="$OUT_DIR/feedstock-connector-windows-x64.zip"
+FINAL_TAR="$OUT_DIR/feedstock-connector-${CONNECTOR_RELEASE_VERSION}-${PLATFORM}.tar.gz"
+FINAL_ZIP="$OUT_DIR/feedstock-connector-${CONNECTOR_RELEASE_VERSION}-windows-x64.zip"
 
 # 决定连接器包内容/构建逻辑的路径：任一路径相对包内 BUILD-INFO 的 commit 或当前工作树有变化，
 # 都视为旧包，需要重新构建。与 scripts/e2e-installers.sh 的检查保持同源，并补充 agent 工具输入。
@@ -381,10 +389,14 @@ fi
 if [ "$WANT_LINUX" -eq 1 ] && [ -n "${VER_OUT:-}" ]; then
   PACKAGE_INFO_VERSION="$(printf '%s\n' "$VER_OUT" | head -n1)"
 else
-  PACKAGE_INFO_VERSION="feedstock-connector ${CONNECTOR_VERSION}"
+  PACKAGE_INFO_VERSION="feedstock-connector ${CONNECTOR_RELEASE_VERSION}"
 fi
 {
   echo "platform_selection: ${TARGET_PLATFORM}"
+  echo "app_version: ${CONNECTOR_VERSION}"
+  echo "release_version: ${CONNECTOR_RELEASE_VERSION}"
+  echo "project_version: ${PROJECT_VERSION}"
+  echo "commit: ${CONNECTOR_COMMIT}"
   if [ "$WANT_LINUX" -eq 1 ]; then
     echo "tar: $FINAL_TAR"
     echo "platform: ${PLATFORM}"

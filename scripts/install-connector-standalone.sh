@@ -61,6 +61,7 @@ DATA_DIR=""
 STATE_FILE=""
 EFFECTIVE_PORT=""
 SOURCE_VERSION=""
+SOURCE_APP_VERSION=""
 SOURCE_COMMIT=""
 CLI_PATH=""
 HAD_EXISTING=0
@@ -443,23 +444,20 @@ require_source_package() {
 detect_source_version() {
   local build_info="$SOURCE_ROOT/BUILD-INFO.json"
   local node="$SOURCE_ROOT/runtime/bin/node"
-  local version="" commit=""
+  local version="" release="" commit=""
   if [ -x "$node" ]; then
-    version="$("$node" -e '
+    read -r version release commit < <("$node" -e '
       try {
         const info = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-        process.stdout.write(String(info.version || ""));
+        process.stdout.write(`${info.version || ""} ${info.release_version || ""} ${info.commit || ""}`);
       } catch (err) {}
-    ' "$build_info" 2>/dev/null || true)"
-    commit="$("$node" -e '
-      try {
-        const info = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-        process.stdout.write(String(info.commit || ""));
-      } catch (err) {}
-    ' "$build_info" 2>/dev/null || true)"
+    ' "$build_info" 2>/dev/null || true) || true
   fi
   if [ -z "$version" ] && [ -f "$build_info" ]; then
     version="$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$build_info" | head -n1)"
+  fi
+  if [ -z "$release" ] && [ -f "$build_info" ]; then
+    release="$(sed -n 's/^[[:space:]]*"release_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$build_info" | head -n1)"
   fi
   if [ -z "$commit" ] && [ -f "$build_info" ]; then
     commit="$(sed -n 's/^[[:space:]]*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$build_info" | head -n1)"
@@ -470,7 +468,14 @@ detect_source_version() {
   if [[ ! "$commit" =~ ^[0-9a-f]{7,40}$ ]]; then
     commit="unknown"
   fi
-  SOURCE_VERSION="$version"
+  if [ -z "$release" ]; then
+    if [ "$commit" = "unknown" ]; then release="$version"; else release="${version}-${commit:0:9}"; fi
+  fi
+  if [[ ! "$release" =~ ^[A-Za-z0-9][A-Za-z0-9_.+-]*$ ]]; then
+    die "发布包 BUILD-INFO.json 的发布版本号缺失或非法：${release:-空}" "请重新构建或获取完整发布包后重试。"
+  fi
+  SOURCE_APP_VERSION="$version"
+  SOURCE_VERSION="$release"
   SOURCE_COMMIT="$commit"
 }
 
@@ -824,6 +829,7 @@ write_install_state() {
     printf 'CONNECTOR_PORT=%s\n' "$(env_quote "$EFFECTIVE_PORT")"
     printf 'MCP_PORT=%s\n' "$(env_quote "$EFFECTIVE_MCP_PORT")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
+    printf 'SOURCE_APP_VERSION=%s\n' "$(env_quote "$SOURCE_APP_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$installed_at")"
     printf 'UPDATED_AT=%s\n' "$(env_quote "$now")"
@@ -978,6 +984,8 @@ print_summary() {
   printf '  安装目录   %s\n' "$TARGET" >&2
   printf '  数据目录   %s%s\n' "$DATA_DIR" "$kept_note" >&2
   printf '  版本       %s\n' "$SOURCE_VERSION" >&2
+  printf '  应用版本   %s\n' "$SOURCE_APP_VERSION" >&2
+  printf '  Commit     %s\n' "$SOURCE_COMMIT" >&2
   printf '  监听端口   %s\n' "$EFFECTIVE_PORT" >&2
   printf '  MCP 地址   http://127.0.0.1:%s/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）\n' "$EFFECTIVE_MCP_PORT" >&2
   printf '  全局 CLI   %s\n' "$CLI_PATH" >&2

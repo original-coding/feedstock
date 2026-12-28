@@ -27,6 +27,9 @@ trap cleanup EXIT
 OUT="$WORK/out"
 EXTRACT="$WORK/extract"
 LOG="$WORK/package.log"
+SKILL_VERSION="$(sed -n 's/^version:[[:space:]]*//p' "$ROOT/.agents/skills/feedstock-data-governance/SKILL.md" | head -n1 | tr -d '\r')"
+SKILL_COMMIT="$(git -C "$ROOT" rev-parse --short=9 HEAD)"
+SKILL_RELEASE="${SKILL_VERSION}-${SKILL_COMMIT}"
 mkdir -p "$OUT"
 
 # 预置旧技能包产物与临时目录，验证打包脚本会清理（在临时目录里做，不污染默认输出目录）。
@@ -45,13 +48,13 @@ fi
 ok "package-skills.sh 退出码 0"
 
 entries="$(find "$OUT" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
-if [ "$entries" != "feedstock-data-governance.zip" ]; then
-  fail "输出目录应只保留 feedstock-data-governance.zip，实际为: $(echo "$entries" | tr '\n' ' ')"
+if [ "$entries" != "feedstock-data-governance-${SKILL_RELEASE}.zip" ]; then
+  fail "输出目录应只保留 feedstock-data-governance-${SKILL_RELEASE}.zip，实际为: $(echo "$entries" | tr '\n' ' ')"
 fi
-ok "输出目录只保留 feedstock-data-governance.zip（旧产物已清理）"
+ok "输出目录只保留 feedstock-data-governance-${SKILL_RELEASE}.zip（旧产物已清理）"
 
 echo "== 校验压缩包清单、禁止模式与 CLI-only 内容 =="
-python3 - "$ROOT" "$OUT" "$EXTRACT" <<'PY'
+python3 - "$ROOT" "$OUT" "$EXTRACT" "$SKILL_RELEASE" <<'PY'
 from __future__ import annotations
 
 import ast
@@ -63,12 +66,14 @@ from pathlib import Path
 ROOT = Path(sys.argv[1]).resolve()
 OUT = Path(sys.argv[2]).resolve()
 EXTRACT = Path(sys.argv[3]).resolve()
+RELEASE = sys.argv[4]
 SKILL = "feedstock-data-governance"
-ARCHIVE = OUT / f"{SKILL}.zip"
+ARCHIVE = OUT / f"{SKILL}-{RELEASE}.zip"
 
 EXPECTED_FILES = sorted(
     [
         "SKILL.md",
+        "RELEASE-INFO",
         "references/data-governance.md",
         "references/commit-checklist.md",
         "references/ingest-request.schema.json",
@@ -364,8 +369,8 @@ if ! bash "$ROOT/scripts/package-skills.sh" --format tar.gz --out-dir "$OUT_TGZ"
   fail "package-skills.sh --format tar.gz 失败"
 fi
 entries="$(find "$OUT_TGZ" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
-if [ "$entries" != "feedstock-data-governance.tar.gz" ]; then
-  fail "--format tar.gz 输出目录应只保留 feedstock-data-governance.tar.gz，实际为: $(echo "$entries" | tr '\n' ' ')"
+if [ "$entries" != "feedstock-data-governance-${SKILL_RELEASE}.tar.gz" ]; then
+  fail "--format tar.gz 输出目录应只保留 feedstock-data-governance-${SKILL_RELEASE}.tar.gz，实际为: $(echo "$entries" | tr '\n' ' ')"
 fi
 ok "--format tar.gz 也只产出治理归档"
 

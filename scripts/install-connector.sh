@@ -222,10 +222,19 @@ docker info >/dev/null 2>&1 || die "无法连接 Docker daemon；请确认 Docke
 # shellcheck source=scripts/connector-ca-trust.sh
 . "$SCRIPT_DIR/connector-ca-trust.sh"
 
-SOURCE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
+SOURCE_APP_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
+SOURCE_RELEASE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" release_version)"
 SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
-SOURCE_VERSION="${SOURCE_VERSION:-local}"
+SOURCE_APP_VERSION="${SOURCE_APP_VERSION:-local}"
 SOURCE_COMMIT="${SOURCE_COMMIT:-unknown}"
+if [ -z "$SOURCE_RELEASE_VERSION" ]; then
+  if [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]; then
+    SOURCE_RELEASE_VERSION="${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}"
+  else
+    SOURCE_RELEASE_VERSION="$SOURCE_APP_VERSION"
+  fi
+fi
+SOURCE_VERSION="$SOURCE_RELEASE_VERSION"
 case "$SOURCE_VERSION" in
   *[!A-Za-z0-9_.-]*) die "版本号包含不适合 Docker 镜像标签的字符: $SOURCE_VERSION" ;;
 esac
@@ -658,6 +667,7 @@ write_install_state() {
     printf 'CONNECTOR_UID=%s\n' "$(env_quote "$CONNECTOR_UID")"
     printf 'CONNECTOR_IMAGE=%s\n' "$(env_quote "$CONNECTOR_IMAGE")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
+    printf 'SOURCE_APP_VERSION=%s\n' "$(env_quote "$SOURCE_APP_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$installed_at")"
     printf 'UPDATED_AT=%s\n' "$(env_quote "$now")"
@@ -856,6 +866,8 @@ printf '\nfeedstock 连接器安装完成：\n' >&2
 printf '  安装目录   %s\n' "$TARGET"
 printf '  数据目录   %s\n' "$DATA_DIR"
 printf '  版本       %s\n' "$SOURCE_VERSION"
+printf '  应用版本   %s\n' "$SOURCE_APP_VERSION"
+printf '  Commit     %s\n' "$SOURCE_COMMIT"
 printf '  Compose    project=%s port=%s（host 网络）\n' "$EFFECTIVE_PROJECT" "$EFFECTIVE_PORT"
 printf '  MCP 地址   http://127.0.0.1:%s/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）\n' "$EFFECTIVE_MCP_PORT"
 printf '  系统信任   %s\n' "$CA_TRUST_SUMMARY"

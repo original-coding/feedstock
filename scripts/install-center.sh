@@ -540,18 +540,29 @@ docker compose version >/dev/null 2>&1 || die "缺少 Docker Compose 插件（do
 
 if [ -f "$SOURCE_ROOT/RELEASE-INFO" ]; then
   SOURCE_MODE="package"
-  SOURCE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
+  SOURCE_APP_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
+  SOURCE_RELEASE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" release_version)"
   SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
-  SOURCE_VERSION="${SOURCE_VERSION:-local}"
+  SOURCE_APP_VERSION="${SOURCE_APP_VERSION:-local}"
   SOURCE_COMMIT="${SOURCE_COMMIT:-unknown}"
 elif git -C "$SOURCE_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   SOURCE_MODE="git"
   SOURCE_COMMIT="$(git -C "$SOURCE_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
   [ -n "$SOURCE_COMMIT" ] || die "无法解析 git HEAD；请在 feedstock 仓库或发布包内运行安装器"
-  SOURCE_VERSION="$(git -C "$SOURCE_ROOT" rev-parse --short=9 "$SOURCE_COMMIT")"
+  SOURCE_APP_VERSION="$(tr -d '\r\n' < "$SOURCE_ROOT/src/cmd/center/VERSION" 2>/dev/null || true)"
+  [ -n "$SOURCE_APP_VERSION" ] || die "无法读取中心应用版本：$SOURCE_ROOT/src/cmd/center/VERSION"
+  SOURCE_RELEASE_VERSION="${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}"
 else
   die "无法识别源码来源：请从 feedstock git 仓库、源码发布包或离线镜像发布包内运行安装器"
 fi
+if [ -z "$SOURCE_RELEASE_VERSION" ]; then
+  if [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]; then
+    SOURCE_RELEASE_VERSION="${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}"
+  else
+    SOURCE_RELEASE_VERSION="$SOURCE_APP_VERSION"
+  fi
+fi
+SOURCE_VERSION="$SOURCE_RELEASE_VERSION"
 
 case "$SOURCE_VERSION" in
   *[!A-Za-z0-9_.-]*) die "源码版本号包含不适合 Docker 镜像标签的字符: $SOURCE_VERSION" ;;
@@ -1463,7 +1474,7 @@ else
 fi
 if [ "$SOURCE_MODE" = "git" ]; then
   if ! git -C "$SOURCE_ROOT" archive --format=tar "$SOURCE_COMMIT" -- "${INCLUDE_PATHS[@]}" 2>"$TMP_WORK/snapshot.err" | tar -xf - -C "$NEW_APP"; then
-    die "导出源码快照失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')；请确认提交 ${SOURCE_VERSION} 包含完整源码"
+    die "导出源码快照失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')；请确认提交 ${SOURCE_COMMIT} 包含完整源码"
   fi
 else
   for p in "${INCLUDE_PATHS[@]}"; do
@@ -1796,6 +1807,7 @@ write_install_state() {
     printf 'CA_TRUST_STORE=%s\n' "$(env_quote "$TRUST_STORE_STATE")"
     printf 'IMAGE_SOURCE=%s\n' "$(env_quote "$IMAGE_SOURCE")"
     printf 'SOURCE_VERSION=%s\n' "$(env_quote "$SOURCE_VERSION")"
+    printf 'SOURCE_APP_VERSION=%s\n' "$(env_quote "$SOURCE_APP_VERSION")"
     printf 'SOURCE_COMMIT=%s\n' "$(env_quote "$SOURCE_COMMIT")"
     printf 'INSTALLED_AT=%s\n' "$(env_quote "$INSTALLED_AT_VALUE")"
     printf 'UPDATED_AT=%s\n' "$(env_quote "$now")"
@@ -1976,7 +1988,9 @@ wait_health() {
 print_info() {
   printf 'feedstock 中心部署\n'
   printf '  安装目录   %s\n' "$INSTALL_DIR"
-  printf '  源码版本   %s\n' "$SOURCE_VERSION"
+  printf '  应用版本   %s\n' "$SOURCE_APP_VERSION"
+  printf '  发布版本   %s\n' "$SOURCE_VERSION"
+  printf '  Commit     %s\n' "$SOURCE_COMMIT"
   printf '  访问地址   %s/\n' "$WEB_ORIGIN"
   printf '  访问主机   %s（%s）\n' "$ACCESS_HOST" "$ACCESS_HOST_KIND"
   printf '  Compose    project=%s network=%s port=%s\n' "$PROJECT_NAME" "$NETWORK_NAME" "$CENTER_PORT"
@@ -2689,7 +2703,9 @@ cat >"$TARGET/install-info.txt" <<EOF
 feedstock 中心部署信息（非秘密；由安装器生成）
 ================================================
 安装目录:       $TARGET
-源码版本:       $SOURCE_VERSION
+应用版本:       $SOURCE_APP_VERSION
+发布版本:       $SOURCE_VERSION
+Commit:         $SOURCE_COMMIT
 访问地址:       $WEB_ORIGIN/
 访问主机:       $ACCESS_HOST（$HOST_KIND）
 Compose:        project=$EFFECTIVE_PROJECT network=$NETWORK_NAME port=$CENTER_PORT

@@ -9,6 +9,7 @@ import { getFreePort } from './helpers/stack';
 import { createExternalLeaf } from './helpers/setup-certs';
 import { caFingerprintOf, makeFakeTrustRoot, runSetupWithIo, startFakeCenter, writeSecretFile } from './helpers/setup-testkit';
 import { loadConfig } from '../src/config';
+import { RELEASE_VERSION } from '../src/version';
 
 let certDir: string;
 let certs: TestCerts;
@@ -101,7 +102,7 @@ test('interactive flow: defaults, CA fingerprint confirmation, forced password c
       assert.equal(rawConfig.local_api_url, `https://127.0.0.1:${port}`);
       assert.equal(rawConfig.storage_dir, join(dir, 'storage'));
       assert.deepEqual(rawConfig.allowed_origins, [center.url]);
-      assert.equal(rawConfig.software_version, '0.1.0');
+      assert.equal(rawConfig.software_version, RELEASE_VERSION);
       assert.equal(rawConfig.heartbeat_interval_ms, 15000);
       assert.equal(rawConfig.connector_id, connector.connector_id);
       assert.equal(rawConfig.credential, connector.credential);

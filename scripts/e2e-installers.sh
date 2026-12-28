@@ -403,12 +403,13 @@ build_center_package() {
 }
 
 build_connector_package() {
-  local linux="$ROOT/tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz"
-  local win="$ROOT/tmp/connector-package/feedstock-connector-windows-x64.zip"
+  local linux win
+  linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+  win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
   CONNECTOR_LINUX="$linux"
   CONNECTOR_WINDOWS="$win"
   if [ "$NO_BUILD" -eq 1 ]; then
-    [ -s "$linux" ] && [ -s "$win" ] || die "--no-build 需要已有 tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz 与 feedstock-connector-windows-x64.zip；请先运行 scripts/package-connector.sh"
+    [ -s "$linux" ] && [ -s "$win" ] || die "--no-build 需要已有 tmp/connector-package/feedstock-connector-<发布版本>-linux-x86_64.tar.gz 与 feedstock-connector-<发布版本>-windows-x64.zip；请先运行 scripts/package-connector.sh"
     connector_pkg_compatible "$linux" || die "--no-build 复用的连接器包与当前 HEAD 的安装相关源码/文档不一致；请先运行 scripts/package-connector.sh 重新构建（或去掉 --no-build）"
     log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（与当前 HEAD 安装相关源码一致）"
     return 0

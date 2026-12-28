@@ -1435,6 +1435,8 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     '[switch]$Start',
     '-NotifyStarted',
     '$NoPrompt',
+    '立即启动',
+    'Show-InstallCompleteDialog',
     'feedstock-connector.ico',
     '[string]$CliDir',
     '[switch]$ForceCli',

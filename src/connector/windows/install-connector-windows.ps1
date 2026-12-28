@@ -43,6 +43,72 @@ function Test-Interactive {
   try { return (-not [Console]::IsInputRedirected) } catch { return $false }
 }
 
+function Show-InstallCompleteDialog {
+  param([string]$Message, [bool]$OfferStart, [string]$IconPath = '')
+  try {
+    Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+    Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'feedstock 连接器'
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ShowInTaskbar = $false
+    $form.TopMost = $true
+    $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Font
+    $form.ClientSize = New-Object System.Drawing.Size(560, 250)
+    if ($IconPath -and (Test-Path -LiteralPath $IconPath)) {
+      try { $form.Icon = New-Object System.Drawing.Icon($IconPath) } catch {}
+    }
+
+    $iconBox = New-Object System.Windows.Forms.PictureBox
+    $iconBox.Location = New-Object System.Drawing.Point(20, 23)
+    $iconBox.Size = New-Object System.Drawing.Size(32, 32)
+    $iconBox.Image = [System.Drawing.SystemIcons]::Information.ToBitmap()
+    $iconBox.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::CenterImage
+    [void]$form.Controls.Add($iconBox)
+
+    $label = New-Object System.Windows.Forms.Label
+    $label.Text = $Message
+    $label.Location = New-Object System.Drawing.Point(64, 20)
+    $label.Size = New-Object System.Drawing.Size(476, 170)
+    $label.AutoSize = $false
+    $label.UseMnemonic = $false
+    [void]$form.Controls.Add($label)
+
+    $close = New-Object System.Windows.Forms.Button
+    $close.Text = if ($OfferStart) { '关闭' } else { '确定' }
+    $close.Size = New-Object System.Drawing.Size(96, 30)
+    $close.Location = New-Object System.Drawing.Point(440, 200)
+    [void]$form.Controls.Add($close)
+    $form.CancelButton = $close
+
+    if ($OfferStart) {
+      $start = New-Object System.Windows.Forms.Button
+      $start.Text = '立即启动'
+      $start.Size = New-Object System.Drawing.Size(96, 30)
+      $start.Location = New-Object System.Drawing.Point(330, 200)
+      $start.DialogResult = [System.Windows.Forms.DialogResult]::Yes
+      [void]$form.Controls.Add($start)
+      $form.AcceptButton = $start
+      $close.DialogResult = [System.Windows.Forms.DialogResult]::No
+    } else {
+      $close.DialogResult = [System.Windows.Forms.DialogResult]::OK
+      $form.AcceptButton = $close
+    }
+
+    $result = $form.ShowDialog()
+    $form.Dispose()
+    return ($OfferStart -and ($result -eq [System.Windows.Forms.DialogResult]::Yes))
+  } catch {
+    try {
+      [void][System.Windows.Forms.MessageBox]::Show($Message, 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+    } catch {}
+    return $false
+  }
+}
+
 function Test-PortAvailable {
   param([int]$Port)
   if ($Port -lt 1 -or $Port -gt 65535) { return $false }
@@ -1435,12 +1501,19 @@ try {
   Write-Host '  下一步:       feedstock-connector status'
   Write-Host '  卸载:         feedstock-connector uninstall（默认保留 data\）'
   if ((-not $NoPrompt) -and (Test-Interactive)) {
-    try {
-      Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
-      $trayNotice = if ($Start) { '已启动' } elseif ($trayWasRunning) { '已恢复运行' } else { '未启动（可从开始菜单或 app\feedstock-connector-tray.cmd 启动）' }
-      $message = "feedstock 连接器安装/更新完成。`n`n安装目录：$InstallDir`nMCP 地址：http://127.0.0.1:$effectiveMcpPort/mcp`n托盘：$trayNotice`n`n可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。"
-      [void][System.Windows.Forms.MessageBox]::Show($message, 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
-    } catch {
+    $offerStart = -not ($Start -or $trayWasRunning)
+    $trayNotice = if ($Start) { '已启动' } elseif ($trayWasRunning) { '已恢复运行' } elseif ($offerStart) { '未启动（可点击“立即启动”）' } else { '未启动' }
+    $nextStep = if ($offerStart) { '启动后可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。' } else { '可在托盘菜单中查看状态、复制 MCP 服务器信息或退出。' }
+    $message = "feedstock 连接器安装/更新完成。`n`n安装目录：$InstallDir`nMCP 地址：http://127.0.0.1:$effectiveMcpPort/mcp`n托盘：$trayNotice`n`n$nextStep"
+    $startRequested = Show-InstallCompleteDialog -Message $message -OfferStart $offerStart -IconPath (Join-Path $AppDir 'feedstock-connector.ico')
+    if ($startRequested) {
+      try {
+        Start-Process -FilePath $powershell -ArgumentList $trayArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
+        Start-Sleep -Milliseconds 700
+        [void][System.Windows.Forms.MessageBox]::Show('feedstock 连接器托盘已启动。', 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+      } catch {
+        [void][System.Windows.Forms.MessageBox]::Show(('启动托盘失败：' + $_.Exception.Message), 'feedstock 连接器', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+      }
     }
   }
 } catch {

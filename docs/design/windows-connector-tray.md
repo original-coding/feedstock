@@ -98,7 +98,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 4. 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本；若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\runtime\node.exe app\dist\cli.js setup --install-dir <InstallDir>\data`（支持 `-SetupArgs` 透传）；否则保留已有配置与连接器身份。HTTPS 端口默认 `9045`、MCP 回环端口默认 `9046`；升级沿用旧 `CONNECTOR_PORT`/已有 `connector.json` 的 `listen_port` 与 `MCP_PORT`/`mcp_listen_port`，也可用 `-McpPort` 指定 MCP 端口。
 5. 创建当前用户开始菜单快捷方式（托盘与卸载入口，托盘快捷方式使用自定义图标；参数带 `-InstallDir "<InstallDir>"`）；按 `-AutoStart`/`-NoAutoStart` 管理启动文件夹快捷方式；写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\feedstock-connector`（`DisplayName`、`DisplayVersion`、`Publisher`、`InstallLocation`、`UninstallString`、`QuietUninstallString` 追加 `-Yes`、`NoModify`、`NoRepair`）。
 6. 安装全局 CLI、按需追加 HKCU `Path`、写入当前实例指针；写 `install.env`（UTF-8 BOM + CRLF）与 `install-info.txt`。
-7. 首次安装默认不启动托盘；升级前若当前实例托盘在运行，更新后恢复运行；`-Start` 安装后立即启动。交互模式安装/更新完成后显示中文完成消息框，失败时显示错误消息框；`-NoPrompt` 抑制消息框。
+7. 首次安装默认不启动托盘；升级前若当前实例托盘在运行，更新后恢复运行；`-Start` 安装后立即启动。交互模式安装/更新完成后显示中文完成消息框，未启动托盘时提供“立即启动”按钮；失败时显示错误消息框；`-NoPrompt` 抑制消息框。
 8. 更新保留 `data\` 中的连接器身份、PAT、证书、CA、项目快照与原文，不需要重新 `setup`；证书续期/重新配置通过 `-Reconfigure` 或 `connector.cmd setup` 完成。
 
 ## 4. 托盘应用

@@ -463,6 +463,8 @@ function main() {
     '$NoPrompt',
     'feedstock-connector.ico',
     '安装/更新完成',
+    '立即启动',
+    'Show-InstallCompleteDialog',
     'InstallLocation',
     'UninstallString',
     'QuietUninstallString',

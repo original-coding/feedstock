@@ -18,7 +18,7 @@
 | 业务规则、权限、审批、审计、当前范围 | [docs/current.md](docs/current.md)（唯一业务规则来源） |
 | 接口、字段、错误码、审计动作、版本边界 | [spec/README.md](spec/README.md)；改契约先改 `spec/`，再改 core/表面/SDK |
 | 本地 MCP 契约、配置、三工具与安全边界 | [spec/mcp/README.md](spec/mcp/README.md) · [docs/mcp.md](docs/mcp.md) · [docs/connector.md](docs/connector.md) · [tests/connector/README.md](tests/connector/README.md) |
-| 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance.zip`；连接器操作只调用 agent 接入/下载工具） |
+| 数据治理、描述符写作与接入检查 | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance-<release-version>.zip`；连接器操作只调用 agent 接入/下载工具） |
 | 系统划分、技术基线、ADR、已确认取舍 | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | 语义召回行为、权重、查询参数、数据生命周期 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/catalog-search.md](docs/catalog-search.md) |
 | 召回评测、查询集与冻结门禁 | [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
@@ -61,7 +61,7 @@ bash scripts/e2e-installers.sh    # 中心安装器 + 连接器独立包端到�
 bash scripts/e2e-offline-packages.sh  # 连接器容器离线包端到端验证（自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建）
 bash scripts/package-center-offline.sh          # 中心离线镜像安装/更新包 → tmp/center-package-offline/
 bash scripts/package-connector-container.sh    # 连接器 Linux 容器离线包 → tmp/connector-container-package/
-bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance.zip
+bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance-<release-version>.zip
 ```
 
 - **`scripts/e2e.sh` 默认重置 `feedstock` Compose 项目的数据卷与 `tmp/e2e`**，不要在有价值数据上运行；端口 8443/9443 需空闲，不要与其他栈并行。
@@ -83,7 +83,7 @@ bash scripts/package-skills.sh                  # 数据治理 SKILL 独立包 �
 
 ## 范围边界（不承诺）
 
-当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 agent 下载/接入工具 `feedstock-connector-download`、`feedstock-connector-ingest`（统一入口 `feedstock-connector` 委托同一实现）、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`，宿主侧执行；安装器/`setup` 检查已信任→未信任确认默认是（空回车=是；EOF 取消）/非交互尝试安装，失败给出手工命令并继续；显式跳过真正跳过检查/安装；`install.env` 统一记录 `CA_TRUST_STATE`/`CA_TRUST_STORE`；支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine 与 Windows CurrentUser/LocalMachine 根，不修改浏览器 NSS）、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作不调用运维命令）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
+当前版本包含：连接器内嵌本地 MCP（检索、项目详情、访问申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不做治理 MCP）与宿主机 agent 下载/接入工具 `feedstock-connector-download`、`feedstock-connector-ingest`（统一入口 `feedstock-connector` 委托同一实现）、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`，宿主侧执行；安装器/`setup` 检查已信任→未信任确认默认是（空回车=是；EOF 取消）/非交互尝试安装，失败给出手工命令并继续；显式跳过真正跳过检查/安装；`install.env` 统一记录 `CA_TRUST_STATE`/`CA_TRUST_STORE`；支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine 与 Windows CurrentUser/LocalMachine 根，不修改浏览器 NSS）、独立交付的数据治理 SKILL（单包 `feedstock-data-governance-<release-version>.zip`；连接器操作不调用运维命令）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书签发、连接器 Linux 容器离线包/独立包与 Windows 安装包（含安装/升级/卸载与托盘后台应用，连接器包不含技能）、中心 Linux 离线镜像安装/更新包、连接器终端 `setup`；语义检索采用确定性中文词法归一化、CJK 二元 n-gram 覆盖与 BM25（不做词典/统计分词）。
 
 当前版本不包含/未完成：检索 CLI、检索 SKILL、数据治理 MCP、systemd/Windows Service、项目 ZIP、HTTP Range/断点续传、取数回执、字段级脱敏、L3/L4、备份恢复、登录失败锁定、SSO/MFA、连接器 IP 白名单、CRL/OCSP、默认 LLM 重排/查询改写/新 embedding 模型、真实业务语料检索验收（L5）；Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`/`mcp config`/`download`/`ca` 命令与系统信任等）待人工执行；Linux 真实 root/免密 sudo 下的系统信任安装成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支，不修改宿主信任）；不提供 CA 上传/轮换/私钥管理界面或 API、不修改浏览器 NSS 信任库。详见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md) 与 [docs/deployment.md](docs/deployment.md) 第 13 节。
 

@@ -7,7 +7,7 @@
 
 - 一台 Windows x64 机器，**不预装 Node/npm**；建议使用与目标用户一致的普通账户（非管理员）执行连接器流程，另备管理员用于证书存储导入的对比验证。
 - 可访问已安装的 Linux 中心（自签部署 CA 或组织 CA 模式均可；自动签发路径需中心已配置部署 CA 证书与私钥）。
-- 连接器包：`bash scripts/package-connector.sh --platform windows` 生成 `tmp/connector-package/feedstock-connector-windows-x64.zip`；其大小与 SHA-256 以 `tmp/connector-package/package-info.txt`（`windows_zip` / `windows_sha256`）和包内 `BUILD-INFO.json` 为准。`BUILD-INFO.json` 同时记录内置 `runtime/node.exe` 的版本与哈希。
+- 连接器包：`bash scripts/package-connector.sh --platform windows` 生成 `tmp/connector-package/feedstock-connector-<release-version>-windows-x64.zip`；其大小与 SHA-256 以 `tmp/connector-package/package-info.txt`（`windows_zip` / `windows_sha256`）和包内 `BUILD-INFO.json` 为准。`BUILD-INFO.json` 同时记录内置 `runtime/node.exe` 的版本与哈希。
 - 记录：Windows 版本、包 SHA-256、中心部署方式与 CA 指纹（不记录私钥/密码/PAT/凭据）。
 
 ## 2. 包结构与入口
@@ -17,6 +17,7 @@
 - [ ] 包内包含 `feedstock-connector.cmd`/`.ps1`（包根应用入口，支持 `setup`/`serve`/`ingest`）、`connector.cmd`/`.ps1`（实例控制入口模板）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`（托盘应用）、`feedstock-connector.ico`（托盘/快捷方式图标）、`install-connector-windows.cmd`/`.ps1`（安装/更新）、`uninstall-connector-windows.cmd`/`.ps1`（卸载）、`bin/feedstock-connector.cjs`、`runtime/node.exe`、`runtime/LICENSE`、`dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`。
 - [ ] 包内**不含** `skills/`、`node_modules`、测试、源码、秘密、构建机绝对路径；`BUILD-INFO.json` 的文件/运行时哈希与解压文件一致；包内无旧独立 MCP 可执行文件、旧 MCP 示例或旧 MCP 文档。
 - [ ] `.cmd` 为 ASCII + CRLF；含中文的 `.ps1`（`connector.ps1`、`feedstock-connector-cli.ps1`、`feedstock-connector-tray.ps1`、`install-connector-windows.ps1`、`uninstall-connector-windows.ps1`）为 UTF-8 BOM + CRLF；在 Windows PowerShell 5.1 下中文帮助与提示显示正常、无乱码（BOM 生效）。
+- [ ] 版本信息：包名、Windows 包 `BUILD-INFO.json` 与安装器输出包含应用版本和发布版本（`<应用版本>-<短提交>`）；`install.env` 记录 `SOURCE_VERSION`（发布版本）、`SOURCE_APP_VERSION`（应用版本）与 `SOURCE_COMMIT`；安装后 `feedstock-connector --version` 输出发布版本。
 - [ ] 包根 `.\feedstock-connector.cmd --help` 列出 `setup`/`serve`/`ingest`；`--version` 与 `BUILD-INFO.json` 版本一致。
 - [ ] `.\feedstock-connector.cmd setup --help`、`serve --help`、`ingest --help` 正常；未知命令/非法选项退出码为 `2`。
 - [ ] `.\feedstock-connector.ps1 --version` 可运行；PowerShell 执行策略受限时，确认改用 `.cmd` 或 `-ExecutionPolicy Bypass` 的方案有效。

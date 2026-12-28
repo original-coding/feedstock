@@ -57,7 +57,7 @@
 
 - [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量；[spec/mcp/](../spec/mcp/README.md)：连接器内嵌本地 MCP 契约、三工具与示例。
 - `src/core/`（中心核心包，`src/core/policy/README.md`、`tests/center/README.md` 为策略与测试说明）；`src/surfaces/http/`（HTTP 表面）；`src/cmd/center/`（中心入口）；`src/sdk/`（生成物与无漂移检查）。
-- `.agents/skills/`（数据治理 SKILL，独立交付；`bash scripts/package-skills.sh` 打包 `feedstock-data-governance.zip`）。
+- `.agents/skills/`（数据治理 SKILL，独立交付；`bash scripts/package-skills.sh` 打包 `feedstock-data-governance-<release-version>.zip`）。
 - `src/connector/README.md`、`tests/connector/README.md`（连接器包、内嵌本地 MCP 与下载测试、全局 CLI、实例控制入口、安装器与 SKILL 包测试）；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh`（Linux 中心安装器、连接器独立包与容器离线包部署验证）。
 - 连接器全局 CLI `feedstock-connector` 与实例控制入口说明见 [connector.md](connector.md) 第 6 节；安装形态与目录布局见第 7 节。
 

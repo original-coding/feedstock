@@ -71,7 +71,7 @@ bash tests/connector/test-skill-package.sh
 | `test-windows-files.sh` | Windows 包模板/安装器/卸载器静态测试：`.cmd`（ASCII + CRLF）与含中文 `.ps1`（UTF-8 BOM + CRLF）编码、全局 CLI 与控制入口的 marker/占位符/命令转发；`download`/`mcp config`/`ca` 的帮助、参数校验、`--json` 白名单、控制入口调用 `dist/cli.js download` 与离线 `mcp config --client`/`--json` 输出（顶层 `mcpServers`、仅 `url`（HTTP 回环）/`headers`、无 `type`/无 `mcp_servers`、无 listen_host 提示）；`ca download`/`ca trust`（`CurrentUser\Root`/`LocalMachine\Root`、`certutil -user`/管理员本机、交互确认默认是、EOF/读取失败取消、中心获取保存稳定 `deployment-ca.crt`、复检、更新 `install.env` 的 `CA_TRUST_STATE`/`CA_TRUST_STORE`、`--json` 字段、退出码）；安装器 `-CliDir`/`-ListenPort`/`-McpPort`/`-ForceCli`/`-TrustSystemCa`/`-NoTrustSystemCa`、两端口显式传递/setup 后回读校准/占用预检/交互重输、`MCP_PORT`/`CONNECTOR_INSTALL_TRUST_CA`/`--no-install-system-ca`/setup 传参、`CA_TRUST_STATE`/`CA_TRUST_STORE` 统一字段与真正跳过语义、C0 控制字符禁令与帮助示例、PATH 选择与回退、HKCU `Path` 保留类型、冲突处理、指针安全/ACL、`install.env` 字段（含 `CA_TRUST_*`）、无 SKILL、卸载注册项/快捷方式；安装器升级未传 `-CliDir` 时沿用旧 marker CLI 位置；卸载器 `-Yes`/`-PurgeData`/交互确认、默认保留数据、仅指针 `self` 时清 CLI/指针/PATH（缺失/无效/其他保留并提示）、归属核对、残留 skills 清理；三个 PowerShell 脚本停进程前按 pid 命令行核对归属（CIM 不可用保守不杀）；打包配置与无秘密 |
 | `test-ca-trust.sh` | `scripts/connector-ca-trust.sh` 系统信任辅助库：Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine 的 bundle/锚目录/更新命令识别；`openssl verify` 已信任/未信任、openssl 或 bundle 不可用时锚文件回退、未知发行版、CA 缺失/无效；root、`sudo -n`、交互 `sudo`、无权限失败、更新失败、安装后复检失败；`ca_trust_apply_host` 已信任不提示、非交互尝试、交互默认回车安装/回答 `n`/EOF 取消、显式 yes、`--no-trust-system-ca` 真正跳过（即使已受信任也不检查）、缺 CA/无效 CA；`install.env` 状态记录与 `action→state` 映射（fake root/PATH，不修改宿主信任） |
 | `test-center-ca-trust.sh` | 中心安装器信任分支（提取 `install-center.sh` 信任函数 + fake root/PATH）：`--trust-system-ca` 非 root `sudo -n` 安装成功/失败/无权限、root 直装、交互默认回车安装/回答 `n`/EOF 取消、`--no-trust-system-ca` 真正跳过（不调用 openssl/sudo、不误报已信任）、CA 缺失、`CA_TRUST_STATE`/`CA_TRUST_STORE` 映射与旧字段不再写入；不触碰宿主信任 |
-| `test-skill-package.sh` | `scripts/package-skills.sh` 与 SKILL 独立包：只生成 `feedstock-data-governance.zip`（`--format tar.gz` 时对应归档）、清理残留旧产物、包内 9 文件清单、无检索技能/无连接器程序/配置/安装路径/凭据、CLI-only 内容与停止/未 setup 停止提示、三处必需词收敛校验（`package-skills.sh`/`run-tests.py`/本测试）、frontmatter/行数/schema 一致性、包内校验脚本与固定用例、`--format tar.gz` |
+| `test-skill-package.sh` | `scripts/package-skills.sh` 与 SKILL 独立包：只生成 `feedstock-data-governance-<release-version>.zip`（`--format tar.gz` 时对应归档）、清理残留旧产物、包内 10 文件清单、无检索技能/无连接器程序/配置/安装路径/凭据、CLI-only 内容与停止/未 setup 停止提示、三处必需词收敛校验（`package-skills.sh`/`run-tests.py`/本测试）、frontmatter/行数/schema 一致性、包内校验脚本与固定用例、`--format tar.gz` |
 
 - `scripts/e2e-installers.sh` 在启动临时中心栈前运行其内列出的 8 个连接器测试脚本（`test-ca-trust.sh`、`test-center-ca-trust.sh`、`test-control-entry.sh`、`test-global-cli.sh`、`test-container-install.sh`、`test-standalone-install.sh`、`test-windows-files.sh`、`test-skill-package.sh`），失败即退出 1 且不启动临时栈；真实安装/升级/卸载、全局 CLI、本地 HTTP `/mcp`、`mcp config`、`download`、`ca download`/`ca trust` 与容器 `.ingest-tmp`/`.download-tmp` 链路由 `e2e-installers.sh`/`e2e-offline-packages.sh` 继续验证（见 [tests/deploy/README.md](../deploy/README.md)）。
 - 这些测试都在仓库 `tmp/` 下创建隔离的安装目录、`HOME`/`XDG_CONFIG_HOME`/`PATH` 与 stub，不触碰真实 `~/.local/bin`、`~/.config/feedstock-connector`、`/usr/local/bin`、开发栈或人工验收环境。
@@ -82,9 +82,9 @@ bash tests/connector/test-skill-package.sh
 ```sh
 cd src/connector
 npm run package
-# 产物：dist-package/feedstock-connector-0.1.0-linux-x64.tar.gz 与 feedstock-connector-0.1.0-windows-x64.zip
+# 产物：dist-package/feedstock-connector-<release-version>-linux-x64.tar.gz 与 feedstock-connector-<release-version>-windows-x64.zip
 # 解压后可直接验证包内应用入口：
-dist-package/verify-linux/feedstock-connector-0.1.0-linux-x64/bin/feedstock-connector --version
+dist-package/verify-linux/feedstock-connector-<release-version>-linux-x64/bin/feedstock-connector --version
 ```
 
 - 打包验证（`scripts/verify-package.ts`）自行生成临时证书、启动 fake HTTPS 中心：Linux 包完成 `--help`/`--version`/`setup --help`、顶层安装器/控制入口/全局 CLI 模板检查、独立包安装器全生命周期（布局、`install.env`、全局 CLI、指针、`status`/`info`、启停、升级保留数据、卸载）、非交互 `setup`、`serve`/心跳/`ingest`、ticket 核销取数、停止与日志脱敏，并断言包内无 `skills/`；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码，并用宿主 Node 交叉验证 launcher 转发；Windows 原生执行标记跳过。`download`、`mcp config` 与本地 `/mcp` 不在此脚本中单独调用，分别由 `download.test.ts`、`tests/connector/test-*.sh` 与部署实栈覆盖。

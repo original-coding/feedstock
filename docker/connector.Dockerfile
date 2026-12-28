@@ -25,6 +25,7 @@ RUN set -eux; \
         || npm install --no-audit --no-fund --registry="$NPM_REGISTRY_FALLBACK"; \
     fi
 COPY src/connector/ ./
+COPY VERSION /VERSION
 ENV FEEDSTOCK_BUILD_COMMIT=${APP_COMMIT}
 RUN npm run build
 

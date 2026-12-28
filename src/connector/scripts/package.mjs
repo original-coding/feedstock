@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Build self-contained connector packages under dist-package/:
-//   - Linux: feedstock-connector-<version>-linux-x64.tar.gz (bundled official Linux x64 Node runtime)
-//   - Windows: feedstock-connector-<version>-windows-x64.zip (bundled official Windows x64 Node runtime)
+//   - Linux: feedstock-connector-<release-version>-linux-x64.tar.gz (bundled official Linux x64 Node runtime)
+//   - Windows: feedstock-connector-<release-version>-windows-x64.zip (bundled official Windows x64 Node runtime)
 // then verify them end to end with scripts/verify-package.ts.
 //
 // Usage: node scripts/package.mjs [--platform <all|linux|windows>] [--skip-verify]

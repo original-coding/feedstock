@@ -26,7 +26,7 @@ bash scripts/e2e-offline-packages.sh --help
 - 默认参数：Compose 项目/网络 `feedstock-eval-17`、中心 `https://127.0.0.2:9143`、连接器 `127.0.0.1:9644`、默认 MCP 端口 `9645`（连接器端口 + 1；第二实例显式使用不同端口）。端口 `8443/8543/9043/9044/9045/9243/9443/9445/9446/9543/9545/9546/9643` 为保留/其他栈常用端口，脚本会拒绝使用；启动前检查目标端口与项目资源是否空闲，有残留时需显式 `--reset-stale` 清理（仅清理本项目资源）或换参数。
 - 离线包验证默认中心 `9153`、连接器 `9654`、自定义 MCP `9665`（`--mcp-port` 可改）；`--rebuild` 强制重建镜像与离线包。
 - 选项：`--no-build`（复用已有 `tmp/center-package/*.tar.gz` 与 `tmp/connector-package/*`，要求连接器包与当前 `HEAD` 的安装相关源码/文档一致）、`--rebuild-connector`、`--keep-work`、`--reset-stale`、`--project`、`--center-port`、`--connector-port`、`--work-dir`。
-- 离线包验证自动检查 `tmp/center-package-offline/feedstock-center-<HEAD>-linux-<arch>.tar.gz` 与 `tmp/connector-container-package/feedstock-connector-<HEAD>-linux-<arch>.tar.gz`：当前 `HEAD` 的包/镜像已存在则复用并跳过对应构建，`--rebuild` 强制重建；容器包要求相关源码/文档已提交，否则验证会提示先提交并重建。
+- 离线包验证自动检查 `tmp/center-package-offline/feedstock-center-<release-version>-linux-<arch>.tar.gz` 与 `tmp/connector-container-package/feedstock-connector-<release-version>-linux-<arch>.tar.gz`：当前发布版本的包/镜像已存在则复用并跳过对应构建，`--rebuild` 强制重建；容器包要求相关源码/文档已提交，否则验证会提示先提交并重建。
 - 独立连接器包内容由 `src/connector`、`scripts/install-connector-standalone.sh`、`scripts/install-connector.sh`、`scripts/connector-control.sh`、`scripts/connector-cli*.sh`、`scripts/connector-ca-trust.sh`、`scripts/package-connector.sh`、`docs/connector*.md` 等决定，包复用/兼容检查同时覆盖 `docs/mcp.md` 等当前文档；任一与包内 `BUILD-INFO.json` 的 commit 不一致时会重新构建（`--no-build` 则直接失败并提示）。`e2e-installers.sh --no-build` 只复用源码/独立连接器包，中心首次安装仍从源码包构建镜像；需要跳过镜像构建时使用离线包流程。
 - 首次运行需要构建中心/embedding 镜像（依赖 Docker 构建缓存/网络）；连接器包缺失时的构建依赖 Node 运行时缓存或网络，失败会非零退出，不会省略 Windows 包。
 
@@ -55,7 +55,7 @@ bash scripts/e2e-offline-packages.sh --help
 | `tests/connector/test-container-install.sh` | 容器安装器帮助/参数/退出码、`--mcp-port`/`MCP_PORT`、布局与 `install.env`、全局 CLI/指针/PATH、升级保数据与旧 `skills/` 清理、`mcp config` 离线/容器 `/data` 映射、容器 `download` `.download-tmp`、宿主系统信任（真正跳过/已信任/安装/失败/映射/互斥）、交互式升级沿用默认 MCP 端口不误报与首次安装冲突重输、宿主信任命令守卫、卸载语义（stub Docker，隔离 HOME/XDG） |
 | `tests/connector/test-standalone-install.sh` | 独立包安装器帮助/受管 setup 参数/目录/形态校验、首次安装与后台启停、`--mcp-port`/`MCP_PORT`/升级保留/未 `--reconfigure` 拒绝、`mcp config`/`download`、宿主系统信任（真正跳过/已信任/安装/失败/映射/互斥）、交互式升级不误报默认 MCP 端口与首次安装冲突重输、宿主信任命令守卫、全局 CLI 冲突、卸载语义、启动/setup 失败恢复、打包产物顶层模板/无 skills |
 | `tests/connector/test-windows-files.sh` | Windows 条目编码与 C0 控制字符禁令、控制入口与全局 CLI 模板（`download`/`mcp config`/`ca`、`-McpPort`/`-TrustSystemCa`/`-NoTrustSystemCa`、`ca trust` 更新 `install.env`、中心获取稳定 `deployment-ca.crt`、EOF 取消）、安装器 `-ListenPort`/两端口回读校准/占用预检/统一字段与真正跳过、卸载器参数、`install.env` 字段（含 `MCP_PORT`/`CA_TRUST_STATE`/`CA_TRUST_STORE`）、指针 ACL/PATH/冲突/归属清理、打包配置与无秘密（仅 Linux 静态检查） |
-| `tests/connector/test-skill-package.sh` | 仅产出 `feedstock-data-governance.zip`、无检索技能/安装路径/凭据、9 文件清单与 CLI-only 内容、旧产物清理、`--format tar.gz` |
+| `tests/connector/test-skill-package.sh` | 仅产出 `feedstock-data-governance-<release-version>.zip`、无检索技能/安装路径/凭据、10 文件清单与 CLI-only 内容、旧产物清理、`--format tar.gz` |
 
 ## 验证矩阵：`e2e-installers.sh`（中心 + Linux 独立连接器包）
 

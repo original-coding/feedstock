@@ -10,17 +10,17 @@ feedstock 连接器：数据源一侧的数据平面组件（TypeScript/Node，*
 
 | 平台 | 产物 | 内置运行时 | 入口 |
 | --- | --- | --- | --- |
-| Linux x64 独立包 | `feedstock-connector-<version>-linux-x64.tar.gz` | 官方 Node LTS `v22.22.2`（`runtime/bin/node`） | 顶层 `install-connector.sh`；包内 `bin/feedstock-connector`；安装后 `feedstock-connector` 全局 CLI / `<安装目录>/connector.sh` |
-| Linux 容器离线包 | `feedstock-connector-<version>-linux-<arch>.tar.gz` | 预构建连接器镜像（`images/connector.tar`） | 顶层 `install-connector.sh`；安装后 `feedstock-connector` 全局 CLI / `<安装目录>/connector.sh` |
-| Windows x64 | `feedstock-connector-<version>-windows-x64.zip` | 官方 Node LTS `v22.22.2`（`runtime/node.exe`） | 包根 `feedstock-connector.cmd`/`.ps1`；`install-connector-windows.cmd`；安装后 `feedstock-connector` 全局 CLI / `<InstallDir>\connector.cmd` |
+| Linux x64 独立包 | `feedstock-connector-<release-version>-linux-x64.tar.gz` | 官方 Node LTS `v22.22.2`（`runtime/bin/node`） | 顶层 `install-connector.sh`；包内 `bin/feedstock-connector`；安装后 `feedstock-connector` 全局 CLI / `<安装目录>/connector.sh` |
+| Linux 容器离线包 | `feedstock-connector-<release-version>-linux-<arch>.tar.gz` | 预构建连接器镜像（`images/connector.tar`） | 顶层 `install-connector.sh`；安装后 `feedstock-connector` 全局 CLI / `<安装目录>/connector.sh` |
+| Windows x64 | `feedstock-connector-<release-version>-windows-x64.zip` | 官方 Node LTS `v22.22.2`（`runtime/node.exe`） | 包根 `feedstock-connector.cmd`/`.ps1`；`install-connector-windows.cmd`；安装后 `feedstock-connector` 全局 CLI / `<InstallDir>\connector.cmd` |
 
 各包都自带 Node 运行时或容器镜像，**目标机不需要安装 Node 或 npm**；不包含 `node_modules`、测试、TypeScript 源码、秘密文件或构建机路径。
-运行时压缩包从官方源（或配置的镜像）下载，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存；`BUILD-INFO.json` 记录运行时版本/哈希、构建 commit、平台与包内全部文件哈希。
+运行时压缩包从官方源（或配置的镜像）下载，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存；`BUILD-INFO.json` 记录应用版本/发布版本/项目版本、运行时版本/哈希、构建 commit、平台与包内全部文件哈希。
 
 ### 包内容
 
 ```text
-# Linux 独立包：feedstock-connector-<version>-linux-x64/
+# Linux 独立包：feedstock-connector-<release-version>-linux-x64/
 install-connector.sh             顶层安装/升级入口（首次 setup、升级保留 data/、卸载引导）
 connector-control.sh             实例控制入口模板（安装为 <安装目录>/connector.sh）
 connector-cli.sh                 全局 CLI 模板（安装为 feedstock-connector）
@@ -36,7 +36,7 @@ config.example.json              示例配置（手工配置用；setup 会生�
 README.md                        本文件
 BUILD-INFO.json                  构建信息与文件哈希
 
-# Windows：feedstock-connector-<version>-windows-x64/
+# Windows：feedstock-connector-<release-version>-windows-x64/
 feedstock-connector.cmd/.ps1     包内应用入口（setup / serve / ingest；转发全部参数与退出码）
 connector.cmd/.ps1               实例控制入口模板（安装为 <InstallDir>\connector.cmd/.ps1）
 feedstock-connector-cli.cmd/.ps1 全局 CLI 模板（安装为 <cli-dir>\feedstock-connector.cmd 与配套 feedstock-connector-cli.ps1）
@@ -54,15 +54,15 @@ README.md
 BUILD-INFO.json
 ```
 
-- 两个平台的包均**不含 `skills/`**；Agent 数据治理 SKILL 以独立包交付（`tmp/skill-packages/feedstock-data-governance.zip`），连接器操作只通过 agent 接入/下载工具进行。
+- 两个平台的包均**不含 `skills/`**；Agent 数据治理 SKILL 以独立包交付（`tmp/skill-packages/feedstock-data-governance-<release-version>.zip`），连接器操作只通过 agent 接入/下载工具进行。
 - `docs/` 是仓库文档的参考副本；其中的跨文档相对链接指向仓库内其他文档，包内未全部附带。`setup --help`/`ingest --help`/`serve --help` 与 `config.example.json` 是最直接的包内参考。
 - `.cmd` 为 ASCII + CRLF；含中文的 `.ps1` 为 UTF-8 BOM + CRLF。
 
 ## 快速开始（Linux 独立包）
 
 ```sh
-tar -xzf feedstock-connector-0.1.0-linux-x64.tar.gz
-cd feedstock-connector-0.1.0-linux-x64
+tar -xzf feedstock-connector-<release-version>-linux-x64.tar.gz
+cd feedstock-connector-<release-version>-linux-x64
 bash install-connector.sh --help        # 查看安装选项与示例
 bash install-connector.sh               # 交互式：确认安装目录/端口 → setup → 启动后台服务
 ```
@@ -118,8 +118,8 @@ feedstock-connector uninstall --yes       # 默认保留 data/；--purge-data --
 在 PowerShell 中解压（目标路径可含空格）：
 
 ```powershell
-Expand-Archive .\feedstock-connector-0.1.0-windows-x64.zip -DestinationPath "C:\Users\<user>\feedstock-connector-pkg"
-Set-Location "C:\Users\<user>\feedstock-connector-pkg\feedstock-connector-0.1.0-windows-x64"
+Expand-Archive .\feedstock-connector-<release-version>-windows-x64.zip -DestinationPath "C:\Users\<user>\feedstock-connector-pkg"
+Set-Location "C:\Users\<user>\feedstock-connector-pkg\feedstock-connector-<release-version>-windows-x64"
 .\feedstock-connector.cmd --help            # 包内应用入口：setup / serve / ingest
 .\install-connector-windows.cmd             # 安装到 %LOCALAPPDATA%\feedstock-connector（-InstallDir 可指定）
 # 重新打开终端后：
@@ -139,13 +139,13 @@ feedstock-connector uninstall                # 交互确认；默认保留 data\
 - 安装后的全局 CLI `feedstock-connector` 提供：`status [--json]`、`info [--json]`、`setup [setup 参数...]`、`start`、`stop`、`restart`、`ingest --request <文件> [参数...]`（委托 `feedstock-connector-ingest`）、`download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]`（委托 `feedstock-connector-download`）、`mcp config [--json]`、`logs [--lines N] [-f]`、`use <安装目录>`、`uninstall [--purge-data] [--yes]`、`help [命令]`、`--version`。
 - 实例选择顺序：`--home` > `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录；`--home`/环境变量只临时选择实例，不改指针。Linux 指针位于 `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`（目录 0700、文件 0600），Windows 位于 `%LOCALAPPDATA%\feedstock-connector\current`。
 - 实例控制入口 `<安装目录>/connector.sh`（Windows `<InstallDir>\connector.cmd`）支持 `status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`uninstall`/`help`；`start`/`stop`/`restart` 不删除 `data/`。`--json` 支持 `status`/`info`/`download`/`mcp config`（`mcp` 仅 `config`）。
-- `status --json` 固定 8 字段：`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`process_state`、`online`、`control_entry`；`online` 为 `true | false | "unknown"`；`info --json` 额外含 `install_format` 与 `source_version`。输出不含 PAT、连接器凭据、私钥或证书内容。完整语义见仓库 `docs/connector.md` 第 6 节。
+- `status --json` 固定 8 字段：`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`process_state`、`online`、`control_entry`；`online` 为 `true | false | "unknown"`；`info --json` 额外含 `install_format` 与 `source_version`（发布版本）。输出不含 PAT、连接器凭据、私钥或证书内容。完整语义见仓库 `docs/connector.md` 第 6 节。
 
 ## BUILD-INFO.json
 
 每个包根目录的 `BUILD-INFO.json` 记录（不含任何秘密或构建机绝对路径）：
 
-- `package` / `version` / `platform` / `arch` / `entrypoint`；
+- `package` / `version`（应用版本）/ `release_version` / `project_version` / `platform` / `arch` / `entrypoint`；
 - `node_version`、`node_binary`（包内相对路径）；
 - `runtime`：`name`、`version`、`source`（官方下载 URL）、`archive`、`archive_sha256`、`binary`、`binary_sha256`；
 - `commit`（完整 commit）与 `commit_short`、`built_at`；

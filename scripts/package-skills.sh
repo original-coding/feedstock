@@ -11,7 +11,7 @@
 #   --out-dir <目录> 输出目录（默认 tmp/skill-packages/）。
 #
 # 行为：
-#   - 只打包 feedstock-data-governance 一个 SKILL 到 tmp/skill-packages/feedstock-data-governance.zip（或 .tar.gz）；
+#   - 只打包 feedstock-data-governance 一个 SKILL 到 tmp/skill-packages/feedstock-data-governance-<release-version>.zip（或 .tar.gz）；
 #     打包时复制 docs/data-governance.md 与 spec/schemas/ingest-request.json 作为规范/契约副本，仓库内不保留重复副本。
 #   - 运行数据治理辅助脚本的固定用例（有效示例、无效请求、schema 形状、CLI-only 文档要求）。
 #   - 包内 Markdown 链接在打包时改写：指向已复制副本的链接改写为包内相对路径；指向仓库其他
@@ -92,7 +92,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION" 2>/dev/null || true)"
 if [ -n "$REF" ]; then
   command -v tar >/dev/null 2>&1 || { echo "package-skills: --ref 需要 tar" >&2; exit 2; }
   COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
@@ -100,7 +99,7 @@ if [ -n "$REF" ]; then
   mkdir -p "$ROOT/tmp"
   TMP_SRC="$(mktemp -d "$ROOT/tmp/.skill-src.XXXXXX")"
   git -C "$ROOT" archive --format=tar "$COMMIT" -- \
-    .agents/skills docs/data-governance.md spec/schemas/ingest-request.json \
+    VERSION .agents/skills docs/data-governance.md spec/schemas/ingest-request.json \
     | tar -xf - -C "$TMP_SRC" || { echo "package-skills: 导出技能快照失败: $REF" >&2; exit 2; }
   SOURCE_ROOT="$TMP_SRC"
 else
@@ -108,6 +107,8 @@ else
   [ -n "$COMMIT" ] || { echo "package-skills: 无法解析当前 git 提交" >&2; exit 2; }
   SOURCE_ROOT="$ROOT"
 fi
+PROJECT_VERSION="$(tr -d '\r\n' < "$SOURCE_ROOT/VERSION" 2>/dev/null || true)"
+[ -n "$PROJECT_VERSION" ] || { echo "package-skills: 缺少项目 VERSION" >&2; exit 2; }
 
 python3 - "$SOURCE_ROOT" "$OUT_DIR" "$FORMAT" "$COMMIT" "$PROJECT_VERSION" <<'PY'
 from __future__ import annotations

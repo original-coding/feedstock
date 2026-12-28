@@ -347,6 +347,7 @@ function main() {
     'MCP_PORT=',
     'CONTROL_ENTRY=',
     'SOURCE_VERSION=',
+    'SOURCE_APP_VERSION=',
     'SOURCE_COMMIT=',
     'UPDATED_AT=',
     'GLOBAL_CLI_PATH=',

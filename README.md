@@ -29,8 +29,10 @@ bash scripts/install-center.sh   # 中心 Linux 交互式安装器（独立目�
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/
 bash scripts/package-connector.sh  # 连接器 Linux 独立包 / Windows 安装包 → tmp/connector-package/
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
-bash scripts/package-skills.sh   # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance.zip
+bash scripts/package-skills.sh   # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance-<release-version>.zip
 ```
+
+版本号：项目版本见 [VERSION](VERSION)；中心、连接器与数据治理 SKILL 的应用版本唯一来源及发布版本格式（`<应用版本>-<短提交>`）见 [spec/versioning.md](spec/versioning.md) 第 5 节。安装包/镜像名称和安装器终端输出均使用发布版本。
 
 连接器安装后使用全局 CLI 管理当前实例（`--home`/指针选择实例；详见 [docs/connector.md](docs/connector.md) 第 6 节）：
 
@@ -66,10 +68,10 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 | 想了解 | 入口 |
 | --- | --- |
 | 业务规则、权限、审计、当前边界 | [docs/current.md](docs/current.md)（唯一业务规则来源） · [docs/roadmap.md](docs/roadmap.md) · [docs/backlog.md](docs/backlog.md) |
-| 接口、字段、错误码、版本与审计动作 | [spec/README.md](spec/README.md) · [spec/mcp/README.md](spec/mcp/README.md) · [docs/catalog-search.md](docs/catalog-search.md) |
+| 接口、字段、错误码、版本与审计动作 | [spec/README.md](spec/README.md) · [spec/versioning.md](spec/versioning.md) · [spec/mcp/README.md](spec/mcp/README.md) · [docs/catalog-search.md](docs/catalog-search.md) |
 | 系统设计、技术基线、ADR | [docs/design/README.md](docs/design/README.md) · [docs/adr/](docs/adr/) |
 | 本地 MCP 接入与连接器实现 | [docs/mcp.md](docs/mcp.md) · [spec/mcp/README.md](spec/mcp/README.md) · [docs/connector.md](docs/connector.md) · [tests/connector/README.md](tests/connector/README.md) |
-| 数据治理与 Agent SKILL | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance.zip`） |
+| 数据治理与 Agent SKILL | [docs/data-governance.md](docs/data-governance.md) · [.agents/skills/](.agents/skills/)（独立包 `feedstock-data-governance-<release-version>.zip`） |
 | 中心安装、连接器安装/全局 CLI 与 Windows 验收 | [docs/center-install.md](docs/center-install.md) · [docs/connector-setup.md](docs/connector-setup.md) · [docs/connector-container.md](docs/connector-container.md) · [docs/connector.md](docs/connector.md) · [docs/design/windows-connector-tray.md](docs/design/windows-connector-tray.md) · [docs/windows-connector-acceptance.md](docs/windows-connector-acceptance.md) |
 | 语义召回设计、评测与基线 | [docs/design/semantic-recall.md](docs/design/semantic-recall.md) · [docs/semantic-recall.md](docs/semantic-recall.md) · [tests/semantic-recall/README.md](tests/semantic-recall/README.md) · [docs/embedding-eval.md](docs/embedding-eval.md) |
 | 部署、演示、运维与排障 | [docs/deployment.md](docs/deployment.md) · [docs/demo-deploy.md](docs/demo-deploy.md) · [docs/demo.md](docs/demo.md) |
@@ -81,7 +83,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`；安装器/`setup` 已信任不提示、未信任默认确认是或非交互尝试安装、失败给出手工命令并继续；不修改浏览器 NSS）、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance.zip`；连接器操作只调用 agent 工具）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
+- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`；安装器/`setup` 已信任不提示、未信任默认确认是或非交互尝试安装、失败给出手工命令并继续；不修改浏览器 NSS）、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance-<release-version>.zip`；连接器操作只调用 agent 工具）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 安装器与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）、中心 Linux 离线镜像安装/更新包。
 - 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
 - 尚未完成/未验证：Windows 连接器实机验收（安装、全局 CLI PATH、指针 ACL、托盘、卸载、本地 `/mcp`、`mcp config`、`download`、`ca` 命令与系统信任等）待人工执行；Linux 真实 root/免密 sudo 下的系统信任安装成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支）；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

@@ -79,7 +79,7 @@ feedstock-connector ingest --config "/abs/path/connector.json" --request request
 
 1. **安装目录**：未提供 `--install-dir` 或 `--config` 时提示安装目录（默认当前目录）；`--install-dir` 决定 `connector.json`、`secrets/` 与默认 `storage/` 的位置。
 2. **中心 URL**：默认 `https://localhost:9043`；也可用 `--center-url` 或 `FEEDSTOCK_CENTER_URL`。
-3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认包版本）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
+3. **监听与本地配置**：`listen_host`（默认 `0.0.0.0`）、`listen_port`（Linux 默认 `9044`，Windows 默认 `9045`）、`mcp_listen_port`（本地 MCP HTTP 回环端口，默认连接器端口 + 1，Linux 默认 `9045`、Windows 默认 `9046`；仅绑定 `127.0.0.1`，不得与 `listen_port` 相同；交互冲突/被占用时允许重输）、`public_fetch_url`（默认按监听地址与端口派生为 `https://<host>:<port>/v1/files/content`）、`local_api_url`（默认 `https://127.0.0.1:<port>`）、`storage_dir`（默认 `<install-dir>/storage`）、`allowed_origins`（默认中心 origin）、`software_version`（默认发布版本，即 `<应用版本>-<短提交>`）、`heartbeat_interval_ms`（默认 `15000`）。逐项回车采用默认值。
 4. **本地预检**：配置目录、秘密目录、存储目录与目标文件可创建/可写，连接器 `listen_port` 与 MCP `mcp_listen_port` 两端口均未被占用。预检失败不会访问中心、不会创建中心资源。
 5. **CA 信任来源**：默认从中心下载部署 CA 并核对指纹；也可选择已有 CA 文件或系统信任库（见第 5 节）。确认 CA 后检查部署 CA 是否已受系统信任：已信任不提示；未信任时交互确认是否安装到系统信任（默认是，空回车=是；EOF/读取失败取消），确认后请求权限安装并复检；拒绝/失败给出中文手工命令并继续完成配置（见第 5.4 节）。`--no-install-system-ca` 真正跳过检查与安装（不读系统 bundle，输出“已跳过/未检查”），`--install-system-ca` 显式安装（不再询问）。
 6. **TLS 证书来源**：默认本机生成密钥并向部署 CA 自动申请；也可提供已有证书与私钥（组织 CA 预签或手动签发，见第 8 节）。

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SKILL 包独立交付的轻量校验：
-# - 只生成 feedstock-data-governance.zip（或显式 --format tar.gz 时的对应归档），清理旧技能包产物；
+# - 只生成 feedstock-data-governance-<release-version>.zip（或显式 --format tar.gz 时的对应归档），清理旧技能包产物；
 # - 包内无检索技能、无连接器运行时/配置/秘密、无安装路径与旧命令；
 # - 包内 CLI-only 内容、frontmatter 与行数预算满足要求；
 # - 运行数据治理 SKILL 固定用例与包内校验脚本。

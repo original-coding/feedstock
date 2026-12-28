@@ -13,7 +13,7 @@
 #   - 写入 images/manifest.env（架构、镜像名、文件路径）与更新后的 RELEASE-INFO。
 #   - 目标机安装时 install-center.sh 默认 docker load 这些镜像，不访问构建网络。
 #   - 自动检查当前版本（HEAD）的最终离线包/镜像：已存在则复用并跳过对应构建；--rebuild 强制重新构建镜像与离线包。
-#   - 产物：tmp/center-package-offline/feedstock-center-<version>-<platform>.tar.gz。
+#   - 产物：tmp/center-package-offline/feedstock-center-<release-version>-<platform>.tar.gz。
 #
 # 说明：只支持从已提交 git 快照打包；默认按当前主机架构构建（linux/amd64 或 linux/arm64）。
 # 首次构建需要可用的 Docker 及与 docs/deployment.md 一致的构建来源（Go/npm/PyPI/模型镜像）。
@@ -57,9 +57,10 @@ require_cmd git tar sha256sum stat bash
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
 COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
-APP_VERSION="$(tr -d '\r\n' < "$ROOT/src/cmd/center/VERSION")"
-[ -n "$APP_VERSION" ] || die "无法读取 src/cmd/center/VERSION"
-PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+APP_VERSION="$(git -C "$ROOT" show "${COMMIT}:src/cmd/center/VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "$APP_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少 src/cmd/center/VERSION"
+PROJECT_VERSION="$(git -C "$ROOT" show "${COMMIT}:VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "$PROJECT_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少项目 VERSION"
 VERSION="${APP_VERSION}-${COMMIT_SHORT}"
 [[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "版本号包含不适合文件名的字符: $VERSION"
 

@@ -7,13 +7,13 @@
 # 行为：
 #   - 默认取已提交的 HEAD 快照（git archive），不包含未提交改动、tmp/、构建产物、测试目录（tests/、src/connector/test/、web/test/）与秘密；
 #     仓库固定测试 CA（docker/certs/test-ca.{crt,key}）不进入发布包；docker/certs/README.md 保留。
-#   - 发布包顶层目录 feedstock-center-<version>/，内含 src/、web/、docker/、scripts/、docs/、spec/、
+#   - 发布包顶层目录 feedstock-center-<release-version>/，内含 src/、web/、docker/、scripts/、docs/、spec/、
 #     go.mod/go.sum/.dockerignore、README.md、AGENTS.md、install-center.sh 与 RELEASE-INFO。
-#   - 产出 tmp/center-package/feedstock-center-<version>.tar.gz 与 package-info.txt（大小、sha256、文件数、校验结果）。
+#   - 产出 tmp/center-package/feedstock-center-<release-version>.tar.gz 与 package-info.txt（大小、sha256、文件数、校验结果）。
 #   - 自动校验：禁止项扫描、必需文件检查、解压后安装器 --help、脚本语法检查、无私有密钥块。
 #
 # 安装（解压后）：
-#   tar -xzf feedstock-center-<version>.tar.gz && cd feedstock-center-<version>
+#   tar -xzf feedstock-center-<release-version>.tar.gz && cd feedstock-center-<release-version>
 #   bash install-center.sh --help
 #   bash install-center.sh --non-interactive --install-dir $HOME/.local/share/feedstock-center ...
 #
@@ -63,10 +63,10 @@ done
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
 COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
-APP_VERSION="$(tr -d '\r\n' < "$ROOT/src/cmd/center/VERSION")"
-[ -n "$APP_VERSION" ] || die "无法读取 src/cmd/center/VERSION"
-PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
-[ -n "$PROJECT_VERSION" ] || die "无法读取项目 VERSION"
+APP_VERSION="$(git -C "$ROOT" show "${COMMIT}:src/cmd/center/VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "$APP_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少 src/cmd/center/VERSION"
+PROJECT_VERSION="$(git -C "$ROOT" show "${COMMIT}:VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "$PROJECT_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少项目 VERSION"
 RELEASE_VERSION="${APP_VERSION}-${COMMIT_SHORT}"
 case "$RELEASE_VERSION" in
   *[!A-Za-z0-9_.-]*) die "版本号包含不适合文件名的字符: $RELEASE_VERSION" ;;
@@ -118,7 +118,7 @@ for req in install-center.sh scripts/gen-certs.sh scripts/package-center.sh dock
   [ -e "$PKG_DIR/$req" ] || die "发布包缺少必需文件: $req（请确认提交 ${COMMIT_SHORT} 包含该文件）"
 done
 
-# 打包（顶层目录 feedstock-center-<version>/）。
+# 打包（顶层目录 feedstock-center-<release-version>/）。
 ( cd "$STAGE" && tar -czf "$TAR_TMP" "$PKG_NAME" ) || die "创建 tar.gz 失败"
 chmod 0644 "$TAR_TMP"
 

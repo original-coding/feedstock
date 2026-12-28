@@ -45,9 +45,9 @@ bash scripts/install-center.sh
 
 ```bash
 bash scripts/package-center.sh
-# 产出 tmp/center-package/feedstock-center-<version>.tar.gz
-tar -xzf tmp/center-package/feedstock-center-<version>.tar.gz
-cd feedstock-center-<version>
+# 产出 tmp/center-package/feedstock-center-<release-version>.tar.gz
+tar -xzf tmp/center-package/feedstock-center-<release-version>.tar.gz
+cd feedstock-center-<release-version>
 bash install-center.sh
 ```
 
@@ -169,14 +169,14 @@ bash scripts/install-center.sh --non-interactive \
     postgres/                  # PostgreSQL 数据（绑定到容器 /var/lib/postgresql/data）
     center/                    # 中心 /data（初始密码文件等）
   center.env                   # 运行期环境变量（0600；含 JWT/DB 口令等秘密，不打印）
-  install.env                  # 非秘密安装状态（项目/网络/端口/主机/CA 指纹/签发开关/信任状态/版本）
+  install.env                  # 非秘密安装状态（项目/网络/端口/主机/CA 指纹/签发开关/信任状态/应用版本/发布版本/commit）
   center.sh                    # 管理入口（status|up|down|logs|info|ca|read-password|--help）
   install-info.txt             # 本次安装的访问地址、CA 指纹、管理命令与初始密码读取方式（非秘密）
   .docker-config/              # 仅当 ~/.docker 不可写时自动创建
 ```
 
 - **自包含**：运行期容器只挂载 `<安装目录>/data/postgres`、`<安装目录>/data/center` 与证书；应用二进制、Web 静态资源、Go/Python 运行时均在镜像内，`app/` 不挂载进容器（只作为 Compose/脚本/证书/文档与源码构建回退）。不挂载/引用开发工作区；升级时替换 `app/` 但保留 `app/tmp`（证书、日志）与 `data/`。
-- **隔离**：`COMPOSE_PROJECT_NAME`、`COMPOSE_NETWORK`、`CENTER_PORT`、镜像标签（`<project>-center:<version>`、`<project>-embedding:<version>`）与数据目录（`CENTER_DATA_DIR`、`CENTER_POSTGRES_DATA_DIR`）均由安装器写入 `center.env`；执行 Compose 时会清除同名环境变量，避免被当前 shell 的开发栈变量覆盖。
+- **隔离**：`COMPOSE_PROJECT_NAME`、`COMPOSE_NETWORK`、`CENTER_PORT`、镜像标签（`<project>-center:<release-version>`、`<project>-embedding:<release-version>`）与数据目录（`CENTER_DATA_DIR`、`CENTER_POSTGRES_DATA_DIR`）均由安装器写入 `center.env`；执行 Compose 时会清除同名环境变量，避免被当前 shell 的开发栈变量覆盖。
 - **路径约定**：`app/docker/compose.yaml` 的 `../tmp/certs` 相对路径与构建上下文 `..` 保持仓库布局，因此证书位于 `app/tmp/certs`、构建上下文为 `app/`。
 - **不打包/复制**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`）、仓库固定测试 CA、秘密文件与日志不进入安装快照（发布包同样排除）。
 
@@ -319,7 +319,7 @@ $HOME/.local/share/feedstock-center/center.sh up              # 重新启动并�
   1. 保留 `app/tmp`（证书、日志）与现有 CA/密钥；
   2. 用新安装文件替换 `app/` 其余内容；
   3. 保留 `center.env` 中的随机 JWT/数据库口令与已有初始密码，除非显式传入新初始密码；
-  4. 离线镜像包默认 `docker load` 包内镜像并使用它；源码包默认重新构建镜像（标签随源码版本变化）并 `up -d`；随后重建 center 容器以加载最新证书/配置（单文件 bind mount 需要新容器）；
+  4. 离线镜像包默认 `docker load` 包内镜像并使用它；源码包默认重新构建镜像（标签随发布版本变化）并 `up -d`；随后重建 center 容器以加载最新证书/配置（单文件 bind mount 需要新容器）；
   5. 保留 `<安装目录>/data` 与连接器/中心数据，不重置数据。
 - **仅重启/重建**：`center.sh up`（源码包默认构建，离线镜像包固定加载包内镜像）；仅重启容器不会丢数据。
 - **不重建镜像**：`--no-build`；源码包要求对应版本标签的镜像已存在（同版本重复运行或预先构建），否则 Compose 会报镜像缺失，安装器输出诊断与日志位置；离线镜像包本身固定加载包内镜像。
@@ -343,7 +343,7 @@ $HOME/.local/share/feedstock-center/center.sh up              # 重新启动并�
 
 ```bash
 <安装目录>/center.sh down --volumes
-# 可选：删除项目镜像（标签中的版本号见 install.env 的 SOURCE_VERSION）
+# 可选：删除项目镜像（标签中的发布版本见 install.env 的 SOURCE_VERSION）
 docker image rm <project>-center:<version> <project>-embedding:<version>
 # 删除安装目录（含 CA/私钥、env 与安装文件）
 rm -rf <安装目录>
@@ -363,8 +363,9 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 ```
 
 - 默认从 `HEAD` 的已提交快照打包（不包含未提交改动；`--ref` 可指定分支/标签/提交）。
-- 产物：`tmp/center-package/feedstock-center-<version>.tar.gz` 与 `package-info.txt`（大小、sha256、文件数、校验结果）。
-- 包内顶层目录 `feedstock-center-<version>/`，包含 `src/`、`web/`、`docker/`、`scripts/`、`docs/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、`README.md`、`AGENTS.md`、顶层 `install-center.sh` 与 `RELEASE-INFO`。
+- 中心应用版本唯一来源为 `src/cmd/center/VERSION`；发布版本为 `<应用版本>-<短提交>`，项目版本见仓库根 `VERSION`，见 [spec/versioning.md](../spec/versioning.md) 第 5 节。
+- 产物：`tmp/center-package/feedstock-center-<release-version>.tar.gz` 与 `package-info.txt`（应用版本、发布版本、项目版本、commit、大小、sha256、文件数、校验结果）。
+- 包内顶层目录 `feedstock-center-<release-version>/`，包含 `src/`、`web/`、`docker/`、`scripts/`、`docs/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、`README.md`、`AGENTS.md`、顶层 `install-center.sh` 与 `RELEASE-INFO`。
 - **不包含**：`tmp/`、`.git`、`.scratch`、`tests/`、测试夹具目录（`src/connector/test/`、`web/test/`，含测试用 PEM 占位文本）、`node_modules`、构建产物（`web/dist`、`src/connector/dist`、`dist-package`）、仓库固定测试 CA（`docker/certs/test-ca.{crt,key}`）、`.env`/`center.env`/`install.env`/`connector.json`、日志与私有密钥块。
 - 脚本自动校验：必需文件、禁止项扫描、解压后安装器 `--help`、`bash -n` 脚本语法、无私有密钥块；校验失败非零退出。
 - 发布包只用于安装与构建；不含测试与开发工具链，目标机不需要 Go/Node/npm。
@@ -378,12 +379,12 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 ```
 
-- 脚本先在临时目录调用 `scripts/package-center.sh` 生成完整源码快照，仅用于构建 `feedstock-center:<version>` 与 `feedstock-embedding:<version>`；随后 `docker save` 到包内 `images/center.tar`、`images/embedding.tar`，并写入 `images/manifest.env`。
+- 脚本先在临时目录调用 `scripts/package-center.sh` 生成完整源码快照，仅用于构建 `feedstock-center:<release-version>` 与 `feedstock-embedding:<release-version>`；随后 `docker save` 到包内 `images/center.tar`、`images/embedding.tar`，并写入 `images/manifest.env`。
 - 最终产物只包含安装/运行所需文件：顶层 `install-center.sh`、`scripts/gen-certs.sh`、`docker/compose.yaml`、`docker/compose.host-data.yaml`、`docker/compose.connector-ca.yaml`、`docs/center-install.md`、`RELEASE-INFO`、`images/`。**不包含** `src/`、`web/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、Dockerfile 或 `scripts/package-*.sh` 等源码构建文件。
-- 产物：`tmp/center-package-offline/feedstock-center-<version>-linux-<arch>.tar.gz`。
+- 产物：`tmp/center-package-offline/feedstock-center-<release-version>-linux-<arch>.tar.gz`。
 - 发布的离线镜像包一定包含已构建好的镜像：安装器检测到 `images/manifest.env` 后直接执行 `docker load`，**不再访问构建网络**，也不提供源码构建选项。镜像架构必须与目标主机一致（构建时按当前主机架构）。
 - 安装/升级命令不变：解压新包，对原 `--install-dir` 重跑 `install-center.sh`；`data/`、证书、随机密钥与初始密码文件保留。离线包固定加载包内镜像。
-- 自动复用：脚本按当前 HEAD 版本检查已有镜像与最终离线包；当前版本的镜像已存在时跳过 Docker 构建，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
+- 自动复用：脚本按当前发布版本检查已有镜像与最终离线包；当前发布版本的镜像已存在时跳过 Docker 构建，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。
 - 目标机只需 Docker/Compose 与基础工具（`openssl`、`curl`、`tar` 等），不需要 Go/Node/npm；目标机也不具备源码构建能力。
 - 离线包不含固定测试 CA、PAT、密钥、数据库或原文；仍由安装器在目标机生成部署 CA 与管理员初始密码。
 

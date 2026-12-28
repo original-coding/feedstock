@@ -15,7 +15,7 @@
 #     不含连接器源码、config.example.json、README/AGENTS、SKILL 或镜像构建文件；
 #   - 目标机解压后执行 install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
-# 产物：tmp/connector-container-package/feedstock-connector-<version>-<platform>.tar.gz
+# 产物：tmp/connector-container-package/feedstock-connector-<release-version>-<platform>.tar.gz
 # 自动检查当前版本（HEAD）的最终离线包/镜像：已存在则复用并跳过对应构建；--rebuild 强制重新构建镜像与离线包。
 set -euo pipefail
 
@@ -59,12 +59,13 @@ fi
 COMMIT="$(git -C "$ROOT" rev-parse --verify "${REF}^{commit}" 2>/dev/null || true)"
 [ -n "$COMMIT" ] || die "无法解析 git 引用: $REF（请在 feedstock 仓库内运行）"
 COMMIT_SHORT="$(git -C "$ROOT" rev-parse --short=9 "$COMMIT")"
-APP_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$ROOT/src/connector/package.json")"
-[ -n "$APP_VERSION" ] || die "无法读取 src/connector/package.json 的 version"
+APP_VERSION="$(git -C "$ROOT" show "${COMMIT}:src/connector/package.json" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' || true)"
+[ -n "$APP_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少 src/connector/package.json 的 version"
 [[ "$APP_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "连接器应用版本号包含不适合文件名的字符: $APP_VERSION"
 VERSION="${APP_VERSION}-${COMMIT_SHORT}"
 [[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "版本号包含不适合文件名的字符: $VERSION"
-PROJECT_VERSION="$(tr -d '\r\n' < "$ROOT/VERSION")"
+PROJECT_VERSION="$(git -C "$ROOT" show "${COMMIT}:VERSION" 2>/dev/null | tr -d '\r\n' || true)"
+[ -n "$PROJECT_VERSION" ] || die "提交 ${COMMIT_SHORT} 缺少项目 VERSION"
 
 case "$(uname -m)" in
   x86_64) ARCH=amd64 ;;
@@ -102,7 +103,7 @@ fi
 if [ "$need_build" -eq 1 ]; then
   # 用已提交快照构建，保证镜像与 commit 一致。
   mkdir -p "$BUILD_SRC"
-  git -C "$ROOT" archive --format=tar "$COMMIT" -- src/connector docker/connector.Dockerfile docker/connector-entrypoint.sh | tar -xf - -C "$BUILD_SRC"
+  git -C "$ROOT" archive --format=tar "$COMMIT" -- VERSION src/connector docker/connector.Dockerfile docker/connector-entrypoint.sh | tar -xf - -C "$BUILD_SRC"
   [ -f "$BUILD_SRC/src/connector/package.json" ] || die "提交 ${VERSION} 缺少 src/connector"
   log "构建连接器镜像 ${IMAGE_REF}（${PLATFORM}）..."
   docker build \

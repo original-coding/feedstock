@@ -26,6 +26,7 @@ param(
   [switch]$TrustSystemCa,
   [switch]$NoTrustSystemCa,
   [switch]$NoPrompt,
+  [switch]$Status,
   [string[]]$SetupArgs = @()
 )
 
@@ -1026,7 +1027,105 @@ function Write-Pointer {
   Protect-PointerAcl -Dir $dir -File $ptr
 }
 
+function Show-InstallStatus {
+  param(
+    [string]$StatusDir,
+    [string]$NewVersion = '',
+    [string]$NewCommit = '',
+    [switch]$Reconfigure
+  )
+  $stateFile = Join-Path $StatusDir 'install.env'
+  $appDir = Join-Path $StatusDir 'app'
+  $dataDir = Join-Path $StatusDir 'data'
+  $configPath = Join-Path $dataDir 'connector.json'
+  $trayScript = Join-Path $appDir 'feedstock-connector-tray.ps1'
+  $hasEnv = Test-Path -LiteralPath $stateFile -PathType Leaf
+  $hasConfig = Test-Path -LiteralPath $configPath -PathType Leaf
+  $envMap = Read-InstallEnv -Path $stateFile
+
+  Write-Host '当前安装/配置状态：'
+  Write-Host ("  安装目录:     " + $StatusDir)
+  Write-Host ("  数据目录:     " + $dataDir)
+  if ($hasEnv -or $hasConfig) {
+    Write-Host '  实例状态:     已安装/已配置'
+  } else {
+    Write-Host '  实例状态:     未发现安装或配置'
+  }
+
+  if ($hasEnv) {
+    $kind = Get-EnvValue -Map $envMap -Key 'INSTALL_KIND'
+    $installedVersion = Get-EnvValue -Map $envMap -Key 'SOURCE_VERSION'
+    $installedCommit = Get-EnvValue -Map $envMap -Key 'SOURCE_COMMIT'
+    $updatedAt = Get-EnvValue -Map $envMap -Key 'UPDATED_AT'
+    $globalCli = Get-EnvValue -Map $envMap -Key 'GLOBAL_CLI_PATH'
+    $trustState = Get-EnvValue -Map $envMap -Key 'CA_TRUST_STATE'
+    $trustStore = Get-EnvValue -Map $envMap -Key 'CA_TRUST_STORE'
+    if ($kind) { Write-Host ("  安装类型:     " + $kind) }
+    if ($installedVersion) {
+      $versionLine = [string]$installedVersion
+      if ($installedCommit) { $versionLine = $versionLine + ' (' + $installedCommit + ')' }
+      Write-Host ("  已安装版本:   " + $versionLine)
+    }
+    if ($updatedAt) { Write-Host ("  更新时间:     " + $updatedAt) }
+    if ($globalCli) { Write-Host ("  全局 CLI:     " + $globalCli) }
+    if ($trustState -or $trustStore) {
+      $trustLine = [string]$trustState
+      if ($trustStore) { $trustLine = $trustLine + ' (' + $trustStore + ')' }
+      Write-Host ("  系统信任记录: " + $trustLine)
+    }
+  } else {
+    Write-Host '  安装记录:     未发现 install.env'
+  }
+
+  if ($NewVersion -or $NewCommit) {
+    $newLine = [string]$NewVersion
+    if ($NewCommit) { $newLine = $newLine + ' (' + $NewCommit + ')' }
+    Write-Host ("  待安装包:     " + $newLine)
+  }
+
+  $cfg = $null
+  if ($hasConfig) {
+    try { $cfg = Get-Content -LiteralPath $configPath -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $cfg = $null }
+  }
+  if ($null -ne $cfg) {
+    Write-Host '  配置文件:     存在（connector.json）'
+    if ($null -ne $cfg.center_url) { Write-Host ("  中心地址:     " + [string]$cfg.center_url) }
+    if ($null -ne $cfg.listen_port) { Write-Host ("  HTTPS 端口:   " + [string]$cfg.listen_port) }
+    if ($null -ne $cfg.mcp_listen_port) { Write-Host ("  MCP 端口:     " + [string]$cfg.mcp_listen_port) }
+    if ($null -ne $cfg.connector_id) { Write-Host ("  连接器 ID:    " + [string]$cfg.connector_id) }
+  } elseif ($hasConfig) {
+    Write-Host '  配置文件:     存在但无法解析'
+  } else {
+    Write-Host '  配置文件:     不存在'
+  }
+
+  $trayRunning = Test-OwnedTrayRunning -TrayScript $trayScript
+  Write-Host ("  托盘状态:     " + $(if ($trayRunning) { '运行中' } else { '未运行' }))
+  $pointer = Get-PointerPaths
+  if ($pointer.Ok) {
+    $pointerTarget = ''
+    if (Test-Path -LiteralPath $pointer.File -PathType Leaf) {
+      try { $pointerTarget = ([string](Get-Content -LiteralPath $pointer.File -Raw -ErrorAction Stop)).Trim() } catch { $pointerTarget = '' }
+    }
+    if ($pointerTarget) { Write-Host ("  当前实例指针: " + $pointerTarget) } else { Write-Host '  当前实例指针: 未设置' }
+  }
+
+  if ($hasConfig) {
+    if ($Reconfigure) { Write-Host '  重装配置:     将重新运行 setup（保留 data 目录）' }
+    else { Write-Host '  重装配置:     保留现有 connector.json；修改中心/凭据/端口请使用 -Reconfigure' }
+  } elseif ($hasEnv) {
+    Write-Host '  重装配置:     未发现 connector.json，安装时将运行 setup'
+  }
+}
+
 try {
+  if ($Status) {
+    if ([string]::IsNullOrWhiteSpace($InstallDir)) { throw '安装目录不能为空。请传入 -InstallDir <目录>。' }
+    $statusDir = Normalize-WinPath $InstallDir
+    if ($statusDir.Length -eq 0) { throw '安装目录非法。请传入 -InstallDir <目录>。' }
+    Show-InstallStatus -StatusDir $statusDir
+    exit 0
+  }
   if ([string]::IsNullOrEmpty($env:LOCALAPPDATA)) {
     throw 'LOCALAPPDATA 未设置，无法确定默认安装目录、当前实例指针与用户 PATH。请设置 LOCALAPPDATA 后重试。'
   }
@@ -1085,6 +1184,10 @@ try {
   Assert-InstallDirUsable -Dir $InstallDir
   $envFile = Join-Path $InstallDir 'install.env'
   $oldEnv = Read-InstallEnv -Path $envFile
+  $hasExistingRecord = (Test-Path -LiteralPath $envFile -PathType Leaf) -or (Test-Path -LiteralPath $ConfigPath -PathType Leaf)
+  if ((Test-Interactive) -and $hasExistingRecord) {
+    Show-InstallStatus -StatusDir $InstallDir -NewVersion $version -NewCommit $commit -Reconfigure:$Reconfigure
+  }
 
   # 先完成 CLI 目标目录与冲突判定（含交互确认），避免装了一半才发现冲突；此时尚未改动安装目录。
   $legacyCliDir = ''

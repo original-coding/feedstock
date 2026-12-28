@@ -74,6 +74,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 | `-NoAutoStart` | 移除属于本安装的启动项（不匹配则保留并提示） |
 | `-Start` | 安装后立即启动托盘（默认不启动；升级时若托盘原在运行则恢复运行） |
 | `-NoPrompt` | 交互模式下不显示安装/更新完成或失败的消息框（供自动化使用） |
+| `-Status` | 只显示当前安装/配置状态并退出，不修改任何文件 |
 | `-Reconfigure` | 停服后重新运行 `setup` |
 | `-SetupArgs <字符串数组>` | 透传给 `setup` 的非交互参数，如 `--non-interactive`、`--center-url` 等 |
 
@@ -92,7 +93,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 
 行为：
 
-1. 检查包根 `BUILD-INFO.json` 与所需模板（含全局 CLI 模板 marker/占位符校验），解析安装目录；校验安装目录/`install.env`/指针不是重解析点，已有安装须 `INSTALL_FORMAT=1` 且 `INSTALL_KIND` 为空或 `windows`，非空且非已有安装时仅允许 `current`、卸载后保留的 `data` 与临时残留。
+1. 检查包根 `BUILD-INFO.json` 与所需模板（含全局 CLI 模板 marker/占位符校验），解析安装目录；校验安装目录/`install.env`/指针不是重解析点，已有安装须 `INSTALL_FORMAT=1` 且 `INSTALL_KIND` 为空或 `windows`，非空且非已有安装时仅允许 `current`、卸载后保留的 `data` 与临时残留。交互式重装/更新会在端口与冲突提示前显示当前安装/配置摘要（已安装版本、中心地址、端口、托盘、全局 CLI、系统信任记录、保留或重新 `setup` 策略）；`-Status` 可单独查看后退出。
 2. 先完成全局 CLI 目标目录与冲突判定（含交互确认），避免装到一半才发现冲突；此时尚未改动安装目录。
 3. 从 `logs\tray.pid`、`logs\connector.pid` 与进程命令行停止已有托盘/连接器；只将运行时所需文件复制到临时 `app` 目录并原子替换 `<InstallDir>\app`；清理 `<InstallDir>\skills`、`data\skills` 与 `.skills.*` 残留，**不触碰 `data\`**。复制失败时恢复原 `app`。
 4. 复制 `connector.cmd`/`connector.ps1` 到 `<InstallDir>\` 与卸载脚本；若 `data\connector.json` 不存在或指定 `-Reconfigure`，调用 `app\runtime\node.exe app\dist\cli.js setup --install-dir <InstallDir>\data`（支持 `-SetupArgs` 透传）；否则保留已有配置与连接器身份。HTTPS 端口默认 `9045`、MCP 回环端口默认 `9046`；升级沿用旧 `CONNECTOR_PORT`/已有 `connector.json` 的 `listen_port` 与 `MCP_PORT`/`mcp_listen_port`，也可用 `-McpPort` 指定 MCP 端口。

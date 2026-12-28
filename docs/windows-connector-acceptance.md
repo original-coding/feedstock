@@ -55,6 +55,7 @@ feedstock-connector setup
 - [ ] 安装后 `app\` 仅包含运行时文件（`runtime\`、`dist\`、`bin\`、`feedstock-connector*.cmd/.ps1`、托盘脚本），不包含 `skills\`、`docs\`、`README.md`、`config.example.json`、安装脚本或源码/依赖缓存。
 - [ ] `install.env`（UTF-8 BOM + CRLF）含 `INSTALL_FORMAT=1`、`INSTALL_KIND=windows`、`INSTALL_DIR`、`APP_DIR`、`DATA_DIR`、`CONNECTOR_DATA_DIR`、`CONNECTOR_PORT`、`MCP_PORT`、`CONTROL_ENTRY`、`SOURCE_VERSION`、`SOURCE_COMMIT`、`UPDATED_AT`、`GLOBAL_CLI_PATH`、`GLOBAL_CLI_HELPER`、`CLI_DIR`、`PATH_ENTRY_ADDED`、`CA_TRUST_STATE`、`CA_TRUST_STORE`；不含 `SKILLS_DIR`、PAT、连接器凭据或私钥。`CONNECTOR_PORT`/`MCP_PORT` 与 setup 实际写入的 `connector.json` 一致（安装器 setup 后回读校准）。
 - [ ] **端口预检与交互重输**：安装前停旧服务后校验 HTTPS/MCP 两端口范围、不相等且可用；交互式安装分别询问 HTTPS 端口与 MCP 端口，冲突或非法时提示重输；非交互/显式参数冲突直接报错；升级未传 `-ListenPort`/`-McpPort` 时沿用已有端口。
+- [ ] **当前安装/配置状态**：交互式重装/更新在端口与冲突提示前显示当前安装/配置摘要（已安装版本、中心地址、HTTPS/MCP 端口、托盘状态、全局 CLI、系统信任记录、保留或重新 setup 策略）；`install-connector-windows.ps1 -Status` 可单独查看后退出且不修改安装；摘要不包含 PAT、连接器凭据或私钥。
 - [ ] `install-info.txt` 为中文非秘密摘要，含安装/数据目录、控制入口、全局 CLI、当前指针、托盘、卸载命令（默认保留数据）、系统信任状态/手工命令与常用命令。
 - [ ] **全局 CLI 位置与 PATH**：默认优先 `%LOCALAPPDATA%\Microsoft\WindowsApps`（若存在且位于 HKCU 用户 `Path`）；否则使用 HKCU 用户 `Path` 中首个存在、非重解析点、可写的目录；都不可用时回退创建 `<InstallDir>\bin`，将其追加到 HKCU `Path` 并提示重新打开终端。确认 HKCU `Path` 原有值、顺序、空项与 `REG_EXPAND_SZ`/`REG_SZ` 类型保持不变，未重复追加，未使用 `setx`。
 - [ ] 重新打开终端后 `Get-Command feedstock-connector` 指向 `<cli-dir>\feedstock-connector.cmd`；`<cli-dir>` 同时存在配套 `feedstock-connector-cli.ps1`（UTF-8 BOM + CRLF，首行 `# feedstock-connector-managed: v1`）。

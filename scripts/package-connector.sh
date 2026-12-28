@@ -176,9 +176,9 @@ mkdir -p "$OUT_DIR"
 if [ "$BUILD" -eq 1 ] && [ "$REBUILD" -eq 0 ] && [ "$SMOKE" -eq 0 ]; then
   if connector_packages_reusable; then
     log "已有与当前项目状态一致的目标平台连接器包，跳过构建与校验（目标: ${TARGET_PLATFORM}）"
-    if [ "$WANT_LINUX" -eq 1 ]; then printf '  Linux:   %s\n' "${FINAL_TAR#$ROOT/}" >&2; fi
-    if [ "$WANT_WINDOWS" -eq 1 ]; then printf '  Windows: %s\n' "${FINAL_ZIP#$ROOT/}" >&2; fi
-    printf '  package-info: %s\n' "${OUT_DIR#$ROOT/}/package-info.txt" >&2
+    if [ "$WANT_LINUX" -eq 1 ]; then printf '  Linux:   %s\n' "$FINAL_TAR" >&2; fi
+    if [ "$WANT_WINDOWS" -eq 1 ]; then printf '  Windows: %s\n' "$FINAL_ZIP" >&2; fi
+    printf '  package-info: %s\n' "$OUT_DIR/package-info.txt" >&2
     exit 0
   fi
 fi
@@ -233,11 +233,11 @@ fi
 
 if [ "$WANT_LINUX" -eq 1 ]; then
   cp -f "$CONNECTOR_TAR" "$FINAL_TAR"
-  ok "使用 Linux 打包产物: ${CONNECTOR_TAR#$ROOT/} → ${FINAL_TAR#$ROOT/}"
+  ok "使用 Linux 打包产物: $CONNECTOR_TAR → $FINAL_TAR"
 fi
 if [ "$WANT_WINDOWS" -eq 1 ]; then
   cp -f "$CONNECTOR_ZIP" "$FINAL_ZIP"
-  ok "使用 Windows 打包产物: ${CONNECTOR_ZIP#$ROOT/} → ${FINAL_ZIP#$ROOT/}"
+  ok "使用 Windows 打包产物: $CONNECTOR_ZIP → $FINAL_ZIP"
 fi
 
 SIZE=""
@@ -248,13 +248,13 @@ if [ "$WANT_LINUX" -eq 1 ]; then
   [ -s "$FINAL_TAR" ] || die "Linux 连接器包生成失败"
   SIZE="$(stat -c %s "$FINAL_TAR" 2>/dev/null || wc -c <"$FINAL_TAR")"
   SHA="$(sha256sum "$FINAL_TAR" | awk '{print $1}')"
-  ok "Linux 包: ${FINAL_TAR#$ROOT/}（${SIZE} 字节，sha256=${SHA}）"
+  ok "Linux 包: $FINAL_TAR（${SIZE} 字节，sha256=${SHA}）"
 fi
 if [ "$WANT_WINDOWS" -eq 1 ]; then
   [ -s "$FINAL_ZIP" ] || die "Windows 连接器包生成失败"
   WIN_SIZE="$(stat -c %s "$FINAL_ZIP" 2>/dev/null || wc -c <"$FINAL_ZIP")"
   WIN_SHA="$(sha256sum "$FINAL_ZIP" | awk '{print $1}')"
-  ok "Windows 包: ${FINAL_ZIP#$ROOT/}（${WIN_SIZE} 字节，sha256=${WIN_SHA}）"
+  ok "Windows 包: $FINAL_ZIP（${WIN_SIZE} 字节，sha256=${WIN_SHA}）"
 fi
 
 # ---------------------------------------------------------------------------
@@ -386,21 +386,21 @@ fi
 {
   echo "platform_selection: ${TARGET_PLATFORM}"
   if [ "$WANT_LINUX" -eq 1 ]; then
-    echo "tar: ${FINAL_TAR#$ROOT/}"
+    echo "tar: $FINAL_TAR"
     echo "platform: ${PLATFORM}"
     echo "size_bytes: ${SIZE}"
     echo "sha256: ${SHA}"
-    echo "root: ${TOP#$ROOT/}"
-    echo "wrapper: ${WRAPPER#$ROOT/}"
-    echo "cli_js: ${CLI_JS#$ROOT/}"
-    echo "server_js: ${SERVER_JS#$ROOT/}"
+    echo "root: $TOP"
+    echo "wrapper: $WRAPPER"
+    echo "cli_js: $CLI_JS"
+    echo "server_js: $SERVER_JS"
     echo "help_ok: true"
     echo "installer_help_ok: true"
     echo "setup_help_ok: true"
     echo "serve_help_ok: true"
   fi
   if [ "$WANT_WINDOWS" -eq 1 ]; then
-    echo "windows_zip: ${FINAL_ZIP#$ROOT/}"
+    echo "windows_zip: $FINAL_ZIP"
     echo "windows_platform: windows-x64"
     echo "windows_size_bytes: ${WIN_SIZE}"
     echo "windows_sha256: ${WIN_SHA}"
@@ -501,7 +501,7 @@ PY
     then online=1; break; fi
     sleep 0.5
   done
-  [ "$online" -eq 1 ] || die "解压后的连接器未在中心显示 online（日志: ${SMOKE_LOG#$ROOT/}）"
+  [ "$online" -eq 1 ] || die "解压后的连接器未在中心显示 online（日志: $SMOKE_LOG）"
   ok "解压后的连接器已上线（中心 online=true）"
 
   # 构造 `研发知识库` 的接入请求（与 E2E 当前快照一致 → 期望 unchanged；不改变中心状态）。
@@ -554,10 +554,10 @@ PY
     echo "smoke: ok"
     echo "connector_online: true"
     echo "cli_ingest_status: unchanged"
-    echo "smoke_storage: ${SMOKE_STORAGE#$ROOT/}"
-    echo "smoke_log: ${SMOKE_LOG#$ROOT/}"
+    echo "smoke_storage: $SMOKE_STORAGE"
+    echo "smoke_log: $SMOKE_LOG"
   } >>"$OUT_DIR/package-info.txt"
   ok "连接器包冒烟完成（启动/上线/接入/停止）"
 fi
 
-echo "package-connector: 完成；验证摘要见 ${OUT_DIR#$ROOT/}/package-info.txt"
+echo "package-connector: 完成；验证摘要见 $OUT_DIR/package-info.txt"

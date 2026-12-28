@@ -72,6 +72,7 @@ export const WINDOWS_EXTRA_ENTRIES = [
 export const WINDOWS_BOM_ENTRIES = [
   'connector.ps1',
   'feedstock-connector-cli.ps1',
+  'feedstock-connector-tray.ps1',
   'install-connector-windows.ps1',
   'uninstall-connector-windows.ps1',
 ];

@@ -1399,6 +1399,10 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Start-Process',
     'ShowBalloonTip',
     'Start with Windows',
+    'Copy MCP server info',
+    'NotifyStarted',
+    'Get-McpEndpoint',
+    'Set-Clipboard',
     'WScript.Shell',
   ]) {
     if (!trayPs1.includes(required)) throw new Error(`Windows feedstock-connector-tray.ps1 missing ${required}`);
@@ -1418,6 +1422,7 @@ async function verifyWindows(zipPath: string): Promise<VerifyResult> {
     'Startup',
     'feedstock-connector-tray.ps1',
     '[switch]$Start',
+    '-NotifyStarted',
     '[string]$CliDir',
     '[switch]$ForceCli',
     'Start with Windows',

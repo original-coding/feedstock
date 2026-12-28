@@ -1277,10 +1277,11 @@ try {
 
   $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $trayArgs = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $TrayScript + '" -InstallDir "' + $InstallDir + '"'
+  $trayNotifyArgs = $trayArgs + ' -NotifyStarted'
   $programs = [Environment]::GetFolderPath('Programs')
   if ($programs) {
     New-Item -ItemType Directory -Force -Path $programs | Out-Null
-    New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray'
+    New-Shortcut -Path (Join-Path $programs 'feedstock-connector-tray.lnk') -Target $powershell -Arguments $trayNotifyArgs -WorkingDirectory $InstallDir -Description 'feedstock connector tray'
     $uninstallArgs = '-NoProfile -ExecutionPolicy Bypass -File "' + $UninstallScript + '" -InstallDir "' + $InstallDir + '"'
     New-Shortcut -Path (Join-Path $programs 'Uninstall feedstock connector.lnk') -Target $powershell -Arguments $uninstallArgs -WorkingDirectory $InstallDir -Description 'Uninstall feedstock connector'
   }
@@ -1382,14 +1383,14 @@ try {
     "版本:         $version",
     "Commit:       $commit",
     '托盘启动:     开始菜单快捷方式或 app\feedstock-connector-tray.cmd（用户启动）',
-    '自动启动:     可选：安装时传 -AutoStart，或托盘菜单 "Start with Windows"'
+    '自动启动:     可选：安装时传 -AutoStart，或托盘菜单 "随 Windows 启动/Start with Windows"'
   )
   [System.IO.File]::WriteAllText((Join-Path $InstallDir 'install-info.txt'), (($infoLines -join "`r`n") + "`r`n"), $utf8Bom)
 
   Write-Pointer -InstallDir $InstallDir
 
   if ($Start) {
-    Start-Process -FilePath $powershell -ArgumentList $trayArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
+    Start-Process -FilePath $powershell -ArgumentList $trayNotifyArgs -WindowStyle Hidden -WorkingDirectory $InstallDir
     Start-Sleep -Milliseconds 500
   }
 

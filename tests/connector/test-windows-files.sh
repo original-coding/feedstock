@@ -112,6 +112,7 @@ function main() {
   const expectedBomEntries = [
     'connector.ps1',
     'feedstock-connector-cli.ps1',
+    'feedstock-connector-tray.ps1',
     'install-connector-windows.ps1',
     'uninstall-connector-windows.ps1',
   ];
@@ -152,6 +153,7 @@ function main() {
   const connectorPs1 = readWindowFile('connector.ps1');
   const cliCmd = readWindowFile('feedstock-connector-cli.cmd');
   const cliPs1 = readWindowFile('feedstock-connector-cli.ps1');
+  const trayPs1 = readWindowFile('feedstock-connector-tray.ps1');
   const installCmd = readWindowFile('install-connector-windows.cmd');
   const installPs1 = readWindowFile('install-connector-windows.ps1');
   const uninstallCmd = readWindowFile('uninstall-connector-windows.cmd');
@@ -429,12 +431,24 @@ function main() {
     '--volumes',
   ], 'install: 无 SKILL 逻辑、无 setx/Windows Service/数据卷删除');
 
+  checkContains(trayPs1.text, [
+    'NotifyStarted',
+    'Copy MCP server info',
+    '复制 MCP 服务器信息',
+    'Get-McpEndpoint',
+    'Set-Clipboard',
+    'Show-ConnectorStatus',
+    'MessageBox',
+    'Start with Windows',
+  ], 'tray: 中英文菜单、可见状态、启动提示、复制 MCP 配置与已有实例提示');
   checkContains(installPs1.text, [
     'WScript.Shell',
     'Startup',
     'Uninstall feedstock connector.lnk',
     'feedstock-connector-tray.ps1',
     'Start with Windows',
+    '$trayNotifyArgs',
+    '-NotifyStarted',
     'InstallLocation',
     'UninstallString',
     'QuietUninstallString',

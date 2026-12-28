@@ -205,6 +205,7 @@ test('Windows cmd and PowerShell entries locate the bundled runtime and forward 
 const WINDOWS_UTF8_PS1 = new Set([
   'connector.ps1',
   'feedstock-connector-cli.ps1',
+  'feedstock-connector-tray.ps1',
   'install-connector-windows.ps1',
   'uninstall-connector-windows.ps1',
 ]);
@@ -234,7 +235,7 @@ test('Windows tray, control-entry, global-CLI and install/update entries carry W
   );
   assert.deepEqual(
     WINDOWS_BOM_ENTRIES.slice().sort(),
-    ['connector.ps1', 'feedstock-connector-cli.ps1', 'install-connector-windows.ps1', 'uninstall-connector-windows.ps1'].sort(),
+    ['connector.ps1', 'feedstock-connector-cli.ps1', 'feedstock-connector-tray.ps1', 'install-connector-windows.ps1', 'uninstall-connector-windows.ps1'].sort(),
   );
   for (const name of WINDOWS_EXTRA_ENTRIES) {
     const { raw, text, hasBom } = readWindowsEntry(name);
@@ -254,7 +255,18 @@ test('Windows tray, control-entry, global-CLI and install/update entries carry W
   }
 
   const tray = readWindowsEntry('feedstock-connector-tray.ps1').text;
-  for (const needle of ['NotifyIcon', 'Application]::Run', 'runtime\\node.exe', 'connector.json', 'ShowBalloonTip']) {
+  for (const needle of [
+    'NotifyIcon',
+    'Application]::Run',
+    'runtime\\node.exe',
+    'connector.json',
+    'ShowBalloonTip',
+    'Copy MCP server info',
+    'NotifyStarted',
+    'Set-Clipboard',
+    'Get-McpEndpoint',
+    'Show-ConnectorStatus',
+  ]) {
     assert.ok(tray.includes(needle), `tray script should contain ${needle}`);
   }
   const trayCmd = readWindowsEntry('feedstock-connector-tray.cmd').text;

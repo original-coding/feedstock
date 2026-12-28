@@ -311,12 +311,14 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 bash scripts/package-connector.sh                  # 构建 + 打包 Linux tar.gz 与 Windows zip + 解压/校验
 bash scripts/package-connector.sh --platform windows  # 只构建/验证 Windows zip
 bash scripts/package-connector.sh --platform linux    # 只构建/验证 Linux tar.gz
+bash scripts/package-connector.sh --rebuild           # 忽略已有兼容产物，强制重新构建
 bash scripts/package-connector.sh --smoke          # 额外用解压后的 Linux 包启动连接器并对既有项目做一次真实接入（需已跑完后端 E2E；需 Linux 包）
 bash scripts/package-connector.sh --no-build       # 复用 dist-package/ 已有产物，重新运行 verify-package 并核对入口
 ```
 
 - 打包由 `src/connector` 的 `package.mjs` 完成：构建 `dist/`、下载并按官方 `SHASUMS256.txt` 校验 Node LTS 运行时（默认 `v22.22.2`，缓存于 `src/connector/tmp/node-runtime-cache/`）、按 `--platform <all|linux|windows>` 打包目标平台、运行 `scripts/verify-package.ts`。默认 `all` 构建两个平台；单平台构建不会下载或要求另一个平台的运行时/产物。网络不可用且缓存不完整时明确报错并非零退出；`FEEDSTOCK_NODE_MIRROR` / `NODE_DIST_MIRROR` 可指定镜像源。
 - 产物位于 `tmp/connector-package/feedstock-connector-linux-<arch>.tar.gz` 与 `tmp/connector-package/feedstock-connector-windows-x64.zip`（本次只生成/校验所选择的平台，未选择的平台不会构建）；解压验证摘要写入 `tmp/connector-package/package-info.txt`（包含 `platform_selection`、已选平台的大小/hash、入口路径、对应结构校验结果与可选冒烟结果；不含秘密）。
+- 默认构建前检查 `tmp/connector-package/` 目标平台产物及 `package-info.txt`：若包内 `BUILD-INFO.json` 的 commit 与当前 HEAD 在连接器包相关路径上无差异、且这些路径没有未提交改动，则直接复用并跳过构建/校验；用 `--rebuild` 强制重建。`--no-build` 仍按原语义复用 `dist-package/` 产物并重新校验。
 - Linux 包内含 `runtime/bin/node`、`bin/feedstock-connector`（包内 wrapper，支持 `setup`/`serve`/`ingest`）以及顶层 5 个脚本 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`connector-ca-trust.sh`；Windows 包内含根目录 `feedstock-connector.cmd`/`.ps1`（包内应用入口）、`connector.cmd`/`.ps1`（实例控制入口）、`feedstock-connector-cli.cmd`/`.ps1`（全局 CLI 模板）、`feedstock-connector-tray.cmd`/`.ps1`、`install-connector-windows.cmd`/`.ps1`、`uninstall-connector-windows.cmd`/`.ps1`、`bin/feedstock-connector.cjs` 与 `runtime/node.exe`。两包均含 `dist/`、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json`；不包含 `skills/`、`node_modules`、测试、源码、秘密或构建机路径。
 - Linux 验证项：解压与包内容/哈希检查、顶层安装器/全局 CLI 模板断言与 `install-connector.sh --help` → `--help`/`--version`/`setup --help`/`serve --help`/`ingest --help` → 独立包安装器全生命周期（布局、`install.env`、全局 CLI、指针、`status`/`info`、启停、升级保留数据、卸载）→ 对 fake 中心非交互 `setup`（含 `--mcp-port`）→ `serve`（HTTPS 与 MCP HTTP 回环监听）、心跳、`ingest`、停止与日志脱敏 → ticket 核销与取数 → 写入摘要。`download` 与 `mcp config` 由 `tests/connector/test-*.sh` 与 `src/connector/test/download.test.ts` 覆盖；本地 HTTP `/mcp` 由其连接器单测与实栈门禁覆盖。Windows 验证项：归档结构、运行时 PE 与哈希、官方校验和链、CLI/控制入口/全局 CLI/托盘/安装与卸载脚本内容与编码、与 Linux 包共享文件一致性、用宿主 Node 交叉验证 launcher 的参数转发/带空格路径/退出码；Windows 原生执行在 Linux 上标记跳过，不计为通过。
 - `--smoke` 使用的解压后入口与验证摘要以 `package-info.txt` 为准；解压校验包含启动连接器 → 中心显示 online → 包内 CLI 完成一次 `unchanged` 接入 → 停止。

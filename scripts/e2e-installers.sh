@@ -421,7 +421,9 @@ build_connector_package() {
   fi
   if [ "$need_build" -eq 1 ]; then
     log "构建连接器 Linux/Windows 自包含包（npm run package + verify-package）..."
-    if ! bash "$ROOT/scripts/package-connector.sh" >"$WORK_DIR/logs/package-connector.log" 2>&1; then
+    local -a pkg_args=()
+    [ "$REBUILD_CONNECTOR" -eq 1 ] && pkg_args+=(--rebuild)
+    if ! bash "$ROOT/scripts/package-connector.sh" "${pkg_args[@]}" >"$WORK_DIR/logs/package-connector.log" 2>&1; then
       local tail_txt
       tail_txt="$(tail -n 25 "$WORK_DIR/logs/package-connector.log" 2>/dev/null | tr '\n' ' ' | cut -c1-500)"
       die "连接器包构建/校验失败: ${tail_txt}"

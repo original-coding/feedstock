@@ -658,7 +658,7 @@ function main() {
     const winRequiredBlock = winRequiredStart >= 0 && winRequiredEnd > winRequiredStart
       ? packageScript.slice(winRequiredStart, winRequiredEnd)
       : '';
-    checkContains(packageScript, ['--platform', 'WANT_LINUX', 'WANT_WINDOWS'], 'package-connector.sh: 支持按 --platform 选择目标平台');
+    checkContains(packageScript, ['--platform', '--rebuild', 'WANT_LINUX', 'WANT_WINDOWS', 'connector_packages_reusable'], 'package-connector.sh: 支持按 --platform 选择目标平台，并复用兼容历史构建');
     checkContains(winRequiredBlock, [
       'connector.cmd',
       'connector.ps1',

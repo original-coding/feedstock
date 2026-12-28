@@ -2,15 +2,18 @@
 # 构建连接器自包含安装包（Linux tar.gz + Windows zip，可按平台单独构建）并验证。
 #
 # 用法：
-#   bash scripts/package-connector.sh [--platform <all|linux|windows>] [--smoke] [--no-build]
+#   bash scripts/package-connector.sh [--platform <all|linux|windows>] [--rebuild] [--smoke] [--no-build]
 #
 #   （默认）    构建 dist、下载并校验官方 Node LTS 运行时、打包目标平台、运行 verify-package；随后复制到
 #               tmp/connector-package/。默认 all（Linux + Windows）；linux/windows 只构建并验证一个平台。
 #   --platform  目标平台：all（默认）、linux 或 windows。单平台构建不会要求另一个平台的产物。
+#   --rebuild   忽略已有兼容产物，强制重新构建所选平台。
 #   --smoke     额外用解压后的 Linux 包启动连接器并对既有 `研发知识库` 执行一次真实接入（需已完成
 #               scripts/e2e-backend.sh / scripts/e2e.sh 且栈健康；会临时占用 9443 并在结束时停止；需要 Linux 包）。
 #   --no-build  跳过 npm 构建/打包，复用 src/connector/dist-package/ 已有产物（仅检查目标平台），
 #               并重新运行 verify-package。
+#   默认行为：若 tmp/connector-package/ 中已有与当前项目状态（HEAD 与相关文件）一致的目标平台产物和
+#               package-info，则跳过构建、校验与冒烟；用 --rebuild 强制重建。
 #
 # 运行时默认 Node v22.22.2（FEEDSTOCK_NODE_VERSION 可覆盖）；下载校验官方 SHASUMS256.txt 并缓存到
 # src/connector/tmp/node-runtime-cache/；FEEDSTOCK_NODE_MIRROR / NODE_DIST_MIRROR 可指定镜像源。
@@ -24,6 +27,7 @@ source "$SCRIPT_DIR/lib.sh"
 
 SMOKE=0
 BUILD=1
+REBUILD=0
 TARGET_PLATFORM="all"
 OUT_DIR="$ROOT/tmp/connector-package"
 CONNECTOR_VERSION="$(node -e 'const p=require(process.argv[1]); process.stdout.write(p.version || "")' "$ROOT/src/connector/package.json" 2>/dev/null || true)"
@@ -39,6 +43,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --platform) TARGET_PLATFORM="${2:?--platform 需要参数}"; shift 2 ;;
     --platform=*) TARGET_PLATFORM="${1#--platform=}"; shift ;;
+    --rebuild) REBUILD=1; shift ;;
     --smoke) SMOKE=1; shift ;;
     --no-build) BUILD=0; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -60,6 +65,9 @@ esac
 if [ "$SMOKE" -eq 1 ] && [ "$WANT_LINUX" -ne 1 ]; then
   die "--smoke 需要 Linux 包；请使用 --platform all 或 --platform linux"
 fi
+if [ "$REBUILD" -eq 1 ] && [ "$BUILD" -eq 0 ]; then
+  die "--rebuild 与 --no-build 不能同时使用"
+fi
 
 require_cmd node npm sha256sum
 if [ "$WANT_LINUX" -eq 1 ]; then require_cmd tar; fi
@@ -68,6 +76,87 @@ if [ "$SMOKE" -eq 1 ]; then require_cmd python3; fi
 PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 FINAL_TAR="$OUT_DIR/feedstock-connector-${PLATFORM}.tar.gz"
 FINAL_ZIP="$OUT_DIR/feedstock-connector-windows-x64.zip"
+
+# 决定连接器包内容/构建逻辑的路径：任一路径相对包内 BUILD-INFO 的 commit 或当前工作树有变化，
+# 都视为旧包，需要重新构建。与 scripts/e2e-installers.sh 的检查保持同源，并补充 agent 工具输入。
+CONNECTOR_PKG_PATHS=(
+  src/connector
+  scripts/install-connector.sh
+  scripts/install-connector-standalone.sh
+  scripts/connector-control.sh
+  scripts/connector-cli.sh
+  scripts/connector-cli-install.sh
+  scripts/connector-ca-trust.sh
+  scripts/package-connector.sh
+  scripts/build-agent-cli.sh
+  src/internal/agentcli
+  src/cmd/feedstock-connector-download
+  src/cmd/feedstock-connector-ingest
+  go.mod
+  go.sum
+  docs/connector.md
+  docs/connector-setup.md
+  docs/connector-container.md
+  docs/mcp.md
+)
+
+connector_package_commit() {
+  local archive="$1" member json=""
+  case "$archive" in
+    *.tar.gz)
+      member="$(tar -tzf "$archive" 2>/dev/null | grep -m1 '/BUILD-INFO.json$' || true)"
+      [ -n "$member" ] || return 1
+      json="$(tar -xOzf "$archive" "$member" 2>/dev/null || true)"
+      ;;
+    *.zip)
+      json="$(python3 - "$archive" <<'PY'
+import sys, zipfile
+try:
+    with zipfile.ZipFile(sys.argv[1]) as zf:
+        for name in zf.namelist():
+            if name.endswith('/BUILD-INFO.json'):
+                sys.stdout.buffer.write(zf.read(name))
+                break
+except Exception:
+    pass
+PY
+      )" || return 1
+      ;;
+    *) return 1 ;;
+  esac
+  [ -n "$json" ] || return 1
+  printf '%s' "$json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);if(j.commit)process.stdout.write(String(j.commit));}catch{}})'
+}
+
+connector_package_compatible() {
+  local archive="$1" commit
+  commit="$(connector_package_commit "$archive")" || return 1
+  [ -n "$commit" ] || return 1
+  git -C "$ROOT" cat-file -e "${commit}^{commit}" 2>/dev/null || return 1
+  git -C "$ROOT" diff --quiet "$commit" HEAD -- "${CONNECTOR_PKG_PATHS[@]}" 2>/dev/null || return 1
+  [ -z "$(git -C "$ROOT" status --porcelain -- "${CONNECTOR_PKG_PATHS[@]}" 2>/dev/null || true)" ] || return 1
+  return 0
+}
+
+connector_package_info_ready() {
+  [ -f "$OUT_DIR/package-info.txt" ] || return 1
+  if [ "$WANT_LINUX" -eq 1 ]; then grep -q '^tar:' "$OUT_DIR/package-info.txt" || return 1; fi
+  if [ "$WANT_WINDOWS" -eq 1 ]; then grep -q '^windows_zip:' "$OUT_DIR/package-info.txt" || return 1; fi
+  return 0
+}
+
+connector_packages_reusable() {
+  if [ "$WANT_LINUX" -eq 1 ]; then
+    [ -s "$FINAL_TAR" ] || return 1
+    connector_package_compatible "$FINAL_TAR" || return 1
+  fi
+  if [ "$WANT_WINDOWS" -eq 1 ]; then
+    [ -s "$FINAL_ZIP" ] || return 1
+    connector_package_compatible "$FINAL_ZIP" || return 1
+  fi
+  connector_package_info_ready || return 1
+  return 0
+}
 
 cleanup() {
   if [ -n "$SMOKE_PID" ] && kill -0 "$SMOKE_PID" 2>/dev/null; then
@@ -82,6 +171,17 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$OUT_DIR"
+
+# 已有与当前项目状态一致的构建时直接跳过，避免重复构建；--rebuild 可强制重建。
+if [ "$BUILD" -eq 1 ] && [ "$REBUILD" -eq 0 ] && [ "$SMOKE" -eq 0 ]; then
+  if connector_packages_reusable; then
+    log "已有与当前项目状态一致的目标平台连接器包，跳过构建与校验（目标: ${TARGET_PLATFORM}）"
+    if [ "$WANT_LINUX" -eq 1 ]; then printf '  Linux:   %s\n' "${FINAL_TAR#$ROOT/}" >&2; fi
+    if [ "$WANT_WINDOWS" -eq 1 ]; then printf '  Windows: %s\n' "${FINAL_ZIP#$ROOT/}" >&2; fi
+    printf '  package-info: %s\n' "${OUT_DIR#$ROOT/}/package-info.txt" >&2
+    exit 0
+  fi
+fi
 
 # ---------------------------------------------------------------------------
 # 1. 构建/打包（src/connector 的 npm run package：build + 两个平台打包 + verify-package）

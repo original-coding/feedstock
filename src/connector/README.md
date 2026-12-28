@@ -168,7 +168,7 @@ npm run verify-package   # 重新校验 dist-package/ 下最新的 Linux/Windows
 - `npm run package` 默认构建 `all`（Linux + Windows）；`--platform linux` / `--platform windows` 只构建并校验一个平台。运行时默认内置官方 Node LTS `22.22.2`；可用 `FEEDSTOCK_NODE_VERSION` 覆盖。运行时压缩包缓存在 `src/connector/tmp/node-runtime-cache/`，每次构建都会重新核对 SHA-256；不匹配会丢弃并重下。网络不可用且缓存不完整时打包明确失败并非零退出，不会静默省略所请求的平台包。镜像源按 `FEEDSTOCK_NODE_MIRROR` / `NODE_DIST_MIRROR`（逗号分隔）→ nodejs.org → npmmirror → TUNA 顺序尝试。
 - `scripts/package.mjs` 依赖 `git`（记录 commit，缺失时记为 `unknown`）；Linux 目标需要 `tar`，Windows 目标需要 `python3`（创建/检查 zip）。
 - 校验脚本 `scripts/verify-package.ts`：Linux 包执行完整校验（`--help`/`--version`/`setup --help`、顶层安装器/控制入口/全局 CLI 模板、独立包安装器全生命周期：布局/`install.env`/全局 CLI/指针/`status`/`info`/启停/升级保留数据/卸载、非交互 `setup`、`serve`/心跳/`ingest`/ticket 核销与取数、停止与日志脱敏、包内无 `skills/`）；Windows 包检查归档结构、运行时/文件哈希、官方校验和链、脚本内容与编码、launcher 转发；Windows 原生执行在 Linux 上明确标记为跳过，不计为通过。`download`/`mcp config` 与本地 HTTP `/mcp` 由 `src/connector/test/mcp*.test.ts`、`download.test.ts` 与 `tests/connector/test-*.sh` 及部署实栈覆盖，`verify-package` 不单独调用它们。
-- 仓库根 `bash scripts/package-connector.sh` 会把产物复制到 `tmp/connector-package/` 并写入验证摘要；`--platform <all|linux|windows>` 选择平台（默认 `all`），`--smoke` 额外对既有开发栈执行一次真实接入（需要 Linux 包），`--no-build` 复用 `dist-package/` 已有目标平台产物并重新校验。
+- 仓库根 `bash scripts/package-connector.sh` 会把产物复制到 `tmp/connector-package/` 并写入验证摘要；`--platform <all|linux|windows>` 选择平台（默认 `all`），`--smoke` 额外对既有开发栈执行一次真实接入（需要 Linux 包），`--no-build` 复用 `dist-package/` 已有目标平台产物并重新校验。默认在 `tmp/connector-package/` 已有与当前 HEAD/相关路径一致的包时跳过构建；`--rebuild` 强制重建。
 - 测试位于 `src/connector/test/`，仓库根 `tests/connector/` 覆盖全局 CLI、实例控制入口、安装器与 SKILL 包；说明见仓库 `tests/connector/README.md`。测试不进入交付包。
 
 ## 平台与验证状态

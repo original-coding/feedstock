@@ -475,6 +475,7 @@ npm run verify-package
 `npm run package`：
 
 - 默认 `--platform all`；也可用 `-- --platform linux` / `-- --platform windows` 只构建并校验一个平台，不下载或要求另一平台的运行时/产物。
+- 仓库根 `scripts/package-connector.sh` 默认先检查 `tmp/connector-package/`：若已有目标平台包且包内 `BUILD-INFO.json` 的 commit 与当前 HEAD、相关路径工作树状态一致，则跳过构建；`--rebuild` 强制重建。
 - 按目标平台产出 `dist-package/feedstock-connector-<version>-linux-x64.tar.gz` 和/或 `dist-package/feedstock-connector-<version>-windows-x64.zip`（不提交，`dist-package/` 已 gitignore）。
 - 两个包都内置官方 Node LTS 运行时（默认 `v22.22.2`，`FEEDSTOCK_NODE_VERSION` 可覆盖）：Linux 为 `runtime/bin/node`，Windows 为 `runtime/node.exe`；均附带 `runtime/LICENSE`。运行时不使用构建机 `process.execPath`，而是从 nodejs.org 或镜像下载官方归档，按官方 `SHASUMS256.txt` 校验 SHA-256 后缓存到 `src/connector/tmp/node-runtime-cache/`；每次构建重新核对缓存，不匹配则丢弃重下。网络不可用且缓存不完整时非零失败、明确报错，不会静默省略所请求的平台包。`FEEDSTOCK_NODE_MIRROR`/`NODE_DIST_MIRROR`（逗号分隔）可指定优先镜像，`FEEDSTOCK_NODE_OFFLINE=1` 仅使用缓存。
 - 平台内容：`dist/`（含 `server.js`、`cli.js`、`instance.js` 等）、`config.example.json`、`README.md`、`docs/connector.md`、`docs/connector-setup.md`、`BUILD-INFO.json` 与两个 agent 工具（`feedstock-connector-download`、`feedstock-connector-ingest`；Windows 为 `.exe`）；不包含 `skills/`、`node_modules`、测试、TypeScript 源码、秘密文件或构建机绝对路径。

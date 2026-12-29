@@ -277,7 +277,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像（本机已有） |
+| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像；中心离线包以 `feedstock-postgres:<release-version>` 打包并由安装器写入 `center.env` |
 | `NODE_IMAGE` / `RUNTIME_IMAGE` | `node:20-slim` | 构建阶段与运行阶段基础镜像 |
 | `CENTER_IMAGE` / `EMBEDDING_IMAGE` | `feedstock-center:local` / `feedstock-embedding:local` | 本地构建镜像名 |
 | `GO_DOWNLOAD_URL` | `https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz` | Go 工具链下载地址（Dockerfile 内） |
@@ -575,7 +575,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 ## 11. 端口、网络与跨设备取数
 
 - 宿主机对外：仅 `center` 的 `${CENTER_PORT:-8443}`（HTTPS）与连接器的 `9443`（HTTPS，单端口）。
-- `db`（5432）与 `embedding`（8080）不发布端口；仅在 Compose 内部网络 `feedstock` 内可达。不要在 Compose 中为它们添加 `ports`。
+- `db`（5432）与 `embedding`（8080）不发布端口；仅在 Compose 内部网络 `feedstock` 内可达。不要在 Compose 中为它们添加 `ports`；中心独立安装与离线包同样保持 `db` 不发布端口，避免与宿主或其他栈的 5432 冲突。
 - 连接器单端口同时承载：
   - `POST /v1/projects/ingest`：本机接入，仅接受回环直连；需要用户 PAT + 连接器凭据；非回环来源一律 `403 access.denied`（不信任 `X-Forwarded-For`/`Forwarded`）。
   - `POST /v1/files/content?file_id=`：跨设备取数；`Authorization: Bearer <ticket>`；连接器先向中心核销，中心二次校验通过后才流式返回原文；支持 CORS（`allowed_origins`）、`Content-Disposition`、`X-Feedstock-Content-Hash`；不支持 Range/多文件/ZIP；不回传下载结果。
@@ -594,7 +594,7 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | 现象 | 可能原因 | 处理 |
 | --- | --- | --- |
 | `dev-up.sh` 报 Docker 连接失败 | Docker 未启动/无权限；`$HOME/.docker` 只读导致 buildx 失败 | 启动 Docker；脚本已自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，手动命令时也设置该变量 |
-| 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；本机应已有 `pgvector/pgvector:pg16`、`node:20-slim`、`python:3.12-slim` |
+| 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；源码构建/开发栈的本机应已有 `node:20-slim`、`python:3.12-slim`（离线中心包已含数据库镜像，源码构建仍需数据库镜像或网络） |
 | center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对，或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/logs/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
 | health 正常但浏览器提示证书不受信任 | 未信任测试 CA/浏览器缓存了旧会话 | 运行 `scripts/windows-demo-setup.ps1`（Windows）或导入 `docker/certs/test-ca.crt` 后完全重启浏览器；`--force` 只重签叶子，无需重装 CA |

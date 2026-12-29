@@ -79,6 +79,20 @@ def check_package_manifest() -> None:
     ok("容器包文件清单共享且包含两个 agent 工具")
 
 
+def check_center_offline_db_image() -> None:
+    require_contains("scripts/package-center-offline.sh", "images/db.tar", "中心离线包数据库镜像")
+    require_contains("scripts/package-center-offline.sh", "IMAGE_DB_NAME", "中心离线包数据库镜像清单")
+    require_contains("scripts/install-center.sh", "OFFLINE_DB_FILE", "中心安装器数据库离线镜像")
+    require_contains("scripts/install-center.sh", "IMAGE_DB_NAME", "中心安装器数据库离线镜像清单")
+    compose = (ROOT / "docker" / "compose.yaml").read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^  db:\n(.*?)(?=^  [A-Za-z0-9_-]+:)", compose)
+    if not match:
+        fail("docker/compose.yaml 找不到 db 服务")
+    if re.search(r"(?m)^\s+ports:\s*$", match.group(1)):
+        fail("docker/compose.yaml 的 db 服务不应发布宿主机端口")
+    ok("中心数据库镜像已纳入离线包且 db 不发布宿主机端口")
+
+
 def check_center_script_info() -> None:
     installer = (ROOT / "scripts" / "install-center.sh").read_text(encoding="utf-8")
     marker = "cat >\"$TARGET/center.sh\" <<'CENTER_SH_EOF'\n"
@@ -149,6 +163,7 @@ def check_center_script_info() -> None:
 def main() -> int:
     check_mcp_download_command()
     check_package_manifest()
+    check_center_offline_db_image()
     check_center_script_info()
     print("deploy-static: OK")
     return 0

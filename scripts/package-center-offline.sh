@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# 构建中心离线安装/更新包：安装/运行所需文件 + 预构建的 center/embedding 镜像（docker save）。
+# 构建中心离线安装/更新包：安装/运行所需文件 + 预构建的 center/embedding/数据库镜像（docker save）。
 #
 # 用法：
 #   bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
 #   - 先用 scripts/package-center.sh 从 git 已提交快照生成完整源码，仅用于构建 center/embedding 镜像
-#     （标签 feedstock-center:<version>、feedstock-embedding:<version>）。
+#     （标签 feedstock-center:<version>、feedstock-embedding:<version>）；
+#     数据库镜像取自 DB_IMAGE（默认 pgvector/pgvector:pg16），本机缺失时拉取，并以
+#     feedstock-postgres:<version> 打入离线包。
 #   - 最终发布包只含安装/运行所需文件（一级目录安装器、证书脚本、Compose、安装文档）与镜像；不含
 #     src/web/go.mod/go.sum/spec/Dockerfile 等源码构建文件，因此目标机不支持从源码构建镜像。
 #   - 镜像 docker save 到包内 images/。
@@ -101,6 +103,8 @@ PKG="$BUILD_SRC/feedstock-center-${VERSION}"
 
 CENTER_REF="feedstock-center:${VERSION}"
 EMBEDDING_REF="feedstock-embedding:${VERSION}"
+DB_SOURCE_REF="${DB_IMAGE:-pgvector/pgvector:pg16}"
+DB_REF="feedstock-postgres:${VERSION}"
 
 need_center=1
 need_embedding=1
@@ -113,6 +117,17 @@ if [ "$REBUILD" -eq 0 ]; then
     && [ "$(docker image inspect -f '{{.Architecture}}' "$EMBEDDING_REF" 2>/dev/null || true)" = "$ARCH" ]; then
     need_embedding=0
   fi
+fi
+
+if ! docker image inspect "$DB_SOURCE_REF" >/dev/null 2>&1; then
+  log "拉取数据库镜像 ${DB_SOURCE_REF}..."
+  docker pull "$DB_SOURCE_REF" >"$WORK/db-pull.log" 2>&1 || {
+    tail -n 20 "$WORK/db-pull.log" >&2 || true
+    die "数据库镜像拉取失败（请检查 Docker 网络或预先准备 DB_IMAGE=${DB_SOURCE_REF}）"
+  }
+fi
+if [ "$DB_SOURCE_REF" != "$DB_REF" ]; then
+  docker tag "$DB_SOURCE_REF" "$DB_REF" || die "无法标记数据库镜像: $DB_SOURCE_REF -> $DB_REF"
 fi
 
 if [ "$need_center" -eq 1 ]; then
@@ -157,7 +172,7 @@ else
   log "复用已有 embedding 镜像: ${EMBEDDING_REF}（架构 ${ARCH}）"
 fi
 
-for img in "$CENTER_REF" "$EMBEDDING_REF"; do
+for img in "$CENTER_REF" "$EMBEDDING_REF" "$DB_REF"; do
   img_arch="$(docker image inspect -f '{{.Architecture}}' "$img" 2>/dev/null || true)"
   [ "$img_arch" = "$ARCH" ] || die "镜像 $img 架构为 ${img_arch:-未知}，与目标 ${ARCH} 不一致"
 done
@@ -180,9 +195,10 @@ for req in install-center.sh scripts/gen-certs.sh docker/compose.yaml \
   [ -f "$RUNTIME_PKG/$req" ] || die "离线包缺少必需文件: $req"
 done
 
-log "保存镜像到安装包（center/embedding）..."
+log "保存镜像到安装包（center/embedding/db）..."
 docker save -o "$RUNTIME_PKG/images/center.tar" "$CENTER_REF" || die "docker save 中心镜像失败"
 docker save -o "$RUNTIME_PKG/images/embedding.tar" "$EMBEDDING_REF" || die "docker save embedding 镜像失败"
+docker save -o "$RUNTIME_PKG/images/db.tar" "$DB_REF" || die "docker save 数据库镜像失败"
 
 cat >"$RUNTIME_PKG/images/manifest.env" <<EOF
 IMAGE_FORMAT=1
@@ -191,6 +207,8 @@ IMAGE_CENTER_NAME=${CENTER_REF}
 IMAGE_CENTER_FILE=images/center.tar
 IMAGE_EMBEDDING_NAME=${EMBEDDING_REF}
 IMAGE_EMBEDDING_FILE=images/embedding.tar
+IMAGE_DB_NAME=${DB_REF}
+IMAGE_DB_FILE=images/db.tar
 EOF
 chmod 0644 "$RUNTIME_PKG/images/manifest.env"
 
@@ -208,6 +226,7 @@ images=1
 image_arch=${PLATFORM}
 image_center=${CENTER_REF}
 image_embedding=${EMBEDDING_REF}
+image_db=${DB_REF}
 EOF
 chmod 0644 "$RUNTIME_PKG/RELEASE-INFO"
 
@@ -225,7 +244,7 @@ tar -xzf "$ARCHIVE" -C "$VERIFY" || die "离线发布包解压失败"
 VTOP="$VERIFY/feedstock-center-${VERSION}"
 bash -n "$VTOP/install-center.sh" || die "离线发布包内安装器语法错误"
 bash "$VTOP/install-center.sh" --help >/dev/null 2>&1 || die "离线发布包内安装器 --help 失败"
-for f in images/manifest.env images/center.tar images/embedding.tar RELEASE-INFO; do
+for f in images/manifest.env images/center.tar images/embedding.tar images/db.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "离线发布包缺少 $f"
 done
 # 离线包只允许安装/运行文件，不允许混入源码、构建文件、测试、开发文档与工具链。
@@ -252,8 +271,10 @@ INFO="$OUT_DIR/package-info.txt"
   printf 'sha256: %s\n' "$SHA"
   printf 'center_image: %s\n' "$CENTER_REF"
   printf 'embedding_image: %s\n' "$EMBEDDING_REF"
+  printf 'db_image: %s\n' "$DB_REF"
   printf 'center_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/center.tar" | awk '{print $1}')"
   printf 'embedding_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/embedding.tar" | awk '{print $1}')"
+  printf 'db_tar_sha256: %s\n' "$(sha256sum "$VTOP/images/db.tar" | awk '{print $1}')"
   printf 'install_hint: tar -xzf %s && cd feedstock-center-%s && bash install-center.sh --help\n' "$(basename "$ARCHIVE")" "$VERSION"
 } >"$INFO"
 chmod 0644 "$INFO"

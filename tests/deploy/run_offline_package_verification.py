@@ -523,6 +523,10 @@ def main() -> int:
         center_pkg = extract(center_tar, work / "extract" / "center")
         connector_pkg = extract(connector_tar, work / "extract" / "connector")
         expect((center_pkg / "images" / "manifest.env").is_file(), "中心离线包缺少 images/manifest.env")
+        center_images = H.load_env_file(center_pkg / "images" / "manifest.env")
+        expect((center_pkg / "images" / "db.tar").is_file(), "中心离线包缺少自部署数据库镜像 images/db.tar")
+        expect(bool(center_images.get("IMAGE_DB_NAME")), "中心离线包 images/manifest.env 缺少 IMAGE_DB_NAME")
+        expect_eq(center_images.get("IMAGE_DB_FILE"), "images/db.tar", "中心离线包 IMAGE_DB_FILE")
         expect((connector_pkg / "images" / "manifest.env").is_file(), "连接器容器包缺少 images/manifest.env")
         expect(not (center_pkg / "src").exists() and not (center_pkg / "web").exists(),
                "中心离线包不应包含源码/构建文件（src/、web/）")
@@ -564,6 +568,7 @@ def main() -> int:
         expect_eq(connector_version, connector_app_version, "连接器容器包应用版本与 package.json 一致")
         expect_eq(center_info.get("release_version"), center_release_version, "中心离线包发布版本与当前 HEAD 匹配")
         expect_eq(connector_info.get("release_version"), connector_release_version, "连接器容器包发布版本与当前 HEAD 匹配")
+        expect_eq(center_info.get("image_db"), center_images.get("IMAGE_DB_NAME"), "中心离线包 RELEASE-INFO 数据库镜像")
         project_images = [
             f"{center_project}-center:{center_release_version}",
             f"{center_project}-embedding:{center_release_version}",
@@ -585,6 +590,11 @@ def main() -> int:
         expect_eq(center_state.get("CA_TRUST_STATE"), "skipped", "中心离线安装 CA_TRUST_STATE")
         expect("deploy-ca.crt" in center_state.get("CA_TRUST_STORE", ""), "中心离线安装 CA_TRUST_STORE")
         expect("CA_TRUST_INSTALLED" not in center_state and "CA_TRUST_FILE" not in center_state, "中心离线安装不应再写旧信任字段")
+        center_env_data = H.load_env_file(center_install / "center.env")
+        expect_eq(center_env_data.get("DB_IMAGE"), center_images.get("IMAGE_DB_NAME"), "中心离线安装 center.env DB_IMAGE")
+        db_cid = container_id(center_project, "db")
+        db_published = run(["docker", "port", db_cid], check=False).stdout.strip()
+        expect_eq(db_published, "", "中心 db 容器不应发布宿主机端口（避免端口冲突）")
         c_status = run(["bash", str(center_install / "center.sh"), "status"], check=False)
         capture_proc("center:status", c_status)
         assert_rc(c_status, 0, "center.sh status")

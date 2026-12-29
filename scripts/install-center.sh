@@ -1040,9 +1040,22 @@ validate_health_timeout() {
   HEALTH_TIMEOUT="$n"
 }
 
+normalize_list_input() {
+  local s="${1-}"
+  s="${s//，/,}"
+  s="${s//、/,}"
+  s="${s//　/ }"
+  s="${s//／//}"
+  s="${s//：/:}"
+  s="${s//$'\u00a0'/ }"
+  s="${s//$'\u200b'/}"
+  s="${s//$'\ufeff'/}"
+  printf '%s' "$s"
+}
+
 validate_allowed_domains() {
   local raw="$1" trimmed item lower out=""
-  trimmed="$(trim "$raw")"
+  trimmed="$(trim "$(normalize_list_input "$raw")")"
   if [ -z "$trimmed" ]; then ALLOWED_DOMAINS=""; return 0; fi
   [ "${trimmed:0:1}" != "," ] && [ "${trimmed: -1}" != "," ] || die "允许域名列表不能有前导/尾随逗号: $raw"
   local -a items=()
@@ -1063,7 +1076,7 @@ validate_allowed_domains() {
 
 validate_allowed_cidrs() {
   local raw="$1" trimmed item out=""
-  trimmed="$(trim "$raw")"
+  trimmed="$(trim "$(normalize_list_input "$raw")")"
   if [ -z "$trimmed" ]; then ALLOWED_CIDRS=""; return 0; fi
   [ "${trimmed:0:1}" != "," ] && [ "${trimmed: -1}" != "," ] || die "允许网段列表不能有前导/尾随逗号: $raw"
   local -a items=()
@@ -1090,7 +1103,7 @@ validate_allowed_cidrs() {
 
 validate_extra_san_ips() {
   local raw="$1" trimmed item canon out=""
-  trimmed="$(trim "$raw")"
+  trimmed="$(trim "$(normalize_list_input "$raw")")"
   if [ -z "$trimmed" ]; then CENTER_EXTRA_SAN_IPS_VALUE=""; return 0; fi
   [ "${trimmed:0:1}" != "," ] && [ "${trimmed: -1}" != "," ] || die "中心额外 SAN IP 列表不能有前导/尾随逗号: $raw"
   local -a items=()

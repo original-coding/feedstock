@@ -101,12 +101,16 @@ if [ -z "${TEST_DATABASE_URL:-}" ]; then
         docker rm -f "$PG_CONTAINER" >/dev/null 2>&1 || true
     fi
     echo "[run.sh] starting temporary PostgreSQL (pgvector) container '$PG_CONTAINER' on 127.0.0.1:${PG_PORT} ..."
+    # 临时库数据一次性使用：关闭 fsync/同步提交等落盘等待，避免慢盘上每次 TRUNCATE/提交阻塞。
     if ! docker run -d --name "$PG_CONTAINER" \
         -e "POSTGRES_USER=${PG_USER}" \
         -e "POSTGRES_PASSWORD=${PG_PASSWORD}" \
         -e "POSTGRES_DB=${PG_DB}" \
         -p "127.0.0.1:${PG_PORT}:5432" \
-        "$PG_IMAGE" >/dev/null; then
+        "$PG_IMAGE" \
+        -c fsync=off \
+        -c synchronous_commit=off \
+        -c full_page_writes=off >/dev/null; then
         echo "[run.sh] failed to start container (port ${PG_PORT} may be in use; set PG_PORT to another port)" >&2
         exit 1
     fi

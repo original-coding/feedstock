@@ -26,6 +26,8 @@ TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55433/feedstock_test
 
 - `run.sh` 自动 source 当前仓库的 `tmp/.toolchain/env.sh`（Go 1.23.6、GOPROXY、
   GOMODCACHE），并设置 `GOTOOLCHAIN=local`。
+- 临时容器以 `fsync=off`、`synchronous_commit=off`、`full_page_writes=off` 启动（库数据一次性使用），
+  避免慢盘上每个用例的 `TRUNCATE` 等待落盘；`TEST_DATABASE_URL` 指向的外部库不使用这些设置。
 - 未设置 `TEST_DATABASE_URL` 时，`run.sh` 启动唯一命名的临时容器
   `feedstock-pg-<PG_PORT>-<pid>`（默认 `PG_PORT=55432`，镜像 `pgvector/pgvector:pg16`），
   无论测试成败都会删除；`--keep-db` 保留。`--no-db` 强制不启动容器（必须已有

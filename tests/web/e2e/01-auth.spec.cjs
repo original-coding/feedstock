@@ -168,7 +168,7 @@ test('管理员重置密码后强制改密、停用用户立即失效（页面�
   await userPage.waitForURL('**/change-password', { timeout: 20_000 });
   await userPage.getByTestId('forced-password-notice').waitFor();
   const resetFinalPassword = `ResetPass-${setup.runId}-2`;
-  await ui.changePasswordAndWait(userPage, resetPassword, resetFinalPassword);
+  await ui.changePasswordAndWait(userPage, resetPassword, resetFinalPassword, { username: newuser.username });
   await expect(userPage.getByTestId('current-user-name')).toContainText('WebE2E 新用户');
   await ui.shot(userPage, 'auth-06-after-reset-change');
 
@@ -177,7 +177,7 @@ test('管理员重置密码后强制改密、停用用户立即失效（页面�
   const blkCtx = await browser.newContext({ ignoreHTTPSErrors: true });
   const blkPage = await blkCtx.newPage();
   await ui.login(blkPage, blkuser.username, blkuser.initial_password, { expectForcedChange: true });
-  await ui.changePasswordAndWait(blkPage, blkuser.initial_password, blkPassword);
+  await ui.changePasswordAndWait(blkPage, blkuser.initial_password, blkPassword, { username: blkuser.username });
   await blkPage.getByTestId('discover-page').waitFor();
   const blkSession = await api.pkceLogin(state2.base_url, blkuser.username, blkPassword);
   const patRes = await api.apiPost(state2.base_url, blkSession.accessToken, '/pats/create', {

@@ -36,6 +36,21 @@ async function goto(page, url, opts = {}, attempts = 3) {
   }
 }
 
+/**
+ * 等待导航到目标页面；若页面上同时出现错误提示，立即以错误结束，避免等满导航超时。
+ */
+async function waitForPathOrError(page, target, { errorTestIds = [], timeout = 25000 } = {}) {
+  const navigation = page.waitForURL(target, { timeout });
+  const errors = errorTestIds.map((id) => page.getByTestId(id).waitFor({ timeout }).then(() => id));
+  navigation.catch(() => {});
+  for (const p of errors) p.catch(() => {});
+  const winner = await Promise.race([navigation.then(() => 'navigation'), ...errors.map((p) => p.then((id) => `error:${id}`))]);
+  if (winner === 'navigation') return;
+  const id = winner.slice('error:'.length);
+  const message = await page.getByTestId(id).innerText().catch(() => '');
+  throw new Error(`页面返回错误（${id}）：${message}`);
+}
+
 async function gotoLogin(page) {
   await goto(page, '/discover', { waitUntil: 'domcontentloaded' });
   const pathname = new URL(page.url()).pathname;
@@ -74,10 +89,10 @@ async function login(page, username, password, opts = {}) {
       }
       await submitLogin(page, username, password);
       if (opts.expectForcedChange) {
-        await page.waitForURL('**/change-password', { timeout: 20000 });
+        await waitForPathOrError(page, '**/change-password', { errorTestIds: ['login-error'], timeout: 20000 });
         await page.getByTestId('forced-password-notice').waitFor();
       } else {
-        await page.waitForURL('**/discover', { timeout: 25000 });
+        await waitForPathOrError(page, '**/discover', { errorTestIds: ['login-error', 'oauth-error'], timeout: 25000 });
         await page.getByTestId('discover-page').waitFor();
       }
       return;
@@ -97,13 +112,16 @@ async function fillChangePassword(page, current, next, confirm = next) {
   await page.getByTestId('confirm-password').fill(confirm);
 }
 
-async function changePasswordAndWait(page, current, next) {
+async function changePasswordAndWait(page, current, next, opts = {}) {
   let lastError;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       await fillChangePassword(page, current, next);
       await page.getByTestId('change-password-submit').click();
-      await page.waitForURL('**/discover', { timeout: 25000 });
+      await waitForPathOrError(page, '**/discover', {
+        errorTestIds: ['change-password-error', 'oauth-error'],
+        timeout: 25000,
+      });
       await page.getByTestId('discover-page').waitFor();
       return;
     } catch (err) {
@@ -114,6 +132,12 @@ async function changePasswordAndWait(page, current, next) {
       const pathname = new URL(page.url()).pathname;
       if (pathname === '/discover') {
         await page.getByTestId('discover-page').waitFor();
+        return;
+      }
+      if (pathname === '/login') {
+        // 改密已成功但自动重新登录的 OAuth 换取令牌被中断：用新密码正常登录一次。
+        if (!opts.username) throw err;
+        await login(page, opts.username, next);
         return;
       }
       if (pathname !== '/change-password') throw err;

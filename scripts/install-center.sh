@@ -2043,18 +2043,13 @@ compose() {
 }
 
 curl_local_args() {
-  CURL_ARGS=(--cacert "$CA_CERT_FILE")
-  if [ "$ACCESS_HOST_KIND" = "ip" ]; then
-    CURL_ARGS+=(--connect-to "${HOST_URL}:${CENTER_PORT}:127.0.0.1:${CENTER_PORT}")
-  else
-    CURL_ARGS+=(--resolve "${ACCESS_HOST}:${CENTER_PORT}:127.0.0.1")
-  fi
+  CURL_ARGS=(--cacert "$CA_CERT_FILE" --noproxy '*')
 }
 
 health_ok() {
   [ -s "$CA_CERT_FILE" ] || return 1
   curl_local_args
-  curl -fsS --max-time 5 "${CURL_ARGS[@]}" "https://${HOST_URL}:${CENTER_PORT}/api/v1/health" >/dev/null 2>&1
+  curl -fsS --max-time 5 "${CURL_ARGS[@]}" "https://127.0.0.1:${CENTER_PORT}/api/v1/health" >/dev/null 2>&1
 }
 
 wait_health() {
@@ -2161,7 +2156,7 @@ cmd_status() {
   if health_ok; then
     healthy=1
     ok "中心健康: ${WEB_ORIGIN}/api/v1/health"
-    if curl -fsS --max-time 5 --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
+    if curl -fsS --max-time 5 --noproxy '*' --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
       ok "直接访问 ${WEB_ORIGIN}/api/v1/health 通过"
     else
       warn "本地健康检查通过，但从本机直接访问 ${WEB_ORIGIN} 未成功（请检查 DNS/网络/防火墙/端口映射）"
@@ -2223,7 +2218,7 @@ cmd_up() {
     die "健康检查超时；请检查 $INSTALL_DIR/center.sh logs --service center --lines 100"
   fi
   ok "中心健康: ${WEB_ORIGIN}/api/v1/health"
-  if curl -fsS --max-time 5 --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
+  if curl -fsS --max-time 5 --noproxy '*' --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
     ok "直接访问 ${WEB_ORIGIN}/api/v1/health 通过"
   else
     warn "本地健康检查通过，但从本机直接访问 ${WEB_ORIGIN} 未成功（请检查 DNS/网络/防火墙/端口映射）"
@@ -2691,21 +2686,14 @@ fi
 # 6. 等待健康检查
 # ---------------------------------------------------------------------------
 build_curl_local_args() {
-  CURL_ARGS=(--cacert "$CA_CERT_FILE")
-  local hu
-  hu="$(host_url "$ACCESS_HOST")"
-  if [ "$HOST_KIND" = "ip" ]; then
-    CURL_ARGS+=(--connect-to "${hu}:${CENTER_PORT}:127.0.0.1:${CENTER_PORT}")
-  else
-    CURL_ARGS+=(--resolve "${ACCESS_HOST}:${CENTER_PORT}:127.0.0.1")
-  fi
+  CURL_ARGS=(--cacert "$CA_CERT_FILE" --noproxy '*')
 }
 curl_local() {
   build_curl_local_args
   curl -fsS --max-time 8 "${CURL_ARGS[@]}" "$@"
 }
 health_ok() {
-  curl_local "https://$(host_url "$ACCESS_HOST"):${CENTER_PORT}/api/v1/health" >/dev/null 2>&1
+  curl_local "https://127.0.0.1:${CENTER_PORT}/api/v1/health" >/dev/null 2>&1
 }
 
 log "等待中心健康检查（最长 ${HEALTH_TIMEOUT}s；首次启动含迁移、embedding 模型加载）..."
@@ -2730,7 +2718,7 @@ fi
 ok "中心健康: ${WEB_ORIGIN}/api/v1/health"
 
 # 本机直接访问（验证访问地址；非回环 DNS 需已配置解析/映射）。
-if curl -fsS --max-time 5 --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
+if curl -fsS --max-time 5 --noproxy '*' --cacert "$CA_CERT_FILE" "${WEB_ORIGIN}/api/v1/health" >/dev/null 2>&1; then
   ok "直接访问 ${WEB_ORIGIN}/api/v1/health 通过"
 else
   warn "本地健康检查通过，但从本机直接访问 ${WEB_ORIGIN} 未成功（请确认 DNS/网络/防火墙/端口映射；服务本身已健康）"
@@ -2742,7 +2730,7 @@ fi
 log "校验公开 CA 下载接口与容器内 CA/密码材料..."
 CURL_HDR="$(mktemp "$TMP_WORK/hdr.XXXXXX")"
 CURL_BODY="$(mktemp "$TMP_WORK/body.XXXXXX")"
-if ! curl_local -D "$CURL_HDR" -o "$CURL_BODY" "${WEB_ORIGIN}/api/v1/ca" 2>"$TMP_WORK/ca.err"; then
+if ! curl_local -D "$CURL_HDR" -o "$CURL_BODY" "https://127.0.0.1:${CENTER_PORT}/api/v1/ca" 2>"$TMP_WORK/ca.err"; then
   warn "GET /api/v1/ca 失败: $(head -n 2 "$TMP_WORK/ca.err" 2>/dev/null | tr '\n' ' ')"
   run_compose ps 2>&1 || true
   die "公开 CA 下载接口不可用（需保证自签/组织 CA 模式下 GET /api/v1/ca 返回 200）；请检查 center 日志与 Compose 覆盖文件"

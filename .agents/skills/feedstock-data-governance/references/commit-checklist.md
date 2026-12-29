@@ -91,16 +91,15 @@
 
   - 若工具报实例/配置错误、连接器不可用或用法错误，停止并请用户由运维处理；不绕过工具，不直接运行连接器内部命令。
 
-- [ ] 退出码 `0`；stdout 单行结果含 `status`、`project_id`、`snapshot_hash`。首次接入为 `created`；`unchanged` 视为成功；`updated` 符合预期。
-- [ ] 已核对 `owner` 为数据/项目所属账户；不是预期 owner 时停止后续治理并按规范第 12 节确认归属。
-- [ ] 需要 `restricted`/`hidden` 的，接入后已由所有者/管理员立即更新并复核生效。
+- [ ] 退出码 `0`；stdout 单行结果含 `status`、`project_id`、`snapshot_hash`。首次接入通常为 `created`；`unchanged` 视为成功；`updated` 符合预期。该返回状态即本次接入的成功/失败依据。
+- [ ] 已通过部署/配置前提确认 PAT 与连接器属于数据/项目所属账户；本技能不调用项目详情接口复核 `owner`。
+- [ ] 需要 `restricted`/`hidden` 的，已明确由所有者/管理员在接入后另行设置；该后续动作不作为本技能接入成功的阻塞条件。
 
-## G. 接入后验证
+## G. 完成判定
 
-- [ ] 项目详情：`owner`、`project_max_classification`、`connector_online`、文件列表、`classification`、`discoverability`、`access_status` 符合预期。
-- [ ] 检索：项目名、每个标签/别名、2–4 个典型用户意图、至少一个路径/文件名查询能命中；1–2 个无关反例未命中或排序合理。
-- [ ] 访问状态（非所有者视角）：`public` + L1 为 `direct`；`public` + L2 无授权为 `requestable`；`restricted` 无授权不可见；`hidden` 不可见且不能取数；连接器离线时项目可检索但不能取数。
-- [ ] 非所有者视角复核卡片、详情与 `snippet` 无敏感内容；发现后按规范第 6.2 节处理。
+- [ ] 退出码 `0`，`status`、`project_id`、`snapshot_hash` 已记录。
+- [ ] 未再调用检索、项目详情或访问状态接口；`owner`、`discoverability`、检索效果与访问状态由部署前提、管理面或后续治理复核负责。
+- [ ] 如需 `restricted`/`hidden` 或检索质量复核，已明确后续负责人并完成交接。
 
 ## H. 常见失败与处理
 

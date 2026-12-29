@@ -1,12 +1,12 @@
 ---
 name: feedstock-data-governance
 version: 0.1.0
-description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过 feedstock-connector-ingest 提交或更新全量快照、接入后检索验证，以及治理质量复核与提交前检查。不用于检索、申请授权或下载原文（检索与访问申请由本地 MCP 或中心 Web 提供，原文下载由 `feedstock-connector-download` 完成）。
+description: 为 feedstock 接入或更新数据时使用：盘点并选择文件、编写项目/文件描述符（名称、摘要、标签、路径）、判定密级与 discoverability、排查描述符与请求中的凭据/敏感信息/原文样本、生成并校验含 content_hash 的 ingest-request、确认连接器与 PAT 属于数据所属账户、通过 feedstock-connector-ingest 提交或更新全量快照并确认返回状态，以及提交前治理质量检查。不用于检索、项目详情/访问状态查询、申请授权或下载原文（检索与访问申请由本地 MCP 或中心 Web 提供，原文下载由 `feedstock-connector-download` 完成）。
 ---
 
 # feedstock 数据治理与接入
 
-本技能给出把数据接入 feedstock、更新全量快照和复核治理质量的执行顺序与完成条件。规则事实源是[数据治理规范](../../../docs/data-governance.md)；权限、审批、密级与取数规则以仓库 `docs/current.md` 为准，请求字段以 [ingest-request schema](../../../spec/schemas/ingest-request.json) 为准。本技能不复制规范长文，细节按指针查阅。
+本技能给出把数据接入 feedstock、更新全量快照和提交前治理质量检查的执行顺序与完成条件；接入成功后不再进行检索、项目详情或访问状态查询。规则事实源是[数据治理规范](../../../docs/data-governance.md)；权限、审批、密级与取数规则以仓库 `docs/current.md` 为准，请求字段以 [ingest-request schema](../../../spec/schemas/ingest-request.json) 为准。本技能不复制规范长文，细节按指针查阅。
 
 **贯穿全部步骤的硬约束**
 
@@ -26,7 +26,7 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 
 ## 资源入口
 
-- [数据治理规范](../../../docs/data-governance.md)：唯一事实源；首次接入按第 3 → 4 → 5 → 7 → 9 → 10.1 节执行。
+- [数据治理规范](../../../docs/data-governance.md)：唯一事实源；首次接入按第 3 → 4 → 5 → 7 → 9 节执行；第 10 节的接入后验证、评测与复核是独立的治理活动，不属于本技能的执行范围。
 - [提交前检查清单](references/commit-checklist.md)：提交前逐项执行并记录。
 - [校验脚本](scripts/check_ingest_request.py)：只读、离线，校验字段形状、路径/标签/密级、`content_hash` 与本地文件一致性、疑似凭据。
 - [示例请求](assets/ingest-request.example.json) 与 [示例说明](assets/README.md)：合成示例，在技能根目录运行校验脚本。
@@ -78,12 +78,12 @@ description: 为 feedstock 接入或更新数据时使用：盘点并选择文�
 ### 5. 确认账户归属与接入前提
 
 - 首次接入：连接器与 PAT 均须属于数据/项目所属账户。连接器、PAT 与 TLS 配置由账户所有者在部署环节准备；不得用管理员/共享服务账号或他人 PAT 首次接入。本技能不读取、不验证连接器配置或 PAT，也不提供跨账户代接入。
-- 当前限制：中心 `/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的 owner 归属由部署与配置环节保证。接入后核对项目 `owner`，不符合时停止后续治理并按规范第 12 节确认归属。
+- 当前限制：中心 `/connector/ingest` 不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的 owner 归属由部署与配置环节保证。本技能以接入请求的返回状态为完成依据，不调用项目详情接口复核 `owner`；如需核对 owner 或访问状态，由所有者/管理员在中心 Web 或本地 MCP 另行确认。
 - 更新已有项目：所有者、管理员或项目级 `manage_grants` 可重新接入；必须使用首次绑定的原连接器；管理员代为更新不转移 owner；文件级 `manage_grants` 不能替换项目快照。
 - 连接器配置、PAT 与 CA 由接入工具自行读取和管理；本技能不读取、不复制、不打印这些内容，也不把它们写进命令参数、请求 JSON、日志或报告。
 - 同一项目不并发接入；`feedstock-connector-ingest` 在连接器主机本机执行；运行环境（连接器、TLS、存储）由部署环节保证，本技能不检查连接器状态。
 
-完成条件：已确认 PAT 所属账户与连接器 owner 正确、当前账号有更新权限、请求秘密检查通过。
+完成条件：已通过部署/配置前提确认 PAT 与连接器属于数据/项目所属账户、当前账号有更新权限、请求秘密检查通过。
 
 ### 6. 用接入工具提交或更新
 
@@ -97,28 +97,27 @@ feedstock-connector-ingest --request <ingest-request.json>
 - 只执行一次接入尝试；容器安装形态下工具需要写入 `<data>/.ingest-tmp/<任务>/` 并改写请求中的 `local_disk_path` 后提交，这是接入流程的正常步骤。执行前确认当前运行环境对该目录有写权限；如果沙箱只允许工作区写入，应先向用户/调用方请求该目录写权限后再运行，不要无权限反复重试，也不要因这个写入失败而停止或拒绝执行。工具报其他实例/配置错误、连接器不可用或连接失败时**停止**，把工具错误原样转告用户，由运维处理；不要自行安装、启动、重启或修改连接器，不要查找配置、PAT 或 CA，也不要绕过工具直接调用连接器内部 API。
 - 请求文件放在连接器主机可读位置，`local_disk_path` 使用连接器主机上的路径（独立包/Windows 为绝对路径；容器安装形态由接入工具按当前工作目录解析、复制到任务临时目录并改写请求后提交）。
 - 只使用 `feedstock-connector-ingest`；不要指定配置文件，不要传入 PAT、连接器凭据、私钥或任何文件位置，不要直接运行连接器内部命令，也不要自行写连接器配置。
-- 读取 stdout 单行结果：结果字段 `status`（`created`/`updated`/`unchanged`）、`project_id`、`snapshot_hash`。首次接入应为 `created`，项目 `owner` 即当前 PAT 用户；`unchanged` 不是错误；`updated` 核对是否符合预期。
+- 读取 stdout 单行结果：结果字段 `status`（`created`/`updated`/`unchanged`）、`project_id`、`snapshot_hash`。首次接入应为 `created`（owner 归属由前置条件保证）；`unchanged` 不是错误；`updated` 核对是否符合预期。
 - 退出码 `1` 时读取 stderr 的 problem 的 `code`、`errors`、`request_id`，按第 8 步与规范第 8.2 节处理；退出码 `2` 为用法、实例或配置问题，把工具错误转告用户，由运维处理；不要把 problem 原文或凭据贴到公开 issue。
 - 需要 `restricted`/`hidden` 时，接入成功后立即由所有者/管理员通过 Web 或更新接口设置，不依赖接入请求。
 
-完成条件：退出码 0；结果字段 `status`、`project_id` 符合预期；项目 owner 正确；discoverability 已按计划处理，或已确认后续由谁处理。
+完成条件：退出码 0；结果字段 `status`、`project_id`、`snapshot_hash` 符合预期；如需 `restricted`/`hidden`，已明确由所有者/管理员另行处理（不作为本次接入成功的阻塞条件）。
 
-### 7. 用检索结果验证
+### 7. 确认接入结果
 
-接入成功只表示快照已保存，还要验证“能被找到”和“访问状态符合预期”：
+接入是否成功以 `feedstock-connector-ingest` 的退出码和 stdout 返回状态为准；返回成功即表示中心已受理本次快照，本技能不再查询检索、项目详情或访问状态。
 
-- 查看项目详情（Web、`POST /api/v1/projects/detail`，或已配置 MCP 时用 `feedstock_get_project`）：核对 `owner`、`project_max_classification`、`connector_online`、文件列表、`classification`、`discoverability`、`access_status`。
-- 用项目名、每个标签/别名、2–4 个典型用户意图、至少一个路径/文件名查询，以及 1–2 个无关反例查询验证命中与排序；项目级命中时 `matched_files` 为空是正常现象。
-- 以非所有者视角核对访问状态：`public` + L1 为 `direct`；`public` + L2 无授权为 `requestable`；`restricted` 无授权不可见；`hidden` 不可见且不能取数；连接器离线时项目可检索但不能取数。
-- 以非所有者视角复核卡片、详情与 `snippet`，确认摘要/标签/路径无秘密、个人信息或原文样本。
+- 退出码 `0`：记录 `status`（`created`/`updated`/`unchanged`）、`project_id`、`snapshot_hash`；`created` 表示首次接入，`updated`/`unchanged` 核对是否符合预期。
+- 退出码 `1`/`2`：按第 8 步处理。
+- `owner` 归属、`discoverability` 更新、检索效果和访问状态属于部署前提或接入后的独立治理活动，不由本技能查询或校验；如需要，由所有者/管理员按规范第 10 节另行执行。
 
-完成条件：项目 owner 正确；名称/标签/典型意图与反例结果符合预期；访问状态与密级/discoverability 计划一致；描述符复核通过。未命中时先核对描述符覆盖，不要为单条查询堆关键词或私改检索默认参数。
+完成条件：退出码 0；`status` 与预期一致；`project_id` 与 `snapshot_hash` 已记录；不再调用其他接口验证。
 
 ### 8. 失败处理、后续更新与复核
 
 - 实例/工具问题：`feedstock-connector-ingest` 不存在、实例/配置不可用或工具返回用法错误时停止，把工具错误转告用户，由运维处理；不要自行查找配置、PAT 或 CA，也不要直接调用连接器内部命令。若工具提示接入任务临时目录写入/权限错误，先按第 6 步请求/取得该目录写权限，再原样重试；该目录写入属于接入流程正常步骤。
 - 幂等与重试：`unchanged` 视为成功；`409 connector.conflict` 等 `Retry-After` 后原样重试；`503`、网络中断或超时后原样重试同一请求（快照 hash 负责幂等）；`422` 类（`validation.failed`、`ingest.*`、`version.unsupported`）不要盲目重试，修正后重新提交完整快照；`401` 确认使用数据所属账户的有效 PAT 与正确连接器凭据，不借用他人 PAT；`403` 核对归属与权限；`409 connector.offline` 停止并把错误转告用户，由运维恢复连接器；不要自行启动连接器。完整对照见规范第 8.2 节。
 - 更新：每次提交完整当前文件列表；保留未变文件的 `path`；修改内容更新 `content_hash`；移除文件即从完整快照省略（只隐藏，不删除历史与授权）；恢复文件重新加入同一 `path`；改项目摘要/标签或文件摘要可走更新接口或完整快照；改名/移动等价于新文件；不能原地修改已有文件密级或项目最高密级，需要变化时按规范第 5.1 节另建项目并隐藏原文件；项目整体下线可用 `hidden`，不能提交空快照；如需从中心彻底移除项目，由项目所有者/管理员在中心管理页删除项目（仅清理中心目录、检索索引、关联授权与未核销 ticket，不删除连接器原始数据）。
-- 复核：按规范第 10.3 节在首次接入后、重要变更后与定期复核描述符、密级、discoverability、授权与检索质量；需要新密级/新角色/新审批/连接器原始数据删除/字段级脱敏等当前不支持能力时，按规范第 12 节找项目负责人，不在技能、脚本或请求中自行实现。
+- 复核：本技能不执行接入后的检索/访问状态验证；描述符、密级、discoverability、授权与检索质量复核由所有者/管理员按规范第 10 节另行安排。需要新密级/新角色/新审批/连接器原始数据删除/字段级脱敏等当前不支持能力时，按规范第 12 节找项目负责人，不在技能、脚本或请求中自行实现。
 
-完成条件：失败已按错误码归类并修正；更新/复核后重新执行第 7 步验证；需要升级的事项已交给资源所有者/项目负责人并留下脱敏结论。
+完成条件：失败已按错误码归类并修正；更新后重新执行第 6–7 步；需要升级的事项已交给资源所有者/项目负责人并留下脱敏结论。

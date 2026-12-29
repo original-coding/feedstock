@@ -692,7 +692,12 @@ function main() {
       'WINDOWS_BOM_ENTRIES',
       'must not contain',
       'skills',
-    ], 'verify-package.ts: Windows 必需项/静态检查覆盖新模板、marker、PATH/指针/ACL/-Yes 与无 skills');
+      '是否同时清除数据目录',
+      '默认保留（不删除）',
+      '清除数据目录？（默认保留）',
+      '$PurgeData = $true',
+    ], 'verify-package.ts: Windows 必需项/静态检查覆盖新模板、marker、PATH/指针/ACL/-Yes、卸载数据询问与无 skills');
+    check('verify-package.ts: 不再要求旧卸载数据提示', !verifySource.includes('确认删除数据'), 'still requires 确认删除数据');
     checkContains(verifySource, ['requires Windows', 'SKIPPED'], 'verify-package.ts: Windows 原生行为明确跳过（人工验收）');
 
     const packageScript = fs.readFileSync(packageScriptPath, 'utf8');

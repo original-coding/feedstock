@@ -26,7 +26,7 @@ test('未登录跳转登录、首次登录强制改密、密码策略错误、PK
   newUserPassword = `NewPass-${setup.runId}-1`;
 
   // 1) 未登录访问受保护路由 → /login
-  await page.goto('/discover', { waitUntil: 'domcontentloaded' });
+  await ui.goto(page, '/discover', { waitUntil: 'domcontentloaded' });
   await page.waitForURL('**/login', { timeout: 20_000 });
   await page.getByTestId('login-form').waitFor();
   await ui.shot(page, 'auth-01-login');
@@ -101,7 +101,7 @@ test('未登录跳转登录、首次登录强制改密、密码策略错误、PK
   await page.getByTestId('logout-btn').click();
   await page.waitForURL('**/login', { timeout: 20_000 });
   await page.getByTestId('login-form').waitFor();
-  await page.goto('/discover', { waitUntil: 'domcontentloaded' });
+  await ui.goto(page, '/discover', { waitUntil: 'domcontentloaded' });
   await page.waitForURL('**/login', { timeout: 20_000 });
   await expect(page.getByTestId('login-form')).toBeVisible();
 
@@ -158,7 +158,7 @@ test('管理员重置密码后强制改密、停用用户立即失效（页面�
   const userCtx = await browser.newContext({ ignoreHTTPSErrors: true });
   const userPage = await userCtx.newPage();
   const userErrors = ui.trackConsole(userPage);
-  await userPage.goto('/login', { waitUntil: 'domcontentloaded' });
+  await ui.goto(userPage, '/login', { waitUntil: 'domcontentloaded' });
   await userPage.getByTestId('login-form').waitFor();
   // 旧密码已失效
   await ui.submitLogin(userPage, newuser.username, newUserPassword);
@@ -204,7 +204,7 @@ test('管理员重置密码后强制改密、停用用户立即失效（页面�
   await ui.waitToast(blkPage, '账号已停用');
   await ui.shot(blkPage, 'auth-08-disabled-redirect');
   // 刷新后仍回登录页
-  await blkPage.goto('/discover', { waitUntil: 'domcontentloaded' });
+  await ui.goto(blkPage, '/discover', { waitUntil: 'domcontentloaded' });
   await blkPage.waitForURL('**/login', { timeout: 20_000 });
 
   // 停用后 API 立即失效：access token 与 PAT 均被拒

@@ -371,13 +371,13 @@ test('错误/无权限/中心不可用：普通用户 /users 无权限页、检�
   await ui.login(page, bob.username, bob.password);
 
   // 普通用户直接访问 /users → 无权限页（不调用管理 API）
-  await page.goto('/users', { waitUntil: 'domcontentloaded' });
+  await ui.goto(page, '/users', { waitUntil: 'domcontentloaded' });
   await page.getByTestId('forbidden-state').waitFor({ timeout: 15000 });
   await expect(page.getByTestId('forbidden-state')).toContainText('无权限');
   await ui.shot(page, 'errors-01-forbidden-users');
 
   // 检索时中心不可用（模拟网络失败）：错误态 + 重试恢复
-  await page.goto('/discover', { waitUntil: 'domcontentloaded' });
+  await ui.goto(page, '/discover', { waitUntil: 'domcontentloaded' });
   await page.getByTestId('discover-page').waitFor({ timeout: 20000 });
   await page.route('**/api/v1/search*', (route) => route.abort('failed'));
   await page.getByTestId('search-submit').click();

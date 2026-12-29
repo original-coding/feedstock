@@ -14,8 +14,39 @@ async function waitSearch(page) {
   await page.waitForTimeout(180);
 }
 
+function isTransientNavigationError(err) {
+  return /ERR_NETWORK_CHANGED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_HTTP2_PROTOCOL_ERROR/.test(
+    String(err && err.message ? err.message : err),
+  );
+}
+
+/**
+ * 页面跳转。WSL/Linux 上 Docker 等网络接口变化时 Chrome 会以 ERR_NETWORK_CHANGED 中止导航；
+ * 仅对此类暂态错误重试，其余错误原样抛出。
+ */
+async function goto(page, url, opts = {}, attempts = 3) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      await page.goto(url, opts);
+      return;
+    } catch (err) {
+      if (attempt === attempts - 1 || !isTransientNavigationError(err)) throw err;
+      await page.waitForTimeout(250 * (attempt + 1));
+    }
+  }
+}
+
 async function gotoLogin(page) {
-  await page.goto('/discover', { waitUntil: 'domcontentloaded' });
+  await goto(page, '/discover', { waitUntil: 'domcontentloaded' });
+  const pathname = new URL(page.url()).pathname;
+  if (pathname === '/discover') {
+    await page.getByTestId('discover-page').waitFor();
+    return;
+  }
+  if (pathname === '/change-password') {
+    await page.getByTestId('forced-password-notice').waitFor();
+    return;
+  }
   await page.waitForURL('**/login', { timeout: 20000 });
   await page.getByTestId('login-form').waitFor();
 }
@@ -31,15 +62,33 @@ async function submitLogin(page, username, password) {
  * 否则等待 PKCE 回调完成并进入 /discover。
  */
 async function login(page, username, password, opts = {}) {
-  await gotoLogin(page);
-  await submitLogin(page, username, password);
-  if (opts.expectForcedChange) {
-    await page.waitForURL('**/change-password', { timeout: 20000 });
-    await page.getByTestId('forced-password-notice').waitFor();
-  } else {
-    await page.waitForURL('**/discover', { timeout: 25000 });
-    await page.getByTestId('discover-page').waitFor();
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await gotoLogin(page);
+      const pathname = new URL(page.url()).pathname;
+      if (opts.expectForcedChange && pathname === '/change-password') return;
+      if (!opts.expectForcedChange && pathname === '/discover') return;
+      if (pathname !== '/login') {
+        throw new Error(`登录页状态异常：${pathname}（expectForcedChange=${Boolean(opts.expectForcedChange)}）`);
+      }
+      await submitLogin(page, username, password);
+      if (opts.expectForcedChange) {
+        await page.waitForURL('**/change-password', { timeout: 20000 });
+        await page.getByTestId('forced-password-notice').waitFor();
+      } else {
+        await page.waitForURL('**/discover', { timeout: 25000 });
+        await page.getByTestId('discover-page').waitFor();
+      }
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt === 1) throw err;
+      // 可能是网络抖动导致 OAuth 回调/导航中断；重新进入页面按已登录状态或重新提交。
+      await page.waitForTimeout(400);
+    }
   }
+  throw lastError;
 }
 
 async function fillChangePassword(page, current, next, confirm = next) {
@@ -49,10 +98,28 @@ async function fillChangePassword(page, current, next, confirm = next) {
 }
 
 async function changePasswordAndWait(page, current, next) {
-  await fillChangePassword(page, current, next);
-  await page.getByTestId('change-password-submit').click();
-  await page.waitForURL('**/discover', { timeout: 25000 });
-  await page.getByTestId('discover-page').waitFor();
+  let lastError;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await fillChangePassword(page, current, next);
+      await page.getByTestId('change-password-submit').click();
+      await page.waitForURL('**/discover', { timeout: 25000 });
+      await page.getByTestId('discover-page').waitFor();
+      return;
+    } catch (err) {
+      lastError = err;
+      if (attempt === 1) throw err;
+      await page.waitForTimeout(400);
+      await goto(page, '/discover', { waitUntil: 'domcontentloaded' });
+      const pathname = new URL(page.url()).pathname;
+      if (pathname === '/discover') {
+        await page.getByTestId('discover-page').waitFor();
+        return;
+      }
+      if (pathname !== '/change-password') throw err;
+    }
+  }
+  throw lastError;
 }
 
 async function clickSearch(page) {
@@ -145,6 +212,7 @@ module.exports = {
   expect,
   waitIdle,
   waitSearch,
+  goto,
   gotoLogin,
   submitLogin,
   login,

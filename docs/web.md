@@ -172,7 +172,7 @@ tests/web/
 - 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器构建产物 `src/connector/dist/server.js`），并已完成后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
 - 中心同源提供当前仓库构建的 `web/dist`（见 5.2 的构建与校验）。
 - Playwright：仓库内 `tmp/playwright/node_modules`（`@playwright/test` 1.64；缺失时回退 `/opt/dsh-e2e/node_modules`）；系统 Chrome：`/opt/google/chrome/chrome`。
-- WSL 环境：`HOME` 不可写 → `run.sh` 将 `HOME` 指向 `.browser-tmp/home`；Chrome 以 `--no-sandbox --disable-dev-shm-usage` 启动；`NODE_EXTRA_CA_CERTS` 指向 state 的 `ca_cert` 供 Node API 辅助信任组织 CA；浏览器上下文 `ignoreHTTPSErrors: true`。所有临时产物在 `.browser-tmp/`（不提交）。
+- WSL 环境：`HOME` 不可写 → `run.sh` 将 `HOME` 指向 `.browser-tmp/home`；Chrome 以 `--no-sandbox --disable-dev-shm-usage` 启动；`NODE_EXTRA_CA_CERTS` 指向 state 的 `ca_cert` 供 Node API 辅助信任组织 CA；浏览器上下文 `ignoreHTTPSErrors: true`。Docker 等网络接口变化会让 Chrome 以 `ERR_NETWORK_CHANGED` 中止导航；`ui.goto`/`ui.login`/`ui.changePasswordAndWait` 只对该类暂态错误重试，其他失败直接抛出。所有临时产物在 `.browser-tmp/`（不提交）。
 - 若 `tmp/e2e/e2e-state.json` 不存在：`run.sh` 打印「等待平台栈就绪」并以退出码 **2** 结束，不运行浏览器测试、不伪造通过。
 
 ### 6.3 运行

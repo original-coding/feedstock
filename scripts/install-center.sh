@@ -2572,7 +2572,7 @@ load_offline_images() {
   [ "$OFFLINE_IMAGES" = "1" ] || return 0
   [ "$EFFECTIVE_BUILD" = "0" ] || return 0
   ensure_docker_config
-  local role file actual expected
+  local role file actual expected image_arch
   for role in center embedding db; do
     case "$role" in
       center)
@@ -2582,6 +2582,23 @@ load_offline_images() {
       db)
         file="$OFFLINE_DB_FILE"; actual="$OFFLINE_DB_IMAGE"; expected="$DB_IMAGE" ;;
     esac
+    # 目标架构的部署镜像已存在时直接复用，不重复 docker load。
+    if docker image inspect "$expected" >/dev/null 2>&1; then
+      image_arch="$(docker image inspect -f '{{.Architecture}}' "$expected" 2>/dev/null || true)"
+      if [ "$image_arch" = "$HOST_ARCH" ]; then
+        log "镜像已存在，跳过导入（$role）: $expected"
+        continue
+      fi
+      warn "已有镜像架构 ${image_arch:-未知} 与目标 ${HOST_ARCH} 不一致，尝试从离线包重新导入: $expected"
+    fi
+    if docker image inspect "$actual" >/dev/null 2>&1; then
+      image_arch="$(docker image inspect -f '{{.Architecture}}' "$actual" 2>/dev/null || true)"
+      if [ "$image_arch" = "$HOST_ARCH" ]; then
+        log "镜像已存在，跳过导入（$role）: $actual"
+        docker tag "$actual" "$expected" || die "无法将离线镜像标记为部署镜像: $actual -> $expected"
+        continue
+      fi
+    fi
     log "加载离线镜像（$role）: $file"
     if ! docker load -i "$SOURCE_ROOT/$file" >"$TMP_WORK/docker-load-$role.log" 2>&1; then
       tail -n 20 "$TMP_WORK/docker-load-$role.log" 2>/dev/null | redact_stream >&2 || true
@@ -2590,7 +2607,7 @@ load_offline_images() {
     docker image inspect "$actual" >/dev/null 2>&1 || die "离线镜像加载后未找到清单中的镜像: $actual"
     docker tag "$actual" "$expected" || die "无法将离线镜像标记为部署镜像: $actual -> $expected"
   done
-  ok "离线镜像已加载: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
+  ok "离线镜像就绪: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
 }
 load_offline_images
 

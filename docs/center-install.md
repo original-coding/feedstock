@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | 操作系统 | Linux | macOS/Windows 不支持本安装器；WSL2 可用 |
 | Docker | Docker 29+，含 `docker compose` 插件 | 安装器会检查 `docker info`；当前用户需可访问 Docker daemon |
-| 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`stat`、`chgrp`、`realpath`、`awk`、`sed`、`grep`、`find`、`install` | 缺少时安装器明确退出并给出安装提示；`ss` 可选（用于端口检查，否则读 `/proc/net/tcp`） |
+| 工具 | `openssl`、`curl`、`tar`、`sha256sum`、`stat`、`chgrp`、`realpath`、`awk`、`sed`、`grep`、`find`、`install`、Bash 4.0+ | 缺少时安装器明确退出并给出安装提示；`ss` 可选（用于端口检查，否则读 `/proc/net/tcp`） |
 | 源码 | 仓库当前 HEAD 的已提交快照、源码发布包或离线镜像包 | 从仓库运行时只复制已提交内容；源码包由 `scripts/package-center.sh` 生成，离线镜像包由 `scripts/package-center-offline.sh` 生成 |
 | 端口 | 默认中心 HTTPS 端口 `9043` | 默认不占用开发栈 `8443` 与人工验收 `8543`；安装前会检查端口占用 |
 | 权限 | 安装目录可写；安装系统信任时需要 root 或 sudo | 安装目录默认 `$HOME/.local/share/feedstock-center`（用户目录，无需 root），可用 `--install-dir` 覆盖 |

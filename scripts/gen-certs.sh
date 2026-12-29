@@ -233,14 +233,14 @@ is_valid_dns_name() {
   return 0
 }
 
-# 按名称向数组追加唯一 SAN；保持插入顺序。
-add_unique_san() {
-  local -n dest_arr="$1"
-  local tok="$2" existing
-  for existing in "${dest_arr[@]}"; do
+# 判断 SAN 是否已存在于给定数组；避免 local -n（Bash 4.3+）以兼容旧 Bash。
+san_exists() {
+  local tok="$1" existing
+  shift
+  for existing in "$@"; do
     [ "$existing" = "$tok" ] && return 0
   done
-  dest_arr+=("$tok")
+  return 1
 }
 
 parse_center_extra_dns() {
@@ -252,7 +252,7 @@ parse_center_extra_dns() {
   fi
   local -a items=()
   IFS=',' read -r -a items <<< "$trimmed"
-  local raw_item item
+  local raw_item item san
   for raw_item in "${items[@]}"; do
     item="$(trim "$raw_item")"
     if [ -z "$item" ]; then
@@ -270,7 +270,10 @@ parse_center_extra_dns() {
     if ! is_valid_dns_name "$item"; then
       die_san CENTER_EXTRA_SAN_DNS "$item" "需为合法 DNS 主机名：仅 ASCII 字母/数字/连字符与点，label 1..63、总长≤253，无通配符、下划线、端口或尾随点"
     fi
-    add_unique_san CENTER_SANS "DNS:${item,,}"
+    san="DNS:${item,,}"
+    if ! san_exists "$san" "${CENTER_SANS[@]}"; then
+      CENTER_SANS+=("$san")
+    fi
   done
 }
 
@@ -283,7 +286,7 @@ parse_center_extra_ips() {
   fi
   local -a items=()
   IFS=',' read -r -a items <<< "$trimmed"
-  local raw_item item canon
+  local raw_item item canon san
   for raw_item in "${items[@]}"; do
     item="$(trim "$raw_item")"
     if [ -z "$item" ]; then
@@ -292,7 +295,10 @@ parse_center_extra_ips() {
     if ! canon="$(canonical_ip "$item")"; then
       die_san CENTER_EXTRA_SAN_IPS "$item" "需为合法 IPv4 或 IPv6 地址，不支持 CIDR、端口、方括号、zone id 或前导零；DNS 名请用 CENTER_EXTRA_SAN_DNS"
     fi
-    add_unique_san CENTER_SANS "IP:$canon"
+    san="IP:$canon"
+    if ! san_exists "$san" "${CENTER_SANS[@]}"; then
+      CENTER_SANS+=("$san")
+    fi
   done
 }
 
@@ -303,14 +309,17 @@ parse_connector_extra_ips() {
   local -a items=()
   # 兼容既有输入：逗号或空白分隔，空项忽略。
   IFS=', ' read -r -a items <<< "$trimmed"
-  local raw_item item canon
+  local raw_item item canon san
   for raw_item in "${items[@]}"; do
     item="$(trim "$raw_item")"
     [ -n "$item" ] || continue
     if ! canon="$(canonical_ip "$item")"; then
       die_san EXTRA_SAN_IPS "$item" "需为合法 IPv4 或 IPv6 地址（连接器额外 IP SAN），不支持 CIDR、端口或方括号"
     fi
-    add_unique_san CONNECTOR_SANS "IP:$canon"
+    san="IP:$canon"
+    if ! san_exists "$san" "${CONNECTOR_SANS[@]}"; then
+      CONNECTOR_SANS+=("$san")
+    fi
   done
 }
 
@@ -333,7 +342,10 @@ mapfile -t LOCAL_IPS < <(detect_local_ips | awk '!seen[$0]++')
 for ip in "${LOCAL_IPS[@]}"; do
   [ -n "$ip" ] || continue
   canon="$(canonical_ip "$ip")" || continue
-  add_unique_san CONNECTOR_SANS "IP:$canon"
+  san="IP:$canon"
+  if ! san_exists "$san" "${CONNECTOR_SANS[@]}"; then
+    CONNECTOR_SANS+=("$san")
+  fi
 done
 parse_center_extra_dns
 parse_center_extra_ips

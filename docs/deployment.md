@@ -277,7 +277,7 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像；中心离线包以 `feedstock-postgres:<release-version>` 打包并由安装器写入 `center.env` |
+| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像；中心离线包以稳定标签 `feedstock-postgres:pg16` 打包并由安装器写入 `center.env`（源码安装默认使用该稳定标签，缺失时从 `pgvector/pgvector:pg16` 拉取并打标签） |
 | `NODE_IMAGE` / `RUNTIME_IMAGE` | `node:20-slim` | 构建阶段与运行阶段基础镜像 |
 | `CENTER_IMAGE` / `EMBEDDING_IMAGE` | `feedstock-center:local` / `feedstock-embedding:local` | 本地构建镜像名 |
 | `GO_DOWNLOAD_URL` | `https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz` | Go 工具链下载地址（Dockerfile 内） |

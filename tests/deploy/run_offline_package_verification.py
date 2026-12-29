@@ -526,6 +526,7 @@ def main() -> int:
         center_images = H.load_env_file(center_pkg / "images" / "manifest.env")
         expect((center_pkg / "images" / "db.tar").is_file(), "中心离线包缺少自部署数据库镜像 images/db.tar")
         expect(bool(center_images.get("IMAGE_DB_NAME")), "中心离线包 images/manifest.env 缺少 IMAGE_DB_NAME")
+        expect_eq(center_images.get("IMAGE_DB_NAME"), "feedstock-postgres:pg16", "中心离线包数据库镜像稳定标签")
         expect_eq(center_images.get("IMAGE_DB_FILE"), "images/db.tar", "中心离线包 IMAGE_DB_FILE")
         expect((connector_pkg / "images" / "manifest.env").is_file(), "连接器容器包缺少 images/manifest.env")
         expect(not (center_pkg / "src").exists() and not (center_pkg / "web").exists(),

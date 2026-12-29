@@ -1414,7 +1414,7 @@ elif [ -n "${DB_IMAGE:-}" ]; then
 elif [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_DB_IMAGE" ]; then
   DB_IMAGE="$EX_DB_IMAGE"
 else
-  DB_IMAGE="pgvector/pgvector:pg16"
+  DB_IMAGE="feedstock-postgres:pg16"
 fi
 WEB_ORIGIN="https://$(host_url "$ACCESS_HOST"):${CENTER_PORT}"
 
@@ -2593,6 +2593,28 @@ load_offline_images() {
   ok "离线镜像已加载: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
 }
 load_offline_images
+
+ensure_db_image() {
+  [ "$OFFLINE_IMAGES" = "1" ] && return 0
+  docker image inspect "$DB_IMAGE" >/dev/null 2>&1 && return 0
+  ensure_docker_config
+  local source_image="pgvector/pgvector:pg16"
+  if [ "$DB_IMAGE" != "feedstock-postgres:pg16" ]; then
+    source_image="$DB_IMAGE"
+  fi
+  if ! docker image inspect "$source_image" >/dev/null 2>&1; then
+    log "拉取数据库镜像 ${source_image}..."
+    if ! docker pull "$source_image" >"$TMP_WORK/db-pull.log" 2>&1; then
+      tail -n 20 "$TMP_WORK/db-pull.log" 2>/dev/null | redact_stream >&2 || true
+      die "数据库镜像拉取失败: ${source_image}"
+    fi
+  fi
+  if [ "$source_image" != "$DB_IMAGE" ]; then
+    docker tag "$source_image" "$DB_IMAGE" || die "无法标记数据库镜像: $source_image -> $DB_IMAGE"
+  fi
+  docker image inspect "$DB_IMAGE" >/dev/null 2>&1 || die "数据库镜像不可用: $DB_IMAGE"
+}
+ensure_db_image
 
 BUILD_LOG="$APP_DIR/tmp/logs/install-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$APP_DIR/tmp/logs"

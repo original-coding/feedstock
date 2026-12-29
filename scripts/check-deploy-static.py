@@ -82,8 +82,10 @@ def check_package_manifest() -> None:
 def check_center_offline_db_image() -> None:
     require_contains("scripts/package-center-offline.sh", "images/db.tar", "中心离线包数据库镜像")
     require_contains("scripts/package-center-offline.sh", "IMAGE_DB_NAME", "中心离线包数据库镜像清单")
+    require_contains("scripts/package-center-offline.sh", "feedstock-postgres:pg16", "中心数据库镜像稳定标签")
     require_contains("scripts/install-center.sh", "OFFLINE_DB_FILE", "中心安装器数据库离线镜像")
     require_contains("scripts/install-center.sh", "IMAGE_DB_NAME", "中心安装器数据库离线镜像清单")
+    require_contains("scripts/install-center.sh", "feedstock-postgres:pg16", "中心安装器数据库镜像稳定标签")
     compose = (ROOT / "docker" / "compose.yaml").read_text(encoding="utf-8")
     match = re.search(r"(?ms)^  db:\n(.*?)(?=^  [A-Za-z0-9_-]+:)", compose)
     if not match:

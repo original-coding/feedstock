@@ -385,7 +385,7 @@ bash scripts/package-center.sh [--ref <git-ref>] [--out-dir <目录>]
 bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 ```
 
-- 脚本先在临时目录调用 `scripts/package-center.sh` 生成完整源码快照，仅用于构建 `feedstock-center:<release-version>` 与 `feedstock-embedding:<release-version>`；数据库镜像取自 `DB_IMAGE`（默认 `pgvector/pgvector:pg16`，本机缺失时拉取），以 `feedstock-postgres:<release-version>` 标签保存；随后 `docker save` 到包内 `images/center.tar`、`images/embedding.tar`、`images/db.tar`，并写入 `images/manifest.env`。
+- 脚本先在临时目录调用 `scripts/package-center.sh` 生成完整源码快照，仅用于构建 `feedstock-center:<release-version>` 与 `feedstock-embedding:<release-version>`；数据库镜像取自 `DB_IMAGE`（默认 `pgvector/pgvector:pg16`，本机缺失时拉取），以稳定标签 `feedstock-postgres:pg16` 保存（不随中心版本变化）；随后 `docker save` 到包内 `images/center.tar`、`images/embedding.tar`、`images/db.tar`，并写入 `images/manifest.env`。
 - 最终产物只包含安装/运行所需文件：顶层 `install-center.sh`、`scripts/gen-certs.sh`、`docker/compose.yaml`、`docker/compose.host-data.yaml`、`docker/compose.connector-ca.yaml`、`docs/center-install.md`、`RELEASE-INFO`、`images/`。**不包含** `src/`、`web/`、`spec/`、`go.mod`/`go.sum`、`.dockerignore`、Dockerfile 或 `scripts/package-*.sh` 等源码构建文件。
 - 产物：`tmp/center-package-offline/feedstock-center-<release-version>-linux-<arch>.tar.gz`。
 - 发布的离线镜像包一定包含已构建好的 center/embedding/数据库镜像：安装器检测到 `images/manifest.env` 后直接执行 `docker load`，**不再访问构建网络**，也不提供源码构建选项。镜像架构必须与目标主机一致（构建时按当前主机架构）；数据库镜像作为 Compose 内部服务运行，不发布宿主机端口，避免与宿主或其他栈的 5432 冲突。

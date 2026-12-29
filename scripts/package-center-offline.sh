@@ -8,7 +8,7 @@
 #   - 先用 scripts/package-center.sh 从 git 已提交快照生成完整源码，仅用于构建 center/embedding 镜像
 #     （标签 feedstock-center:<version>、feedstock-embedding:<version>）；
 #     数据库镜像取自 DB_IMAGE（默认 pgvector/pgvector:pg16），本机缺失时拉取，并以
-#     feedstock-postgres:<version> 打入离线包。
+#     稳定标签 feedstock-postgres:pg16 打入离线包。
 #   - 最终发布包只含安装/运行所需文件（一级目录安装器、证书脚本、Compose、安装文档）与镜像；不含
 #     src/web/go.mod/go.sum/spec/Dockerfile 等源码构建文件，因此目标机不支持从源码构建镜像。
 #   - 镜像 docker save 到包内 images/。
@@ -104,7 +104,7 @@ PKG="$BUILD_SRC/feedstock-center-${VERSION}"
 CENTER_REF="feedstock-center:${VERSION}"
 EMBEDDING_REF="feedstock-embedding:${VERSION}"
 DB_SOURCE_REF="${DB_IMAGE:-pgvector/pgvector:pg16}"
-DB_REF="feedstock-postgres:${VERSION}"
+DB_REF="feedstock-postgres:pg16"
 
 need_center=1
 need_embedding=1

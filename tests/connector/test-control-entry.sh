@@ -1245,6 +1245,7 @@ DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
 run_entry_pty $'y\n\n' "$ROOT_DIR" uninstall
 assert_eq "0" "$RUN_RC" "interactive uninstall answered yes exits 0"
 assert_contains "$RUN_OUT" "清除数据目录" "interactive uninstall asks whether to purge data"
+assert_contains "$RUN_OUT" "清除数据目录？[y/N]（默认保留）" "interactive data prompt marks default retention"
 assert_contains "$RUN_OUT" "卸载完成" "interactive yes completes uninstall"
 assert_file_absent "$ROOT_DIR/app" "interactive yes removes app/"
 assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "interactive default no keeps data/"

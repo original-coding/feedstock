@@ -416,15 +416,16 @@ if (-not $Yes) {
   }
   Write-Host '确认卸载 feedstock 连接器实例？'
   Write-Host "  安装目录: $InstallDir"
-  Write-Host "  数据目录: $DataDir（默认保留）"
+  Write-Host "  数据目录: $DataDir（后续可选择是否清除，默认保留）"
   if (-not (Read-Confirm '继续卸载？')) {
     Write-Host '已取消，未做任何更改。'
     exit 0
   }
-  Write-Host '是否同时清除数据目录？'
+  Write-Host '是否同时清除数据目录？默认保留（不删除）。'
   Write-Host "  数据目录: $DataDir"
   Write-Host '  清除后 connector.json、PAT、TLS 私钥、原文存储将永久删除且不可恢复。'
-  if (Read-Confirm '清除数据目录？') {
+  Write-Host '  输入 y 才会删除数据目录；直接回车或输入 n 保留。'
+  if (Read-Confirm '清除数据目录？（默认保留）') {
     $PurgeData = $true
   } else {
     $PurgeData = $false

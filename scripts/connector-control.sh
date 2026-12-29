@@ -2794,7 +2794,7 @@ cmd_uninstall() {
       usage_error "非交互模式卸载需要显式确认：请追加 --yes（如需删除 data/ 再加 --purge-data）" \
         "示例：feedstock-connector uninstall --yes"
     fi
-    printf '确认卸载 feedstock 连接器实例？\n  安装目录: %s\n  数据目录: %s（默认保留）\n' "$INSTALL_DIR" "$CONNECTOR_DATA_DIR"
+    printf '确认卸载 feedstock 连接器实例？\n  安装目录: %s\n  数据目录: %s（后续可选择是否清除，默认保留）\n' "$INSTALL_DIR" "$CONNECTOR_DATA_DIR"
     printf '继续卸载？[y/N]: '
     local answer=""
     IFS= read -r answer || answer=""
@@ -2805,8 +2805,8 @@ cmd_uninstall() {
         return 0
         ;;
     esac
-    printf '是否同时清除数据目录？\n  数据目录: %s\n  清除后 connector.json、PAT、TLS 私钥、原文存储将永久删除且不可恢复。\n' "$CONNECTOR_DATA_DIR"
-    printf '清除数据目录？[y/N]: '
+    printf '是否同时清除数据目录？默认保留（不删除）。\n  数据目录: %s\n  清除后 connector.json、PAT、TLS 私钥、原文存储将永久删除且不可恢复。\n  输入 y 才会删除数据目录；直接回车或输入 n 保留。\n' "$CONNECTOR_DATA_DIR"
+    printf '清除数据目录？[y/N]（默认保留）: '
     answer=""
     IFS= read -r answer || answer=""
     case "$answer" in

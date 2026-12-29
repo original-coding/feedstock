@@ -137,7 +137,7 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   const testCard = alicePage.locator(`[data-testid="connector-card"][data-connector-id="${testConnectorId}"]`);
   await testCard.waitFor({ timeout: 12_000 });
   await expect(testCard.getByTestId('connector-online-badge')).toContainText('在线');
-  await expect(testCard.getByTestId('connector-fetch-url')).toContainText(`localhost:${setup.connector.port}`);
+  await expect(testCard.getByTestId('connector-fetch-url')).toContainText(`https://127.0.0.1:${setup.connector.port}/v1/files/content`);
   await expect(testCard.getByTestId('connector-version')).not.toContainText('—');
   // 不能看到 bob 的连接器
   if (stateBobConnector) {

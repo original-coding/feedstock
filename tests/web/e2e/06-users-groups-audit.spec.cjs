@@ -261,8 +261,9 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.every((r) => r.action === 'search.execute')).toBe(true);
   for (const r of rows) {
-    expect(r.text).not.toContain(setup.runId);
-    for (const cell of r.cells) expect(cell).not.toContain(setup.runId);
+    // 操作者用户名本身含 runId；只检查其余列，避免把行为主体误判为检索词 q。
+    const nonActorCells = r.cells.filter((_, index) => index !== 2);
+    expect(nonActorCells.join(' ')).not.toContain(setup.runId);
     expect(r.cells[3].trim()).not.toBe('—');
   }
   // 用户组操作：操作者显示用户名，资源列显示组名（不是只有组 ID）。

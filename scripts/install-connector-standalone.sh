@@ -157,7 +157,7 @@ setup 参数（放在 `--` 之后，原样透传）:
   - 全局 CLI 目标已存在非本项目文件时：交互模式询问是否清空并替换（默认取消）；非交互模式拒绝并
     提示改用 --cli-dir 或 --force-cli。目标为目录或符号链接时不会静默覆盖。
   - 不在 PATH 时只打印 shell 配置命令，不自动修改 profile。
-  - 卸载默认保留 data/；加 --purge-data 才删除数据；自动化需显式 --yes：
+  - 卸载默认保留 data/；交互模式会询问是否同时清除数据（默认否）；自动化需显式 --yes，删除数据再加 --purge-data：
       feedstock-connector uninstall --yes
       feedstock-connector uninstall --purge-data --yes
     卸载仅删除本项目生成的全局 CLI（带 feedstock-connector-managed: v1 标记）与指向本实例的指针；

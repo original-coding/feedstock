@@ -1581,7 +1581,7 @@ try {
     "当前实例指针: $pointerDisplay",
     "托盘程序:     $TrayScript",
     '卸载命令:     feedstock-connector uninstall（或 uninstall-connector-windows.cmd -PurgeData -Yes）',
-    '卸载参数:     --purge-data 删除数据（默认保留）；--yes 跳过交互确认',
+    '卸载参数:     交互模式会询问是否清除数据（默认保留）；--purge-data 配合 --yes 非交互删除；--yes 跳过交互确认',
     '常用命令:     feedstock-connector status / start / stop / restart / logs / setup / ingest',
     "版本:         $version",
     "应用版本:     $appVersion",
@@ -1624,7 +1624,7 @@ try {
   }
   Write-Host '  Auto-start:   可选；使用 -AutoStart 或托盘菜单 "随 Windows 启动/Start with Windows"'
   Write-Host '  下一步:       feedstock-connector status'
-  Write-Host '  卸载:         feedstock-connector uninstall（默认保留 data\）'
+  Write-Host '  卸载:         feedstock-connector uninstall（交互模式询问是否清除数据，默认保留 data\）'
   if ((-not $NoPrompt) -and (Test-Interactive)) {
     $offerStart = -not ($Start -or $trayWasRunning)
     $trayNotice = if ($Start) { '已启动' } elseif ($trayWasRunning) { '已恢复运行' } elseif ($offerStart) { '未启动（可点击“立即启动”）' } else { '未启动' }

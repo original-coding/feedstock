@@ -6,7 +6,7 @@
 #   - 全局 CLI/实例控制入口模板：marker、占位符、命令转发与路径定位
 #   - 安装器：-CliDir/-ForceCli、PATH 选择与回退、HKCU Path 保留类型、冲突处理、
 #     指针安全/ACL、install.env 字段、无 SKILL、卸载注册项/快捷方式
-#   - 卸载器：-Yes/-PurgeData/交互确认、默认保留数据、CLI/指针/PATH 仅清本安装、归属核对、旧 skills 清理
+#   - 卸载器：-Yes/-PurgeData/交互确认并询问是否清除数据（默认否）、默认保留数据、CLI/指针/PATH 仅清本安装、归属核对、旧 skills 清理
 #   - 打包与校验配置：WINDOWS_EXTRA_ENTRIES、BOM 保留、verify-package Windows 断言、package-connector.sh
 #   - 不含秘密（PAT/凭据/私钥/证书内容）
 #
@@ -531,12 +531,13 @@ function main() {
     '-Yes',
     '确认卸载',
     '已取消，未做任何更改',
-    '确认删除数据',
+    '是否同时清除数据目录',
+    '清除数据目录？',
     '数据目录已保留',
     '数据目录已删除',
     '下一步',
-  ], 'uninstall: 交互确认默认否、非交互未 -Yes 拒绝、-PurgeData 二次确认、中文提示');
-  checkContains(uninstallPs1.text, ['$PurgeData = $false', '-PurgeData', '-Yes'], 'uninstall: 二次确认拒绝后改为保留数据；帮助/提示给出参数');
+  ], 'uninstall: 交互确认默认否、非交互未 -Yes 拒绝、交互询问是否清除数据（默认否）、中文提示');
+  checkContains(uninstallPs1.text, ['$PurgeData = $true', '$PurgeData = $false', '-PurgeData', '-Yes'], 'uninstall: 交互回答清除数据后置 true、回答否改为保留数据；帮助/提示给出参数');
   checkOrder(uninstallPs1.text, '非交互模式卸载需要显式确认', 'Stop-Existing -LogDir', 'uninstall: 确认通过后才停止进程/开始清理');
   checkRegex(uninstallPs1.text, /function Read-Confirm[\s\S]{0,500}?if \(-not \(Test-Interactive\)\) \{ return \$false \}/, 'uninstall: Read-Confirm 非交互默认返回否');
 
@@ -565,8 +566,8 @@ function main() {
     '.app.old.*',
   ], 'uninstall: 清理旧 skills/data\\skills 与临时残留');
   checkContains(uninstallPs1.text, ['Remove-PathSafe', 'PSIsContainer', 'ReparsePoint', 'Test-PathInsideDir'], 'uninstall: 递归删除校验目录边界且不跟随重解析点');
-  checkContains(uninstallPs1.text, ['$PurgeData', 'Test-PathInsideDir', '拒绝删除不在安装目录内的数据目录'], 'uninstall: -PurgeData 仅删安装目录内 data\\；默认保留');
-  checkOrder(uninstallPs1.text, '确认删除数据', '数据目录已删除', 'uninstall: 数据删除发生在确认之后');
+  checkContains(uninstallPs1.text, ['$PurgeData', 'Test-PathInsideDir', '拒绝删除不在安装目录内的数据目录'], 'uninstall: 仅删除安装目录内 data\\；默认保留');
+  checkOrder(uninstallPs1.text, '是否同时清除数据目录', '数据目录已删除', 'uninstall: 数据删除发生在确认之后');
 
   checkContains(uninstallPs1.text, [
     'GLOBAL_CLI_PATH',

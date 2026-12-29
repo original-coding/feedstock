@@ -50,7 +50,7 @@
 #   feedstock-connector status              查看当前实例状态（--json 输出固定字段）
 #   feedstock-connector start|stop|restart  启动/停止/重启连接器（不删除 data/）
 #   feedstock-connector ingest --request <文件>  提交数据接入请求
-#   feedstock-connector uninstall [--purge-data] [--yes]  卸载（默认保留 data/）
+#   feedstock-connector uninstall [--purge-data] [--yes]  卸载（交互模式询问是否清除数据，默认保留 data/）
 #
 # 完整文档见发布包内 docs/connector.md、docs/connector-setup.md 与 docs/center-install.md。
 set -euo pipefail
@@ -853,7 +853,7 @@ MCP 地址:       http://127.0.0.1:$EFFECTIVE_MCP_PORT/mcp（HTTP 回环，容�
 常用命令:       feedstock-connector status | start | stop | restart | logs | ingest --request <文件>
 文档:           $APP_DIR/docs/connector-setup.md
 升级:           解压新发布包后对原安装目录重跑 install-connector.sh；data/ 与连接器身份保留。
-卸载:           $TARGET/connector.sh uninstall [--purge-data] [--yes]（默认保留 data/）
+卸载:           $TARGET/connector.sh uninstall [--purge-data] [--yes]（交互模式询问是否清除数据，默认保留 data/）
 注意:           首次安装/重新配置使用 setup；不打印 PAT、连接器凭据或私钥。
 EOF
 chmod 0644 "$TARGET/install-info.txt"
@@ -875,4 +875,4 @@ printf '  控制入口   %s/connector.sh\n' "$TARGET"
 printf '  下一步     feedstock-connector status\n' >&2
 printf '             启动/重启：feedstock-connector start | restart（或 %s/connector.sh start）\n' "$TARGET" >&2
 printf '             提交接入：feedstock-connector ingest --request <请求 JSON>\n' >&2
-printf '             卸载：    feedstock-connector uninstall（默认保留 data/；--purge-data 同时删除数据）\n' >&2
+printf '             卸载：    feedstock-connector uninstall（交互模式询问是否清除数据，默认保留 data/；--purge-data 同时删除数据）\n' >&2

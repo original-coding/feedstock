@@ -2805,18 +2805,22 @@ cmd_uninstall() {
         return 0
         ;;
     esac
-    if [ "$purge" -eq 1 ]; then
-      printf '将永久删除数据目录 %s（connector.json、PAT、TLS 私钥、原文存储），不可恢复。\n' "$CONNECTOR_DATA_DIR"
-      printf '确认删除数据？[y/N]: '
-      answer=""
-      IFS= read -r answer || answer=""
-      case "$answer" in
-        [yY]|[yY][eE][sS]) ;;
-        *)
-          purge=0
-          printf '已选择保留数据目录。\n'
-          ;;
-      esac
+    printf '是否同时清除数据目录？\n  数据目录: %s\n  清除后 connector.json、PAT、TLS 私钥、原文存储将永久删除且不可恢复。\n' "$CONNECTOR_DATA_DIR"
+    printf '清除数据目录？[y/N]: '
+    answer=""
+    IFS= read -r answer || answer=""
+    case "$answer" in
+      [yY]|[yY][eE][sS])
+        purge=1
+        ;;
+      *)
+        purge=0
+        printf '已选择保留数据目录。\n'
+        ;;
+    esac
+    if [ "$purge" -eq 1 ] && ! data_path_safe; then
+      usage_error "拒绝删除不在安装目录内的数据目录：$CONNECTOR_DATA_DIR" \
+        "请确认 data/ 位于安装目录内；如数据在外部，请手动备份/删除，或重新卸载并选择保留数据。"
     fi
   fi
 
@@ -2919,7 +2923,7 @@ cmd_uninstall() {
   rmdir "$INSTALL_DIR" 2>/dev/null || true
   printf '卸载完成。\n'
   if [ "$purge" -eq 0 ] && [ -e "$CONNECTOR_DATA_DIR" ]; then
-    printf '下一步：如需删除数据目录，请运行：feedstock-connector uninstall --purge-data --yes（或手动删除 %s）\n' "$CONNECTOR_DATA_DIR"
+    printf '下一步：数据目录已保留；如需重新安装，请运行连接器安装器；如需删除，请手动删除：%s\n' "$CONNECTOR_DATA_DIR"
   else
     printf '下一步：如需重新安装，请运行连接器安装器。\n'
   fi
@@ -2976,7 +2980,7 @@ print_help() {
   ca download [--out <文件>] [--force] [--json]
                                     导出部署 CA 到本机文件（默认当前目录 feedstock-deployment-ca.crt）
   ca trust [--yes] [--json]         检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
-  uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
+  uninstall [--purge-data] [--yes]  卸载（交互模式询问是否清除数据，默认保留；--purge-data + --yes 直接删除）
   help [命令]                       显示本帮助或某个命令的帮助
 
 常用示例:
@@ -2993,11 +2997,11 @@ print_help() {
   feedstock-connector ca trust
   feedstock-connector ca trust --yes --json
   feedstock-connector logs --lines 100
-  feedstock-connector uninstall            # 交互确认；默认保留 data/
+  feedstock-connector uninstall            # 交互确认，并询问是否清除 data/（默认保留）
   feedstock-connector uninstall --purge-data --yes
 
 说明:
-  - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
+  - start/stop/restart 不会删除 data/；删除数据可通过 uninstall 交互询问或 --purge-data（自动化需配合 --yes），或手动操作。
   - 下载需要连接器运行中；容器形态使用 <data>/.download-tmp/<任务ID>/ 由容器取数后再校验/原子复制到宿主目标。
   - mcp config 离线读取安装目录并输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1）；输出含敏感 PAT（按设计），请勿写入日志或提交仓库。
   - ca download/trust 在宿主侧执行：优先本地 <data>/secrets/ca.crt，缺失时从实例中心 GET /api/v1/ca 获取；不改实例 CA。
@@ -3299,9 +3303,9 @@ print_help_uninstall() {
   <install-dir>/connector.sh uninstall [--purge-data] [--yes]
 
 卸载当前连接器实例：
-  - 默认保留 data/；只有显式 --purge-data 才删除数据目录。
-  - 默认交互确认（默认否）；自动化（非交互）必须显式 --yes。
-  - --purge-data 且交互模式时会再次确认是否删除数据（默认否）。
+  - 交互模式下先确认是否卸载，再询问是否同时清除数据目录（默认保留）。
+  - 非交互模式必须显式 --yes；保留数据是默认行为，删除数据需再显式提供 --purge-data。
+  - --purge-data 在交互模式下仍会询问是否清除数据（默认否），避免误删。
   - 移除：实例控制入口、CA 系统信任辅助库（connector-ca-trust.sh）、app/、运行时、日志、.run/、
     install.env、install-info.txt、connector.env 与旧版残留目录；停止并移除容器（不删数据卷）。
   - 全局 CLI 仅当它是本项目生成（含 feedstock-connector-managed: v1 标记）且安全时删除；
@@ -3314,7 +3318,7 @@ print_help_uninstall() {
   --help, -h     显示本帮助
 
 示例:
-  feedstock-connector uninstall                       # 交互确认，保留数据
+  feedstock-connector uninstall                       # 交互确认；是否清除数据默认否
   feedstock-connector uninstall --yes                 # 自动化，保留数据
   feedstock-connector uninstall --purge-data --yes    # 自动化，删除数据
 EOF

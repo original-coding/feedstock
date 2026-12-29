@@ -1398,7 +1398,7 @@ function Show-Help {
   ca download [--out <文件>] [--force] [--json]
                                     导出部署 CA 到本机文件（默认当前目录 feedstock-deployment-ca.crt）
   ca trust [--yes] [--json]         检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
-  uninstall [--purge-data] [--yes]  卸载（默认保留 data/；--purge-data 删除数据）
+  uninstall [--purge-data] [--yes]  卸载（交互模式询问是否清除数据，默认保留 data/）
   help [命令]                       显示本帮助或某个命令的帮助
 
 常用示例:
@@ -1415,11 +1415,11 @@ function Show-Help {
   feedstock-connector ca trust
   feedstock-connector ca trust --yes --json
   feedstock-connector logs --lines 100
-  feedstock-connector uninstall            # 交互确认；默认保留 data/
+  feedstock-connector uninstall            # 交互确认，并询问是否清除 data/（默认保留）
   feedstock-connector uninstall --purge-data --yes
 
 说明:
-  - start/stop/restart 不会删除 data/；删除数据只能通过 uninstall --purge-data 或手动操作。
+  - start/stop/restart 不会删除 data/；删除数据可通过 uninstall 交互询问或 --purge-data（自动化需配合 --yes），或手动操作。
   - download 需要连接器运行中；mcp config 离线输出本地 MCP 配置（HTTP 回环端口，默认 listen_port + 1；含敏感 PAT，按设计输出，勿写入日志或仓库）。
   - ca download/trust 在宿主侧执行（不要求连接器运行）：优先实例 data\secrets\ca.crt，缺失时从中心获取；ca trust 已信任不提示，未信任交互确认（默认是）或 --yes。
   - start 启动托盘应用（复用现有托盘/pid 进程管理，不新增 Windows Service）；stop 同时停止托盘与连接器。
@@ -1651,8 +1651,9 @@ ca trust:
   feedstock-connector uninstall [--purge-data] [--yes]
 
 卸载当前连接器实例（委托 uninstall-connector-windows.ps1 执行具体清理）：
-  - 默认保留 data/；只有显式 --purge-data 才删除数据目录。
-  - 默认交互确认（默认否）；自动化（非交互）必须显式 --yes。
+  - 交互模式先确认卸载，再询问是否同时清除数据目录（默认否）。
+  - 非交互模式必须显式 --yes；保留数据是默认行为，删除数据需再显式提供 --purge-data。
+  - --purge-data 在交互模式下仍会询问是否清除数据（默认否）。
   - 移除：实例控制入口 connector.cmd/connector.ps1、app\、日志、旧 skills\、install.env、
     install-info.txt、卸载脚本、快捷方式、卸载注册项、全局 CLI（仅本项目生成）与当前指针（仅指向本实例）。
   - 当前指针指向其他安装时不会删除全局 CLI 或指针。
@@ -1663,7 +1664,7 @@ ca trust:
   --help, -h     显示本帮助
 
 示例:
-  feedstock-connector uninstall                       # 交互确认，保留数据
+  feedstock-connector uninstall                       # 交互确认；是否清除数据默认否
   feedstock-connector uninstall --yes                 # 自动化，保留数据
   feedstock-connector uninstall --purge-data --yes    # 自动化，删除数据
 '@

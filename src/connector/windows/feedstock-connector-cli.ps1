@@ -100,7 +100,7 @@ feedstock-connector — feedstock 连接器全局 CLI（Windows）
   ca trust [--yes] [--json]           检查并安装部署 CA 到系统受信任根证书存储（宿主侧执行；不要求连接器运行）
   logs [--lines N] [-f]               查看当前实例日志
   use <安装目录>                      校验安装目录并设为当前实例（更新当前实例指针）
-  uninstall [--purge-data] [--yes]    卸载当前实例（默认保留 data\）
+  uninstall [--purge-data] [--yes]    卸载当前实例（交互模式询问是否清除数据，默认保留 data\）
   help [命令]                         显示总帮助或指定命令帮助
   --version                           显示版本
 
@@ -224,7 +224,7 @@ setup 参数原样透传给实例控制入口（<安装目录>\connector.cmd set
   feedstock-connector --home "D:\feedstock-connector" stop
 
 说明:
-  - 停止后数据保留；需要彻底删除数据请使用 uninstall --purge-data。
+  - 停止后数据保留；卸载时交互模式会询问是否清除数据（默认保留），自动化可用 uninstall --purge-data --yes。
   - 全局参数: --home <安装目录> 临时选择实例；--json 仅 status、info、download、mcp config、ca 支持。
 '@
     }
@@ -416,10 +416,10 @@ CA 来源：优先实例 data\secrets\ca.crt；本地缺失时从实例配置中
 用法: feedstock-connector uninstall [--purge-data] [--yes] [--home <安装目录>]
 
 卸载当前实例：移除实例控制入口、app\、日志、本项目安装的全局 CLI 与当前指针（仅指向自身时）。
-默认保留 data\；仅 --purge-data 才删除数据。默认交互确认（默认否），自动化请显式加 --yes。
+默认保留 data\。交互模式先确认卸载，再询问是否同时清除数据目录（默认否）；自动化请显式加 --yes。
 
 选项:
-  --purge-data   同时删除 data\（数据不可恢复；交互模式下会再次确认）
+  --purge-data   同时删除 data\（数据不可恢复；交互模式下仍会询问，默认否）
   --yes          跳过交互确认（自动化/脚本使用）
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
 

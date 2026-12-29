@@ -383,7 +383,7 @@ feedstock-connector --version
 
 公共约束：
 
-- `stop`/`restart` 不删除 `data/`；删除数据只能通过 `uninstall --purge-data` 或手动操作。
+- `stop`/`restart` 不删除 `data/`；卸载交互模式会询问是否清除数据（默认保留），非交互需 `--purge-data --yes`，或手动删除。
 - `setup` 参数约束：`--install-dir`、`--config`、`--secrets-dir`、`--storage-dir`、`--listen-port` 由入口管理并拒绝（退出 2）；容器形态下 `--install-system-ca`/`--no-install-system-ca` 映射为宿主侧系统信任请求（不传入容器 setup；容器 setup 始终收到 `--no-install-system-ca`）；独立包直接 setup 自行处理系统信任；未传 `--non-interactive` 且无 TTY 时退出 2 并给出 `--non-interactive` 示例。
 - `ca` 命令约束：要求实例已完成 setup（`connector.json` 存在），不要求连接器/托盘/Docker/中心在线（本地 CA 存在时离线可用，缺失时需中心可达且 TLS 可校验）；不提供 `ca status`；不恢复 Web `/system/ca`；不修改实例 CA 或连接器配置。`ca download`/`ca trust` 的 JSON 字段、运行时行为与退出码见 §6.4 下文与 [connector-setup.md](connector-setup.md) 第 5.5 节。
 - 全局 CLI 的 `start`/`stop`/`restart` 不接受额外参数；直接调用实例控制入口时 `start`/`restart` 支持 `--timeout <秒>` 扩展。
@@ -440,7 +440,7 @@ feedstock-connector --version
 
 **卸载语义**
 
-- 默认保留 `data/`；仅 `--purge-data` 删除数据；`--yes` 跳过交互确认。交互模式默认否；`--purge-data` 在交互模式下二次确认（默认否，答否改为保留数据继续卸载）；非交互且未传 `--yes` 退出 2 且不做任何修改。
+- 卸载默认保留 `data/`；交互模式先确认卸载，再询问是否同时清除数据目录（默认否；空回车保留，答否改为保留数据继续卸载）；`--purge-data` 在交互模式下仍会询问（默认否）；非交互删除数据需 `--purge-data --yes`；`--yes` 跳过交互确认；非交互未传 `--yes` 退出 2 且不做任何修改。
 - 停止服务后移除：实例控制入口、`app/`、日志、`.run/`、`.docker-config`、`connector.env`、`install-info.txt`、`install.env` 与安装产生的残留目录；容器先 `compose down --remove-orphans`（不删卷）；安装目录为空时删除。
 - 递归删除前校验目标均位于安装目录内；符号链接只 unlink 不跟随；`--purge-data` 在删除前校验数据目录真实路径位于安装目录内，外部数据目录会被拒绝（退出 2）且尚未开始删除。
 - 全局 CLI 与 agent 工具：仅删除本项目 marker 文件（普通文件、非符号链接）与按 `--version` 确认归属的 `feedstock-connector-download`/`feedstock-connector-ingest`，候选路径优先 `install.env` 记录的 `GLOBAL_CLI_PATH`，缺失时探测默认位置（root `/usr/local/bin/feedstock-connector`、普通用户 `$HOME/.local/bin/feedstock-connector`）。仅当当前指针为 `self`（指向本安装）时才删除本项目全局 CLI、agent 工具与指针；指针为 `missing`（缺失）、`invalid`（无效）或 `other`（指向其他安装）时保守保留 CLI 与指针并提示用户确认后手动清理。
@@ -575,7 +575,7 @@ feedstock-connector-ingest --request C:\data\ingest-request.json
 feedstock-connector-download --project-id <uuid> --file-id <uuid> --out C:\data\report.md
 feedstock-connector mcp config --client         # 可直接粘贴到本机 MCP 客户端的 JSON（含敏感 PAT）
 feedstock-connector mcp config --json           # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
-feedstock-connector uninstall                   # 交互确认；默认保留 data\
+feedstock-connector uninstall                   # 交互确认；是否清除数据默认否
 ```
 
 - 安装选项：`-InstallDir`、`-CliDir`、`-ListenPort`、`-McpPort`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`；`-SetupArgs` 中 `--listen-port`/`--mcp-port` 由安装器管理并拒绝；卸载选项：`-PurgeData`、`-Yes`。安装后注册卸载项与开始菜单快捷方式，托盘由用户从开始菜单或 `app\feedstock-connector-tray.cmd` 启动（`-Start` 可安装后立即启动）。

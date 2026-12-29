@@ -1240,19 +1240,28 @@ assert_contains "$RUN_OUT" "已取消" "interactive no cancels"
 assert_file_exists "$ROOT_DIR/connector.sh" "interactive no keeps the control entry"
 assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "interactive no keeps data/"
 
-# (e) interactive yes removes files but keeps data.
+# (e) interactive yes removes files; data prompt defaults to no on empty answer.
 DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
-run_entry_pty $'y\n' "$ROOT_DIR" uninstall
+run_entry_pty $'y\n\n' "$ROOT_DIR" uninstall
 assert_eq "0" "$RUN_RC" "interactive uninstall answered yes exits 0"
+assert_contains "$RUN_OUT" "清除数据目录" "interactive uninstall asks whether to purge data"
 assert_contains "$RUN_OUT" "卸载完成" "interactive yes completes uninstall"
 assert_file_absent "$ROOT_DIR/app" "interactive yes removes app/"
-assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "interactive yes keeps data/"
+assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "interactive default no keeps data/"
 
-# (f) interactive --purge-data asks a second confirmation; default no keeps data.
+# (e2) interactive yes + yes to data prompt purges data without --purge-data.
+DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
+run_entry_pty $'y\ny\n' "$ROOT_DIR" uninstall
+assert_eq "0" "$RUN_RC" "interactive uninstall + purge data exits 0"
+assert_contains "$RUN_OUT" "数据目录已删除" "interactive purge reports data removal"
+assert_file_absent "$ROOT_DIR/data" "interactive purge removes data/"
+assert_file_absent "$ROOT_DIR" "interactive purge removes the now-empty install dir"
+
+# (f) interactive --purge-data still asks; default no keeps data.
 DIR="$(new_case_dir)"; ROOT_DIR="$(make_standalone_install "$DIR")"
 run_entry_pty $'y\nn\n' "$ROOT_DIR" uninstall --purge-data
 assert_eq "0" "$RUN_RC" "interactive --purge-data second answer no exits 0"
-assert_contains "$RUN_OUT" "确认删除数据" "interactive --purge-data asks for data confirmation"
+assert_contains "$RUN_OUT" "清除数据目录" "interactive --purge-data asks for data confirmation"
 assert_file_absent "$ROOT_DIR/app" "interactive --purge-data (no) removes app/"
 assert_file_exists "$ROOT_DIR/data/storage/sentinel.txt" "interactive --purge-data (no) keeps data/"
 

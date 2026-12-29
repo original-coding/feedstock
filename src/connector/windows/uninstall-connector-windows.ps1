@@ -1,8 +1,8 @@
 ﻿# feedstock 连接器 Windows 卸载脚本。
 # 移除当前用户安装：实例控制入口、app\、日志、旧 skills、install.env/install-info.txt、卸载脚本自身；
 # 仅在安全时移除全局 CLI（含配套 feedstock-connector-cli.ps1）、当前实例指针、用户 PATH 中本安装
-# 新增的精确条目、快捷方式与卸载注册项。默认保留 data\；仅 -PurgeData 删除安装目录内的数据目录。
-# 交互确认默认否；非交互（stdin 被重定向）必须显式 -Yes；-PurgeData 在交互模式下二次确认。
+# 新增的精确条目、快捷方式与卸载注册项。默认保留 data\；-PurgeData 在非交互模式下删除安装目录内的数据目录。
+# 交互模式先确认卸载，再询问是否同时清除数据目录（默认否）；非交互（stdin 被重定向）必须显式 -Yes。
 # 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。
 [CmdletBinding()]
 param(
@@ -421,12 +421,17 @@ if (-not $Yes) {
     Write-Host '已取消，未做任何更改。'
     exit 0
   }
-  if ($PurgeData) {
-    Write-Host "将永久删除数据目录 $DataDir（connector.json、PAT、TLS 私钥、原文存储），不可恢复。"
-    if (-not (Read-Confirm '确认删除数据？')) {
-      $PurgeData = $false
-      Write-Host '已选择保留数据目录。'
-    }
+  Write-Host '是否同时清除数据目录？'
+  Write-Host "  数据目录: $DataDir"
+  Write-Host '  清除后 connector.json、PAT、TLS 私钥、原文存储将永久删除且不可恢复。'
+  if (Read-Confirm '清除数据目录？') {
+    $PurgeData = $true
+  } else {
+    $PurgeData = $false
+    Write-Host '已选择保留数据目录。'
+  }
+  if ($PurgeData -and (-not $dataInside)) {
+    Fail-Usage "拒绝删除不在安装目录内的数据目录：$DataDir" '请确认数据位于安装目录下；如数据在外部，请手动备份/删除，或重新卸载并选择保留数据。'
   }
 }
 
@@ -676,7 +681,7 @@ try {
   } else {
     if (Test-Path -LiteralPath $DataDir) { Write-Host "数据目录已保留：$DataDir" }
     if (Test-PathInsideDir -Parent $InstallDir -Child $DataDir) {
-      Write-Host '下一步：如需删除数据目录，请运行：feedstock-connector uninstall --purge-data --yes（或手动删除）'
+      Write-Host '下一步：数据目录已保留；如需重新安装，请运行连接器安装器；如需删除，请手动删除该目录。'
     } else {
       Write-Host '下一步：数据目录位于安装目录之外，未自动删除；如需清理请手动操作。'
     }

@@ -112,9 +112,9 @@ feedstock-connector-ingest --request "C:\data\ingest-request.json"
 - [ ] **多实例**：用不同 `-InstallDir`（如 `%LOCALAPPDATA%\feedstock connector B`）再安装一个实例；`feedstock-connector use <B>` 切换当前指针；`--home <A>` 临时操作 A 且不修改指针；两个实例的 `connector.cmd`/`install.env`/`data\` 互不影响。
 - [ ] 固定名快捷方式/卸载注册项属于最后安装的实例；卸载 A 时按归属核对快捷方式目标/参数与注册项 `InstallLocation`/`UninstallString`，不误删 B 的快捷方式/注册项；不匹配时保留并提示。
 - [ ] 当当前指针指向 B、无效或缺失时卸载 A：保留全局 CLI、配套 ps1、PATH 项与指针（提示原因与下一步），不误删其他实例的 CLI；仅当指针指向 A 时卸载 A 才删除带本项目 marker 的 `GLOBAL_CLI_PATH` 与配套 `feedstock-connector-cli.ps1`（首行 marker 且与 `GLOBAL_CLI_HELPER` 记录一致时），并仅移除 `PATH_ENTRY_ADDED=1` 且 `CLI_DIR` 与 `GLOBAL_CLI_PATH` 父目录匹配的精确 PATH 项；其他 PATH 项、顺序、空项与值类型保持不变。
-- [ ] **卸载确认**：交互运行 `feedstock-connector uninstall`（或开始菜单/“应用和功能”卸载项）先询问确认（默认否）；答否输出“已取消，未做任何更改”退出 0。非交互（stdin 被重定向）未传 `--yes`/`-Yes` 退出 2 且不做修改；`-Yes` 跳过确认。
+- [ ] **卸载确认**：交互运行 `feedstock-connector uninstall`（或开始菜单/“应用和功能”卸载项）先询问确认（默认否）；答否输出“已取消，未做任何更改”退出 0；确认后继续询问是否清除数据（默认否）。非交互（stdin 被重定向）未传 `--yes`/`-Yes` 退出 2 且不做修改；`-Yes` 跳过确认。
 - [ ] **数据保留**：默认卸载停止托盘/连接器，移除 `app\`、`logs\`、`connector.cmd`/`.ps1`、`install.env`、`install-info.txt`、卸载脚本自身、按归属的快捷方式/注册项、本项目全局 CLI/配套 ps1/本实例 PATH 项/指针；保留 `data\` 并输出下一步。
-- [ ] **`-PurgeData` / `--purge-data`**：交互模式下再次确认是否删除数据（默认否；答否改为保留数据继续卸载）；确认后删除 `data\`；非交互配合 `-Yes`/`--yes` 直接删除；数据目录不在安装目录内时拒绝删除并退出 2；`connector.cmd uninstall --purge-data --yes` 与 `feedstock-connector uninstall --purge-data --yes` 行为一致。
+- [ ] **数据清除询问**：交互模式下先确认卸载，再询问是否同时清除数据目录（默认否；空回车或答否改为保留数据继续卸载）；答是才删除 `data\`；`--purge-data`/`-PurgeData` 在交互模式下仍会询问（默认否）；非交互配合 `-Yes`/`--yes` 直接删除；数据目录不在安装目录内时拒绝删除并退出 2；`connector.cmd uninstall --purge-data --yes` 与 `feedstock-connector uninstall --purge-data --yes` 行为一致。
 - [ ] **自删除失败提示**：在运行中的终端或从安装目录内执行卸载时，若 `uninstall-connector-windows.ps1`/`.cmd` 或 `connector.cmd`/`.ps1` 因占用无法删除，脚本提示“无法移除文件（可能正在运行）；请关闭终端后手动删除”，不静默声称已完成，并输出残留检查方式。
 - [ ] 卸载后重新安装可正常完成；默认安装目录卸载保留 `data\` 时，重新安装复用数据与配置（不重新 `setup`）。
 

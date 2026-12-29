@@ -15,14 +15,14 @@
 | 操作系统 | Linux（WSL2 可用）；当前在 Linux/WSL2 上验证 | 连接器 macOS/Windows 未验证 |
 | Docker | Docker 29+ 与 `docker compose` 插件 | 开发栈、离线包与 Go 集成测试需要；`--full` 会安装 Ubuntu 22.04 的 `docker.io`、`docker-compose-v2`；如本机已有 Docker 可跳过 |
 | 磁盘 | 建议 ≥ 10 GB 可用 | 镜像、Go 工具链/模块缓存、embedding 模型缓存、连接器包（内嵌 Node 运行时） |
-| 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 | 项目工具由 `bash scripts/setup-env.sh` 安装到 `tmp/.toolchain`（已 gitignore）；`--full` 只安装缺失的系统依赖，不覆盖已有安装 |
+| 工具 | 系统：`openssl`、`curl`、`tar`、`gzip`、`sha256sum`、`python3`、`git`；项目：Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12、Web E2E Playwright `@playwright/test` 1.64 | 项目工具由 `bash scripts/setup-env.sh` 安装：Go/Node/uv/Python 到 `tmp/.toolchain`，Playwright 到 `tmp/playwright`（均 gitignore）；`--full` 只安装缺失的系统依赖，不覆盖已有安装 |
 | 网络 | 首次构建需访问：`golang.google.cn`（Go 工具链）、`goproxy.cn`（Go 模块）、`registry.npmjs.org` 或 `registry.npmmirror.com`（npm）、`pypi.org`（Python 依赖）、`hf-mirror.com`（embedding 模型） | 全部可通过构建参数/环境变量覆盖；Docker Hub 直连不可达时使用本机已有基础镜像 |
 | 端口 | 宿主机仅需 `8443`（center）、演示连接器 `9443,9444`（HTTPS）与 `9445,9446`（本地 MCP HTTP 回环）；`db`/`embedding` 不发布端口 | 可用 `CENTER_PORT` 改 center 宿主机端口；演示连接器 HTTPS/MCP 端口由 `DEMO_CONNECTOR_PORTS`/`DEMO_CONNECTOR_MCP_PORTS` 覆盖 |
 | 浏览器（Web 验收） | Chrome/Edge + 信任组织 CA（见第 3 节） | 自动化用 Playwright + `ignoreHTTPSErrors`（仅测试） |
 
 ### 1.1 项目工具链与干净 Ubuntu 22.04
 
-> 工具链由 `bash scripts/setup-env.sh` 统一准备：默认下载 Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 到仓库 `tmp/.toolchain`，不写入系统；`--full`（需要 root 或 sudo）额外用 apt **只安装缺失的** `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`docker.io`、`docker-compose-v2`；已有命令但不可用时只报告并保留现有安装，不覆盖 Docker CE/Desktop 等。只有确认现有 Docker 来自 Ubuntu `docker.io` 时，才补装 `docker-compose-v2`。Docker/curl/git 等系统依赖默认假定存在，缺省只提示，不会自动修改系统。项目脚本通过 `scripts/lib.sh` 自动加载工具链；交互式直接执行命令时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`。
+> 工具链由 `bash scripts/setup-env.sh` 统一准备：默认下载 Go 1.23.6、Node 22.22.2、uv 0.11.15、Python 3.12 到仓库 `tmp/.toolchain`，并把 Web E2E 的 `@playwright/test` 1.64 安装到 `tmp/playwright`（不下载浏览器，使用系统 Chrome），不写入系统；`--full`（需要 root 或 sudo）额外用 apt **只安装缺失的** `ca-certificates`、`curl`、`git`、`python3`、`openssl`、`tar`、`gzip`、`docker.io`、`docker-compose-v2`；已有命令但不可用时只报告并保留现有安装，不覆盖 Docker CE/Desktop 等。只有确认现有 Docker 来自 Ubuntu `docker.io` 时，才补装 `docker-compose-v2`。Docker/curl/git 等系统依赖默认假定存在，缺省只提示，不会自动修改系统。项目脚本通过 `scripts/lib.sh` 自动加载工具链；交互式直接执行命令时用 `source scripts/env.sh`，或用 `bash scripts/run.sh <命令>`。
 >
 > 已在干净 `ubuntu:22.04` 容器验证：`bash scripts/setup-env.sh --full` 后，Go/Node/uv/Python 项目工具链安装到 `tmp/.toolchain`；`go build ./...`、连接器 `npm ci && npm test`、Web `npm ci && npm run check`、`scripts/package-connector.sh`、`scripts/package-connector-container.sh`、`scripts/package-center-offline.sh` 均通过。详见 [acceptance-record.md](acceptance-record.md) 第 1.4 节。
 
@@ -438,11 +438,12 @@ bash install-connector.sh
 bash scripts/e2e.sh
 ```
 
-流程：`dev-down --volumes --purge`（重置数据卷与 `tmp/e2e`，保留 `tmp/compose.env` 与证书）→ `dev-up.sh`（构建/启动/健康）→ 后端 E2E → 连接器打包+冒烟（若 `src/connector/package.json` 就绪）→ Web E2E（若 `tests/web/run.sh` 就绪）→ 日志敏感扫描 → 汇总。
+流程：预检（`9443` 空闲、Playwright/Chrome、无重启/不健康容器；失败退出 2 且不重置）→ `dev-down --volumes --purge`（重置数据卷与 `tmp/e2e`，保留 `tmp/compose.env` 与证书）→ `dev-up.sh`（构建/启动/健康）→ 后端 E2E → 连接器打包+冒烟（若 `src/connector/package.json` 就绪）→ Web E2E（若 `tests/web/run.sh` 就绪）→ 日志敏感扫描 → 汇总。
 
 - 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
 - 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
-- `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
+- 预检可通过 `E2E_ALLOW_UNSTABLE_CONTAINERS=1` 跳过容器稳定性检查（Chrome 会因 Docker/WSL 网络接口变化触发 `ERR_NETWORK_CHANGED` 并拖慢 Web E2E，不建议跳过）。
+- `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ 部署静态门禁 `scripts/check-deploy-static.py`（MCP 下载命令、容器包文件清单、生成的 `center.sh info`，不启动 Docker）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
 - 产物：`tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
 - 数据丢失：默认重置会删除 `pgdata`、`center-data` 与 `tmp/e2e`；不要在有价值数据上直接跑 `e2e.sh`。
 - `e2e.sh --with-gates` 不包含连接器本地 MCP/下载与安装器端到端、检索冻结门禁与中心/SKILL 打包；这些使用独立项目/端口/目录，不重置开发栈或人工验收环境，命令见第 8.4 节与 [tests/connector/README.md](../tests/connector/README.md)、[tests/deploy/README.md](../tests/deploy/README.md)、[tests/semantic-recall/README.md](../tests/semantic-recall/README.md)。
@@ -492,6 +493,9 @@ bash scripts/test-db.sh -- sh -c 'go test ./tests/center/...'
 
 # 文档入口预算与相对链接（已纳入 e2e --with-gates 的 gates:docs）
 bash scripts/check-docs.sh
+
+# 部署静态门禁：MCP 下载命令、容器包文件清单、生成的 center.sh info（不启动 Docker；已纳入 gates:deploy-static）
+python3 scripts/check-deploy-static.py
 
 # 契约与生成物（会生成 tmp/.sdk-gen；点目录不干扰 go test，建议仍跑完清理）
 bash scripts/contract-check.sh

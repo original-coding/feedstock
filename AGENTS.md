@@ -42,7 +42,7 @@
 ## 命令与验证
 
 ```bash
-bash scripts/setup-env.sh         # 准备项目内 Go/Node/uv/Python → tmp/.toolchain
+bash scripts/setup-env.sh         # 准备项目内 Go/Node/uv/Python → tmp/.toolchain，Web E2E Playwright → tmp/playwright
 bash scripts/setup-env.sh --full  # 可选：用 apt 安装缺失的 Docker/curl/git 等系统依赖到系统
 bash scripts/e2e.sh --with-gates  # 全量验收：重置数据卷 → 后端/连接器/Web E2E → 日志扫描 → 代码与文档门禁
 bash scripts/check-docs.sh        # 文档相对链接与 README/AGENTS 入口预算检查

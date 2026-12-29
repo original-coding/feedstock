@@ -13,6 +13,7 @@
 #     docker/connector-compose.yaml、安装文档、
 #     RELEASE-INFO、images/manifest.env 与 images/connector.tar；
 #     不含连接器源码、config.example.json、README/AGENTS、SKILL 或镜像构建文件；
+#     包内完整文件清单见 scripts/connector-container-package-files.txt（打包脚本与离线验证共用）；
 #   - 目标机解压后执行 install-connector.sh，默认 docker load 镜像，不依赖 Node/npm。
 #
 # 产物：tmp/connector-container-package/feedstock-connector-<release-version>-<platform>.tar.gz
@@ -206,6 +207,17 @@ for f in install-connector.sh connector-control.sh connector-cli.sh connector-cl
   docker/connector-compose.yaml images/manifest.env images/connector.tar RELEASE-INFO; do
   [ -f "$VTOP/$f" ] || die "连接器容器发布包缺少 $f"
 done
+# 当前版本包内容必须与共享清单一致；旧提交没有清单文件时保持原有检查。
+if git -C "$ROOT" cat-file -e "${COMMIT}:scripts/connector-container-package-files.txt" 2>/dev/null; then
+  manifest_file="$WORK/connector-container-package-files.txt"
+  git -C "$ROOT" show "${COMMIT}:scripts/connector-container-package-files.txt" >"$manifest_file"
+  expected_files="$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' -e '/^$/d' "$manifest_file" | sort)"
+  actual_files="$(cd "$VTOP" && find . -type f -printf '%P\n' | sort)"
+  if [ "$expected_files" != "$actual_files" ]; then
+    printf '期望文件:\n%s\n实际文件:\n%s\n' "$expected_files" "$actual_files" >&2
+    die "连接器容器发布包文件清单与 scripts/connector-container-package-files.txt 不一致"
+  fi
+fi
 # 离线包只允许安装/运行所需文件，不允许混入源码、构建文件、开发文档、脚本目录或旧 SKILL 目录。
 forbidden="$(tar -tzf "$ARCHIVE" | grep -E '^feedstock-connector-'"$VERSION"'/(src|web|spec|tests|tmp|\.git|\.scratch|skills|scripts)(/|$)|^feedstock-connector-'"$VERSION"'/(README\.md|AGENTS\.md|config\.example\.json)$|^feedstock-connector-'"$VERSION"'/scripts/package-|^feedstock-connector-'"$VERSION"'/docker/.*Dockerfile$' || true)"
 if [ -n "$forbidden" ]; then

@@ -1,0 +1,16 @@
+# 连接器 Linux 容器离线包的完整文件清单（相对包内顶层目录；一行一个）。
+# 打包脚本与 tests/deploy/run_offline_package_verification.py 共用此清单，新增/删除包内文件时同步修改。
+install-connector.sh
+connector-control.sh
+connector-cli.sh
+connector-cli-install.sh
+connector-ca-trust.sh
+feedstock-connector-download
+feedstock-connector-ingest
+docker/connector-compose.yaml
+docs/connector.md
+docs/connector-setup.md
+docs/center-install.md
+RELEASE-INFO
+images/manifest.env
+images/connector.tar

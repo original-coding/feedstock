@@ -15,11 +15,14 @@
 
 ```bash
 bash scripts/setup-env.sh             # 准备项目内工具链
+python3 scripts/check-deploy-static.py # 快速静态门禁（MCP 下载命令/容器包清单/center.sh info；不启动 Docker）
 bash scripts/e2e-installers.sh       # 7 个连接器分项测试 + 中心/独立连接器包端到端验证（默认清理）
 bash scripts/e2e-installers.sh --help
 bash scripts/e2e-offline-packages.sh # 容器离线安装/更新包验证（默认清理）
 bash scripts/e2e-offline-packages.sh --help
 ```
+
+- 连接器容器离线包的文件清单由 `scripts/connector-container-package-files.txt` 与打包脚本、离线验证共用；新增/删除包内文件时同步更新该清单。
 
 - 退出码：`0` 全部通过且清理完成；`1` 验证失败（含连接器测试失败）或清理/残留/保持校验失败；`2` 前置、参数或发布包构建失败。
 - 失败时只输出脱敏诊断（类别/数量或已替换秘密的日志末尾）；加 `--keep-work` 可保留工作目录与临时中心栈用于排查（不自动清理）。

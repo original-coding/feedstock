@@ -13,7 +13,7 @@ bash scripts/package-connector-container.sh
 ```
 
 - 从已提交 git 快照取安装器、实例控制入口模板、全局 CLI 模板/安装辅助、Compose 文件与连接器源码构建镜像 `feedstock-connector:<release-version>`，并 `docker save` 到包内 `images/connector.tar`；源码只用于构建，不进入最终包。
-- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`connector-ca-trust.sh`、`feedstock-connector-download`、`feedstock-connector-ingest`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。
+- 最终包只包含安装/运行所需文件：一级目录 `install-connector.sh`、`connector-control.sh`、`connector-cli.sh`、`connector-cli-install.sh`、`connector-ca-trust.sh`、`feedstock-connector-download`、`feedstock-connector-ingest`、`docker/connector-compose.yaml`、`docs/connector.md`、`docs/connector-setup.md`、`docs/center-install.md`、`RELEASE-INFO`、`images/manifest.env` 与 `images/connector.tar`；不含连接器源码、`scripts/`、`config.example.json`、README/AGENTS、SKILL 或镜像构建文件。目标机不需要 Node/npm。完整文件清单由 `scripts/connector-container-package-files.txt` 维护，打包脚本与离线验证共用。
 - `package-info.txt` 记录 `contents: installer-control-cli-and-image`、应用版本/发布版本、项目版本、commit、架构、镜像、包大小与 SHA-256。
 - 产物：`tmp/connector-container-package/feedstock-connector-<release-version>-linux-<arch>.tar.gz`。镜像按构建主机架构生成，目标机架构必须一致。
 - 自动复用：脚本按当前发布版本检查已有连接器镜像与最终离线包；当前版本的镜像已存在时跳过 `docker build`，最终离线包已存在时跳过镜像构建与打包；`--rebuild` 强制重建镜像并重新打包。

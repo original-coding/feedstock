@@ -45,6 +45,7 @@ CONTAINER_PACKAGE_INPUT_PATHS = (
     "scripts/connector-cli-install.sh",
     "scripts/connector-ca-trust.sh",
     "scripts/package-connector-container.sh",
+    "scripts/connector-container-package-files.txt",
     "docs/connector.md",
     "docs/connector-setup.md",
     "docs/connector-container.md",

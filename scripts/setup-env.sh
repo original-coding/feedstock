@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# 准备项目内工具链（Go / Node / uv / Python）到 tmp/.toolchain（已 gitignore）。
+# 准备项目内工具链（Go / Node / uv / Python）到 tmp/.toolchain（已 gitignore），
+# 以及 Web E2E 的 Playwright 到 tmp/playwright。
 #
 # 用法：
 #   bash scripts/setup-env.sh [--quiet] [--check] [--force] [--full]
 #
 # 默认安装列表（项目目录 tmp/.toolchain，版本见 scripts/toolchain.env）：
-#   Go、Node、uv、Python；不写入系统目录。
+#   Go、Node、uv、Python；Web E2E 的 @playwright/test 安装到 tmp/playwright（不下载浏览器，
+#   使用系统 Chrome）；不写入系统目录。
 #
 # 全量列表（--full，可选，apt 安装到系统，不进入项目目录）：
 #   ca-certificates、curl、git、python3、openssl、tar、gzip、
@@ -24,6 +26,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 TC="$ROOT/tmp/.toolchain"
+PW_DIR="$ROOT/tmp/playwright"
 
 # shellcheck source=scripts/toolchain.env
 source "$SCRIPT_DIR/toolchain.env"
@@ -34,7 +37,7 @@ FORCE=0
 FULL=0
 
 # 默认安装列表（项目目录）与全量列表（系统 apt 包）。
-PROJECT_TOOLS=(go node uv python)
+PROJECT_TOOLS=(go node uv python playwright)
 SYSTEM_PACKAGES=(ca-certificates curl git python3 openssl tar gzip docker.io docker-compose-v2)
 
 log()  { if [ "$QUIET" -eq 0 ]; then printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; fi; }
@@ -89,6 +92,14 @@ python_ok() {
   [ -d "$TC/python" ] \
     && find "$TC/python" -maxdepth 1 -type d -name "cpython-${PYTHON_VERSION}.*" -print -quit 2>/dev/null | grep -q . \
     && [ -x "$TC/bin/python${PYTHON_VERSION}" ]
+}
+playwright_ok() {
+  [ -f "$PW_DIR/node_modules/@playwright/test/package.json" ] \
+    && [ -x "$TC/node/bin/node" ] \
+    && "$TC/node/bin/node" -e '
+      const p = require(process.argv[1]);
+      process.exit(p.version === process.argv[2] ? 0 : 1);
+    ' "$PW_DIR/node_modules/@playwright/test/package.json" "$PLAYWRIGHT_VERSION" 2>/dev/null
 }
 
 tool_usable() {
@@ -200,6 +211,7 @@ if [ "$CHECK" -eq 1 ]; then
   node_ok || { printf 'Node %s: 未就绪\n' "$NODE_VERSION" >&2; missing=1; }
   uv_ok || { printf 'uv %s: 未就绪\n' "$UV_VERSION" >&2; missing=1; }
   python_ok || { printf 'Python %s: 未就绪\n' "$PYTHON_VERSION" >&2; missing=1; }
+  playwright_ok || { printf 'Playwright %s: 未就绪（%s）\n' "$PLAYWRIGHT_VERSION" "$PW_DIR" >&2; missing=1; }
   [ -f "$TC/env.sh" ] || { printf '工具链环境: %s 未生成\n' "$TC/env.sh" >&2; missing=1; }
   check_system_tools
   if [ "$missing" -ne 0 ]; then
@@ -365,10 +377,29 @@ install_python() {
   ok "Python ${PYTHON_VERSION} 就绪"
 }
 
+install_playwright() {
+  if [ "$FORCE" -eq 0 ] && playwright_ok; then
+    log "Playwright ${PLAYWRIGHT_VERSION} 已就绪"
+    return 0
+  fi
+  log "安装 Playwright @playwright/test ${PLAYWRIGHT_VERSION}（写入 ${PW_DIR}）..."
+  mkdir -p "$PW_DIR"
+  if ! PATH="$TC/node/bin:$TC/bin:$PATH" \
+    npm_config_cache="$TC/npm-cache" \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+    "$TC/node/bin/npm" install --prefix "$PW_DIR" --no-save --no-audit --no-fund \
+      "@playwright/test@${PLAYWRIGHT_VERSION}" >/dev/null 2>&1; then
+    die "Playwright 安装失败；请检查网络或 npm registry 配置（目标目录 $PW_DIR）"
+  fi
+  playwright_ok || die "Playwright 安装后版本校验失败"
+  ok "Playwright ${PLAYWRIGHT_VERSION} 就绪"
+}
+
 install_go
 install_node
 install_uv
 install_python
+install_playwright
 
 cat > "$TC/env.sh" <<'ENV'
 # 由 scripts/setup-env.sh 生成；请勿手工修改。
@@ -402,12 +433,13 @@ chmod 0644 "$TC/env.sh"
 source "$TC/env.sh"
 
 if [ "$QUIET" -eq 0 ]; then
-  log "项目工具链就绪: $TC（项目工具: ${PROJECT_TOOLS[*]}）"
+  log "项目工具链就绪: $TC（项目工具: ${PROJECT_TOOLS[*]}；Web E2E: Playwright → ${PW_DIR}）"
   printf '  Go      %s\n' "$("$TC/go/bin/go" version | awk '{print $3}')" >&2
   printf '  Node    %s\n' "$("$TC/node/bin/node" -v)" >&2
   printf '  npm     %s\n' "$("$TC/node/bin/npm" -v)" >&2
   printf '  uv      %s\n' "$("$TC/bin/uv" --version | awk '{print $2}')" >&2
   printf '  Python  %s\n' "$("$TC/bin/python${PYTHON_VERSION}" --version 2>&1 || true)" >&2
+  printf '  Playwright @playwright/test %s → %s\n' "$PLAYWRIGHT_VERSION" "$PW_DIR" >&2
   printf '  环境    %s\n' "$TC/env.sh" >&2
   check_system_tools
 fi

@@ -4,6 +4,7 @@
 # 用法：
 #   bash tests/web/run.sh                 # 全量 Web 规格
 #   bash tests/web/run.sh -g "发现"        # 过滤规格（参数透传给 Playwright）
+#   bash tests/web/run.sh --preflight      # 仅检查 Playwright/Chrome 依赖（不读取 state、不跑测试）
 #   E2E_STATE=/abs/e2e-state.json bash tests/web/run.sh
 #   WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 #
@@ -48,6 +49,30 @@ fi
 if [ -z "$PLAYWRIGHT_CLI" ]; then
   PLAYWRIGHT_CLI="$PLAYWRIGHT_NODE_PATH/@playwright/test/cli.js"
 fi
+
+PREFLIGHT=0
+if [ "${1:-}" = "--preflight" ]; then
+  PREFLIGHT=1
+  shift
+fi
+
+check_web_deps() {
+  if [ ! -f "$PLAYWRIGHT_CLI" ]; then
+    echo "[web-e2e] Playwright 不存在：$PLAYWRIGHT_CLI（预期 tmp/playwright/node_modules 或 /opt/dsh-e2e/node_modules 下的 @playwright/test 1.64；先运行 bash scripts/setup-env.sh）" >&2
+    exit 2
+  fi
+  export CHROME_BIN="${CHROME_BIN:-/opt/google/chrome/chrome}"
+  if [ ! -x "$CHROME_BIN" ]; then
+    echo "[web-e2e] 系统 Chrome 不存在或不可执行：$CHROME_BIN" >&2
+    exit 2
+  fi
+}
+check_web_deps
+if [ "$PREFLIGHT" -eq 1 ]; then
+  echo "[web-e2e] 预检通过：Playwright=${PLAYWRIGHT_CLI}，Chrome=${CHROME_BIN}"
+  exit 0
+fi
+
 OUT_DIR="${E2E_OUT_DIR:-$REPO_ROOT/.browser-tmp/out}"
 HOME_DIR="${E2E_HOME:-$REPO_ROOT/.browser-tmp/home}"
 mkdir -p "$OUT_DIR" "$HOME_DIR"
@@ -91,16 +116,8 @@ fi
 echo "[web-e2e] state: $STATE_FILE"
 echo "[web-e2e] center: $BASE_URL"
 
-# ---------- 2. 环境与工具检查 ----------
-if [ ! -f "$PLAYWRIGHT_CLI" ]; then
-  echo "[web-e2e] Playwright 不存在：$PLAYWRIGHT_CLI（预期 tmp/playwright/node_modules 或 /opt/dsh-e2e/node_modules 下的 @playwright/test 1.64）" >&2
-  exit 2
-fi
+# ---------- 2. 环境与工具检查（Playwright/Chrome 已在 --preflight 与入口处检查） ----------
 export CHROME_BIN="${CHROME_BIN:-/opt/google/chrome/chrome}"
-if [ ! -x "$CHROME_BIN" ]; then
-  echo "[web-e2e] 系统 Chrome 不存在或不可执行：$CHROME_BIN" >&2
-  exit 2
-fi
 export E2E_BASE_URL="$BASE_URL"
 export E2E_CA_CERT="$CA_CERT"
 export E2E_REPO_ROOT="$REPO_ROOT"

@@ -1436,7 +1436,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
             win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
         for token in ("Invoke-Download", "Invoke-McpConfig", "Invoke-Ca", "--client", "mcpServers",
-                      "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>",
+                      M.MCP_DOWNLOAD_COMMAND,
                       "mcp_listen_port", "ca download", "ca trust", "CurrentUser\\Root", "LocalMachine\\Root",
                       "certutil.exe"):
             expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")

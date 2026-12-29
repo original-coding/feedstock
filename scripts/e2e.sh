@@ -17,6 +17,8 @@
 #                Go 测试（临时 PG，PG_PORT=${GATES_PG_PORT:-55439}）→ contract-check
 #                （并清理 tmp/.sdk-gen）→ embedding pytest → web check。
 #
+# 预检（在任何重置前执行；失败退出 2 且不删除数据）：9443 空闲、Playwright/Chrome 依赖、
+# 无重启/不健康 Docker 容器。E2E_ALLOW_UNSTABLE_CONTAINERS=1 可跳过容器稳定性检查。
 # 退出码：0 全绿；1 任一步失败；2 前置/结构性失败。
 # 产物：tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log、tmp/e2e/*、tmp/connector-package/*。
 set -euo pipefail
@@ -60,6 +62,61 @@ done
 require_cmd docker node npm python3 curl openssl tar
 ensure_docker_config
 docker info >/dev/null 2>&1 || die "无法连接 Docker daemon"
+
+preflight_fail() {
+  printf 'E2E 预检失败：%s\n' "$*" >&2
+  exit 2
+}
+
+port_busy() {
+  python3 - "$1" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+for family, addr in ((socket.AF_INET, ("127.0.0.1", port)), (socket.AF_INET6, ("::1", port))):
+    try:
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        sock.settimeout(0.3)
+    except OSError:
+        continue
+    try:
+        sock.connect(addr)
+    except OSError:
+        continue
+    else:
+        sys.exit(0)
+    finally:
+        sock.close()
+sys.exit(1)
+PY
+}
+
+# 预检放在破坏性重置前：依赖/端口/环境问题不应等到跑完前几步才发现。
+stop_e2e_connector >/dev/null 2>&1 || true
+if port_busy 9443; then
+  preflight_fail "9443 已被占用（常见原因是已安装的 feedstock 连接器仍在运行）；请先停止占用进程后重试（ss -ltnp | grep :9443）。"
+fi
+if [ "$SKIP_WEB" -eq 0 ] && [ -f "$ROOT/tests/web/run.sh" ]; then
+  bash "$ROOT/tests/web/run.sh" --preflight || exit 2
+  unstable="$(docker ps --format '{{.Names}}|{{.Status}}' | grep -Ei 'restarting|unhealthy' || true)"
+  project_containers="$(docker ps --filter "label=com.docker.compose.project=$(compose_project_name)" --format '{{.Names}}' || true)"
+  filtered_unstable=""
+  while IFS='|' read -r name status; do
+    [ -n "$name" ] || continue
+    if printf '%s\n' "$project_containers" | grep -Fxq "$name"; then continue; fi
+    filtered_unstable+="${name} ${status}"$'\n'
+  done <<< "$unstable"
+  unstable="${filtered_unstable%$'\n'}"
+  if [ -n "$unstable" ]; then
+    if [ "${E2E_ALLOW_UNSTABLE_CONTAINERS:-0}" = "1" ]; then
+      warn "检测到重启/不健康容器；仍继续（E2E_ALLOW_UNSTABLE_CONTAINERS=1）："
+      printf '%s\n' "$unstable" >&2
+    else
+      printf '%s\n' "$unstable" >&2
+      preflight_fail "检测到重启/不健康容器；Chrome 会因宿主网络接口变化触发 ERR_NETWORK_CHANGED 并拖慢 Web E2E。请先停止/修复这些容器；或设置 E2E_ALLOW_UNSTABLE_CONTAINERS=1 跳过该检查（也可 --skip-web）。"
+    fi
+  fi
+fi
+log "预检通过：Web 依赖、9443 端口与容器稳定性"
 
 rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR"
@@ -310,14 +367,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 7. 可选代码与文档门禁（--with-gates）：先 docs check，再 Go 测试，再 contract-check
-#    （清理 tmp/.sdk-gen），再 embedding pytest 与 web check。顺序固定，避免临时目录干扰 go test。
+# 7. 可选代码与文档门禁（--with-gates）：先 docs check，再部署静态门禁，再 Go 测试，
+#    再 contract-check（清理 tmp/.sdk-gen），再 embedding pytest 与 web check。顺序固定，避免临时目录干扰 go test。
 # ---------------------------------------------------------------------------
 if [ "$WITH_GATES" -eq 1 ]; then
   if run_step "文档检查（README/AGENTS 入口预算 + 相对链接）" "$RUN_DIR/docs-check.log" -- bash "$ROOT/scripts/check-docs.sh"; then
     record_step "gates:docs" "OK" "$(cat "$RUN_DIR/.last_secs")" "文档链接与入口预算全绿"
   else
     record_step "gates:docs" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/docs-check.log"
+    OVERALL=1
+  fi
+
+  if run_step "部署静态门禁（MCP 下载命令/包清单/center.sh info）" "$RUN_DIR/deploy-static.log" -- python3 "$ROOT/scripts/check-deploy-static.py"; then
+    record_step "gates:deploy-static" "OK" "$(cat "$RUN_DIR/.last_secs")" "静态契约与生成脚本全绿"
+  else
+    record_step "gates:deploy-static" "FAIL" "$(cat "$RUN_DIR/.last_secs")" "见 tmp/logs/e2e-run/deploy-static.log"
     OVERALL=1
   fi
 

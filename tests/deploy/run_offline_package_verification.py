@@ -76,20 +76,9 @@ INFO_JSON_FIELDS = [
 ]
 DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
 CONNECTOR_PACKAGE_FILES = {
-    "install-connector.sh",
-    "connector-control.sh",
-    "connector-cli.sh",
-    "connector-cli-install.sh",
-    "connector-ca-trust.sh",
-    "feedstock-connector-download",
-    "feedstock-connector-ingest",
-    "docker/connector-compose.yaml",
-    "docs/connector.md",
-    "docs/connector-setup.md",
-    "docs/center-install.md",
-    "RELEASE-INFO",
-    "images/manifest.env",
-    "images/connector.tar",
+    line.strip()
+    for line in (ROOT / "scripts" / "connector-container-package-files.txt").read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
 }
 
 

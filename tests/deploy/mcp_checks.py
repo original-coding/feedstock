@@ -23,6 +23,16 @@ from pathlib import Path
 
 from e2e_common import Res, http_request, expect, expect_eq
 
+ROOT = Path(__file__).resolve().parent.parent.parent
+_SERVER_SPEC = json.loads((ROOT / "spec" / "mcp" / "server.json").read_text(encoding="utf-8"))
+_DOWNLOAD_COMMAND_MATCH = re.search(
+    r"feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <[^>\s]+>",
+    _SERVER_SPEC["initialize_result"]["instructions"],
+)
+if not _DOWNLOAD_COMMAND_MATCH:
+    raise RuntimeError("spec/mcp/server.json initialize_result.instructions 缺少 feedstock-connector-download 命令")
+MCP_DOWNLOAD_COMMAND = _DOWNLOAD_COMMAND_MATCH.group(0)
+
 PROTOCOL_DEFAULT = "2025-11-25"
 PROTOCOL_OTHER = "2025-06-18"
 PROTOCOL_UNSUPPORTED = "2026-07-28"
@@ -490,8 +500,7 @@ def expect_mcp_endpoint_contract(
     expect_eq((init.get("serverInfo") or {}).get("version"), expected_ver, f"{label} serverInfo.version 应跟随连接器版本")
     instructions = init.get("instructions") or ""
     for token in ("feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
-                  "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>", "本地 MCP",
-                  "HTTP 回环", "无需部署 CA", "feedstock-connector ca trust"):
+                  MCP_DOWNLOAD_COMMAND, "本地 MCP", "HTTP 回环", "无需部署 CA", "feedstock-connector ca trust"):
         expect(token in instructions, f"{label} initialize.instructions 缺少 {token!r}")
     expect("feedstock_download_file" not in instructions, f"{label} instructions 不应提及下载工具")
 
@@ -753,7 +762,6 @@ MCP_CONFIG_JSON_FIELDS = [
 MCP_CLIENT_TOP_LEVEL_FIELDS = ["mcpServers"]
 MCP_CLIENT_SERVER_KEY = "feedstock_mcp"
 MCP_CLIENT_ENTRY_FIELDS = ["url", "headers"]
-MCP_DOWNLOAD_COMMAND = "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>"
 
 
 def assert_mcp_client_config_data(data: dict, *, label: str, mcp_port: int, pat: str) -> dict:

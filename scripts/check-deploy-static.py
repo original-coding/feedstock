@@ -79,6 +79,14 @@ def check_package_manifest() -> None:
     ok("容器包文件清单共享且包含两个 agent 工具")
 
 
+def check_bash_compatibility() -> None:
+    for path in sorted((ROOT / "scripts").glob("*.sh")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"(?m)^\s*(?:local|declare)\s+-n\b", text):
+            fail(f"{path.relative_to(ROOT)} 使用了 Bash 4.3+ nameref（local -n/declare -n）")
+    ok("部署脚本未使用 Bash 4.3+ nameref")
+
+
 def check_center_offline_db_image() -> None:
     require_contains("scripts/package-center-offline.sh", "images/db.tar", "中心离线包数据库镜像")
     require_contains("scripts/package-center-offline.sh", "IMAGE_DB_NAME", "中心离线包数据库镜像清单")
@@ -165,6 +173,7 @@ def check_center_script_info() -> None:
 def main() -> int:
     check_mcp_download_command()
     check_package_manifest()
+    check_bash_compatibility()
     check_center_offline_db_image()
     check_center_script_info()
     print("deploy-static: OK")

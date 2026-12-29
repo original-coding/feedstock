@@ -32,7 +32,7 @@ bash scripts/demo-up.sh
 - 演示账号与固定密码见下表；**无需首次改密**（脚本已改密）。
 - 停止/重置：`bash scripts/demo-down.sh --volumes --purge`；重新准备：`bash scripts/demo-up.sh`。连接器容器日志：`docker logs feedstock-dev-demo-connector-zhangwei` / `docker logs feedstock-dev-demo-connector-wangqiang`（独立部署用其 `./demo.sh logs --service connector-zhangwei --lines 100`）。
 - 语义召回率评测：`tmp/acceptance/feedstock-demo/demo.sh eval`（或 `python3 scripts/semantic-recall-eval.py --dir ...`；纯 live API：56 正例 + 4 反例、项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例与权重/k/floors 参数扫描；实测基线以 [semantic-recall.md](semantic-recall.md) 为准），见 [semantic-recall.md](semantic-recall.md)。
-- 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 全局 Playwright；32 项检查、26 张页面截图写到 `tmp/demo/screenshots/`；校验各账号登录、检索/待办/下载 hash，以及 语义 `招聘数据`/`FAQ` 与查询参数断言）。
+- 可选 UI 冒烟与截图：`HOME="$PWD/.browser-tmp/home" NODE_PATH="$PWD/tmp/playwright/node_modules" node scripts/demo-ui-smoke.cjs`（需系统 Chrome + 仓库 `tmp/playwright` 中的 Playwright；32 项检查、26 张页面截图写到 `tmp/demo/screenshots/`；校验各账号登录、检索/待办/下载 hash，以及 语义 `招聘数据`/`FAQ` 与查询参数断言）。
 - 注意：`scripts/e2e.sh`、`scripts/dev-down.sh --volumes` 会重置数据，不要在演示环境上跑 E2E。
 
 ## 2. 浏览器与证书（安装一次，长期有效）

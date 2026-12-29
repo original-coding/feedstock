@@ -11,7 +11,8 @@
 #   - tmp/e2e/e2e-state.json（后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
 #     查找顺序：E2E_STATE → 当前仓库 tmp/e2e
 #   - 中心服务（同源提供当前仓库的 web/dist）与连接器构建产物 src/connector/dist/server.js
-#   - 全局 Playwright：/opt/dsh-e2e/node_modules（@playwright/test 1.64）；系统 Chrome：/opt/google/chrome/chrome
+#   - Playwright：仓库内 tmp/playwright/node_modules（@playwright/test 1.64）；缺失时回退
+#     /opt/dsh-e2e/node_modules；系统 Chrome：/opt/google/chrome/chrome
 # 行为：
 #   - 读取 state 的 base_url / ca_cert / connector_config；
 #   - 若状态连接器未在线，按 state 的 connector_config 启动 `node src/connector/dist/server.js --config ...` 并等在线；
@@ -35,8 +36,18 @@ if [ -n "$ENV_SH" ] && [ -f "$ENV_SH" ]; then
   source "$ENV_SH"
 fi
 
-PLAYWRIGHT_CLI="${PLAYWRIGHT_CLI:-/opt/dsh-e2e/node_modules/@playwright/test/cli.js}"
-PLAYWRIGHT_NODE_PATH="${PLAYWRIGHT_NODE_PATH:-/opt/dsh-e2e/node_modules}"
+PLAYWRIGHT_CLI="${PLAYWRIGHT_CLI:-}"
+PLAYWRIGHT_NODE_PATH="${PLAYWRIGHT_NODE_PATH:-}"
+if [ -z "$PLAYWRIGHT_NODE_PATH" ]; then
+  if [ -f "$REPO_ROOT/tmp/playwright/node_modules/@playwright/test/cli.js" ]; then
+    PLAYWRIGHT_NODE_PATH="$REPO_ROOT/tmp/playwright/node_modules"
+  else
+    PLAYWRIGHT_NODE_PATH="/opt/dsh-e2e/node_modules"
+  fi
+fi
+if [ -z "$PLAYWRIGHT_CLI" ]; then
+  PLAYWRIGHT_CLI="$PLAYWRIGHT_NODE_PATH/@playwright/test/cli.js"
+fi
 OUT_DIR="${E2E_OUT_DIR:-$REPO_ROOT/.browser-tmp/out}"
 HOME_DIR="${E2E_HOME:-$REPO_ROOT/.browser-tmp/home}"
 mkdir -p "$OUT_DIR" "$HOME_DIR"
@@ -82,7 +93,7 @@ echo "[web-e2e] center: $BASE_URL"
 
 # ---------- 2. 环境与工具检查 ----------
 if [ ! -f "$PLAYWRIGHT_CLI" ]; then
-  echo "[web-e2e] 全局 Playwright 不存在：$PLAYWRIGHT_CLI（预期 /opt/dsh-e2e/node_modules/@playwright/test）" >&2
+  echo "[web-e2e] Playwright 不存在：$PLAYWRIGHT_CLI（预期 tmp/playwright/node_modules 或 /opt/dsh-e2e/node_modules 下的 @playwright/test 1.64）" >&2
   exit 2
 fi
 export CHROME_BIN="${CHROME_BIN:-/opt/google/chrome/chrome}"

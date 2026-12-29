@@ -3,7 +3,7 @@
 // 语义回归（“招聘数据”首位招聘面试题库且数据治理规范排后；“FAQ”语义命中客服常见问题）+ 查询参数 API 断言
 // （top_k/candidate_k 生效、向量 floors 仅作用于向量通道、rrf_k/组权重被接受；422 校验由 Go/E2E 契约测试覆盖，
 // 不在浏览器内触发以避免预期 4xx 网络错误污染控制台断言）；共 32 项检查、26 张截图。
-// 运行：HOME="$PWD/.browser-tmp/home" NODE_PATH=/opt/dsh-e2e/node_modules node scripts/demo-ui-smoke.cjs
+// 运行：HOME="$PWD/.browser-tmp/home" NODE_PATH="$PWD/tmp/playwright/node_modules" node scripts/demo-ui-smoke.cjs
 // 依赖：演示环境已由 scripts/demo-up.sh 启动；独立演示部署在部署目录 app/ 内运行并设 DEMO_BASE_URL=https://localhost:8543；
 // 本机 Chrome 与全局 Playwright（见 docs/web.md）。
 const fs = require('fs');

@@ -1,8 +1,9 @@
 'use strict';
-// 清理：结束测试专用连接器进程；尽力撤销 setup PAT（避免遗留凭据）。
+// 清理：结束测试专用 Go 连接器进程（SIGTERM 等优雅退出，超时才强杀）；尽力撤销 setup PAT（避免遗留凭据）。
 const fs = require('node:fs');
 const env = require('./helpers/env.cjs');
 const api = require('./helpers/api.cjs');
+const { stopConnectorProcess } = require('./helpers/connector-process.cjs');
 
 module.exports = async () => {
   let setup = null;
@@ -12,11 +13,16 @@ module.exports = async () => {
     return;
   }
   if (setup.connector && setup.connector.pid) {
-    try {
-      process.kill(setup.connector.pid, 'SIGTERM');
-      console.log(`[web-e2e] global-teardown: 已停止测试连接器 pid=${setup.connector.pid}`);
-    } catch {
-      // 已退出
+    const result = await stopConnectorProcess(setup.connector.pid, {
+      configPath: setup.connector.config,
+      binary: setup.connector.binary,
+    });
+    if (result.stopped) {
+      console.log(`[web-e2e] global-teardown: 已停止测试连接器 pid=${setup.connector.pid}（${result.reason}）`);
+    } else if (result.reason === 'not-connector') {
+      console.warn(
+        `[web-e2e] global-teardown: pid=${setup.connector.pid} 已不是本次测试连接器进程，跳过停止（避免误杀）`,
+      );
     }
   }
   // 尽力撤销 setup PAT（不输出 token）

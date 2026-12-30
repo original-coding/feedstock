@@ -7,18 +7,25 @@
 #   bash tests/web/run.sh --preflight      # 仅检查 Playwright/Chrome 依赖（不读取 state、不跑测试）
 #   E2E_STATE=/abs/e2e-state.json bash tests/web/run.sh
 #   WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
+#   FEEDSTOCK_CONNECTOR_SERVER=/abs/feedstock-connector bash tests/web/run.sh
+#   WEB_E2E_SKIP_CONNECTOR_BUILD=1 bash tests/web/run.sh
 #
 # 前置：
 #   - tmp/e2e/e2e-state.json（后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
 #     查找顺序：E2E_STATE → 当前仓库 tmp/e2e
 #   - 中心服务（生产/镜像构建时 Web 产物已嵌入二进制；本地开发可用 WEB_DIST_DIR 指向 web/dist 覆盖）
-#     与连接器构建产物 src/connector/dist/server.js
+#   - 连接器 Go 二进制（feedstock-connector，以 `serve --config` 启动）：默认由
+#     scripts/build-connector-binaries.sh 构建到 tmp/connector-binaries；可用 FEEDSTOCK_CONNECTOR_SERVER
+#     指定可执行文件（跳过自动构建），或用 FEEDSTOCK_CONNECTOR_BIN_DIR 改构建输出目录
 #   - Playwright：仓库内 tmp/playwright/node_modules（@playwright/test 1.64）；缺失时回退
 #     /opt/dsh-e2e/node_modules；系统 Chrome：/opt/google/chrome/chrome
 # 行为：
 #   - 读取 state 的 base_url / ca_cert / connector_config；
-#   - 若状态连接器未在线，按 state 的 connector_config 启动 `node src/connector/dist/server.js --config ...` 并等在线；
-#   - 设置 NODE_EXTRA_CA_CERTS、NODE_PATH、可写 HOME，调用 Playwright（global-setup 准备唯一前缀测试数据）；
+#   - 解析 Go 连接器二进制；缺失或 Go 源码/构建脚本比二进制新时调用 scripts/build-connector-binaries.sh 构建
+#     （WEB_E2E_SKIP_CONNECTOR_BUILD=1 跳过自动构建）；
+#   - 若状态连接器未在线，按 state 的 connector_config 启动 `feedstock-connector serve --config ...` 并等在线；
+#   - 设置 NODE_EXTRA_CA_CERTS、NODE_PATH、可写 HOME，调用 Playwright（global-setup 用同一 Go 二进制
+#     启动测试连接器并准备唯一前缀测试数据；不再依赖 Node 连接器构建产物）；
 #   - 产物写到 .browser-tmp/out（截图、JSON/HTML 报告、失败 trace），退出码反映测试结果。
 set -euo pipefail
 
@@ -72,6 +79,17 @@ check_web_deps
 if [ "$PREFLIGHT" -eq 1 ]; then
   echo "[web-e2e] 预检通过：Playwright=${PLAYWRIGHT_CLI}，Chrome=${CHROME_BIN}"
   exit 0
+fi
+
+# Chrome 的 Unix socket 路径上限约 108 字节：工具链把 TMPDIR 放在 tmp/.toolchain/tmp，
+# 在较长的工作树路径下会触发 "SingletonSocket: Socket path too long" 导致浏览器无法启动。
+# 仅在 TMPDIR 过长时改用短临时目录（可用 E2E_TMPDIR 显式指定）；短路径环境保持原值。
+if [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -gt 60 ]; then
+  OLD_TMPDIR_LEN="${#TMPDIR}"
+  SHORT_TMPDIR="${E2E_TMPDIR:-/tmp/feedstock-web-e2e-$(id -u)}"
+  mkdir -p "$SHORT_TMPDIR"
+  export TMPDIR="$SHORT_TMPDIR"
+  echo "[web-e2e] TMPDIR 过长（${OLD_TMPDIR_LEN} 字符），改用短临时目录：$TMPDIR"
 fi
 
 OUT_DIR="${E2E_OUT_DIR:-$REPO_ROOT/.browser-tmp/out}"
@@ -150,33 +168,43 @@ if [ "${WEB_E2E_SKIP_DIST_CHECK:-0}" != "1" ] && [ -f "$REPO_ROOT/web/dist/index
   fi
 fi
 
-# ---------- 3. 确保状态连接器在线（必要时按 state 的 connector_config 启动） ----------
+# ---------- 3. 解析/构建 Go 连接器二进制，确保状态连接器在线 ----------
 STATE_CONN_PID=""
 cleanup() {
   if [ -n "$STATE_CONN_PID" ] && kill -0 "$STATE_CONN_PID" 2>/dev/null; then
+    # Go `serve` 收到 SIGTERM 后优雅关闭监听与进行中的请求；wait 等其退出。
     kill "$STATE_CONN_PID" 2>/dev/null || true
     wait "$STATE_CONN_PID" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
 
+STATE_CONNECTOR_ONLINE=0
 if node "$SCRIPT_DIR/helpers/connector-online.cjs" >/dev/null 2>&1; then
+  STATE_CONNECTOR_ONLINE=1
+fi
+
+# 状态连接器离线时先校验 state 的 connector_config（与旧行为一致：在线时不要求该文件）。
+if [ "$STATE_CONNECTOR_ONLINE" -eq 0 ] && { [ -z "$CONNECTOR_CONFIG" ] || [ ! -f "$CONNECTOR_CONFIG" ]; }; then
+  echo "[web-e2e] 状态连接器离线，且 e2e-state.json 的 connector_config 不存在：${CONNECTOR_CONFIG:-<empty>}" >&2
+  exit 3
+fi
+
+# 解析 Go 连接器二进制（缺失/过期时用 scripts/build-connector-binaries.sh 构建到 tmp/connector-binaries）。
+# 解析结果导出给 Playwright/global-setup，确保测试连接器使用同一二进制。
+CONNECTOR_BIN=""
+if ! CONNECTOR_BIN="$(node "$SCRIPT_DIR/helpers/connector-binary.cjs")"; then
+  echo "[web-e2e] 连接器 Go 二进制不可用；请先运行 bash scripts/build-connector-binaries.sh，或设置 FEEDSTOCK_CONNECTOR_SERVER 指向 feedstock-connector 可执行文件。" >&2
+  exit 3
+fi
+export FEEDSTOCK_CONNECTOR_SERVER="$CONNECTOR_BIN"
+echo "[web-e2e] 连接器 Go 二进制：$CONNECTOR_BIN"
+
+if [ "$STATE_CONNECTOR_ONLINE" -eq 1 ]; then
   echo "[web-e2e] 状态连接器已在线"
 else
-  CONNECTOR_SERVER="${FEEDSTOCK_CONNECTOR_SERVER:-}"
-  if [ -z "$CONNECTOR_SERVER" ] && [ -f "$REPO_ROOT/src/connector/dist/server.js" ]; then
-    CONNECTOR_SERVER="$REPO_ROOT/src/connector/dist/server.js"
-  fi
-  if [ -z "$CONNECTOR_CONFIG" ] || [ ! -f "$CONNECTOR_CONFIG" ]; then
-    echo "[web-e2e] 状态连接器离线，且 e2e-state.json 的 connector_config 不存在：${CONNECTOR_CONFIG:-<empty>}" >&2
-    exit 3
-  fi
-  if [ -z "$CONNECTOR_SERVER" ] || [ ! -f "$CONNECTOR_SERVER" ]; then
-    echo "[web-e2e] 状态连接器离线，且缺少连接器构建产物 src/connector/dist/server.js；请先构建连接器（cd src/connector && npm run build）。" >&2
-    exit 3
-  fi
-  echo "[web-e2e] 启动状态连接器：$CONNECTOR_SERVER --config $CONNECTOR_CONFIG"
-  node "$CONNECTOR_SERVER" --config "$CONNECTOR_CONFIG" > "$OUT_DIR/state-connector.log" 2>&1 &
+  echo "[web-e2e] 启动状态连接器：$CONNECTOR_BIN serve --config $CONNECTOR_CONFIG"
+  "$CONNECTOR_BIN" serve --config "$CONNECTOR_CONFIG" > "$OUT_DIR/state-connector.log" 2>&1 &
   STATE_CONN_PID=$!
   echo "$STATE_CONN_PID" > "$OUT_DIR/state-connector.pid"
   READY=0

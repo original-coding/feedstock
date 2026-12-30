@@ -203,6 +203,54 @@ function findFreePort(host = '127.0.0.1') {
   });
 }
 
+/**
+ * 同时占用并返回 count 个互不相同的空闲端口（先在全部监听成功后再统一释放，避免逐个获取时端口重复）。
+ * 连接器 Go 二进制会同时打开 HTTPS 与本地 MCP 监听（mcp_listen_port 显式指定），故测试连接器需要一对端口。
+ */
+function findFreePorts(count = 1, host = '0.0.0.0') {
+  return new Promise((resolve, reject) => {
+    const servers = [];
+    const ports = [];
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      for (const srv of servers) {
+        try {
+          srv.close();
+        } catch {
+          // 忽略
+        }
+      }
+      reject(err);
+    };
+    const listenNext = () => {
+      if (ports.length === count) {
+        let pending = servers.length;
+        for (const srv of servers) {
+          srv.close(() => {
+            pending -= 1;
+            if (pending === 0 && !settled) {
+              settled = true;
+              resolve(ports);
+            }
+          });
+        }
+        return;
+      }
+      const srv = net.createServer();
+      servers.push(srv);
+      srv.unref();
+      srv.once('error', fail);
+      srv.listen(0, host, () => {
+        ports.push(srv.address().port);
+        listenNext();
+      });
+    };
+    listenNext();
+  });
+}
+
 module.exports = {
   CLIENT_ID,
   sleep,
@@ -215,4 +263,5 @@ module.exports = {
   isConnectorOnline,
   waitFor,
   findFreePort,
+  findFreePorts,
 };

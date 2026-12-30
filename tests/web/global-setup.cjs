@@ -1,6 +1,6 @@
 'use strict';
-// Web E2E 全局准备（真实中心 + 真实连接器）：
-//  1. 创建测试专用连接器（alice 所有）并启动第二个真实连接器进程（独立端口/存储）；
+// Web E2E 全局准备（真实中心 + 真实 Go 连接器）：
+//  1. 创建测试专用连接器（alice 所有）并启动第二个真实连接器进程（`feedstock-connector serve`，独立 HTTPS/MCP 端口/存储）；
 //  2. 用 alice 的 PAT 通过连接器本机接入接口创建 6 个唯一前缀测试项目（L1/L2、离线、管理权限、隐藏、分页）；
 //  3. 由管理员创建两个测试用户（首次登录强制改密 / 停用立即失效）。
 // 所有测试数据使用唯一 runId 前缀，可重复运行；不修改 e2e state 中已有项目/连接器/用户（除测试自建数据）。
@@ -10,6 +10,8 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const env = require('./helpers/env.cjs');
 const api = require('./helpers/api.cjs');
+const { resolveConnectorBinary } = require('./helpers/connector-binary.cjs');
+const { stopConnectorProcess } = require('./helpers/connector-process.cjs');
 
 function buildProjectDefs(runId) {
   return [
@@ -113,17 +115,6 @@ function buildProjectDefs(runId) {
   ];
 }
 
-function resolveConnectorServer() {
-  const explicit = process.env.FEEDSTOCK_CONNECTOR_SERVER;
-  const candidates = [explicit, path.join(env.REPO_ROOT, 'src', 'connector', 'dist', 'server.js')].filter(Boolean);
-  for (const c of candidates.filter(Boolean)) {
-    if (fs.existsSync(c)) return c;
-  }
-  throw new Error(
-    `未找到连接器构建产物（src/connector/dist/server.js）：已尝试 ${candidates.join(', ')}；请先构建连接器（cd src/connector && npm run build）或设置 FEEDSTOCK_CONNECTOR_SERVER`,
-  );
-}
-
 function tailFile(file, lines = 20) {
   try {
     const content = fs.readFileSync(file, 'utf8').trim().split('\n');
@@ -141,19 +132,20 @@ module.exports = async () => {
   const runId = `we2e${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
   let connectorPid = null;
   let connectorLog = null;
+  let connectorConfig = null;
+  let connectorBinary = null;
 
-  const failCleanup = () => {
+  const failCleanup = async () => {
     if (connectorPid) {
-      try {
-        process.kill(connectorPid, 'SIGTERM');
-      } catch {
-        // 已退出
-      }
+      await stopConnectorProcess(connectorPid, { configPath: connectorConfig, binary: connectorBinary });
     }
   };
 
   try {
     console.log(`[web-e2e] global-setup: runId=${runId}`);
+    // 0) 先解析/按需构建 Go 连接器二进制，避免后续在中心留下半成品测试连接器
+    connectorBinary = resolveConnectorBinary();
+    console.log(`[web-e2e] 连接器 Go 二进制：${connectorBinary}`);
     const admin = await api.loginAs(state, 'admin');
     const alice = await api.loginAs(state, 'alice');
 
@@ -173,12 +165,14 @@ module.exports = async () => {
       );
     }
 
-    // 2) 生成第二个连接器配置（克隆 e2e state 的 connector_config，改 ID/端口/存储）
+    // 2) 生成第二个连接器配置（克隆 e2e state 的 connector_config，改 ID/凭据/HTTPS+MCP 端口/存储/CORS/版本）
     if (!state.connector_config || !fs.existsSync(state.connector_config)) {
       throw new Error(`e2e-state.json 的 connector_config 不存在：${state.connector_config}`);
     }
     const baseCfg = JSON.parse(fs.readFileSync(state.connector_config, 'utf8'));
-    const port = await api.findFreePort('127.0.0.1');
+    // Go 连接器同时打开 HTTPS（listen_port）与本地 MCP（mcp_listen_port）：成对分配两个空闲端口并显式写入配置，
+    // 避免派生端口 listen_port+1 被占用或与克隆配置中的旧值冲突。
+    const [port, mcpPort] = await api.findFreePorts(2, '0.0.0.0');
     const storageDir = env.ensureDir(path.join(outDir, 'web-e2e-storage'));
     const baseOrigin = new URL(baseUrl).origin;
     const allowedOrigins = new Set(Array.isArray(baseCfg.allowed_origins) ? baseCfg.allowed_origins : []);
@@ -191,6 +185,7 @@ module.exports = async () => {
       credential: testCredential,
       listen_host: '0.0.0.0',
       listen_port: port,
+      mcp_listen_port: mcpPort,
       public_fetch_origin: `https://127.0.0.1:${port}`,
       external_ip: '127.0.0.1',
       storage_dir: storageDir,
@@ -206,21 +201,33 @@ module.exports = async () => {
         testCfg[key] = path.resolve(baseCfgDir, testCfg[key]);
       }
     }
-    const configPath = path.join(outDir, 'connector-web.json');
-    fs.writeFileSync(configPath, JSON.stringify(testCfg, null, 2) + '\n', { mode: 0o600 });
+    connectorConfig = path.join(outDir, 'connector-web.json');
+    fs.writeFileSync(connectorConfig, JSON.stringify(testCfg, null, 2) + '\n', { mode: 0o600 });
 
-    const connectorServer = resolveConnectorServer();
     connectorLog = path.join(outDir, 'test-connector.log');
     const logFd = fs.openSync(connectorLog, 'a');
-    const child = spawn(process.execPath, [connectorServer, '--config', configPath], {
-      cwd: env.REPO_ROOT,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      env: { ...process.env, FEEDSTOCK_WEB_E2E: '1' },
-    });
+    let child;
+    try {
+      child = spawn(connectorBinary, ['serve', '--config', connectorConfig], {
+        cwd: env.REPO_ROOT,
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        env: { ...process.env },
+      });
+      await new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('spawn', resolve);
+      });
+    } catch (err) {
+      fs.closeSync(logFd);
+      throw new Error(`启动测试连接器失败（${connectorBinary} serve --config ${connectorConfig}）：${err.message}`);
+    }
+    fs.closeSync(logFd);
     child.unref();
     connectorPid = child.pid;
-    console.log(`[web-e2e] 已启动测试连接器 pid=${connectorPid} port=${port}（日志：${connectorLog}）`);
+    console.log(
+      `[web-e2e] 已启动测试连接器 pid=${connectorPid} port=${port} mcp_port=${mcpPort}（Go 二进制：${connectorBinary}，日志：${connectorLog}）`,
+    );
 
     await api.waitFor(
       async () => {
@@ -357,7 +364,9 @@ module.exports = async () => {
         connector_id: testConnectorId,
         name: testConnectorName,
         port,
-        config: configPath,
+        mcp_port: mcpPort,
+        binary: connectorBinary,
+        config: connectorConfig,
         pid: connectorPid,
         log: connectorLog,
       },
@@ -385,7 +394,7 @@ module.exports = async () => {
     console.log(`[web-e2e] global-setup 完成：6 个测试项目、测试连接器 ${testConnectorId}、2 个测试用户；setup=${setupFile}`);
     connectorPid = null; // 交给 globalTeardown 清理
   } catch (err) {
-    failCleanup();
+    await failCleanup();
     throw err;
   }
 };

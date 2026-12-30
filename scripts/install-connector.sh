@@ -1421,20 +1421,120 @@ run_standalone_setup() {
   FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 "$bin" "${args[@]}"
 }
 
+# 容器一次性 setup 只挂载 <data>:/data；把宿主侧的输入文件安全暂存到 <data>/.setup-tmp/
+# 并改写为 /data/... 视图（setup 结束后清理），避免要求宿主路径在容器内可见。
+SETUP_STAGE_DIR=""
+SETUP_STAGE_SEQ=0
+
+map_container_setup_input() { # host-or-/data path -> container /data path
+  local src="$1" host_src="" data_real base dest name
+  case "$src" in
+    /data|/data/*) printf '%s' "$src"; return 0 ;;
+  esac
+  case "$src" in
+    /*) host_src="$src" ;;
+    *) host_src="$PWD/$src" ;;
+  esac
+  data_real="$(cd "$DATA_DIR" 2>/dev/null && pwd -P || printf '%s' "$DATA_DIR")"
+  case "$host_src" in
+    "$DATA_DIR"/*) printf '/data/%s' "${host_src#"$DATA_DIR"/}"; return 0 ;;
+    "$data_real"/*) printf '/data/%s' "${host_src#"$data_real"/}"; return 0 ;;
+  esac
+  [ -f "$host_src" ] && [ -r "$host_src" ] || return 1
+  mkdir -p "$SETUP_STAGE_DIR" 2>/dev/null || return 1
+  chmod 0750 "$SETUP_STAGE_DIR" 2>/dev/null || true
+  SETUP_STAGE_SEQ=$((SETUP_STAGE_SEQ + 1))
+  base="$(basename "$host_src")"
+  name="input-${SETUP_STAGE_SEQ}-${base}"
+  dest="$SETUP_STAGE_DIR/$name"
+  cp -f "$host_src" "$dest" 2>/dev/null || return 1
+  chmod 0640 "$dest" 2>/dev/null || true
+  printf '/data/.setup-tmp/%s' "$name"
+}
+
 run_container_setup() {
   local -a args=(setup --install-dir /data --listen-port "$EFFECTIVE_PORT" --mcp-port "$EFFECTIVE_MCP_PORT" --no-install-system-ca)
+  local -a forwarded=()
+  local i=0 arg flag val mapped host_pat_output="" input_flags
   if [ "$NON_INTERACTIVE" -eq 1 ] && ! setup_arg_present '--non-interactive'; then
     args+=(--non-interactive)
   fi
-  args+=(${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"})
+  SETUP_STAGE_DIR="$DATA_DIR/.setup-tmp"
+  SETUP_STAGE_SEQ=0
+  input_flags="--password-file --new-password-file --pat-file --ca-file --connector-credential-file --tls-cert-file --tls-key-file"
+  while [ "$i" -lt "${#SETUP_ARGS[@]}" ]; do
+    arg="${SETUP_ARGS[$i]}"
+    flag="$arg"; val=""
+    case "$arg" in
+      *=*) flag="${arg%%=*}"; val="${arg#*=}" ;;
+    esac
+    case " $input_flags " in
+      *" $flag "*)
+        if [ "$flag" = "$arg" ]; then
+          if [ $((i + 1)) -ge "${#SETUP_ARGS[@]}" ]; then
+            usage_error "setup 参数 $flag 需要一个文件路径" "请检查 setup 参数后重试。"
+          fi
+          val="${SETUP_ARGS[$((i + 1))]}"
+          i=$((i + 1))
+        fi
+        mapped="$(map_container_setup_input "$val")" || die "无法读取 setup 参数 $flag 指定的文件（容器内只能读取数据目录或已暂存文件）" "请确认文件存在且可读；或把文件放到数据目录内并以 /data/... 传入。"
+        if [ "$flag" = "$arg" ]; then forwarded+=("$flag" "$mapped"); else forwarded+=("$flag=$mapped"); fi
+        ;;
+      --pat-output-file)
+        if [ "$flag" = "$arg" ]; then
+          if [ $((i + 1)) -ge "${#SETUP_ARGS[@]}" ]; then
+            usage_error "setup 参数 --pat-output-file 需要一个文件路径" "请检查 setup 参数后重试。"
+          fi
+          val="${SETUP_ARGS[$((i + 1))]}"
+          i=$((i + 1))
+        fi
+        case "$val" in
+          /data|/data/*) forwarded+=("$flag" "$val") ;;
+          *)
+            case "$val" in
+              /*) host_pat_output="$val" ;;
+              *) host_pat_output="$PWD/$val" ;;
+            esac
+            forwarded+=("$flag" "/data/.setup-tmp/pat-output")
+            ;;
+        esac
+        ;;
+      *)
+        forwarded+=("$arg")
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  if [ "${#forwarded[@]}" -gt 0 ]; then args+=("${forwarded[@]}"); fi
   local -a docker_args=(run --rm --pull=never --network host -e FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 --user "$CONNECTOR_UID:$HOST_GID" -v "$DATA_DIR:/data")
   if [ "$NON_INTERACTIVE" -eq 0 ]; then
     if [ ! -t 0 ] || [ ! -t 1 ]; then
       usage_error "交互式 setup 需要 TTY；自动化请加 --non-interactive，并通过 -- 传 setup 参数（如 --ca-fingerprint、--username、--password-file）" "示例：bash install-connector.sh --non-interactive --install-dir \"$TARGET\" -- --ca-fingerprint <SHA256> --username <用户> --password-file <文件>"
     fi
     docker_args+=(-it)
+  elif setup_arg_present '--password-stdin'; then
+    docker_args+=(-i)
   fi
+  local rc=0
+  set +e
   docker "${docker_args[@]}" "$CONNECTOR_IMAGE" "${args[@]}"
+  rc=$?
+  set -e
+  if [ "$rc" -eq 0 ] && [ -n "$host_pat_output" ]; then
+    local staged="$SETUP_STAGE_DIR/pat-output"
+    if [ -f "$staged" ]; then
+      mkdir -p "$(dirname "$host_pat_output")" 2>/dev/null || { rm -rf "$SETUP_STAGE_DIR" 2>/dev/null || true; die "无法创建 --pat-output-file 的父目录" "请检查目标路径权限后重试。"; }
+      local tmpout
+      tmpout="$(umask 077; mktemp "$(dirname "$host_pat_output")/.feedstock-pat.XXXXXX" 2>/dev/null)" || { rm -rf "$SETUP_STAGE_DIR" 2>/dev/null || true; die "无法写入 --pat-output-file 目标路径" "请检查目标目录权限后重试。"; }
+      if ! cp -f "$staged" "$tmpout" 2>/dev/null || ! chmod 0600 "$tmpout" 2>/dev/null || ! mv -f "$tmpout" "$host_pat_output" 2>/dev/null; then
+        rm -f "$tmpout" 2>/dev/null || true
+        rm -rf "$SETUP_STAGE_DIR" 2>/dev/null || true
+        die "无法写入 --pat-output-file 目标路径" "请检查目标目录权限后重试。"
+      fi
+    fi
+  fi
+  rm -rf "$SETUP_STAGE_DIR" 2>/dev/null || true
+  return "$rc"
 }
 
 run_host_trust() {

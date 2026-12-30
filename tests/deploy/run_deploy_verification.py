@@ -5,9 +5,12 @@
   1. 从中心离线镜像安装/更新包（scripts/package-center-offline.sh 产物）在独立目录/Compose 项目/端口/
      持久化工作目录安装中心；验证离线包内容（无源码/Node、无外置 web/dist、Web 已嵌入二进制）、健康、
      权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
-  2. 从 Linux 独立连接器包顶层 install-connector.sh 非交互安装到隔离安装目录（独立 HOME/XDG/CLI
-     目录）：验证 app/data/connector.sh/install.env 布局、全局 CLI 与当前指针；经 PATH 在任意目录
-     调用全局 CLI 验证帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）。
+  2. 预检 Linux 独立包（顶层 9 文件：安装器/薄 connector.sh/三 Go 二进制/config.example.json/README.md/
+     RELEASE-INFO/SHA256SUMS，无 Node/源码/旧 helper）与 Windows 包（20 文件、PE/编码/SHA256SUMS/
+     RELEASE-INFO、薄转发模板）；从 Linux 独立包顶层 install-connector.sh 非交互安装到隔离安装目录
+     （独立 HOME/XDG/CLI 目录）：验证 app/bin 三二进制、data/、connector.sh 薄入口、install.env 布局、
+     Go 全局 CLI/agent 工具与当前指针；经 PATH 在任意目录调用全局 CLI 验证帮助/版本/status/info/
+     start/stop/restart/logs 与 online 三态（true/false/unknown）。
   3. 经全局 CLI ingest L1 夹具（含宿主绝对 local_disk_path）→ 中心检索/详情 → fetch-ticket →
      直连连接器下载并校验 SHA-256。
   4. 连接器内嵌本地 MCP 实栈：明文 HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list
@@ -23,7 +26,8 @@
      只落文件不改系统信任；fake root 与 fake sudo 隔离，不触碰宿主信任）；PAT 缺失/轮换对 `/mcp` 即时生效。
   6. 第二实例（bob 所有，显式不同 MCP 端口）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请
      L2 原文，申请 pending 与审计/待办可见；同目录重跑独立安装器升级保留 data/、连接器身份与默认 MCP
-     端口、清理旧 skills、服务与 MCP 恢复；`--trust-system-ca` 在 fake root/fake sudo 下失败不误报。
+     端口、清理旧 skills/.download-tmp 残留、服务与 MCP 恢复；`--trust-system-ca` 在 fake root/fake sudo
+     下失败不误报。
   7. 卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理。
   8. 同目录重跑中心安装器（禁用签发）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
@@ -215,10 +219,12 @@ class DeployCtx:
         self.center_pkg_dir: Path | None = None
         self.center_script: Path | None = None
         self.release_info: dict[str, str] = {}
-        self.connector_build: dict = {}
+        # 连接器包 RELEASE-INFO（替代旧 BUILD-INFO）；字段：version/release_version/project_version/commit 等。
+        self.connector_release: dict[str, str] = {}
         self.windows_info: dict = {}
         self.connector_pkg_dir: Path | None = None
-        self.wrapper: Path | None = None
+        # 包顶层 Go 主二进制（用于包入口/版本与 setup 错误路径检查）。
+        self.connector_bin: Path | None = None
         self.state_main: dict[str, str] = {}
         self.connector_state: dict[str, str] = {}
         self.ca_path: Path = self.install_dir / "app" / "tmp" / "certs" / "ca.crt"
@@ -464,7 +470,7 @@ class DeployCtx:
 
     # -- 清理（仅连接器进程；中心栈由 shell 清理） ---------------------------
     def _kill_connector_pid(self, pid_file: Path) -> None:
-        """兜底停止后台连接器：校验 /proc/<pid>/cmdline 含 server.js 后再终止，避免误杀。"""
+        """兜底停止后台连接器：校验 /proc/<pid>/cmdline 属于本安装的 Go serve 进程后再终止，避免误杀。"""
         try:
             pid = int(pid_file.read_text(encoding="utf-8", errors="replace").strip().splitlines()[0].strip())
         except Exception:  # noqa: BLE001
@@ -476,7 +482,7 @@ class DeployCtx:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
         except OSError:
             return
-        if "server.js" not in cmdline:
+        if "feedstock-connector" not in cmdline or " serve " not in f" {cmdline} ":
             return
         try:
             os.kill(pid, signal.SIGTERM)
@@ -540,8 +546,9 @@ class DeployCtx:
             "connector_linux_sha256": H.sha256_file(self.connector_linux) if self.connector_linux.is_file() else "",
             "connector_windows": mask_path(self.connector_windows),
             "connector_windows_sha256": H.sha256_file(self.connector_windows) if self.connector_windows.is_file() else "",
-            "connector_build_commit": self.connector_build.get("commit", ""),
-            "connector_node_version": self.connector_build.get("node_version", ""),
+            "connector_release": self.connector_release.get("release_version", ""),
+            "connector_app_version": self.connector_release.get("version", ""),
+            "connector_commit": self.connector_release.get("commit", ""),
             "windows_structure": self.windows_info,
         }
 
@@ -595,7 +602,8 @@ def preflight(ctx: DeployCtx) -> None:
         expect_eq(ctx.release_info.get("version"), center_app_version, "RELEASE-INFO 应用版本与 VERSION 一致")
         expect_eq(ctx.release_info.get("release_version"), f"{center_app_version}-{commit[:9]}", "RELEASE-INFO 发布版本与 commit 不一致")
 
-        # 解压 Linux 连接器包：顶层安装器/控制入口/CLI 模板 + 运行时入口；不含 skills/源码/测试。
+        # 解压 Linux 连接器包：顶层 9 文件（安装器/薄控制入口/三 Go 二进制/config/README/RELEASE-INFO/
+        # SHA256SUMS）；不含 Node/源码/旧 helper/实现文档。包内容由 scripts/check-connector-package.py 复核。
         ldst = ctx.work / "connector-pkg"
         if ldst.exists():
             shutil.rmtree(ldst)
@@ -605,66 +613,80 @@ def preflight(ctx: DeployCtx) -> None:
         ltops = [p for p in ldst.iterdir() if p.is_dir()]
         must(len(ltops) == 1, "Linux 连接器包顶层目录不唯一")
         ctx.connector_pkg_dir = ltops[0]
-        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
-                     "connector-ca-trust.sh"):
-            must((ctx.connector_pkg_dir / name).is_file(), f"Linux 连接器包缺少顶层 {name}")
-        must(os.access(ctx.connector_pkg_dir / "install-connector.sh", os.X_OK), "Linux 连接器包 install-connector.sh 不可执行")
-        for name in ("skills", "scripts", "src", "tests", "test"):
-            must(not (ctx.connector_pkg_dir / name).exists(), f"Linux 连接器包不应包含 {name}/")
-        wrappers = sorted(ldst.glob("*/bin/feedstock-connector"))
-        must(len(wrappers) == 1, "Linux 连接器包中未找到唯一入口 bin/feedstock-connector")
-        ctx.wrapper = wrappers[0]
-        must(os.access(ctx.wrapper, os.X_OK), "连接器包入口不可执行")
-        for rel in ("dist/instance.js", "dist/server.js", "dist/cli.js", "runtime/bin/node"):
-            must((ctx.connector_pkg_dir / rel).is_file(), f"Linux 连接器包缺少 {rel}")
-        build_info = sorted(ldst.glob("*/BUILD-INFO.json"))
-        must(len(build_info) == 1, "Linux 连接器包缺少 BUILD-INFO.json")
-        ctx.connector_build = json.loads(build_info[0].read_text(encoding="utf-8"))
-
-        # Windows 产物：只做结构/完整性/编码与模板检查，不在 Linux 上执行；原生行为保留人工验收。
-        ctx.windows_info = H.inspect_zip(
-            ctx.connector_windows,
-            [
-                "feedstock-connector.cmd",
-                "feedstock-connector.ps1",
-                "connector.cmd",
-                "connector.ps1",
-                "feedstock-connector-cli.cmd",
-                "feedstock-connector-cli.ps1",
-                "feedstock-connector-tray.cmd",
-                "feedstock-connector-tray.ps1",
-                "install-connector-windows.cmd",
-                "install-connector-windows.ps1",
-                "uninstall-connector-windows.cmd",
-                "uninstall-connector-windows.ps1",
-                "runtime/node.exe",
-                "runtime/LICENSE",
-                "bin/feedstock-connector.cjs",
-                "dist/cli.js",
-                "dist/server.js",
-                "dist/instance.js",
-                "config.example.json",
-                "README.md",
-                "docs/connector.md",
-                "docs/connector-setup.md",
-                "BUILD-INFO.json",
-            ],
+        lfiles = {
+            p.relative_to(ctx.connector_pkg_dir).as_posix()
+            for p in ctx.connector_pkg_dir.rglob("*") if p.is_file()
+        }
+        expect_eq(lfiles, set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层文件清单（9 文件）")
+        for exe in ("install-connector.sh", "connector.sh", "feedstock-connector",
+                    "feedstock-connector-download", "feedstock-connector-ingest"):
+            must(os.access(ctx.connector_pkg_dir / exe, os.X_OK), f"Linux 连接器包 {exe} 不可执行")
+        ctx.connector_bin = ctx.connector_pkg_dir / "feedstock-connector"
+        pkg_gate = ctx.run(
+            "preflight:check-connector-package-linux",
+            ["python3", str(ROOT / "scripts" / "check-connector-package.py"),
+             "--archive", str(ctx.connector_linux), "--platform", "linux",
+             "--require-binaries", "--require-sha256sums"],
+            timeout=180,
         )
-        expect(ctx.windows_info["entries"] >= 41, f"Windows 包条目数量异常: {ctx.windows_info['entries']}")
-        expect(ctx.windows_info["sha256"] and len(ctx.windows_info["sha256"]) == 64, "Windows 包 sha256 非法")
-        expect(not any("/skills/" in f"/{n}" for n in ctx.windows_info["names"]), "Windows 包不应包含 skills/")
-        wroot = ctx.windows_info["root"]
-        with zipfile.ZipFile(ctx.connector_windows) as zf:
-            win_build = json.loads(zf.read(f"{wroot}/BUILD-INFO.json"))
-        expect_eq(win_build.get("commit"), ctx.connector_build.get("commit"), "Windows/Linux 包构建 commit 应一致")
-        expect_eq(win_build.get("package"), "feedstock-connector", "Windows BUILD-INFO package")
-        win_files = set((win_build.get("files") or {}).keys())
-        for name in ("connector.cmd", "connector.ps1", "feedstock-connector-cli.cmd", "feedstock-connector-cli.ps1"):
-            expect(name in win_files, f"Windows BUILD-INFO.files 缺少 {name}")
+        expect_eq(pkg_gate.returncode, 0,
+                  f"Linux 连接器包门禁失败: {last_lines((pkg_gate.stderr or '') + (pkg_gate.stdout or ''), 12)}")
+        try:
+            H.verify_sha256sums_dir(ctx.connector_pkg_dir)
+        except ValueError as exc:
+            raise FatalError(f"Linux 连接器包 SHA256SUMS 校验失败: {exc}")
+        ctx.connector_release = H.load_env_file(ctx.connector_pkg_dir / "RELEASE-INFO")
+        connector_app_version = H.connector_app_version(ROOT)
+        project_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        try:
+            H.validate_release_info(
+                ctx.connector_release, pattern="standalone", platform="linux-x86_64",
+                app_version=connector_app_version, project_version=project_version,
+            )
+        except ValueError as exc:
+            raise FatalError(f"Linux 连接器包 RELEASE-INFO 校验失败: {exc}")
 
-        # 连接器包构建 commit 与当前 HEAD 的关系：安装相关源码任一变化都视为旧包。
+        # Windows 包：只做结构/完整性/编码/PE 与模板检查，不在 Linux 上执行；原生行为保留人工验收。
+        ctx.windows_info = H.inspect_zip(ctx.connector_windows, sorted(H.WINDOWS_PACKAGE_FILES))
+        win_names = set(ctx.windows_info["names"])
+        wroot = ctx.windows_info["root"]
+        expect_eq(len(win_names), len(H.WINDOWS_PACKAGE_FILES), "Windows 包文件数量（20 文件）")
+        expect_eq(win_names, {f"{wroot}/{n}" for n in H.WINDOWS_PACKAGE_FILES}, "Windows 包文件清单")
+        expect(ctx.windows_info["sha256"] and len(ctx.windows_info["sha256"]) == 64, "Windows 包 sha256 非法")
+        win_gate = ctx.run(
+            "preflight:check-connector-package-windows",
+            ["python3", str(ROOT / "scripts" / "check-connector-package.py"),
+             "--archive", str(ctx.connector_windows), "--platform", "windows",
+             "--require-binaries", "--require-sha256sums"],
+            timeout=180,
+        )
+        expect_eq(win_gate.returncode, 0,
+                  f"Windows 连接器包门禁失败: {last_lines((win_gate.stderr or '') + (win_gate.stdout or ''), 12)}")
+        try:
+            H.verify_sha256sums_zip(ctx.connector_windows, wroot)
+        except ValueError as exc:
+            raise FatalError(f"Windows 连接器包 SHA256SUMS 校验失败: {exc}")
+        enc_issues = H.windows_script_encoding_issues(ctx.connector_windows, wroot)
+        expect(not enc_issues, f"Windows 包脚本编码问题: {enc_issues[:6]}")
+        for exe in ("feedstock-connector.exe", "feedstock-connector-download.exe", "feedstock-connector-ingest.exe"):
+            head = H.zip_entry_bytes(ctx.connector_windows, f"{wroot}/bin/{exe}")[:0x400]
+            expect(H.verify_pe_header(head), f"Windows 包 bin/{exe} 不是合法 PE 文件")
+        win_release = H.read_zip_release_info(ctx.connector_windows, wroot)
+        try:
+            H.validate_release_info(
+                win_release, pattern="windows", platform="windows-x64",
+                app_version=connector_app_version, project_version=project_version,
+            )
+        except ValueError as exc:
+            raise FatalError(f"Windows 连接器包 RELEASE-INFO 校验失败: {exc}")
+        expect_eq(win_release.get("commit"), ctx.connector_release.get("commit"),
+                  "Windows/Linux 包 RELEASE-INFO commit 应一致")
+        expect_eq(win_release.get("release_version"), ctx.connector_release.get("release_version"),
+                  "Windows/Linux 包 RELEASE-INFO release_version 应一致")
+
+        # 连接器包 commit 与当前 HEAD 的关系：安装相关 Go 源/脚本任一变化都视为旧包。
         head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
-        pkg_commit = ctx.connector_build.get("commit", "")
+        pkg_commit = ctx.connector_release.get("commit", "")
         ctx.artifact_summary()  # 填充/验证哈希读取
         if head.returncode == 0 and pkg_commit:
             diff = subprocess.run(
@@ -677,7 +699,7 @@ def preflight(ctx: DeployCtx) -> None:
             )
             expect(
                 diff.returncode == 0 and not dirty.stdout.strip(),
-                "连接器包基于旧实现（安装相关源码/文档与包内 commit 不一致）；请重建连接器包",
+                "连接器包基于旧实现（安装相关 Go 源码/脚本与包内 commit 不一致）；请重建连接器包",
             )
 
         # 记录预检摘要（非秘密；不写日志文件内容）。
@@ -685,10 +707,11 @@ def preflight(ctx: DeployCtx) -> None:
             "center_version": ctx.release_info.get("release_version"),
             "center_app_version": ctx.release_info.get("version"),
             "center_commit": ctx.release_info.get("commit"),
-            "connector_build_commit": ctx.connector_build.get("commit"),
-            "connector_node_version": ctx.connector_build.get("node_version"),
+            "connector_release": ctx.connector_release.get("release_version"),
+            "connector_app_version": ctx.connector_release.get("version"),
+            "connector_commit": ctx.connector_release.get("commit"),
             "connector_linux_sha256": H.sha256_file(ctx.connector_linux),
-            "connector_linux_files": sum(1 for _ in ctx.connector_pkg_dir.rglob("*") if _.is_file()),
+            "connector_linux_files": len(lfiles),
             "connector_windows_sha256": ctx.windows_info.get("sha256"),
             "windows_entries": ctx.windows_info.get("entries"),
             "center_port": ctx.center_port,
@@ -696,7 +719,7 @@ def preflight(ctx: DeployCtx) -> None:
             "project": ctx.project,
         }
         ctx.capture("preflight:summary", json.dumps(summary, ensure_ascii=False, indent=2))
-        print(f"  产物: center={summary['center_version']} connector={summary['connector_build_commit']} "
+        print(f"  产物: center={summary['center_version']} connector={summary['connector_release']} "
               f"windows_entries={summary['windows_entries']}", flush=True)
 
 
@@ -1158,10 +1181,12 @@ def phase_install(ctx: DeployCtx) -> None:
 # ---------------------------------------------------------------------------
 # 阶段 2：独立包安装 / 全局 CLI / 启停 / ingest / 检索 / MCP / 下载 / 升级 / 实例选择 / 卸载
 # ---------------------------------------------------------------------------
-def run_wrapper(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180) -> subprocess.CompletedProcess:
-    """直接运行解压包内的包级 wrapper（用于包入口检查与 setup 错误路径）。"""
-    must(ctx.wrapper is not None, "连接器入口未初始化")
-    return ctx.run_connector(label, [str(ctx.wrapper), *args], cwd=ctx.work, timeout=timeout)
+def run_wrapper(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180,
+                overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """直接运行解压包顶层的 Go 主二进制（包入口帮助/版本与 bootstrap setup 错误路径）。"""
+    must(ctx.connector_bin is not None, "连接器包顶层二进制未初始化")
+    return ctx.run_connector(label, [str(ctx.connector_bin), *args], cwd=ctx.work,
+                             timeout=timeout, overrides=overrides)
 
 
 def install_connector(ctx: DeployCtx, label: str, install_dir: Path, *, port: int,
@@ -1487,38 +1512,63 @@ def phase_connector(ctx: DeployCtx) -> None:
     pkg = ctx.connector_pkg_dir
     must(pkg is not None, "连接器包未解压")
 
-    with ctx.suite.case("2.1", "连接器包入口/模板与 Windows 产物结构检查（不把 Windows 包当 Linux 包运行；旧独立 MCP 资产已删除）"):
+    with ctx.suite.case("2.1", "连接器包入口/薄模板与 Windows 产物结构检查（不把 Windows 包当 Linux 包运行；旧独立 MCP 资产已删除）"):
         # 旧独立 MCP 资产/命令/测试必须已删除（仅历史 .scratch / 旧 ADR 可保留）。
         for rel in ("src/mcp", "src/cmd/feedstock-mcp", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh", "tests/mcp"):
             expect(not (ROOT / rel).exists(), f"旧独立 MCP 资产不应存在: {rel}")
-        rel_paths = [str(p.relative_to(pkg)) for p in pkg.rglob("*") if p.is_file()]
-        for old in ("feedstock-mcp", "mcp-server.js", "mcp/", "src/mcp/", "tests/mcp/", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh"):
-            expect(not any(old in f for f in rel_paths), f"连接器 Linux 包不应包含旧独立 MCP 资产 {old}")
-        for embedded in ("dist/mcp.js", "dist/mcp-tools.js", "dist/download.js", "dist/server.js", "dist/cli.js"):
-            expect(embedded in rel_paths, f"连接器 Linux 包应包含内嵌 MCP/下载运行时 {embedded}")
-        for top in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
-                    "connector-ca-trust.sh"):
-            expect(top in rel_paths, f"连接器 Linux 包顶层应包含 {top}（顶层 5 文件）")
-        win_names = ctx.windows_info["names"]
-        expect(not any("feedstock-mcp" in n.lower() for n in win_names), "Windows 包不应包含旧独立 MCP 文件")
+        rel_paths = sorted(str(p.relative_to(pkg)) for p in pkg.rglob("*") if p.is_file())
+        expect_eq(set(rel_paths), set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层 9 文件清单")
+        for old in ("feedstock-mcp", "mcp-server.js", "dist/", "runtime/", "BUILD-INFO",
+                    "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
+                    "connector-ca-trust.sh", "package.json", "node_modules"):
+            expect(not any(old in f for f in rel_paths), f"连接器 Linux 包不应包含旧运行资产 {old}")
+        expect(not any(f.endswith((".js", ".mjs", ".cjs", ".ts", ".tsx")) for f in rel_paths),
+               "连接器 Linux 包不应包含 JS/TS 文件")
+        win_names = set(ctx.windows_info["names"])
         wroot = ctx.windows_info["root"]
-        for embedded in ("dist/mcp.js", "dist/mcp-tools.js", "dist/download.js"):
-            expect(f"{wroot}/{embedded}" in win_names, f"Windows 包应包含内嵌 MCP/下载运行时 {embedded}")
+        expect_eq(win_names, {f"{wroot}/{n}" for n in H.WINDOWS_PACKAGE_FILES}, "Windows 包 20 文件清单")
+        expect(not any("feedstock-mcp" in n.lower() for n in win_names), "Windows 包不应包含旧独立 MCP 文件")
         with zipfile.ZipFile(ctx.connector_windows) as zf:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
             win_cli_ps1 = zf.read(f"{wroot}/feedstock-connector-cli.ps1").decode("utf-8-sig", "replace")
-        for token in ("Invoke-Download", "Invoke-McpConfig", "Invoke-Ca", "--client", "mcpServers",
-                      M.MCP_DOWNLOAD_COMMAND,
-                      "mcp_listen_port", "ca download", "ca trust", "CurrentUser\\Root", "LocalMachine\\Root",
-                      "certutil.exe"):
-            expect(token in win_connector_ps1, f"Windows connector.ps1 缺少 {token}")
-        expect("mcp_servers" not in win_connector_ps1 and "mcp_servers" not in win_cli_ps1,
-               "Windows 模板不应再输出 mcp_servers")
-        expect("feedstock_download_file" not in win_connector_ps1, "Windows connector.ps1 不应包含旧下载工具")
-        expect("feedstock-mcp" not in win_connector_ps1 and "feedstock-mcp" not in win_cli_ps1,
-               "Windows 模板不应引用旧独立 MCP")
-        for token in ("'download'", "'mcp'", "'ca'", "ca download", "ca trust"):
-            expect(token in win_cli_ps1, f"Windows 全局 CLI 模板缺少 {token} 命令映射")
+            win_main_ps1 = zf.read(f"{wroot}/feedstock-connector.ps1").decode("utf-8-sig", "replace")
+            win_installer = zf.read(f"{wroot}/install-connector-windows.ps1").decode("utf-8-sig", "replace")
+            win_uninstaller = zf.read(f"{wroot}/uninstall-connector-windows.ps1").decode("utf-8-sig", "replace")
+            win_tray = zf.read(f"{wroot}/feedstock-connector-tray.ps1").decode("utf-8-sig", "replace")
+        # Windows 模板为薄转发：控制/CLI/主入口仅定位 Go 二进制并透传参数；业务逻辑在 Go。
+        for label, text, tokens in (
+            ("connector.ps1", win_connector_ps1,
+             ("feedstock-connector-managed: v1", "app\\bin\\feedstock-connector.exe",
+              "FEEDSTOCK_CONNECTOR_CONTROL_ENTRY", "uninstall-connector-windows.ps1", "$LASTEXITCODE")),
+            ("feedstock-connector-cli.ps1", win_cli_ps1,
+             ("feedstock-connector-managed: v1", "feedstock-connector-cli.exe", "$LASTEXITCODE", "uninstall")),
+            ("feedstock-connector.ps1", win_main_ps1,
+             ("feedstock-connector.exe", "$LASTEXITCODE")),
+            ("install-connector-windows.ps1", win_installer,
+             ("RELEASE-INFO", "SHA256SUMS", "feedstock-connector.exe", "feedstock-connector-download.exe",
+              "feedstock-connector-ingest.exe", "feedstock-connector-cli.exe", "feedstock-connector-tray.ps1",
+              "TrustSystemCa", "NoTrustSystemCa", "PurgeData")),
+            ("uninstall-connector-windows.ps1", win_uninstaller,
+             ("PurgeData", "-Yes", "feedstock-connector-cli.exe")),
+            ("feedstock-connector-tray.ps1", win_tray,
+             ("feedstock-connector", "feedstock-connector-tray")),
+        ):
+            for token in tokens:
+                expect(token in text, f"Windows {label} 缺少 {token!r}")
+        for label, text in (
+            ("connector.ps1", win_connector_ps1), ("feedstock-connector-cli.ps1", win_cli_ps1),
+            ("feedstock-connector.ps1", win_main_ps1), ("feedstock-connector-tray.ps1", win_tray),
+            ("install-connector-windows.ps1", win_installer), ("uninstall-connector-windows.ps1", win_uninstaller),
+        ):
+            for forbidden in ("dist\\", ".cjs", "npm", "package.json", "BUILD-INFO", "node_modules",
+                              "runtime\\", "Invoke-Download", "Invoke-McpConfig", "feedstock_download_file",
+                              "feedstock-mcp"):
+                expect(forbidden not in text, f"Windows {label} 不应包含旧 Node/工具实现 {forbidden!r}")
+        # 旧 Node 兼容仅允许出现在进程停止/清理归属匹配中（server.js / node.exe + 本安装配置路径）。
+        for label, text in (("connector.ps1", win_connector_ps1), ("feedstock-connector-cli.ps1", win_cli_ps1),
+                            ("feedstock-connector.ps1", win_main_ps1)):
+            expect("node.exe" not in text and "server.js" not in text,
+                   f"Windows {label} 薄入口不应启动 Node 进程")
         ih = ctx.run_connector("connector:installer-help", ["bash", str(pkg / "install-connector.sh"), "--help"], cwd=pkg)
         expect_eq(ih.returncode, 0, "install-connector.sh --help 退出码")
         ihelp = (ih.stdout or "") + (ih.stderr or "")
@@ -1533,16 +1583,19 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect(word in (hp.stdout + hp.stderr), f"连接器包 --help 未列出 {word}")
         vp = run_wrapper(ctx, "connector:package-version", ["--version"])
         expect_eq(vp.returncode, 0, "连接器包 --version 退出码")
-        expect((vp.stdout + vp.stderr).strip() != "", "连接器包 --version 输出为空")
-        sh = run_wrapper(ctx, "connector:setup-help", ["setup", "--help"])
+        expect_eq((vp.stdout + vp.stderr).strip(), f"feedstock-connector {ctx.connector_release.get('release_version', '')}",
+                  "连接器包 --version 应输出发布版本")
+        sh = run_wrapper(ctx, "connector:setup-help", ["setup", "--help"],
+                         overrides={"FEEDSTOCK_CONNECTOR_BOOTSTRAP": "1"})
         expect_eq(sh.returncode, 0, "连接器 setup --help 退出码")
         for token in ("--non-interactive", "--ca-fingerprint", "--new-password-file", "--pat-file", "--mcp-port",
                       "--install-system-ca", "--no-install-system-ca"):
             expect(token in (sh.stdout + sh.stderr), f"连接器 setup --help 缺少 {token}")
         ctx.capture("connector:package-info", json.dumps({
-            "linux_build": ctx.connector_build.get("commit"),
-            "node": ctx.connector_build.get("node_version"),
-            "linux_files": sum(1 for p in pkg.rglob("*") if p.is_file()),
+            "linux_release": ctx.connector_release.get("release_version"),
+            "linux_app_version": ctx.connector_release.get("version"),
+            "linux_commit": ctx.connector_release.get("commit"),
+            "linux_files": sorted(str(p.relative_to(pkg)) for p in pkg.rglob("*") if p.is_file()),
             "windows": {k: v for k, v in ctx.windows_info.items() if k != "names"},
             "windows_manual_acceptance": [
                 "Windows 原生安装/升级/托盘启停与 -Start/-AutoStart/-NoAutoStart、-McpPort/MCP_PORT",
@@ -1577,6 +1630,7 @@ def phase_connector(ctx: DeployCtx) -> None:
                 "--public-fetch-origin", f"https://127.0.0.1:{ctx.connector_port}",
             ],
             timeout=120,
+            overrides={"FEEDSTOCK_CONNECTOR_BOOTSTRAP": "1"},
         )
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
         expect(proc.returncode != 0, f"CA 指纹不符时 setup 应非零退出，实际 rc={proc.returncode}")
@@ -1612,15 +1666,14 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("connector.json" in out, "安装输出未给出 connector.json 位置")
         expect("pat.txt" in out, "安装输出未给出 PAT 文件位置")
         expect("系统信任" in out and "跳过" in out, "安装输出应说明系统信任已跳过（--no-trust-system-ca）")
-        expect("--no-trust-system-ca" in out, "安装输出应说明跳过原因 --no-trust-system-ca")
+        expect("--no-install-system-ca" in out or "--no-trust-system-ca" in out,
+               "安装输出应说明系统信任跳过来源（--no-install-system-ca / --no-trust-system-ca）")
         expect("ca trust" in out, "跳过系统信任时应提示可运行 feedstock-connector ca trust")
         expect(f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp" in out, "安装输出应显示 MCP HTTP 地址")
         for rel, want_mode in (
-            ("app/dist/server.js", None),
-            ("app/dist/cli.js", None),
-            ("app/dist/instance.js", None),
-            ("app/runtime/bin/node", None),
-            ("app/bin/feedstock-connector", None),
+            ("app/bin/feedstock-connector", 0o755),
+            ("app/bin/feedstock-connector-download", 0o755),
+            ("app/bin/feedstock-connector-ingest", 0o755),
             ("connector.sh", 0o755),
             ("install.env", 0o644),
         ):
@@ -1629,8 +1682,16 @@ def phase_connector(ctx: DeployCtx) -> None:
             if want_mode is not None:
                 expect_eq(H.mode_of(p), want_mode, f"{rel} 权限")
         expect(os.access(ctx.connector_install / "connector.sh", os.X_OK), "connector.sh 不可执行")
-        for rel in ("skills", "data/skills"):
-            expect(not (ctx.connector_install / rel).exists(), f"安装目录不应包含 {rel}")
+        # 薄控制入口：包内模板副本，仅设置控制模式并 exec app/bin/feedstock-connector。
+        expect_eq(H.sha256_file(ctx.connector_install / "connector.sh"),
+                  H.sha256_file(pkg / "connector.sh"), "安装目录 connector.sh 应为包内模板副本")
+        ctl_text = (ctx.connector_install / "connector.sh").read_text(encoding="utf-8", errors="replace")
+        for token in ("FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1", "app/bin/feedstock-connector", "exec"):
+            expect(token in ctl_text, f"connector.sh 薄入口缺少 {token!r}")
+        for rel in ("skills", "data/skills", "app/dist", "app/runtime", "app/docs", "app/config.example.json",
+                    "app/README.md", "connector-ca-trust.sh", "connector-control.sh", "connector-cli.sh",
+                    "connector-cli-install.sh"):
+            expect(not (ctx.connector_install / rel).exists(), f"安装目录不应包含旧/非交付文件 {rel}")
         state = H.load_env_file(ctx.connector_install / "install.env")
         ctx.connector_state = state
         expect_eq(state.get("INSTALL_FORMAT"), "1", "install.env INSTALL_FORMAT")
@@ -1644,16 +1705,22 @@ def phase_connector(ctx: DeployCtx) -> None:
         store_skip = state.get("CA_TRUST_STORE", "")
         expect(store_skip == "" or store_skip.endswith("feedstock-connector-ca.crt"),
                "跳过时 CA_TRUST_STORE 应为空或锚文件路径（不应记录已安装）")
-        expect_eq(state.get("SOURCE_VERSION"), ctx.connector_build.get("release_version", ""), "install.env SOURCE_VERSION")
-        expect_eq(state.get("SOURCE_APP_VERSION"), ctx.connector_build.get("version", ""), "install.env SOURCE_APP_VERSION")
-        expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_build.get("commit", ""), "install.env SOURCE_COMMIT")
+        expect_eq(state.get("SOURCE_VERSION"), ctx.connector_release.get("release_version", ""), "install.env SOURCE_VERSION")
+        expect_eq(state.get("SOURCE_APP_VERSION"), ctx.connector_release.get("version", ""), "install.env SOURCE_APP_VERSION")
+        expect_eq(state.get("SOURCE_COMMIT"), ctx.connector_release.get("commit", ""), "install.env SOURCE_COMMIT")
+        expect_eq(state.get("APP_DIR"), str(ctx.connector_install / "app"), "install.env APP_DIR")
         expect(bool(state.get("INSTALLED_AT")), "install.env 缺少 INSTALLED_AT")
+        expect(bool(state.get("UPDATED_AT")), "install.env 缺少 UPDATED_AT")
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "install.env GLOBAL_CLI_PATH")
         expect(ctx.cli_path.is_file(), "未安装全局 CLI")
         expect(os.access(ctx.cli_path, os.X_OK), "全局 CLI 不可执行")
-        cli_text = ctx.cli_path.read_text(encoding="utf-8", errors="replace")
-        expect("# feedstock-connector-managed: v1" in cli_text.splitlines(), "全局 CLI 缺少所有权 marker")
-        expect("@FEEDSTOCK_CONNECTOR_VERSION@" not in cli_text, "全局 CLI 仍含未替换版本占位符")
+        # 全局 CLI 与 agent 工具为 Go 二进制（不再安装 shell marker 模板）。
+        expect(ctx.cli_path.read_bytes()[:4] == b"\x7fELF", "全局 CLI 应为 Go ELF 二进制")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            tp = ctx.connector_cli_dir / tool
+            expect(tp.is_file() and os.access(tp, os.X_OK), f"CLI 目录缺少可执行 agent 工具 {tool}")
+        expect(not (ctx.connector_cli_dir / "feedstock-connector.cmd").exists(),
+               "Linux 独立安装不应写出 Windows .cmd 模板")
         expect(ctx.connector_pointer.is_file() and not ctx.connector_pointer.is_symlink(), "当前实例指针未生成")
         expect_eq(H.mode_of(ctx.connector_pointer), 0o600, "当前实例指针文件权限")
         expect_eq(H.mode_of(ctx.connector_pointer.parent), 0o700, "当前实例指针目录权限")
@@ -1678,7 +1745,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(vp.returncode, 0, "全局 CLI --version 退出码")
         vtxt = (vp.stdout or "").strip()
         expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
-        expect(ctx.connector_build.get("release_version", "") in vtxt, "全局 CLI --version 未包含发布版本")
+        expect(ctx.connector_release.get("release_version", "") in vtxt, "全局 CLI --version 未包含发布版本")
         for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
             bp = connector_cli(ctx, "connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad), bad)
             expect_eq(bp.returncode, 2, f"全局 CLI 非法命令/参数应退出 2: {' '.join(bad)}")
@@ -1686,8 +1753,6 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect("下一步" in bout or "feedstock-connector" in bout, "非法命令提示应给出下一步或命令")
             ctx.scan_text_secrets("connector:cli-bad", bout)
         # setup 产物、权限与秘密边界
-        expect((ctx.connector_install / "connector-ca-trust.sh").is_file(),
-               "安装目录缺少 CA 系统信任辅助库 connector-ca-trust.sh")
         for path, want in (
             (ctx.connector_config, 0o600),
             (ctx.connector_secrets, 0o700),
@@ -1786,7 +1851,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         assert_status_json(ctx, "connector:status-running", install_dir=ctx.connector_install,
                            process_state="running", online=True)
         assert_info_json(ctx, "connector:info", install_dir=ctx.connector_install,
-                         version=ctx.connector_build.get("release_version", ""))
+                         version=ctx.connector_release.get("release_version", ""))
         hum = connector_cli(ctx, "connector:status-human", ["status"])
         expect_eq(hum.returncode, 0, "status 人类输出退出码")
         htext = (hum.stdout or "") + (hum.stderr or "")
@@ -1985,7 +2050,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         probe_a = connector_mcp_probe(ctx, which="a")
         mcp_summary = M.expect_mcp_endpoint_contract(
             probe_a, ctx.mcp_spec, label="A",
-            expected_version=ctx.connector_build.get("version", ""),
+            expected_version=ctx.connector_release.get("version", ""),
             forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.ticket],
         )
         # Host 白名单（合法/缺失/其他/重复）、MCP 端口仅 POST /mcp、旧 HTTPS /mcp 已移除、仅回环监听。
@@ -2356,11 +2421,11 @@ def phase_connector(ctx: DeployCtx) -> None:
         ctx.mcp_report.update({"pat_lifecycle": {"missing_503": True, "rotation_immediate": True,
                                                  "config_and_download_exit_2": True}})
 
-    with ctx.suite.case("2.11", "同目录升级：data/ 与连接器身份保留、旧 skills 目录清理、服务/检索/MCP 仍可用"):
-        for rel in ("skills/legacy", "data/skills/legacy"):
+    with ctx.suite.case("2.11", "同目录升级：data/ 与连接器身份保留、旧 skills/.download-tmp 残留清理、服务/检索/MCP 仍可用"):
+        for rel in ("skills/legacy", "data/skills/legacy", "data/.download-tmp/legacy"):
             d = ctx.connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
-            (d / "SKILL.md").write_text("legacy skill\n", encoding="utf-8")
+            (d / "LEGACY.txt").write_text("legacy artifact\n", encoding="utf-8")
         upgrade_rels = [
             "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt",
             "data/secrets/tls.crt", "data/secrets/tls.key",
@@ -2391,6 +2456,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(path_marker(ctx.connector_install, upgrade_rels), before, "升级后 data/ 与存储应保留")
         expect(not (ctx.connector_install / "skills").exists(), "升级后旧 skills/ 应清理")
         expect(not (ctx.connector_install / "data" / "skills").exists(), "升级后 data/skills 应清理")
+        expect(not (ctx.connector_install / "data" / ".download-tmp").exists(),
+               "升级后旧 data/.download-tmp 残留应清理（宿主侧 Go 下载不再使用该目录）")
         state = H.load_env_file(ctx.connector_install / "install.env")
         expect_eq(state.get("INSTALLED_AT"), installed_at, "升级应保留 INSTALLED_AT")
         expect_eq(state.get("MCP_PORT"), str(ctx.connector_mcp_port), "升级未传 --mcp-port 应保留默认 MCP 端口")
@@ -2457,8 +2524,9 @@ def phase_connector(ctx: DeployCtx) -> None:
             raise FatalError(f"第二实例安装失败: {ctx.fail_tail('connector:install-b', proc, 40)}")
         bout = (proc.stdout or "") + "\n" + (proc.stderr or "")
         ctx.scan_text_secrets("connector:install-b", bout)
-        expect("系统信任" in bout and "已信任" in bout, "第二实例（fake root 已信任）安装输出应报告已信任")
-        expect("（无需安装" in bout or "无需安装" in bout, "已信任时不应提示/执行安装")
+        expect("系统信任" in bout and ("已受系统信任" in bout or "已信任" in bout),
+               "第二实例（fake root 已信任）安装输出应报告已受系统信任")
+        expect("无需安装" in bout, "已受系统信任时不应提示/执行安装")
         expect(f"http://127.0.0.1:{ctx.b_mcp_port}/mcp" in bout, "第二实例安装输出应显示自定义 MCP 地址")
         wait_connector_state(ctx, install_dir=ctx.connector_install_b, want_state="running", want_online=True, timeout=45)
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
@@ -3130,6 +3198,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         ):
             expect((ctx.connector_install / rel).exists(), f"卸载 A 默认应保留 {rel}")
         expect(ctx.cli_path.is_file(), "指针指向 B 时卸载 A 不应删除全局 CLI")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            expect((ctx.connector_cli_dir / tool).is_file(), f"指针指向 B 时卸载 A 不应删除 agent 工具 {tool}")
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
                   "指针指向 B 时卸载 A 不应删除当前指针")
         assert_status_json(ctx, "connector:status-b-after-a-uninstall", install_dir=ctx.connector_install_b,
@@ -3144,6 +3214,9 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("数据目录已删除" in bout, "卸载 B 输出应说明数据删除")
         expect(not ctx.connector_install_b.exists(), "卸载 B 后安装目录应移除")
         expect(not ctx.cli_path.exists(), "卸载 B（指针指向自身）应移除全局 CLI")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            expect(not (ctx.connector_cli_dir / tool).exists(),
+                   f"卸载 B（指针指向自身）应移除 agent 工具 {tool}")
         expect(not ctx.connector_pointer.exists(), "卸载 B（指针指向自身）应移除当前指针")
         expect((ctx.connector_install / "data" / "connector.json").is_file(), "卸载 B 不应删除其他实例保留的数据")
         expect(H.port_is_free(ctx.b_mcp_port), "卸载 B 后 B 的自定义 MCP 端口应释放")
@@ -3528,7 +3601,7 @@ def summary(ctx: DeployCtx) -> None:
     print(f"run_id: {ctx.run_id}  耗时: {s.duration_s}s  通过: {s.passed}  失败: {s.failed_count}", flush=True)
     print(f"中心: project={ctx.project} origin={ctx.web_origin} version={art['center_version']} commit={art['center_commit']}", flush=True)
     print(f"连接器包: linux_sha256={art['connector_linux_sha256']} windows_sha256={art['connector_windows_sha256']} "
-          f"build_commit={art['connector_build_commit']} node={art['connector_node_version']}", flush=True)
+          f"release={art['connector_release']} commit={art['connector_commit']}", flush=True)
     print(f"中心离线镜像包 sha256={art['center_sha256']}", flush=True)
     if ctx.connector_state:
         print(f"连接器独立包: kind={ctx.connector_state.get('INSTALL_KIND')} "

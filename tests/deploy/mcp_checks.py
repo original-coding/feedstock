@@ -56,8 +56,8 @@ def load_mcp_spec(root: Path) -> dict:
 
 
 def connector_package_version(root: Path) -> str:
-    """连接器版本（`serverInfo.version` 跟随 `src/connector/package.json`）。"""
-    return json.loads((Path(root) / "src" / "connector" / "package.json").read_text(encoding="utf-8"))["version"]
+    """连接器应用版本（`serverInfo.version` 跟随 `src/cmd/feedstock-connector/VERSION`）。"""
+    return (Path(root) / "src" / "cmd" / "feedstock-connector" / "VERSION").read_text(encoding="utf-8").strip()
 
 
 def lan_ipv4() -> str | None:
@@ -628,7 +628,11 @@ def expect_mcp_endpoint_contract(
 
 
 def expect_mcp_host_allowlist(port: int, pat: str, spec: dict, *, label: str = "mcp") -> None:
-    """Host 白名单：仅 127.0.0.1/localhost/[::1]:<mcp_port>（大小写不敏感、端口精确）；缺失/其他/重复 403。"""
+    """Host 白名单：仅 127.0.0.1/localhost/[::1]:<mcp_port>（大小写不敏感、端口精确）。
+
+    Host 存在但非白名单（其他主机/端口、缺端口）→ 403 host_not_allowed；缺失或重复 Host 属 HTTP/1.1
+    协议层非法请求，Go net/http 在进入 MCP handler 前返回 400（仍为拒绝；不要求 403，见 mcp handler 单测）。
+    """
     body = json.dumps(_init_payload(req_id=1), ensure_ascii=False).encode("utf-8")
     valid = [f"127.0.0.1:{port}", f"localhost:{port}", f"LOCALHOST:{port}", f"[::1]:{port}"]
     for host in valid:
@@ -647,6 +651,12 @@ def expect_mcp_host_allowlist(port: int, pat: str, spec: dict, *, label: str = "
     ]
     for name, hosts in invalid:
         res = raw_http_request(port, headers=_post_headers(pat, hosts=hosts), body=body)
+        if name in ("缺失", "重复 Host"):
+            expect(res.status in (400, 403),
+                   f"{label} Host 拒绝（{name}）HTTP 状态应为 400（协议层）或 403（handler），实际 {res.status}")
+            if res.status == 403:
+                expect_mcp_problem(res, spec, "host_not_allowed", label=f"{label} Host 拒绝（{name}）")
+            continue
         expect_mcp_problem(res, spec, "host_not_allowed", label=f"{label} Host 拒绝（{name}）")
 
 

@@ -17,41 +17,78 @@ from pathlib import Path
 
 HEX64_RE = re.compile(r"^[a-f0-9]{64}$")
 
-# 独立包/Windows 包内容由这些仓库路径决定；任一路径与包内 BUILD-INFO commit 不一致即视为旧包。
+# 独立包/Windows 包内容由这些仓库路径决定；任一路径与包内 RELEASE-INFO 的 commit 不一致即视为旧包。
+# 与 scripts/package-connector.sh 的 CONNECTOR_PKG_PATHS 保持一致。
 CONNECTOR_PACKAGE_INPUT_PATHS = (
+    "VERSION",
+    "go.mod",
+    "go.sum",
     "src/connector",
-    "scripts/install-connector-standalone.sh",
+    "src/cmd/feedstock-connector",
+    "src/cmd/feedstock-connector-download",
+    "src/cmd/feedstock-connector-ingest",
+    "src/internal/connector",
+    "src/internal/agentcli",
+    "scripts/build-connector-binaries.sh",
     "scripts/install-connector.sh",
-    "scripts/connector-control.sh",
-    "scripts/connector-cli.sh",
-    "scripts/connector-cli-install.sh",
-    "scripts/connector-ca-trust.sh",
+    "scripts/install-connector-standalone.sh",
     "scripts/package-connector.sh",
-    "docs/connector.md",
-    "docs/connector-setup.md",
-    "docs/connector-container.md",
-    "docs/mcp.md",
+    "scripts/package-connector-container.sh",
+    "scripts/check-connector-package.py",
+    "scripts/connector-container-package-files.txt",
 )
 
 # 容器离线包由 git 已提交快照构建；这些路径决定包内容与镜像。
+# 与 scripts/package-connector-container.sh 的 git archive 输入保持一致。
 CONTAINER_PACKAGE_INPUT_PATHS = (
-    "src/connector",
+    "VERSION",
+    "go.mod",
+    "go.sum",
+    "src",
     "docker/connector.Dockerfile",
-    "docker/connector-entrypoint.sh",
     "docker/connector-compose.yaml",
+    "scripts/build-connector-binaries.sh",
     "scripts/install-connector.sh",
-    "scripts/connector-control.sh",
-    "scripts/connector-cli.sh",
-    "scripts/connector-cli-install.sh",
-    "scripts/connector-ca-trust.sh",
-    "scripts/package-connector-container.sh",
     "scripts/connector-container-package-files.txt",
-    "docs/connector.md",
-    "docs/connector-setup.md",
-    "docs/connector-container.md",
-    "docs/mcp.md",
-    "docs/center-install.md",
 )
+
+# 连接器应用版本唯一来源（发布版本为 <应用版本>-<commit 前 9 位>）。
+CONNECTOR_VERSION_PATH = "src/cmd/feedstock-connector/VERSION"
+
+# Linux 独立包顶层文件（与 scripts/check-connector-package.py 一致）；容器包另加 CONTAINER_PACKAGE_EXTRA。
+LINUX_STANDALONE_FILES = frozenset({
+    "install-connector.sh",
+    "connector.sh",
+    "feedstock-connector",
+    "feedstock-connector-download",
+    "feedstock-connector-ingest",
+    "config.example.json",
+    "README.md",
+    "RELEASE-INFO",
+    "SHA256SUMS",
+})
+CONTAINER_PACKAGE_EXTRA = frozenset({
+    "docker/connector-compose.yaml",
+    "images/manifest.env",
+    "images/connector.tar",
+})
+WINDOWS_PACKAGE_FILES = frozenset({
+    "install-connector-windows.cmd", "install-connector-windows.ps1",
+    "uninstall-connector-windows.cmd", "uninstall-connector-windows.ps1",
+    "feedstock-connector.cmd", "feedstock-connector.ps1",
+    "connector.cmd", "connector.ps1",
+    "feedstock-connector-cli.cmd", "feedstock-connector-cli.ps1",
+    "feedstock-connector-tray.cmd", "feedstock-connector-tray.ps1",
+    "feedstock-connector.ico",
+    "bin/feedstock-connector.exe", "bin/feedstock-connector-download.exe",
+    "bin/feedstock-connector-ingest.exe",
+    "config.example.json", "README.md", "RELEASE-INFO", "SHA256SUMS",
+})
+RELEASE_INFO_REQUIRED = (
+    "name", "format", "version", "release_version", "project_version",
+    "commit", "created_at", "pattern", "platform",
+)
+SHA256SUM_LINE_RE = re.compile(r"^([0-9a-fA-F]{64})  (.+)$")
 
 # 兜底模式（不依赖已知秘密字面量）。与 tests/e2e/logscan.py 保持一致并补充私钥标记。
 TOKEN_PATTERNS = {
@@ -348,8 +385,10 @@ def inspect_zip(path: Path | str, required: list[str]) -> dict:
         raise ValueError(f"Windows 包缺少条目: {missing}")
     forbidden = [
         n for n in names
-        if any(seg in {"node_modules", "test", "tests", "secrets", "src", "skills"} for seg in n.split("/"))
-        or n.endswith(".test.js")
+        if any(seg in {"node_modules", "test", "tests", "secrets", "src", "skills", "dist", "runtime",
+                       "docs", "docs-package"} for seg in n.split("/"))
+        or n.endswith((".test.js", ".cjs", ".mjs", ".ts"))
+        or n.rsplit("/", 1)[-1] in {"node", "node.exe", "BUILD-INFO.json", "package.json", "package-lock.json"}
     ]
     if forbidden:
         raise ValueError(f"Windows 包包含禁止内容: {forbidden[:5]}")
@@ -364,6 +403,174 @@ def inspect_zip(path: Path | str, required: list[str]) -> dict:
 
 def valid_package_commit(commit: str) -> bool:
     return bool(re.match(r"^[0-9a-f]{40}$", (commit or "").lower()))
+
+
+def windows_script_encoding_issues(zip_path: Path | str, root: str) -> list[str]:
+    """检查 Windows 包脚本编码：.cmd 为纯 ASCII+CRLF；.ps1 为 UTF-8 BOM+CRLF（含中文）。"""
+    issues: list[str] = []
+    prefix = root.rstrip("/") + "/"
+    with zipfile.ZipFile(zip_path) as zf:
+        for name in sorted(zf.namelist()):
+            if not name.startswith(prefix) or name.endswith("/"):
+                continue
+            rel = name[len(prefix):]
+            data = zf.read(name)
+            if rel.endswith(".cmd"):
+                if data.startswith(b"\xef\xbb\xbf"):
+                    issues.append(f"{rel}: .cmd 不应带 UTF-8 BOM")
+                try:
+                    data.decode("ascii")
+                except UnicodeDecodeError:
+                    issues.append(f"{rel}: .cmd 含非 ASCII 字符")
+                if b"\n" in data.replace(b"\r\n", b""):
+                    issues.append(f"{rel}: .cmd 存在非 CRLF 换行")
+                if b"\x00" in data:
+                    issues.append(f"{rel}: 含 NUL 控制字符")
+            elif rel.endswith(".ps1"):
+                if not data.startswith(b"\xef\xbb\xbf"):
+                    issues.append(f"{rel}: .ps1 缺少 UTF-8 BOM")
+                try:
+                    data.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    issues.append(f"{rel}: .ps1 不是合法 UTF-8")
+                if b"\n" in data.replace(b"\r\n", b""):
+                    issues.append(f"{rel}: .ps1 存在非 CRLF 换行")
+                if b"\x00" in data:
+                    issues.append(f"{rel}: 含 NUL 控制字符")
+    return issues
+
+
+def read_zip_release_info(zip_path: Path | str, root: str) -> dict[str, str]:
+    """读取 Windows zip 内 `<root>/RELEASE-INFO`。"""
+    with zipfile.ZipFile(zip_path) as zf:
+        return load_env_file_from_text(zf.read(f"{root.rstrip('/')}/RELEASE-INFO").decode("utf-8", "replace"))
+
+
+def load_env_file_from_text(text: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for line in text.replace("\r\n", "\n").splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            out[key] = env_unquote(value.strip())
+    return out
+
+
+def verify_pe_header(head: bytes) -> bool:
+    """检查 Windows PE 头（MZ + e_lfanew 指向 PE\\0\\0）。head 至少 0x40 字节。"""
+    if len(head) < 0x40 or head[:2] != b"MZ":
+        return False
+    offset = int.from_bytes(head[0x3C:0x40], "little")
+    return len(head) >= offset + 4 and head[offset:offset + 4] == b"PE\x00\x00"
+
+
+def zip_entry_bytes(zip_path: Path | str, name: str) -> bytes:
+    with zipfile.ZipFile(zip_path) as zf:
+        return zf.read(name)
+
+
+def connector_app_version(root: Path | str) -> str:
+    """连接器应用版本唯一来源：`src/cmd/feedstock-connector/VERSION`。"""
+    return (Path(root) / CONNECTOR_VERSION_PATH).read_text(encoding="utf-8").strip()
+
+
+def read_sha256sums_text(text: str) -> dict[str, str]:
+    """解析 GNU sha256sum 文本为 {相对路径: 小写 hash}；校验格式、路径安全与重复条目。"""
+    out: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        if not line:
+            continue
+        m = SHA256SUM_LINE_RE.match(line)
+        if not m:
+            raise ValueError(f"SHA256SUMS 行格式无效: {line[:80]!r}")
+        digest, rel = m.group(1).lower(), m.group(2)
+        if rel.startswith("/") or rel.startswith("../") or "/../" in rel or "\\" in rel:
+            raise ValueError(f"SHA256SUMS 包含不安全路径: {rel!r}")
+        if rel in out:
+            raise ValueError(f"SHA256SUMS 存在重复条目: {rel!r}")
+        out[rel] = digest
+    return out
+
+
+def verify_sha256sums_dir(base_dir: Path | str) -> dict[str, str]:
+    """校验解压目录内 SHA256SUMS：覆盖全部文件（除自身）、无遗漏/多余、逐文件哈希匹配。"""
+    base = Path(base_dir)
+    sums_path = base / "SHA256SUMS"
+    if not sums_path.is_file():
+        raise ValueError("缺少 SHA256SUMS")
+    sums = read_sha256sums_text(sums_path.read_text(encoding="utf-8", errors="replace"))
+    actual = {
+        p.relative_to(base).as_posix()
+        for p in base.rglob("*")
+        if p.is_file() and p.name != "SHA256SUMS"
+    }
+    missing = sorted(actual - set(sums))
+    extra = sorted(set(sums) - actual)
+    if missing:
+        raise ValueError(f"SHA256SUMS 未覆盖文件: {missing[:8]}")
+    if extra:
+        raise ValueError(f"SHA256SUMS 列出包内不存在的文件: {extra[:8]}")
+    for rel, digest in sums.items():
+        got = sha256_file(base / rel)
+        if got != digest:
+            raise ValueError(f"SHA256SUMS 哈希不匹配: {rel}")
+    return sums
+
+
+def verify_sha256sums_zip(zip_path: Path | str, root: str) -> dict[str, str]:
+    """校验 zip 包内 `<root>/SHA256SUMS`：覆盖除自身外全部条目、逐文件哈希匹配。"""
+    with zipfile.ZipFile(zip_path) as zf:
+        names = [n for n in zf.namelist() if n and not n.endswith("/")]
+        prefix = root.rstrip("/") + "/"
+        rels = {n[len(prefix):]: n for n in names if n.startswith(prefix)}
+        if "SHA256SUMS" not in rels:
+            raise ValueError("zip 包缺少 SHA256SUMS")
+        sums = read_sha256sums_text(zf.read(rels["SHA256SUMS"]).decode("utf-8", errors="replace"))
+        actual = {rel for rel in rels if rel != "SHA256SUMS"}
+        missing = sorted(actual - set(sums))
+        extra = sorted(set(sums) - actual)
+        if missing:
+            raise ValueError(f"zip SHA256SUMS 未覆盖文件: {missing[:8]}")
+        if extra:
+            raise ValueError(f"zip SHA256SUMS 列出不存在的文件: {extra[:8]}")
+        for rel, digest in sums.items():
+            got = sha256_bytes(zf.read(rels[rel]))
+            if got != digest:
+                raise ValueError(f"zip SHA256SUMS 哈希不匹配: {rel}")
+        return sums
+
+
+def validate_release_info(info: dict[str, str], *, pattern: str, platform: str,
+                          app_version: str, project_version: str | None = None,
+                          image: str | None = None) -> dict[str, str]:
+    """校验 RELEASE-INFO 字段齐全、版本/发布版本/commit/pattern/platform 自洽。"""
+    for key in RELEASE_INFO_REQUIRED:
+        if not info.get(key):
+            raise ValueError(f"RELEASE-INFO 缺少 {key}")
+    if info.get("name") != "feedstock-connector":
+        raise ValueError(f"RELEASE-INFO name 非 feedstock-connector: {info.get('name')!r}")
+    if info.get("format") != "1":
+        raise ValueError(f"RELEASE-INFO format 非 1: {info.get('format')!r}")
+    commit = info.get("commit", "")
+    if not valid_package_commit(commit):
+        raise ValueError(f"RELEASE-INFO commit 非 40 位 SHA-1: {commit!r}")
+    if info.get("version") != app_version:
+        raise ValueError(f"RELEASE-INFO version 与应用版本不一致: {info.get('version')!r} != {app_version!r}")
+    if info.get("release_version") != f"{app_version}-{commit[:9]}":
+        raise ValueError(f"RELEASE-INFO release_version 与版本/commit 不一致: {info.get('release_version')!r}")
+    if project_version is not None and info.get("project_version") != project_version:
+        raise ValueError(
+            f"RELEASE-INFO project_version 与项目 VERSION 不一致: {info.get('project_version')!r} != {project_version!r}"
+        )
+    if info.get("pattern") != pattern:
+        raise ValueError(f"RELEASE-INFO pattern 期望 {pattern!r}，实际 {info.get('pattern')!r}")
+    if info.get("platform") != platform:
+        raise ValueError(f"RELEASE-INFO platform 期望 {platform!r}，实际 {info.get('platform')!r}")
+    if image is not None and info.get("image") != image:
+        raise ValueError(f"RELEASE-INFO image 期望 {image!r}，实际 {info.get('image')!r}")
+    return info
 
 
 # ---------------------------------------------------------------------------

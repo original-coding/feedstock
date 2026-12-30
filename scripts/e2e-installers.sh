@@ -4,29 +4,30 @@
 # 用法：
 #   bash scripts/e2e-installers.sh [选项]
 #
-#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：CA 信任库/控制入口/全局 CLI/
-#                     容器安装器/独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心离线镜像安装/更新包；
-#                     复用/构建连接器 Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中
-#                     真实安装中心（显式 --no-trust-system-ca 跳过宿主信任）；从 Linux 独立包顶层安装器
-#                     安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP 端口 = 连接器端口 + 1，显式跳过宿主
-#                     信任）→ 全局 CLI 驱动 status/start/stop/restart/logs/ingest → 检索/ticket/直连下载 →
-#                     本地 MCP HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS
-#                     /mcp 404/MCP 端口不提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、三工具
-#                     真实中心调用、无下载工具、instructions 指引 CLI 下载与 ca trust、日志无 q/purpose/tags/
-#                     原文）→ `mcp config`（HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/
-#                     PAT 缺失/未 setup）、`download` 与 `ca download`/`ca trust`（实例/中心获取、--out/
-#                     --force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→
-#                     MCP 端口占用启动失败与恢复 → 升级与旧 skills 清理（保留默认 MCP 端口；--trust-system-ca
+#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：中心 CA 信任分支/SKILL 包/独立包
+#                     安装器/容器安装器/Windows 静态/包内容门禁，共 6 个）；从 HEAD 构建中心离线镜像安装/更新包；
+#                     复用/构建连接器 Linux+Windows 包（Go 三二进制，RELEASE-INFO+SHA256SUMS）；在临时目录、
+#                     独立 Compose 项目/网络/端口/持久化数据目录中真实安装中心（显式 --no-trust-system-ca
+#                     跳过宿主信任）；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP
+#                     端口 = 连接器端口 + 1，显式跳过宿主信任）→ Go 全局 CLI 驱动 status/start/stop/restart/
+#                     logs/ingest → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
+#                     `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS /mcp 404/MCP 端口不
+#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、三工具真实中心调用、无下载
+#                     工具、instructions 指引 CLI 下载与 ca trust、日志无 q/purpose/tags/原文）→ `mcp config`
+#                     （HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/PAT 缺失/未 setup）、
+#                     `download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
+#                     退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→ MCP 端口占用启动失败与
+#                     恢复 → 升级与旧 skills/.download-tmp 残留清理（保留默认 MCP 端口；--trust-system-ca
 #                     fake 失败不误报）→ 第二实例（bob，显式不同 MCP 端口）与 L2 申请（alice 经 MCP 申请
 #                     bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use → 卸载（保留数据、--purge-data、
 #                     其他实例保护）→ 中心同目录重跑（禁用签发，fake root 已信任）→ 组织 CA 切换（环境变量
 #                     跳过信任）→ 错误路径 → 敏感扫描（`mcp config` 仅 PAT 按设计例外、不落日志）；
 #                     结束后默认清理全部临时资源。
 #   --no-build        不构建包：复用已有 tmp/center-package-offline/feedstock-center-*.tar.gz 与
-#                     tmp/connector-package/*；要求中心离线包 commit 与当前 HEAD 一致、连接器包与当前 HEAD
-#                     的安装相关源码/文档一致。
+#                     tmp/connector-package/*；要求中心离线包 commit 与当前 HEAD 一致、连接器包
+#                     RELEASE-INFO.commit 与当前 HEAD 一致且安装相关 Go 源码/脚本/模板无变化。
 #   --rebuild-connector  强制重新构建连接器 Linux/Windows 包（默认在包缺失或与当前 HEAD 的安装相关
-#                     源码/文档不一致时构建）。
+#                     Go 源码/脚本/模板不一致时构建）。
 #   --keep-work       保留工作目录与临时中心栈（容器/卷/网络/镜像）用于排查；默认不保留。
 #   --reset-stale     启动前清理本项目（--project）遗留的容器/网络/卷/镜像（仅本项目资源）。
 #   --project <名>    Compose 项目/网络名，默认 feedstock-eval-17（禁止 feedstock/feedstock-demo）。
@@ -48,8 +49,9 @@
 # 退出码：0 全部通过且清理完成；1 验证失败（含连接器测试失败）或清理/残留/栈保持校验失败；
 #         2 前置/参数/构建失败。
 # 说明：默认从 HEAD 构建中心离线镜像包（含中心/embedding 镜像，依赖 Docker 构建缓存/网络）；
-#       --no-build 复用已有离线中心包与连接器包。连接器包缺失时需可用 Node 运行时缓存或网络
-#       （scripts/package-connector.sh 会明确报错）。完整说明见 tests/deploy/README.md。
+#       --no-build 复用已有离线中心包与连接器包。连接器包构建仅需 Go 工具链（见
+#       scripts/build-connector-binaries.sh），不依赖 Node/npm 或 Node 运行时缓存；完整说明见
+#       tests/deploy/README.md。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -60,6 +62,15 @@ if [ -z "${FEEDSTOCK_SKIP_TOOLCHAIN:-}" ] && [ -f "$ROOT/tmp/.toolchain/env.sh" 
   # shellcheck disable=SC1091
   source "$ROOT/tmp/.toolchain/env.sh"
 fi
+
+# 验收使用 127.0.0.2 作为中心访问身份；避免宿主机 HTTP(S)_PROXY 把回环地址交给代理。
+case ",${NO_PROXY:-}," in
+  *,127.0.0.2,*) ;;
+  *)
+    export NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.2"
+    export no_proxy="$NO_PROXY"
+    ;;
+esac
 
 PROJECT="feedstock-eval-17"
 CENTER_PORT=9143
@@ -78,28 +89,31 @@ RESERVED_PORTS="8443 8543 9043 9044 9045 9243 9443 9445 9446 9543 9545 9546 9643
 # 决定连接器 Linux/Windows 包内容的路径：任一变化都视为旧包，需重新构建。
 # 与 tests/deploy/deploy_helpers.py 的 CONNECTOR_PACKAGE_INPUT_PATHS 保持一致。
 CONNECTOR_PKG_PATHS=(
+  VERSION
+  go.mod
+  go.sum
   src/connector
+  src/cmd/feedstock-connector
+  src/cmd/feedstock-connector-download
+  src/cmd/feedstock-connector-ingest
+  src/internal/connector
+  src/internal/agentcli
+  scripts/build-connector-binaries.sh
   scripts/install-connector.sh
   scripts/install-connector-standalone.sh
-  scripts/connector-control.sh
-  scripts/connector-cli.sh
-  scripts/connector-cli-install.sh
-  scripts/connector-ca-trust.sh
   scripts/package-connector.sh
-  docs/connector.md
-  docs/connector-setup.md
-  docs/connector-container.md
-  docs/mcp.md
+  scripts/package-connector-container.sh
+  scripts/check-connector-package.py
+  scripts/connector-container-package-files.txt
 )
+# 连接器分项测试（与 tests/connector 目标布局一致；旧 Node/shell 实现测试已退役）。
 CONNECTOR_TEST_SCRIPTS=(
-  tests/connector/test-ca-trust.sh
   tests/connector/test-center-ca-trust.sh
-  tests/connector/test-control-entry.sh
-  tests/connector/test-global-cli.sh
-  tests/connector/test-container-install.sh
-  tests/connector/test-standalone-install.sh
-  tests/connector/test-windows-files.sh
   tests/connector/test-skill-package.sh
+  tests/connector/test-standalone-install.sh
+  tests/connector/test-container-install.sh
+  tests/connector/test-windows-files.sh
+  tests/connector/test-package-content.sh
 )
 STACK_PRE=""
 CENTER_PACKAGE=""
@@ -335,16 +349,29 @@ printf '%s\n' "$STACK_PRE" >"$WORK_DIR/pre-stacks.txt"
 # ---------------------------------------------------------------------------
 connector_pkg_commit() {
   python3 - "$1" <<'PY'
-import json, sys, tarfile
+import sys, tarfile, zipfile
+path = sys.argv[1]
+text = ""
 try:
-    with tarfile.open(sys.argv[1], "r:gz") as tf:
-        for m in tf.getmembers():
-            if m.name.endswith("/BUILD-INFO.json"):
-                data = json.load(tf.extractfile(m))
-                print(data.get("commit", ""))
-                break
+    if path.endswith(".zip"):
+        with zipfile.ZipFile(path) as zf:
+            for name in zf.namelist():
+                if name.endswith("/RELEASE-INFO"):
+                    text = zf.read(name).decode("utf-8", "replace")
+                    break
+    else:
+        with tarfile.open(path, "r:*") as tf:
+            for m in tf.getmembers():
+                if m.isfile() and m.name.endswith("/RELEASE-INFO"):
+                    f = tf.extractfile(m)
+                    text = f.read().decode("utf-8", "replace") if f else ""
+                    break
 except Exception:
-    pass
+    sys.exit(0)
+for line in text.splitlines():
+    if line.startswith("commit="):
+        print(line.split("=", 1)[1].strip())
+        break
 PY
 }
 
@@ -429,7 +456,7 @@ build_connector_package() {
     need_build=1
   fi
   if [ "$need_build" -eq 1 ]; then
-    log "构建连接器 Linux/Windows 自包含包（npm run package + verify-package）..."
+    log "构建连接器 Linux/Windows 包（Go 三二进制 + RELEASE-INFO + SHA256SUMS）..."
     local -a pkg_args=()
     [ "$REBUILD_CONNECTOR" -eq 1 ] && pkg_args+=(--rebuild)
     if ! bash "$ROOT/scripts/package-connector.sh" "${pkg_args[@]}" >"$WORK_DIR/logs/package-connector.log" 2>&1; then
@@ -439,7 +466,7 @@ build_connector_package() {
     fi
     ok "连接器包已构建"
   else
-    log "复用与当前 HEAD 安装相关源码/文档一致的连接器包（BUILD-INFO commit=$(connector_pkg_commit "$linux")）"
+    log "复用与当前 HEAD 安装相关源码/脚本一致的连接器包（RELEASE-INFO commit=$(connector_pkg_commit "$linux")）"
   fi
   [ -s "$linux" ] || die "缺少 Linux 连接器包: ${linux#$ROOT/}"
   [ -s "$win" ] || die "缺少 Windows 连接器包: ${win#$ROOT/}（不会静默省略）"

@@ -3,12 +3,13 @@
 
 流程：
   1. 用 scripts/package-center-offline.sh 与 scripts/package-connector-container.sh 从 HEAD 生成离线包；
-  2. 解压并检查中心/连接器容器包内容（连接器包顶层 5 脚本（含 connector-ca-trust.sh）与两个 agent 工具、无 skills/源码/测试；package-info contents）；
+  2. 解压并检查中心/连接器容器包内容（连接器包 12 文件：薄 connector.sh、三 Go 二进制、Compose、镜像、
+     RELEASE-INFO/SHA256SUMS，无 skills/源码/旧 helper；package-info contents；运行镜像无 Node/npm、非 root）；
   3. 在临时安装目录安装中心（离线镜像、自签部署 CA、启用连接器证书签发）；
   4. 创建数据源用户 alice，用隔离 HOME/XDG/CLI 目录安装容器化连接器（setup 在一次性容器内执行、
-     自动签发证书、host 网络、自定义 `--mcp-port`），验证 install.env/全局 CLI/当前指针/容器挂载；
-     非交互安装显式跳过宿主系统信任（`--no-trust-system-ca` / `CONNECTOR_INSTALL_TRUST_CA=0`），
-     升级/fake root 已信任/reinstall 分支安全验证信任状态；
+     自动签发证书、host 网络、自定义 `--mcp-port`），验证 app/bin 三二进制、install.env/Go 全局 CLI 与
+     agent 工具/当前指针/容器挂载；非交互安装显式跳过宿主系统信任（`--no-trust-system-ca` /
+     `CONNECTOR_INSTALL_TRUST_CA=0`），升级/fake root 已信任/reinstall 分支安全验证信任状态；
   5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；
   6. 本地 MCP 实栈：HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list（与 spec/mcp
      精确一致、三工具、无下载工具、instructions 指引 CLI 下载与 `ca trust`）、无/错 PAT 401、Origin/方法/
@@ -20,8 +21,8 @@
   7. 经全局 CLI ingest（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/重名；宿主文件复制到
      `.ingest-tmp` 并改写请求、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→ 检索 →
      ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector download` 真实
-     取数（`.download-tmp` 任务目录 + 宿主校验原子复制、清理、`--force`/已存在/目录/错误文件/未运行）；
-  8. 同目录重跑安装器升级：data/ 与 INSTALLED_AT 保留、旧 skills 目录清理、服务/检索/MCP 恢复；
+     取数（宿主侧 Go 工具直接原子落盘、不创建已退役的 `.download-tmp`；`--force`/已存在/目录/错误文件/未运行）；
+  8. 同目录重跑安装器升级：data/ 与 INSTALLED_AT 保留、旧 skills/.download-tmp 残留清理、服务/检索/MCP 恢复；
   9. 卸载：非交互无 --yes 拒绝；指针指向其他实例时默认卸载保留 data/、全局 CLI 与指针；
      从保留数据重装后 `uninstall --purge-data --yes` 彻底清理数据/CLI/指针；
  10. 敏感扫描：安装/升级/CLI/ingest/download/MCP/卸载输出、安装日志、install-info/install.env、
@@ -455,7 +456,7 @@ def main() -> int:
         raise FatalError(f"连接器未在 {timeout}s 内达到 state={want_state} online={want_online}（{last}）")
 
     def stop_connector_process() -> None:
-        """兜底停止连接器：校验 /proc/<pid>/cmdline 含 server.js 后终止（独立包才有 pid 文件）。"""
+        """兜底停止连接器：校验 /proc/<pid>/cmdline 属于本安装的 Go serve 进程后终止（独立包才有 pid 文件）。"""
         pid_file = connector_install / ".run" / "connector.pid"
         if not pid_file.is_file():
             return
@@ -469,7 +470,7 @@ def main() -> int:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
         except OSError:
             return
-        if "server.js" not in cmdline:
+        if "feedstock-connector" not in cmdline or " serve " not in f" {cmdline} ":
             return
         try:
             os.kill(pid, signal.SIGTERM)
@@ -546,29 +547,47 @@ def main() -> int:
         expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
         expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
 
-        # 容器包内容：顶层 5 脚本 + 两个 agent 工具 + Compose + 文档 + 镜像；无 skills/源码/测试/开发文档。
+        # 容器包内容：12 文件（Linux 独立包 9 文件 + Compose + images/manifest.env + images/connector.tar）；
+        # 无 skills/源码/旧 helper/实现文档。
         actual_files = {str(p.relative_to(connector_pkg)) for p in connector_pkg.rglob("*") if p.is_file()}
-        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（顶层 5 脚本与 agent 工具、无 skills/源码）")
-        for name in ("install-connector.sh", "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
-                     "connector-ca-trust.sh", "feedstock-connector-download", "feedstock-connector-ingest"):
+        expected_container_files = set(H.LINUX_STANDALONE_FILES) | set(H.CONTAINER_PACKAGE_EXTRA)
+        expect_eq(CONNECTOR_PACKAGE_FILES, expected_container_files,
+                  "scripts/connector-container-package-files.txt 与目标容器包清单一致")
+        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（12 文件）")
+        for name in ("install-connector.sh", "connector.sh", "feedstock-connector",
+                     "feedstock-connector-download", "feedstock-connector-ingest"):
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
-        expect(not (connector_pkg / "skills").exists(), "连接器容器包不应包含 skills/（SKILL 独立打包交付）")
-        expect((connector_pkg / "docs" / "connector-setup.md").is_file(), "连接器容器包缺少安装文档")
-        # 旧独立 MCP 资产已删除；容器包控制入口/文档覆盖内嵌 MCP、download 与容器 ingest 临时目录。
+        for old in ("skills", "docs", "src", "tests", "test", "connector-control.sh", "connector-cli.sh",
+                    "connector-cli-install.sh", "connector-ca-trust.sh", "BUILD-INFO.json", "package.json",
+                    "install-connector-standalone.sh"):
+            expect(not (connector_pkg / old).exists(), f"连接器容器包不应包含旧/非交付内容 {old}")
+        # 旧独立 MCP 资产已删除；容器包不再携带旧控制脚本（实例逻辑在 Go 二进制，connector.sh 仅薄引导）。
         for rel in ("src/mcp", "src/cmd/feedstock-mcp", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh", "tests/mcp"):
             expect(not (ROOT / rel).exists(), f"旧独立 MCP 资产不应存在: {rel}")
         expect(not any("feedstock-mcp" in f or "mcp-server" in f for f in actual_files),
                "连接器容器包不应包含旧独立 MCP 文件")
-        ctl_text = (connector_pkg / "connector-control.sh").read_text(encoding="utf-8")
-        for token in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "cmd_ca", "mcp_config_host_path",
-                      "connector-ca-trust.sh", "feedstock-connector download --project-id <uuid>"):
-            expect(token in ctl_text, f"容器包 connector-control.sh 缺少当前 MCP/download/ingest 实现 {token!r}")
+        ctl_text = (connector_pkg / "connector.sh").read_text(encoding="utf-8")
+        for token in ("FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1", "app/bin/feedstock-connector", "exec"):
+            expect(token in ctl_text, f"容器包 connector.sh 薄入口缺少 {token!r}")
+        for forbidden in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "cmd_ca",
+                          "connector-ca-trust.sh", "connector-control.sh"):
+            expect(forbidden not in ctl_text, f"容器包 connector.sh 不应包含旧 shell 实现 {forbidden!r}")
+        # 包内容门禁（三二进制/ELF/禁止项/SHA256SUMS/RELEASE-INFO/大小）与解压后 sha256sum 校验。
+        pkg_gate = run(["python3", "scripts/check-connector-package.py", "--archive", str(connector_tar),
+                        "--platform", "container", "--require-binaries", "--require-sha256sums"], check=False)
+        assert_rc(pkg_gate, 0, "连接器容器包内容门禁")
+        try:
+            H.verify_sha256sums_dir(connector_pkg)
+        except ValueError as exc:
+            raise AssertionError(f"连接器容器包 SHA256SUMS 校验失败: {exc}")
         pinfo = load_package_info(ROOT / "tmp" / "connector-container-package" / "package-info.txt")
         expect_eq(pinfo.get("contents"), "installer-control-cli-and-image", "连接器容器包 package-info contents")
         expect_eq(pinfo.get("version"), connector_app_version, "连接器容器包 package-info version")
         expect_eq(pinfo.get("release_version"), connector_release_version, "连接器容器包 package-info release_version")
         expect_eq(pinfo.get("mode"), "container-offline-image", "连接器容器包 package-info mode")
         expect_eq(pinfo.get("image"), f"feedstock-connector:{connector_release_version}", "连接器容器包 package-info image")
+        expect_eq(pinfo.get("image_tar_sha256"), H.sha256_file(connector_pkg / "images" / "connector.tar"),
+                  "连接器容器包 package-info image_tar_sha256")
         for path in H.CONTAINER_PACKAGE_INPUT_PATHS:
             dirty = run(["git", "status", "--porcelain", "--", path], check=False).stdout.strip()
             expect(not dirty, f"容器包输入存在未提交修改（{path}）；请提交后重新构建离线包")
@@ -578,13 +597,48 @@ def main() -> int:
         connector_version = connector_info.get("version", "")
         expect(bool(center_version) and bool(connector_version), "发布包 RELEASE-INFO 缺少 version")
         expect_eq(center_version, center_app_version, "中心离线包应用版本与 VERSION 一致")
-        expect_eq(connector_version, connector_app_version, "连接器容器包应用版本与 package.json 一致")
+        expect_eq(connector_version, connector_app_version, "连接器容器包应用版本与 VERSION 一致")
         expect_eq(center_info.get("release_version"), center_release_version, "中心离线包发布版本与当前 HEAD 匹配")
         expect_eq(connector_info.get("release_version"), connector_release_version, "连接器容器包发布版本与当前 HEAD 匹配")
+        project_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        try:
+            H.validate_release_info(
+                connector_info, pattern="container", platform=f"linux/{host_arch()}",
+                app_version=connector_app_version, project_version=project_version,
+                image=f"feedstock-connector:{connector_release_version}",
+            )
+        except ValueError as exc:
+            raise AssertionError(f"连接器容器包 RELEASE-INFO 校验失败: {exc}")
+        connector_manifest = H.load_env_file(connector_pkg / "images" / "manifest.env")
+        for key in ("IMAGE_FORMAT", "IMAGE_ARCH", "IMAGE_CONNECTOR_NAME", "IMAGE_CONNECTOR_FILE"):
+            expect(bool(connector_manifest.get(key)), f"连接器容器包 images/manifest.env 缺少 {key}")
+        expect_eq(connector_manifest.get("IMAGE_ARCH"), f"linux/{host_arch()}", "连接器镜像清单架构")
+        expect_eq(connector_manifest.get("IMAGE_CONNECTOR_NAME"), f"feedstock-connector:{connector_release_version}",
+                  "连接器镜像清单名称")
+        expect_eq(connector_manifest.get("IMAGE_CONNECTOR_FILE"), "images/connector.tar", "连接器镜像清单文件")
         expect_eq(center_info.get("image_db"), center_images.get("IMAGE_DB_NAME"), "中心离线包 RELEASE-INFO 数据库镜像")
         expect_eq(center_info.get("pattern"), "offline-images", "中心离线包 RELEASE-INFO pattern")
         expect_eq(center_info.get("image_center"), center_images.get("IMAGE_CENTER_NAME"), "中心离线包 RELEASE-INFO 中心镜像")
         expect_eq(center_info.get("image_embedding"), center_images.get("IMAGE_EMBEDDING_NAME"), "中心离线包 RELEASE-INFO embedding 镜像")
+        # 连接器运行镜像：Go 三二进制、非 root、CA 证书、无 Node/npm、直接二进制 entrypoint、无源码/外置资源。
+        c_image = f"feedstock-connector:{connector_release_version}"
+        c_user = run(["docker", "image", "inspect", "-f", "{{.Config.User}}", c_image]).stdout.strip()
+        expect_eq(c_user, "10001:10001", "连接器运行镜像默认用户")
+        c_ep = run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}", c_image]).stdout.strip()
+        expect_eq(c_ep, '["/app/bin/feedstock-connector"]', "连接器运行镜像 entrypoint")
+        c_cmd = run(["docker", "image", "inspect", "-f", "{{json .Config.Cmd}}", c_image]).stdout.strip()
+        expect_eq(c_cmd, '["serve","--config","/data/connector.json"]', "连接器运行镜像 CMD")
+        connector_minimal_cmd = (
+            "if command -v node >/dev/null 2>&1; then exit 1; fi; "
+            "if command -v npm >/dev/null 2>&1; then exit 1; fi; "
+            "test -x /app/bin/feedstock-connector && test -x /app/bin/feedstock-connector-download && "
+            "test -x /app/bin/feedstock-connector-ingest && test -s /etc/ssl/certs/ca-certificates.crt && "
+            "test \"$(id -u)\" != \"0\" && test ! -d /app/src && test ! -d /app/dist"
+        )
+        assert_rc(run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", c_image,
+                       "-c", connector_minimal_cmd], check=False), 0,
+                  "连接器运行镜像应无 Node/npm、含三二进制与 CA 证书、非 root 且无源码")
+        ok("连接器容器包布局/门禁/RELEASE-INFO/SHA256SUMS 与镜像（无 Node/非 root/三二进制）通过")
         project_images = [
             f"{center_project}-center:{center_release_version}",
             f"{center_project}-embedding:{center_release_version}",
@@ -711,14 +765,16 @@ def main() -> int:
         expect("ca trust" in iout, "容器安装跳过系统信任时应提示可运行 feedstock-connector ca trust")
         expect(f"http://127.0.0.1:{args.mcp_port}/mcp" in iout, "容器安装输出应显示自定义 MCP 地址")
 
-        # 布局、install.env、install-info、控制入口、无 skills
+        # 布局、install.env、install-info、薄控制入口、无旧 helper/skills
         for rel, want_mode in (
             ("connector.sh", 0o755),
             ("connector.env", 0o600),
             ("install.env", 0o644),
             ("install-info.txt", 0o644),
+            ("app/bin/feedstock-connector", 0o755),
+            ("app/bin/feedstock-connector-download", 0o755),
+            ("app/bin/feedstock-connector-ingest", 0o755),
             ("app/docker/connector-compose.yaml", None),
-            ("app/docs/connector-setup.md", None),
             ("data/connector.json", 0o600),
             ("data/secrets/pat.txt", 0o600),
             ("data/secrets/ca.crt", 0o600),
@@ -730,14 +786,19 @@ def main() -> int:
             expect(p.exists(), f"容器安装布局缺少 {rel}")
             if want_mode is not None:
                 expect_eq(H.mode_of(p), want_mode, f"{rel} 权限")
+        for name in ("feedstock-connector", "feedstock-connector-download", "feedstock-connector-ingest"):
+            expect_eq(H.sha256_file(connector_install / "app" / "bin" / name),
+                      H.sha256_file(connector_pkg / name), f"app/bin/{name} 应为包内二进制副本")
         expect(os.access(connector_install / "connector.sh", os.X_OK), "connector.sh 不可执行")
         expect_eq(H.sha256_file(connector_install / "connector.sh"),
-                  H.sha256_file(connector_pkg / "connector-control.sh"), "connector.sh 应为包内模板副本")
-        expect((connector_install / "connector-ca-trust.sh").is_file(), "容器安装目录缺少 connector-ca-trust.sh")
-        expect_eq(H.sha256_file(connector_install / "connector-ca-trust.sh"),
-                  H.sha256_file(connector_pkg / "connector-ca-trust.sh"), "CA 信任辅助库应为包内副本")
-        for rel in ("skills", "data/skills"):
-            expect(not (connector_install / rel).exists(), f"连接器安装目录不应包含 {rel}")
+                  H.sha256_file(connector_pkg / "connector.sh"), "connector.sh 应为包内薄模板副本")
+        ctl_text = (connector_install / "connector.sh").read_text(encoding="utf-8", errors="replace")
+        for token in ("FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1", "app/bin/feedstock-connector", "exec"):
+            expect(token in ctl_text, f"安装目录 connector.sh 薄入口缺少 {token!r}")
+        for rel in ("skills", "data/skills", "app/docs", "app/dist", "app/runtime", "app/config.example.json",
+                    "app/README.md", "connector-ca-trust.sh", "connector-control.sh", "connector-cli.sh",
+                    "connector-cli-install.sh"):
+            expect(not (connector_install / rel).exists(), f"连接器安装目录不应包含旧/非交付内容 {rel}")
         state = H.load_env_file(connector_install / "install.env")
         expect_eq(state.get("INSTALL_FORMAT"), "1", "install.env INSTALL_FORMAT")
         expect_eq(state.get("INSTALL_KIND"), "container", "install.env INSTALL_KIND")
@@ -758,12 +819,14 @@ def main() -> int:
                "install-info.txt 缺少安装目录/全局 CLI")
         expect("skills" not in install_info_txt and "技能" not in install_info_txt, "install-info.txt 不应提及技能目录")
         capture("connector:install.env", (connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
-        # 全局 CLI 与当前指针
+        # 全局 CLI 与当前指针（Go 二进制 + agent 工具；不再安装 shell marker 模板）
         expect(cli_path.is_file(), "未安装全局 CLI")
         expect(os.access(cli_path, os.X_OK), "全局 CLI 不可执行")
-        cli_text = cli_path.read_text(encoding="utf-8", errors="replace")
-        expect("# feedstock-connector-managed: v1" in cli_text.splitlines(), "全局 CLI 缺少所有权 marker")
-        expect("@FEEDSTOCK_CONNECTOR_VERSION@" not in cli_text, "全局 CLI 仍含未替换版本占位符")
+        expect(cli_path.read_bytes()[:4] == b"\x7fELF", "全局 CLI 应为 Go ELF 二进制")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            tp = cli_dir / tool
+            expect(tp.is_file() and os.access(tp, os.X_OK), f"CLI 目录缺少可执行 agent 工具 {tool}")
+            expect_eq(H.sha256_file(tp), H.sha256_file(connector_pkg / tool), f"CLI 工具 {tool} 应为包内二进制")
         expect(pointer_path.is_file() and not pointer_path.is_symlink(), "当前实例指针未生成")
         expect_eq(H.mode_of(pointer_path), 0o600, "当前实例指针文件权限")
         expect_eq(H.mode_of(pointer_path.parent), 0o700, "当前实例指针目录权限")
@@ -969,15 +1032,24 @@ def main() -> int:
         })
         ok("本地 MCP 端点（HTTP 回环/Host 白名单/认证/Origin/方法/媒体类型/协议版本/旧 HTTPS 404/仅回环/PAT 生命周期）通过")
 
-        # 控制入口 ingest 帮助不再描述宿主只读挂载/--direct；说明 .ingest-tmp 复制改写与相对路径。
+        # 控制入口 ingest 帮助委托给 agent 接入工具；工具帮助说明 /data 与 .ingest-tmp 复制改写，
+        # 不再描述宿主只读挂载或 --direct。
         ingest_help = run(["bash", str(connector_install / "connector.sh"), "ingest", "--help"], env=conn_env(), check=False)
         capture_proc("connector:ingest-help", ingest_help)
         assert_rc(ingest_help, 0, "connector.sh ingest --help")
         ihelp = (ingest_help.stdout or "") + (ingest_help.stderr or "")
-        for token in (".ingest-tmp", "/data", "相对路径"):
-            expect(token in ihelp, f"ingest --help 缺少 {token!r}")
+        for token in ("--request", "feedstock-connector-ingest", "--home"):
+            expect(token in ihelp, f"控制入口 ingest --help 缺少 {token!r}")
         expect("只读挂载" not in ihelp and "--direct" not in ihelp,
-               "ingest --help 不应描述宿主只读挂载或 --direct")
+               "控制入口 ingest --help 不应描述宿主只读挂载或 --direct")
+        agent_help = run(["feedstock-connector-ingest", "--help"], env=conn_env(), check=False)
+        capture_proc("connector:ingest-agent-help", agent_help)
+        assert_rc(agent_help, 0, "feedstock-connector-ingest --help")
+        ahelp = (agent_help.stdout or "") + (agent_help.stderr or "")
+        for token in (".ingest-tmp", "/data", "容器"):
+            expect(token in ahelp, f"feedstock-connector-ingest --help 缺少 {token!r}")
+        expect("只读挂载" not in ahelp and "--direct" not in ahelp,
+               "agent ingest --help 不应描述宿主只读挂载或 --direct")
 
         fixture = connector_data / "fixture" / "hello.txt"
         fixture.parent.mkdir(parents=True, exist_ok=True)
@@ -1362,7 +1434,7 @@ def main() -> int:
         })
         ok("容器 mcp config（--client 可直接粘贴并驱动 /mcp、--json 字段/离线/--home/人读敏感提示/未 setup）通过")
 
-        log("验证容器 download（.download-tmp 任务目录 + 宿主校验原子复制/清理、六字段、覆盖/目录/错误文件/未运行）")
+        log("验证宿主侧 download（Go 直连取数/原子落盘，不创建已退役的 .download-tmp；六字段、覆盖/目录/错误文件/未运行）")
         dl_dir = work / "downloads"
         target = dl_dir / "nested" / "host-download.md"
         expect(not target.parent.exists(), "下载前父目录不应存在（验证父目录由宿主创建）")
@@ -1372,61 +1444,61 @@ def main() -> int:
             "data/connector.json", "data/secrets/pat.txt", f"data/storage/blobs/sha256/{host_hash}",
         ])
         dl = run_cli([*base_args, "--out", str(target), "--json"], label="connector:download-json", timeout=180)
-        assert_rc(dl, 0, "容器 download --json 退出码")
-        expect_eq((dl.stderr or "").strip(), "", "容器 download --json stderr 应为空")
+        assert_rc(dl, 0, "宿主侧 download --json 退出码")
+        expect_eq((dl.stderr or "").strip(), "", "宿主侧 download --json stderr 应为空")
         ddata = json.loads((dl.stdout or "").strip())
-        expect_eq(list(ddata.keys()), DOWNLOAD_JSON_FIELDS, "容器 download --json 字段/顺序")
-        expect_eq(ddata.get("file_id"), host_file_id, "容器 download file_id")
-        expect_eq(ddata.get("project_id"), project_id, "容器 download project_id")
-        expect_eq(ddata.get("path"), str(target.resolve()), "容器 download path 为宿主绝对目标")
-        expect_eq(ddata.get("bytes"), len(host_bytes), "容器 download bytes")
-        expect_eq(ddata.get("sha256"), host_hash, "容器 download sha256")
-        expect_eq(ddata.get("content_hash"), host_hash, "容器 download content_hash")
-        expect_eq(target.read_bytes(), host_bytes, "容器 download 宿主目标内容应与源文件一致")
-        expect_eq(H.mode_of(target), 0o600, "容器 download 目标文件权限")
-        expect(not list(target.parent.glob(".feedstock-download*")), "容器 download 后不应残留临时文件")
-        expect(not download_root.exists() or not any(download_root.iterdir()),
-               "容器 download 成功后 .download-tmp 任务目录应清理（根目录可保留为空）")
-        expect(not (connector_data / "storage" / "locks").exists(), "容器 download 不应创建 storage/locks")
+        expect_eq(list(ddata.keys()), DOWNLOAD_JSON_FIELDS, "宿主侧 download --json 字段/顺序")
+        expect_eq(ddata.get("file_id"), host_file_id, "宿主侧 download file_id")
+        expect_eq(ddata.get("project_id"), project_id, "宿主侧 download project_id")
+        expect_eq(ddata.get("path"), str(target.resolve()), "宿主侧 download path 为宿主绝对目标")
+        expect_eq(ddata.get("bytes"), len(host_bytes), "宿主侧 download bytes")
+        expect_eq(ddata.get("sha256"), host_hash, "宿主侧 download sha256")
+        expect_eq(ddata.get("content_hash"), host_hash, "宿主侧 download content_hash")
+        expect_eq(target.read_bytes(), host_bytes, "宿主侧 download 宿主目标内容应与源文件一致")
+        expect_eq(H.mode_of(target), 0o600, "宿主侧 download 目标文件权限")
+        expect(not list(target.parent.glob(".feedstock-download*")), "宿主侧 download 后不应残留临时文件")
+        expect(not download_root.exists(),
+               "宿主侧 download 不应创建已退役的 data/.download-tmp 目录")
+        expect(not (connector_data / "storage" / "locks").exists(), "download 不应创建 storage/locks")
         expect_eq(data_marker(connector_install, [
             "data/connector.json", "data/secrets/pat.txt", f"data/storage/blobs/sha256/{host_hash}",
-        ]), data_before_dl, "容器 download 不应修改 data 配置/存储")
+        ]), data_before_dl, "宿主侧 download 不应修改 data 配置/存储")
         expect_eq(container_mounts(connector_project, "connector"), ["/data"], "download 后常驻连接器仍只挂载 /data")
         expect(not str(target).startswith(str(connector_data) + os.sep), "download 目标应在宿主路径而非 data 内")
         dout = (dl.stdout or "") + "\n" + (dl.stderr or "")
         for forbidden in (alice_pat, connector_credential, "fst_", "/v1/files/content"):
-            expect(forbidden not in dout, "容器 download 输出不应包含 PAT/凭据/ticket/connector_url")
+            expect(forbidden not in dout, "宿主侧 download 输出不应包含 PAT/凭据/ticket/connector_url")
 
         # 已存在且未 --force：失败、保留旧目标、.download-tmp 清理。
         stale = b"stale-target-should-not-be-overwritten\n"
         target.write_bytes(stale)
         dl_exists = run_cli([*base_args, "--out", str(target)], label="connector:download-exists", timeout=180)
-        assert_rc(dl_exists, 1, "容器 download 目标已存在退出码")
-        expect_eq((dl_exists.stdout or "").strip(), "", "容器 download 目标已存在时 stdout 应为空")
+        assert_rc(dl_exists, 1, "宿主侧 download 目标已存在退出码")
+        expect_eq((dl_exists.stdout or "").strip(), "", "宿主侧 download 目标已存在时 stdout 应为空")
         ex_err = dl_exists.stderr or ""
         expect("目标文件已存在" in ex_err and "--force" in ex_err, "已存在诊断应说明目标已存在与 --force")
-        expect_eq(target.read_bytes(), stale, "容器 download 未 --force 不应覆盖旧目标")
-        expect(not list(target.parent.glob(".feedstock-download*")), "容器 download 失败后不应残留临时文件")
-        expect(not download_root.exists() or not any(download_root.iterdir()), "失败后 .download-tmp 应清理")
+        expect_eq(target.read_bytes(), stale, "宿主侧 download 未 --force 不应覆盖旧目标")
+        expect(not list(target.parent.glob(".feedstock-download*")), "download 失败后不应残留临时文件")
+        expect(not download_root.exists(), "失败后不应创建 .download-tmp")
 
         # --force 覆盖并恢复正确内容。
         dl_force = run_cli(
             [*base_args, "--out", str(target), "--force", "--json"], label="connector:download-force", timeout=180
         )
-        assert_rc(dl_force, 0, "容器 download --force 退出码")
+        assert_rc(dl_force, 0, "宿主侧 download --force 退出码")
         fdata = json.loads((dl_force.stdout or "").strip())
-        expect_eq(fdata.get("sha256"), host_hash, "容器 download --force sha256")
-        expect_eq(target.read_bytes(), host_bytes, "容器 download --force 应恢复正确内容")
-        expect(not download_root.exists() or not any(download_root.iterdir()), "--force 后 .download-tmp 应清理")
+        expect_eq(fdata.get("sha256"), host_hash, "宿主侧 download --force sha256")
+        expect_eq(target.read_bytes(), host_bytes, "宿主侧 download --force 应恢复正确内容")
+        expect(not download_root.exists(), "--force 后不应创建 .download-tmp")
 
         # 目标为目录。
         dtarget = dl_dir / "a-directory"
         dtarget.mkdir(parents=True, exist_ok=True)
         dl_dir_proc = run_cli([*base_args, "--out", str(dtarget)], label="connector:download-directory", timeout=180)
-        assert_rc(dl_dir_proc, 1, "容器 download 目标为目录退出码")
-        expect("目录" in (dl_dir_proc.stderr or ""), "容器 download 目标为目录诊断应说明目录")
-        expect(dtarget.is_dir(), "容器 download 目标为目录失败后不应删除目录")
-        expect(not download_root.exists() or not any(download_root.iterdir()), "目录失败后 .download-tmp 应清理")
+        assert_rc(dl_dir_proc, 1, "宿主侧 download 目标为目录退出码")
+        expect("目录" in (dl_dir_proc.stderr or ""), "宿主侧 download 目标为目录诊断应说明目录")
+        expect(dtarget.is_dir(), "宿主侧 download 目标为目录失败后不应删除目录")
+        expect(not download_root.exists(), "目录失败后不应创建 .download-tmp")
 
         # 错误文件 ID：中心错误映射、不写目标、不回显 ID、.download-tmp 清理。
         wrong_fid = str(uuid.uuid4())
@@ -1435,12 +1507,12 @@ def main() -> int:
             ["download", "--project-id", project_id, "--file-id", wrong_fid, "--out", str(target_w), "--json"],
             label="connector:download-wrong-file", timeout=180,
         )
-        assert_rc(dl_wrong, 1, "容器 download 错误文件退出码")
+        assert_rc(dl_wrong, 1, "宿主侧 download 错误文件退出码")
         wout = (dl_wrong.stdout or "") + (dl_wrong.stderr or "")
-        expect("resource.not_found" in wout, "容器 download 错误文件应透传 resource.not_found")
-        expect(wrong_fid not in wout, "容器 download 错误输出不应回显 file_id")
-        expect(not target_w.exists(), "容器 download 错误文件不应创建目标")
-        expect(not download_root.exists() or not any(download_root.iterdir()), "错误文件后 .download-tmp 应清理")
+        expect("resource.not_found" in wout, "宿主侧 download 错误文件应透传 resource.not_found")
+        expect(wrong_fid not in wout, "宿主侧 download 错误输出不应回显 file_id")
+        expect(not target_w.exists(), "宿主侧 download 错误文件不应创建目标")
+        expect(not download_root.exists(), "错误文件后不应创建 .download-tmp")
 
         # 连接器未运行：退出 1 + 交由运维处理提示（不给出运维命令）；启动后 MCP/中心检索仍可用。
         dl_stop = run_cli(["stop"], label="connector:download-stop", timeout=180)
@@ -1472,12 +1544,12 @@ def main() -> int:
         expect(any(it.get("project_id") == project_id for it in ((sra.data or {}).get("items") or [])),
                "下载后中心检索仍应命中项目")
         download_report.update({
-            "method": "feedstock-connector download（容器）",
+            "method": "feedstock-connector download（宿主侧 Go 工具；容器安装实例）",
             "json_fields": DOWNLOAD_JSON_FIELDS,
             "path_is_host_target": True,
             "bytes": len(host_bytes),
             "sha256": host_hash,
-            "download_tmp_cleaned": True,
+            "download_tmp_not_used": True,
             "only_data_mounted": True,
             "force_overwrite": True,
             "exists_fails_without_force": True,
@@ -1486,7 +1558,7 @@ def main() -> int:
             "stopped_connector_fails_with_start_hint": True,
             "mcp_and_center_search_after_download": True,
         })
-        ok("容器 download（.download-tmp、宿主校验/原子复制/清理、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
+        ok("宿主侧 download（Go 直连取数/原子落盘、无 .download-tmp、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
 
         log("验证容器宿主侧 ca download/ca trust（不调用 Docker、连接器停止时可用、不修改系统信任）")
         ca_dir = work / "ca-cli"
@@ -1671,11 +1743,11 @@ def main() -> int:
         M.expect_mcp_initialize(mcp_probe(alice_pat, label="ca 后"), mcp_spec, label="ca 测试后", req_id=27)
         ok("容器宿主侧 ca download/ca trust（实例/中心、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令、容器未启动）通过")
 
-        log("升级路径：同目录重跑安装器并验证 data/ 保留、自定义 MCP 端口保留与旧 skills 清理")
-        for rel in ("skills/legacy", "data/skills/legacy"):
+        log("升级路径：同目录重跑安装器并验证 data/ 保留、自定义 MCP 端口保留与旧 skills/.download-tmp 清理")
+        for rel in ("skills/legacy", "data/skills/legacy", "data/.download-tmp/legacy"):
             d = connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
-            (d / "SKILL.md").write_text("legacy skill\n", encoding="utf-8")
+            (d / "LEGACY.txt").write_text("legacy artifact\n", encoding="utf-8")
         upgrade_rels = [
             "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt", "data/secrets/tls.crt",
             f"data/storage/blobs/sha256/{fixture_hash}", f"data/storage/blobs/sha256/{host_hash}",
@@ -1686,7 +1758,7 @@ def main() -> int:
                                                cli_dir_arg=None, setup_args=[], trust="env0")
         assert_rc(upgrade_proc, 0, "连接器容器升级")
         uout = (upgrade_proc.stdout or "") + "\n" + (upgrade_proc.stderr or "")
-        expect("安装完成" in uout, "升级输出未显示完成摘要")
+        expect("升级完成" in uout or "升级并重新配置完成" in uout, "升级输出未显示完成摘要")
         expect("数据目录" in uout, "升级输出未说明数据目录")
         expect("系统信任" in uout and "跳过" in uout, "升级（CONNECTOR_INSTALL_TRUST_CA=0）应报告系统信任跳过")
         expect(f"http://127.0.0.1:{args.mcp_port}/mcp" in uout, "升级输出应显示保留的自定义 MCP 地址")
@@ -1716,8 +1788,8 @@ def main() -> int:
         expect(not (connector_data / "storage" / "locks").exists(), "升级后仍不应出现 storage/locks")
         expect(not (connector_data / ".ingest-tmp").exists() or not any((connector_data / ".ingest-tmp").iterdir()),
                "升级后 .ingest-tmp 不应残留任务目录")
-        expect(not (connector_data / ".download-tmp").exists() or not any((connector_data / ".download-tmp").iterdir()),
-               "升级后 .download-tmp 不应残留任务目录")
+        expect(not (connector_data / ".download-tmp").exists(),
+               "升级后旧 data/.download-tmp 残留应清理（宿主侧 Go 下载不再使用该目录）")
         cfg_up = json.loads(connector_config.read_text(encoding="utf-8"))
         expect_eq(cfg_up.get("mcp_listen_port"), args.mcp_port, "升级后 connector.json mcp_listen_port 应保留自定义端口")
         # 升级后 MCP 随新连接器容器恢复：initialize/tools/list/search。
@@ -1736,7 +1808,7 @@ def main() -> int:
         capture("mcp:tool-search-after-upgrade", r_up.text)
         capture("connector:install-info.txt", (connector_install / "install-info.txt").read_text(encoding="utf-8", errors="replace"))
         capture("connector:install.env", (connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
-        ok("升级后 data/、连接器身份、检索、MCP 与旧 skills 清理通过")
+        ok("升级后 data/、连接器身份、检索、MCP 与旧 skills/.download-tmp 清理通过")
 
         log("卸载：非交互拒绝、指针指向其他实例时保护 CLI/指针、--purge-data --yes 彻底清理")
         # 1) 非交互未传 --yes：拒绝且不修改任何文件/容器
@@ -1769,6 +1841,8 @@ def main() -> int:
         ):
             expect((connector_install / rel).exists(), f"默认卸载应保留 {rel}")
         expect(cli_path.is_file(), "指针指向其他实例时默认卸载不应删除全局 CLI")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            expect((cli_dir / tool).is_file(), f"指针指向其他实例时默认卸载不应删除 agent 工具 {tool}")
         expect_eq(pointer_path.read_text(encoding="utf-8").strip(), str(other_dir),
                   "指针指向其他实例时默认卸载不应删除/修改当前指针")
         expect_eq(container_id(connector_project, "connector"), "", "卸载应停止并移除连接器容器")
@@ -1824,6 +1898,8 @@ def main() -> int:
         expect("数据目录已删除" in pout, "--purge-data 卸载输出应说明数据删除")
         expect(not connector_install.exists(), "卸载 --purge-data 后安装目录应移除")
         expect(not cli_path.exists(), "指针指向自身卸载后应移除全局 CLI")
+        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+            expect(not (cli_dir / tool).exists(), f"指针指向自身卸载后应移除 agent 工具 {tool}")
         expect(not pointer_path.exists(), "指针指向自身卸载后应移除当前指针")
         expect(other_dir.is_dir(), "卸载不应删除其他实例目录")
         expect_eq(container_id(connector_project, "connector"), "", "彻底卸载后不应残留连接器容器")
@@ -1879,7 +1955,7 @@ def main() -> int:
               f"connector_stopped_ok={ca_report.get('connector_stopped_ok')} "
               f"trust={ca_report.get('trust')}", flush=True)
         print(f"  download: bytes={download_report.get('bytes')} sha256={download_report.get('sha256')} "
-              f"download_tmp_cleaned={download_report.get('download_tmp_cleaned')}", flush=True)
+              f"download_tmp_not_used={download_report.get('download_tmp_not_used')}", flush=True)
         success = True
         print("\n离线安装/更新包验证通过", flush=True)
         return 0

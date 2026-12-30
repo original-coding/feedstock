@@ -28,13 +28,20 @@ const grantFetchURL = "https://connector.example:9443/fetch"
 // ---------------- 请求/响应 JSON 结构 ----------------
 
 type grantResourceRef struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Type           string        `json:"type"`
+	ID             string        `json:"id"`
+	ProjectID      *string       `json:"project_id,omitempty"`
+	ProjectName    *string       `json:"project_name,omitempty"`
+	FilePath       *string       `json:"file_path,omitempty"`
+	Classification *string       `json:"classification,omitempty"`
+	Owner          *grantUserRef `json:"owner,omitempty"`
 }
 
 type grantSubjectRef struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
+	Type        string  `json:"type"`
+	ID          string  `json:"id"`
+	DisplayName *string `json:"display_name,omitempty"`
+	Username    *string `json:"username,omitempty"`
 }
 
 type grantUserRef struct {
@@ -43,16 +50,18 @@ type grantUserRef struct {
 }
 
 type grantResp struct {
-	GrantID   string             `json:"grant_id"`
-	Resources []grantResourceRef `json:"resources"`
-	Subject   grantSubjectRef    `json:"subject"`
-	Action    string             `json:"action"`
-	State     string             `json:"state"`
-	Purpose   string             `json:"purpose"`
-	CreatedAt string             `json:"created_at"`
-	ExpiresAt *string            `json:"expires_at"`
-	DecidedAt *string            `json:"decided_at"`
-	DecidedBy *grantUserRef      `json:"decided_by"`
+	GrantID       string             `json:"grant_id"`
+	Resources     []grantResourceRef `json:"resources"`
+	Subject       grantSubjectRef    `json:"subject"`
+	Action        string             `json:"action"`
+	State         string             `json:"state"`
+	Purpose       string             `json:"purpose"`
+	CreatedAt     string             `json:"created_at"`
+	ExpiresAt     *string            `json:"expires_at"`
+	DecidedAt     *string            `json:"decided_at"`
+	DecidedBy     *grantUserRef      `json:"decided_by"`
+	CreatedBy     *grantUserRef      `json:"created_by"`
+	RequestedDays *int               `json:"requested_days"`
 }
 
 type grantTicketResp struct {
@@ -180,10 +189,11 @@ func grantAssertKeys(t *testing.T, raw []byte, allowed ...string) {
 }
 
 // grantAssertGrantJSON 校验 Grant 响应原始 JSON 的字段集合（additionalProperties: false）。
+// 名称/创建者/期限字段为可选增补（仅可见资源返回名称），因此允许出现但不强制存在。
 func grantAssertGrantJSON(t *testing.T, res *Result) {
 	t.Helper()
 	grantAssertKeys(t, res.Body, "grant_id", "resources", "subject", "action", "state", "purpose",
-		"created_at", "expires_at", "decided_at", "decided_by")
+		"created_at", "expires_at", "decided_at", "decided_by", "created_by", "requested_days")
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(res.Body, &m); err != nil {
 		t.Fatalf("decode grant JSON: %v", err)
@@ -204,16 +214,24 @@ func grantAssertGrantJSON(t *testing.T, res *Result) {
 			t.Fatalf("decode resource[%d]: %v", i, err)
 		}
 		for k := range rm {
-			if k != "type" && k != "id" {
+			switch k {
+			case "type", "id", "project_id", "project_name", "file_path", "classification", "owner":
+			default:
 				t.Errorf("unexpected resource field %q in %s", k, string(raw))
 			}
 		}
+		if owner, ok := rm["owner"]; ok {
+			grantAssertKeys(t, owner, "user_id", "display_name")
+		}
 	}
 	if subj, ok := m["subject"]; ok {
-		grantAssertKeys(t, subj, "type", "id")
+		grantAssertKeys(t, subj, "type", "id", "display_name", "username")
 	}
 	if db, ok := m["decided_by"]; ok {
 		grantAssertKeys(t, db, "user_id", "display_name")
+	}
+	if cb, ok := m["created_by"]; ok {
+		grantAssertKeys(t, cb, "user_id", "display_name")
 	}
 }
 

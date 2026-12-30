@@ -3,6 +3,8 @@ package http
 import (
 	"net/http"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/original-coding/feedstock/src/core/apperr"
 	"github.com/original-coding/feedstock/src/core/audit"
@@ -50,6 +52,18 @@ func (s *Server) handleAuditQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	} else if present {
 		filter.ActorID = v
+	}
+	// actor_username：可选；去首尾空白后 1..64 字符，按当前用户记录精确匹配 username。
+	if v, present, aerr := queryString(r, "actor_username", false, 0); aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	} else if present {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > 64 || strings.ContainsRune(trimmed, 0) {
+			s.writeProblem(w, r, apperr.Validation(apperr.FieldError{Field: "actor_username", Message: "must be 1..64 characters"}))
+			return
+		}
+		filter.ActorUsername = trimmed
 	}
 	if v, present, aerr := queryString(r, "resource_type", false, 64); aerr != nil {
 		s.writeProblem(w, r, aerr)

@@ -122,3 +122,47 @@ def test_search_result_page_size_boundary() -> None:
     valid = load_json(FIXTURE_DIR / "positive" / "search-result" / "with-q.json")
     assert validate_instance(schema, {**valid, "page_size": 200}) == []
     assert validate_instance(schema, {**valid, "page_size": 201})
+
+
+def test_search_result_connector_name_and_owner_are_optional_with_bounds() -> None:
+    schema = load_contract_schema("search-result")
+    valid = load_json(FIXTURE_DIR / "positive" / "search-result" / "with-q.json")
+    card = valid["items"][0]
+    assert validate_instance(schema, valid) == []
+
+    # connector_name/connector_owner 均为可选：旧响应（缺省两者）仍合法。
+    legacy = {**valid, "items": [{k: v for k, v in card.items() if k not in ("connector_name", "connector_owner")}]}
+    assert validate_instance(schema, legacy) == []
+
+    # connector_name：1..128 字符；连接器未命名时省略。
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_name": "连" * 128}]}) == []
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_name": "连" * 129}]})
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_name": ""}]})
+
+    # connector_owner：出现时必须是 UserRef（user_id + display_name），不允许额外字段。
+    cowner = card["connector_owner"]
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_owner": {"user_id": cowner["user_id"]}}]})
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_owner": {**cowner, "extra": "x"}}]})
+    assert validate_instance(schema, {**valid, "items": [{**card, "connector_owner": {**cowner, "display_name": ""}}]})
+
+
+def test_audit_event_display_names_are_optional_with_bounds() -> None:
+    schema = load_contract_schema("audit-event")
+    base = load_json(FIXTURE_DIR / "positive" / "audit-event" / "allow-login.json")
+    enriched = load_json(FIXTURE_DIR / "positive" / "audit-event" / "enriched-file-connector-actor.json")
+    assert validate_instance(schema, base) == []
+    assert validate_instance(schema, enriched) == []
+
+    actor = base["actor"]
+    resource = base["resource"]
+    # 显示名：非空；connector_name 最长 128；project_name 最长 200。
+    assert validate_instance(schema, {**base, "actor": {**actor, "display_name": ""}})
+    assert validate_instance(schema, {**base, "actor": {**actor, "display_name": "张三"}}) == []
+    assert validate_instance(schema, {**base, "actor": {**actor, "connector_name": "连" * 128}}) == []
+    assert validate_instance(schema, {**base, "actor": {**actor, "connector_name": "连" * 129}})
+    assert validate_instance(schema, {**base, "resource": {**resource, "display_name": ""}})
+    assert validate_instance(schema, {**base, "resource": {**resource, "project_name": "项" * 200}}) == []
+    assert validate_instance(schema, {**base, "resource": {**resource, "project_name": "项" * 201}})
+    assert validate_instance(schema, {**base, "resource": {**resource, "connector_name": "连" * 128}}) == []
+    assert validate_instance(schema, {**base, "resource": {**resource, "connector_name": "连" * 129}})
+    assert validate_instance(schema, {**base, "resource": {**resource, "display_name": "项目", "extra": "x"}})

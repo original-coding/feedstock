@@ -298,6 +298,11 @@ WHERE grant_id = $1`, grantID, now, actor.UserID, userReason); err != nil {
 		}
 	}
 
+	ug, err := policy.LoadUserGrants(ctx, tx, actor.UserID, now)
+	if err != nil {
+		s.logError("load actor grants for decision response failed", err)
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
 	updated, err := s.loadGrant(ctx, tx, grantID, false)
 	if err != nil {
 		s.logError("reload decided grant failed", err)
@@ -326,7 +331,7 @@ WHERE grant_id = $1`, grantID, now, actor.UserID, userReason); err != nil {
 		s.logError("commit grant decision failed", err)
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
-	return updated.apiGrant(), nil
+	return updated.apiGrant(actor, ug), nil
 }
 
 // Revoke 实现 POST /grants/revoke：仅 pending/active；到期先持久化并返回 409 grant.expired；
@@ -414,5 +419,5 @@ WHERE grant_id = $1`, grantID, now); err != nil {
 		s.logError("commit grant revoke failed", err)
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
-	return updated.apiGrant(), nil
+	return updated.apiGrant(actor, ug), nil
 }

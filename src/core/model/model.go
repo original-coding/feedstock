@@ -140,6 +140,7 @@ type Group struct {
 // Connector 是连接器元数据。凭据只存哈希，绝不输出。
 type Connector struct {
 	ConnectorID         uuid.UUID  `json:"connector_id"`
+	Name                *string    `json:"name,omitempty"` // 可选人读名称；nil 表示未命名
 	OwnerID             uuid.UUID  `json:"-"`
 	Owner               UserRef    `json:"owner"`
 	CredentialHash      *string    `json:"-"`
@@ -239,21 +240,28 @@ type Ticket struct {
 	UsedByConnector *uuid.UUID `json:"used_by_connector_id,omitempty"`
 }
 
-// AuditActor 是审计事件操作者。
+// AuditActor 是审计事件操作者。Username/DisplayName 仅查询时按当前用户记录补充（user actor）；
+// ConnectorName 仅查询时按当前连接器记录补充（connector actor，连接器对调用方可见且已命名）。
 type AuditActor struct {
-	Type     string `json:"type"`
-	ID       string `json:"id"`
-	Username string `json:"username,omitempty"` // 查询时按当前用户记录补充；仅 user actor
+	Type          string `json:"type"`
+	ID            string `json:"id"`
+	Username      string `json:"username,omitempty"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ConnectorName string `json:"connector_name,omitempty"`
 }
 
-// AuditResource 是审计事件资源定位。
+// AuditResource 是审计事件资源定位。GroupName、DisplayName、ProjectName、ConnectorName
+// 仅查询时按当前记录补充，且名称仅对调用方可见的资源返回（不存名称快照）。
 type AuditResource struct {
-	Type        string `json:"type"`
-	ID          string `json:"id,omitempty"`
-	ConnectorID string `json:"connector_id,omitempty"`
-	ProjectID   string `json:"project_id,omitempty"`
-	Path        string `json:"path,omitempty"`
-	GroupName   string `json:"group_name,omitempty"` // 查询时按当前组记录补充；仅 group 资源
+	Type          string `json:"type"`
+	ID            string `json:"id,omitempty"`
+	ConnectorID   string `json:"connector_id,omitempty"`
+	ProjectID     string `json:"project_id,omitempty"`
+	Path          string `json:"path,omitempty"`
+	GroupName     string `json:"group_name,omitempty"`
+	DisplayName   string `json:"display_name,omitempty"`
+	ProjectName   string `json:"project_name,omitempty"`
+	ConnectorName string `json:"connector_name,omitempty"`
 }
 
 // AuditNetwork 是审计事件记录的操作请求 TCP 对端 IP（按最小披露原则不记录端口）。

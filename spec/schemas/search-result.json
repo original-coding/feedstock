@@ -65,6 +65,31 @@
         "connector_online": {
           "type": "boolean"
         },
+        "connector_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "项目所属连接器的名称（查询时按当前连接器记录补充）；仅项目对调用方可见且连接器已命名时返回，未命名时省略"
+        },
+        "connector_owner": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "项目所属连接器的所有者（查询时按当前记录补充）；仅项目对调用方可见时返回",
+          "required": [
+            "user_id",
+            "display_name"
+          ],
+          "properties": {
+            "user_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "display_name": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
         "project_name": {
           "type": "string",
           "minLength": 1,

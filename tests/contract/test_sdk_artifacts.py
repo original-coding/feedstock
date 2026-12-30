@@ -68,6 +68,19 @@ def test_typescript_artifacts_are_generated_and_reflect_contract() -> None:
     # Shared JSON schemas are pulled into the generated types.
     for needle in ("SnapshotManifest", "AuditEvent", "SearchPage", "Heartbeat", "Ticket"):
         assert needle in center, needle
+    # Human-readable name augmentations (Grant/Connector/Project/Audit) are reflected.
+    for needle in (
+        "GrantResource:",
+        "GrantSubject:",
+        "ConnectorCreateRequest:",
+        "actor_username?: string",
+        "connector_name?: string",
+        "connector_owner?:",
+        "display_name?: string",
+        "requested_days?: number",
+        "created_by?:",
+    ):
+        assert needle in center, needle
 
 
 def test_go_artifacts_are_generated_and_reflect_contract() -> None:
@@ -92,6 +105,13 @@ def test_go_artifacts_are_generated_and_reflect_contract() -> None:
         "type ConnectorCertificateResponse struct",
         "type SnapshotManifest struct",
         "type AuditEvent struct",
+        "type GrantResource struct",
+        "type GrantSubject struct",
+        "type ConnectorCreateRequest struct",
+        "ConnectorName",
+        "ConnectorOwner",
+        "ActorUsername",
+        "RequestedDays",
     ):
         assert needle in center, needle
     for needle in ("type IngestRequest struct", "type IngestResult struct", "type Problem struct"):

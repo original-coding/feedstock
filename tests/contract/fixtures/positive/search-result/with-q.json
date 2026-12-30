@@ -5,6 +5,11 @@
       "project_id": "22222222-2222-4222-8222-222222222222",
       "connector_id": "44444444-4444-4444-8444-444444444444",
       "connector_online": true,
+      "connector_name": "财务连接器",
+      "connector_owner": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "display_name": "运营管理员"
+      },
       "project_name": "运营周会",
       "project_summary": "公司级运营管理周会材料",
       "tags": [

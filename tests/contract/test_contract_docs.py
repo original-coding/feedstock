@@ -64,7 +64,7 @@ def test_contract_check_script_entrypoint() -> None:
     assert "CONTRACT_SKIP_IMPL" in text
     assert "pytest" in text
     assert "src/core/canonical" in text
-    assert "src/connector" in text
+    assert "src/internal/connector" in text
     assert "tests/contract" in text
     # Clear failure instructions when implementation targets are not merged yet.
     assert "CONTRACT_SKIP_IMPL=1" in text

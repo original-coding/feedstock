@@ -163,6 +163,24 @@ const (
 	GrantCreateRequestActionView         GrantCreateRequestAction = "view"
 )
 
+// Defines values for GrantResourceClassification.
+const (
+	GrantResourceClassificationL1 GrantResourceClassification = "L1"
+	GrantResourceClassificationL2 GrantResourceClassification = "L2"
+)
+
+// Defines values for GrantResourceType.
+const (
+	GrantResourceTypeFile    GrantResourceType = "file"
+	GrantResourceTypeProject GrantResourceType = "project"
+)
+
+// Defines values for GrantSubjectType.
+const (
+	GrantSubjectTypeGroup GrantSubjectType = "group"
+	GrantSubjectTypeUser  GrantSubjectType = "user"
+)
+
 // Defines values for HealthResponseStatus.
 const (
 	Ok HealthResponseStatus = "ok"
@@ -373,8 +391,8 @@ const (
 
 // Defines values for ListGrantsParamsResourceType.
 const (
-	ListGrantsParamsResourceTypeFile    ListGrantsParamsResourceType = "file"
-	ListGrantsParamsResourceTypeProject ListGrantsParamsResourceType = "project"
+	File    ListGrantsParamsResourceType = "file"
+	Project ListGrantsParamsResourceType = "project"
 )
 
 // Defines values for ListGrantsParamsSubjectType.
@@ -414,8 +432,8 @@ const (
 
 // Defines values for SearchProjectsParamsClassification.
 const (
-	SearchProjectsParamsClassificationL1 SearchProjectsParamsClassification = "L1"
-	SearchProjectsParamsClassificationL2 SearchProjectsParamsClassification = "L2"
+	L1 SearchProjectsParamsClassification = "L1"
+	L2 SearchProjectsParamsClassification = "L2"
 )
 
 // Defines values for SearchProjectsParamsAccessStatus.
@@ -432,8 +450,13 @@ type AuditEvent struct {
 	// Action 使用 audit-actions.md 中列出的 v1 动作名
 	Action AuditEventAction `json:"action"`
 	Actor  struct {
-		Id   string              `json:"id"`
-		Type AuditEventActorType `json:"type"`
+		// ConnectorName 查询时按当前连接器记录补充的连接器名称；仅 connector actor、连接器对调用方可见且已命名时返回，可能缺省
+		ConnectorName *string `json:"connector_name,omitempty"`
+
+		// DisplayName 查询时按当前用户记录补充的操作者显示名；仅 user actor，可能缺省
+		DisplayName *string             `json:"display_name,omitempty"`
+		Id          string              `json:"id"`
+		Type        AuditEventActorType `json:"type"`
 
 		// Username 查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省
 		Username *string `json:"username,omitempty"`
@@ -452,12 +475,21 @@ type AuditEvent struct {
 	Resource   struct {
 		ConnectorId *openapi_types.UUID `json:"connector_id,omitempty"`
 
+		// ConnectorName 查询时按当前连接器记录补充的连接器名称；仅 connector/project/file 资源对调用方可见且连接器已命名时返回
+		ConnectorName *string `json:"connector_name,omitempty"`
+
+		// DisplayName 查询时按当前记录补充的通用可读标签（user 显示名、group 组名、project 项目名、file 为 project_name / path、connector 连接器名、pat 名称；grant/ticket 等其他类型缺省）；仅对调用方可见的资源返回，资源不可见、已删除或文件已移出当前快照时缺省
+		DisplayName *string `json:"display_name,omitempty"`
+
 		// GroupName 查询时按当前组记录补充的组名；仅 group 资源，可能缺省
-		GroupName *string                `json:"group_name,omitempty"`
-		Id        *string                `json:"id,omitempty"`
-		Path      *string                `json:"path,omitempty"`
-		ProjectId *openapi_types.UUID    `json:"project_id,omitempty"`
-		Type      AuditEventResourceType `json:"type"`
+		GroupName *string             `json:"group_name,omitempty"`
+		Id        *string             `json:"id,omitempty"`
+		Path      *string             `json:"path,omitempty"`
+		ProjectId *openapi_types.UUID `json:"project_id,omitempty"`
+
+		// ProjectName 查询时按当前项目记录补充的项目名；仅 project/file 资源对调用方可见时返回
+		ProjectName *string                `json:"project_name,omitempty"`
+		Type        AuditEventResourceType `json:"type"`
 	} `json:"resource"`
 	SchemaVersion AuditEventSchemaVersion `json:"schema_version"`
 }
@@ -510,9 +542,12 @@ type Connector struct {
 	DiskUsedBytes     *int               `json:"disk_used_bytes,omitempty"`
 	FetchUrl          *string            `json:"fetch_url,omitempty"`
 	LastSeenAt        *time.Time         `json:"last_seen_at,omitempty"`
-	Online            bool               `json:"online"`
-	Owner             UserRef            `json:"owner"`
-	SoftwareVersion   *string            `json:"software_version,omitempty"`
+
+	// Name 连接器人读名称（创建时可选设置）；未命名（旧连接器或创建时未提供）时省略，不要求唯一
+	Name            *string `json:"name,omitempty"`
+	Online          bool    `json:"online"`
+	Owner           UserRef `json:"owner"`
+	SoftwareVersion *string `json:"software_version,omitempty"`
 }
 
 // ConnectorCertificateRequest 连接器向部署 CA 申请 TLS 服务器证书的请求。连接器本机生成密钥对，只提交 SPKI 公钥与受限 SAN；不提交私钥。SAN 是否属于部署允许范围由中心按 spec/errors.md 与 ADR 0011 的 SAN 策略裁决，JSON Schema 只校验语法与数量上限。
@@ -546,6 +581,12 @@ type ConnectorCertificateResponse struct {
 
 // ConnectorCertificateResponseSchemaVersion defines model for ConnectorCertificateResponse.SchemaVersion.
 type ConnectorCertificateResponseSchemaVersion string
+
+// ConnectorCreateRequest defines model for ConnectorCreateRequest.
+type ConnectorCreateRequest struct {
+	// Name 可选连接器名称；去首尾空白后 1..128 个字符且不得包含控制字符；省略、空请求体或 {} 表示创建未命名连接器；非法值返回 422 validation.failed（field=name）
+	Name *string `json:"name,omitempty"`
+}
 
 // ConnectorCreateResponse defines model for ConnectorCreateResponse.
 type ConnectorCreateResponse struct {
@@ -598,14 +639,20 @@ type FilePatchDiscoverability string
 type Grant struct {
 	Action    GrantAction        `json:"action"`
 	CreatedAt time.Time          `json:"created_at"`
+	CreatedBy *UserRef           `json:"created_by,omitempty"`
 	DecidedAt *time.Time         `json:"decided_at,omitempty"`
 	DecidedBy *UserRef           `json:"decided_by,omitempty"`
 	ExpiresAt *time.Time         `json:"expires_at,omitempty"`
 	GrantId   openapi_types.UUID `json:"grant_id"`
 	Purpose   string             `json:"purpose"`
-	Resources []ResourceRef      `json:"resources"`
-	State     GrantState         `json:"state"`
-	Subject   SubjectRef         `json:"subject"`
+
+	// RequestedDays 申请/授予的授权有效期天数（与创建请求的 expires_in_days 对应；缺省时服务端默认 90）
+	RequestedDays *int            `json:"requested_days,omitempty"`
+	Resources     []GrantResource `json:"resources"`
+	State         GrantState      `json:"state"`
+
+	// Subject 授权响应中的受益人视图；仅对可见授权补充显示名/用户名，不开放按名称枚举用户。
+	Subject GrantSubject `json:"subject"`
 }
 
 // GrantAction defines model for Grant.Action.
@@ -632,6 +679,46 @@ type GrantCreateRequestAction string
 type GrantDecisionRequest struct {
 	Reason *string `json:"reason,omitempty"`
 }
+
+// GrantResource 授权响应中的资源视图（仅用于响应；创建请求仍使用 ResourceRef）。
+// 仅当调用方按当前策略可查看该资源（owner/admin/可见/有效授权）时返回 project_id、project_name、file_path、classification 与 owner；
+// 不可见、hidden、已删除或已移出当前快照的资源只保留 type/id，不返回父项目、名称、所有者或密级。
+type GrantResource struct {
+	// Classification 授权记录中的资源密级；仅资源可见时返回
+	Classification *GrantResourceClassification `json:"classification,omitempty"`
+
+	// FilePath 文件路径；仅 file 资源且可见时返回
+	FilePath *string            `json:"file_path,omitempty"`
+	Id       openapi_types.UUID `json:"id"`
+	Owner    *UserRef           `json:"owner,omitempty"`
+
+	// ProjectId 资源所属项目 ID（file 的所属项目；project 资源等于 id）；仅资源可见时返回
+	ProjectId *openapi_types.UUID `json:"project_id,omitempty"`
+
+	// ProjectName 资源所属项目当前名称；仅资源可见时返回
+	ProjectName *string           `json:"project_name,omitempty"`
+	Type        GrantResourceType `json:"type"`
+}
+
+// GrantResourceClassification 授权记录中的资源密级；仅资源可见时返回
+type GrantResourceClassification string
+
+// GrantResourceType defines model for GrantResource.Type.
+type GrantResourceType string
+
+// GrantSubject 授权响应中的受益人视图；仅对可见授权补充显示名/用户名，不开放按名称枚举用户。
+type GrantSubject struct {
+	// DisplayName user.display_name 或 group.name（查询时按当前记录解析）
+	DisplayName *string            `json:"display_name,omitempty"`
+	Id          openapi_types.UUID `json:"id"`
+	Type        GrantSubjectType   `json:"type"`
+
+	// Username user.username；仅 user 受益人
+	Username *string `json:"username,omitempty"`
+}
+
+// GrantSubjectType defines model for GrantSubject.Type.
+type GrantSubjectType string
 
 // Group defines model for Group.
 type Group struct {
@@ -765,8 +852,12 @@ type Problem struct {
 
 // ProjectDetail defines model for ProjectDetail.
 type ProjectDetail struct {
-	ConnectorId              openapi_types.UUID                    `json:"connector_id"`
+	ConnectorId openapi_types.UUID `json:"connector_id"`
+
+	// ConnectorName 项目所属连接器的名称（查询时按当前连接器记录补充）；连接器未命名时省略
+	ConnectorName            *string                               `json:"connector_name,omitempty"`
 	ConnectorOnline          bool                                  `json:"connector_online"`
+	ConnectorOwner           *UserRef                              `json:"connector_owner,omitempty"`
 	Discoverability          ProjectDetailDiscoverability          `json:"discoverability"`
 	Files                    []FileDetail                          `json:"files"`
 	Owner                    UserRef                               `json:"owner"`
@@ -857,9 +948,18 @@ type SearchPageMatchedFileMatchedBy string
 
 // SearchPageProjectCard defines model for SearchPageProjectCard.
 type SearchPageProjectCard struct {
-	AccessSummary   SearchPageProjectCardAccessSummary `json:"access_summary"`
-	ConnectorId     openapi_types.UUID                 `json:"connector_id"`
-	ConnectorOnline bool                               `json:"connector_online"`
+	AccessSummary SearchPageProjectCardAccessSummary `json:"access_summary"`
+	ConnectorId   openapi_types.UUID                 `json:"connector_id"`
+
+	// ConnectorName 项目所属连接器的名称（查询时按当前连接器记录补充）；仅项目对调用方可见且连接器已命名时返回，未命名时省略
+	ConnectorName   *string `json:"connector_name,omitempty"`
+	ConnectorOnline bool    `json:"connector_online"`
+
+	// ConnectorOwner 项目所属连接器的所有者（查询时按当前记录补充）；仅项目对调用方可见时返回
+	ConnectorOwner *struct {
+		DisplayName string             `json:"display_name"`
+		UserId      openapi_types.UUID `json:"user_id"`
+	} `json:"connector_owner,omitempty"`
 
 	// MatchedFiles 提供 q 时为命中的可见文件；未提供 q 时为空数组。
 	MatchedFiles []SearchPageMatchedFile `json:"matched_files"`
@@ -1039,15 +1139,19 @@ type UserId = openapi_types.UUID
 
 // QueryAuditParams defines parameters for QueryAudit.
 type QueryAuditParams struct {
-	Action       *QueryAuditParamsAction   `form:"action,omitempty" json:"action,omitempty"`
-	ActorId      *string                   `form:"actor_id,omitempty" json:"actor_id,omitempty"`
-	ResourceType *string                   `form:"resource_type,omitempty" json:"resource_type,omitempty"`
-	ResourceId   *string                   `form:"resource_id,omitempty" json:"resource_id,omitempty"`
-	Decision     *QueryAuditParamsDecision `form:"decision,omitempty" json:"decision,omitempty"`
-	From         *time.Time                `form:"from,omitempty" json:"from,omitempty"`
-	To           *time.Time                `form:"to,omitempty" json:"to,omitempty"`
-	Page         *int                      `form:"page,omitempty" json:"page,omitempty"`
-	PageSize     *int                      `form:"page_size,omitempty" json:"page_size,omitempty"`
+	Action  *QueryAuditParamsAction `form:"action,omitempty" json:"action,omitempty"`
+	ActorId *string                 `form:"actor_id,omitempty" json:"actor_id,omitempty"`
+
+	// ActorUsername 按操作者当前用户名精确匹配 user actor（先去除首尾空白；区分大小写，与登录用户名匹配一致）；不匹配连接器/系统 actor；未找到对应用户名时返回空结果。
+	// 去空白后为空、超过 64 个字符或包含 NUL 返回 422 validation.failed（field=actor_username）。与 actor_id 等其他过滤条件为 AND 关系；不改变可见范围，仅排除不匹配的可见事件。
+	ActorUsername *string                   `form:"actor_username,omitempty" json:"actor_username,omitempty"`
+	ResourceType  *string                   `form:"resource_type,omitempty" json:"resource_type,omitempty"`
+	ResourceId    *string                   `form:"resource_id,omitempty" json:"resource_id,omitempty"`
+	Decision      *QueryAuditParamsDecision `form:"decision,omitempty" json:"decision,omitempty"`
+	From          *time.Time                `form:"from,omitempty" json:"from,omitempty"`
+	To            *time.Time                `form:"to,omitempty" json:"to,omitempty"`
+	Page          *int                      `form:"page,omitempty" json:"page,omitempty"`
+	PageSize      *int                      `form:"page_size,omitempty" json:"page_size,omitempty"`
 }
 
 // QueryAuditParamsAction defines parameters for QueryAudit.
@@ -1288,6 +1392,9 @@ type RedeemTicketJSONRequestBody = TicketRedemptionRequest
 
 // IssueConnectorCertificateJSONRequestBody defines body for IssueConnectorCertificate for application/json ContentType.
 type IssueConnectorCertificateJSONRequestBody = ConnectorCertificateRequest
+
+// CreateConnectorJSONRequestBody defines body for CreateConnector for application/json ContentType.
+type CreateConnectorJSONRequestBody = ConnectorCreateRequest
 
 // PatchFileJSONRequestBody defines body for PatchFile for application/json ContentType.
 type PatchFileJSONRequestBody = FilePatch

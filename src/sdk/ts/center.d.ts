@@ -503,6 +503,7 @@ export interface paths {
         /**
          * 创建连接器并返回凭据
          * @description 凭据只在创建响应中显示一次。
+         *     可选请求体 `{"name": string}` 为连接器设置人读名称：去首尾空白后 1..128 个字符且不得包含控制字符；非法名称返回 422 validation.failed（field=name）。省略请求体、空请求体或 `{}` 创建未命名连接器（行为与旧客户端一致）；响应 `connector.name` 回显名称。名称不要求唯一。
          */
         post: operations["createConnector"];
         delete?: never;
@@ -607,7 +608,7 @@ export interface paths {
         put?: never;
         /**
          * 项目详情
-         * @description 返回调用方可见的项目及文件；hidden 资源按访问规则处理。
+         * @description 返回调用方可见的项目及文件；hidden 资源按访问规则处理。响应按当前连接器记录补充 connector_name（连接器已命名时）与 connector_owner（连接器所有者）；不扩大连接器枚举范围。
          */
         post: operations["getProject"];
         delete?: never;
@@ -687,7 +688,7 @@ export interface paths {
         put?: never;
         /**
          * 项目检索
-         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 8 通道加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+         * @description 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 8 通道加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。项目卡片按当前连接器记录补充 connector_name（连接器已命名时）与 connector_owner（连接器所有者）；不扩大连接器枚举范围。
          */
         post: operations["searchProjects"];
         delete?: never;
@@ -707,7 +708,8 @@ export interface paths {
         put?: never;
         /**
          * 授权列表
-         * @description 结果按服务端权限范围过滤；可按状态、资源、主体和动作过滤。
+         * @description 结果按服务端权限范围过滤（范围不变）；可按状态、资源、主体和动作过滤。
+         *     响应 Grant 的 resources/subject 按当前记录解析名称、所有者、密级与受益人显示名，并补充 created_by 与 requested_days；仅对调用方可见的资源返回资源名称/父项目/owner/密级，不可见资源只保留 type/id；不开放按名称枚举用户或资源。
          */
         post: operations["listGrants"];
         delete?: never;
@@ -841,7 +843,9 @@ export interface paths {
         put?: never;
         /**
          * 查询审计
-         * @description 结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。
+         * @description 结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。不改变审计可见范围 SQL。
+         *     查询时按当前记录补充 `actor.username` / `actor.display_name`（user actor）、`actor.connector_name`（connector actor，且连接器对调用方可见）、`resource.group_name`、`resource.display_name`、`resource.project_name`、`resource.connector_name`、`resource.path`。
+         *     资源名称仅在调用方按当前策略可查看该资源时返回：不可见、已删除或文件已移出当前快照的资源只保留原有 ID/路径字段，不返回名称或父项目名；不存名称快照，不开放用户/连接器/隐藏资源枚举。
          */
         post: operations["queryAudit"];
         delete?: never;
@@ -1049,6 +1053,8 @@ export interface components {
         Connector: {
             /** Format: uuid */
             connector_id: string;
+            /** @description 连接器人读名称（创建时可选设置）；未命名（旧连接器或创建时未提供）时省略，不要求唯一 */
+            name?: string;
             owner: components["schemas"]["UserRef"];
             online: boolean;
             /** Format: uri */
@@ -1060,6 +1066,10 @@ export interface components {
             last_seen_at?: string;
             /** Format: date-time */
             created_at: string;
+        };
+        ConnectorCreateRequest: {
+            /** @description 可选连接器名称；去首尾空白后 1..128 个字符且不得包含控制字符；省略、空请求体或 {} 表示创建未命名连接器；非法值返回 422 validation.failed（field=name） */
+            name?: string;
         };
         ConnectorCreateResponse: {
             connector: components["schemas"]["Connector"];
@@ -1079,6 +1089,9 @@ export interface components {
             project_id: string;
             /** Format: uuid */
             connector_id: string;
+            /** @description 项目所属连接器的名称（查询时按当前连接器记录补充）；连接器未命名时省略 */
+            connector_name?: string;
+            connector_owner?: components["schemas"]["UserRef"];
             project_name: string;
             project_summary: string;
             tags: string[];
@@ -1133,11 +1146,48 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        /**
+         * @description 授权响应中的资源视图（仅用于响应；创建请求仍使用 ResourceRef）。
+         *     仅当调用方按当前策略可查看该资源（owner/admin/可见/有效授权）时返回 project_id、project_name、file_path、classification 与 owner；
+         *     不可见、hidden、已删除或已移出当前快照的资源只保留 type/id，不返回父项目、名称、所有者或密级。
+         */
+        GrantResource: {
+            /** @enum {string} */
+            type: "project" | "file";
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: uuid
+             * @description 资源所属项目 ID（file 的所属项目；project 资源等于 id）；仅资源可见时返回
+             */
+            project_id?: string;
+            /** @description 资源所属项目当前名称；仅资源可见时返回 */
+            project_name?: string;
+            /** @description 文件路径；仅 file 资源且可见时返回 */
+            file_path?: string;
+            /**
+             * @description 授权记录中的资源密级；仅资源可见时返回
+             * @enum {string}
+             */
+            classification?: "L1" | "L2";
+            owner?: components["schemas"]["UserRef"];
+        };
+        /** @description 授权响应中的受益人视图；仅对可见授权补充显示名/用户名，不开放按名称枚举用户。 */
+        GrantSubject: {
+            /** @enum {string} */
+            type: "user" | "group";
+            /** Format: uuid */
+            id: string;
+            /** @description user.display_name 或 group.name（查询时按当前记录解析） */
+            display_name?: string;
+            /** @description user.username；仅 user 受益人 */
+            username?: string;
+        };
         Grant: {
             /** Format: uuid */
             grant_id: string;
-            resources: components["schemas"]["ResourceRef"][];
-            subject: components["schemas"]["SubjectRef"];
+            resources: components["schemas"]["GrantResource"][];
+            subject: components["schemas"]["GrantSubject"];
             /** @enum {string} */
             action: "view" | "fetch_raw" | "manage_grants";
             /** @enum {string} */
@@ -1150,6 +1200,9 @@ export interface components {
             /** Format: date-time */
             decided_at?: string;
             decided_by?: components["schemas"]["UserRef"];
+            created_by?: components["schemas"]["UserRef"];
+            /** @description 申请/授予的授权有效期天数（与创建请求的 expires_in_days 对应；缺省时服务端默认 90） */
+            requested_days?: number;
         };
         GrantCreateRequest: {
             resources: components["schemas"]["ResourceRef"][];
@@ -1246,6 +1299,14 @@ export interface components {
             /** Format: uuid */
             connector_id: string;
             connector_online: boolean;
+            /** @description 项目所属连接器的名称（查询时按当前连接器记录补充）；仅项目对调用方可见且连接器已命名时返回，未命名时省略 */
+            connector_name?: string;
+            /** @description 项目所属连接器的所有者（查询时按当前记录补充）；仅项目对调用方可见时返回 */
+            connector_owner?: {
+                /** Format: uuid */
+                user_id: string;
+                display_name: string;
+            };
             project_name: string;
             project_summary: string;
             tags: string[];
@@ -1278,6 +1339,14 @@ export interface components {
                     /** Format: uuid */
                     connector_id: string;
                     connector_online: boolean;
+                    /** @description 项目所属连接器的名称（查询时按当前连接器记录补充）；仅项目对调用方可见且连接器已命名时返回，未命名时省略 */
+                    connector_name?: string;
+                    /** @description 项目所属连接器的所有者（查询时按当前记录补充）；仅项目对调用方可见时返回 */
+                    connector_owner?: {
+                        /** Format: uuid */
+                        user_id: string;
+                        display_name: string;
+                    };
                     project_name: string;
                     project_summary: string;
                     tags: string[];
@@ -1344,6 +1413,10 @@ export interface components {
                 id: string;
                 /** @description 查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省 */
                 username?: string;
+                /** @description 查询时按当前用户记录补充的操作者显示名；仅 user actor，可能缺省 */
+                display_name?: string;
+                /** @description 查询时按当前连接器记录补充的连接器名称；仅 connector actor、连接器对调用方可见且已命名时返回，可能缺省 */
+                connector_name?: string;
             };
             /**
              * @description 使用 audit-actions.md 中列出的 v1 动作名
@@ -1361,6 +1434,12 @@ export interface components {
                 path?: string;
                 /** @description 查询时按当前组记录补充的组名；仅 group 资源，可能缺省 */
                 group_name?: string;
+                /** @description 查询时按当前记录补充的通用可读标签（user 显示名、group 组名、project 项目名、file 为 project_name / path、connector 连接器名、pat 名称；grant/ticket 等其他类型缺省）；仅对调用方可见的资源返回，资源不可见、已删除或文件已移出当前快照时缺省 */
+                display_name?: string;
+                /** @description 查询时按当前项目记录补充的项目名；仅 project/file 资源对调用方可见时返回 */
+                project_name?: string;
+                /** @description 查询时按当前连接器记录补充的连接器名称；仅 connector/project/file 资源对调用方可见且连接器已命名时返回 */
+                connector_name?: string;
             };
             /** @enum {string} */
             decision: "allow" | "deny" | "pending" | "recorded" | "expired";
@@ -2112,7 +2191,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ConnectorCreateRequest"];
+            };
+        };
         responses: {
             /** @description 连接器已创建 */
             201: {
@@ -2593,6 +2676,11 @@ export interface operations {
             query?: {
                 action?: "auth.login" | "auth.logout" | "auth.password_change" | "user.create" | "user.update" | "user.disable" | "user.enable" | "user.password_reset" | "group.create" | "group.update" | "group.member_add" | "group.member_remove" | "pat.create" | "pat.extend" | "pat.revoke" | "connector.create" | "connector.credential_reset" | "connector.credential_revoke" | "connector.certificate_issue" | "ingest.submit" | "search.execute" | "project.view" | "file.view" | "project.update" | "project.delete" | "file.update" | "ticket.issue" | "ticket.redeem" | "grant.request" | "grant.create" | "grant.approve" | "grant.reject" | "grant.revoke" | "grant.expire";
                 actor_id?: string;
+                /**
+                 * @description 按操作者当前用户名精确匹配 user actor（先去除首尾空白；区分大小写，与登录用户名匹配一致）；不匹配连接器/系统 actor；未找到对应用户名时返回空结果。
+                 *     去空白后为空、超过 64 个字符或包含 NUL 返回 422 validation.failed（field=actor_username）。与 actor_id 等其他过滤条件为 AND 关系；不改变可见范围，仅排除不匹配的可见事件。
+                 */
+                actor_username?: string;
                 resource_type?: string;
                 resource_id?: string;
                 decision?: "allow" | "deny" | "pending" | "recorded" | "expired";

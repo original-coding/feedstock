@@ -53,6 +53,17 @@
           "minLength": 1,
           "maxLength": 64,
           "description": "查询时按当前用户记录补充的操作者用户名；仅 user actor，可能缺省"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "查询时按当前用户记录补充的操作者显示名；仅 user actor，可能缺省"
+        },
+        "connector_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "查询时按当前连接器记录补充的连接器名称；仅 connector actor、连接器对调用方可见且已命名时返回，可能缺省"
         }
       }
     },
@@ -141,6 +152,23 @@
           "minLength": 1,
           "maxLength": 128,
           "description": "查询时按当前组记录补充的组名；仅 group 资源，可能缺省"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "查询时按当前记录补充的通用可读标签（user 显示名、group 组名、project 项目名、file 为 project_name / path、connector 连接器名、pat 名称；grant/ticket 等其他类型缺省）；仅对调用方可见的资源返回，资源不可见、已删除或文件已移出当前快照时缺省"
+        },
+        "project_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "查询时按当前项目记录补充的项目名；仅 project/file 资源对调用方可见时返回"
+        },
+        "connector_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "查询时按当前连接器记录补充的连接器名称；仅 connector/project/file 资源对调用方可见且连接器已命名时返回"
         }
       }
     },

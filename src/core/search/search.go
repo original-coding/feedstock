@@ -104,17 +104,19 @@ type MatchedFile struct {
 
 // ProjectCard 是检索结果中的项目卡片（spec search-result.json $defs.projectCard）。
 type ProjectCard struct {
-	ProjectID                uuid.UUID     `json:"project_id"`
-	ConnectorID              uuid.UUID     `json:"connector_id"`
-	ConnectorOnline          bool          `json:"connector_online"`
-	ProjectName              string        `json:"project_name"`
-	ProjectSummary           string        `json:"project_summary"`
-	Tags                     []string      `json:"tags"`
-	ProjectMaxClassification string        `json:"project_max_classification"`
-	Owner                    model.UserRef `json:"owner"`
-	UpdatedAt                time.Time     `json:"updated_at"`
-	MatchedFiles             []MatchedFile `json:"matched_files"`
-	AccessSummary            string        `json:"access_summary"`
+	ProjectID                uuid.UUID      `json:"project_id"`
+	ConnectorID              uuid.UUID      `json:"connector_id"`
+	ConnectorOnline          bool           `json:"connector_online"`
+	ConnectorName            *string        `json:"connector_name,omitempty"`
+	ConnectorOwner           *model.UserRef `json:"connector_owner,omitempty"`
+	ProjectName              string         `json:"project_name"`
+	ProjectSummary           string         `json:"project_summary"`
+	Tags                     []string       `json:"tags"`
+	ProjectMaxClassification string         `json:"project_max_classification"`
+	Owner                    model.UserRef  `json:"owner"`
+	UpdatedAt                time.Time      `json:"updated_at"`
+	MatchedFiles             []MatchedFile  `json:"matched_files"`
+	AccessSummary            string         `json:"access_summary"`
 }
 
 // Page 是 POST /search 的响应（spec SearchPage）。
@@ -165,9 +167,12 @@ type discard struct{}
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 type searchProject struct {
-	Project          model.Project
-	OwnerDisplayName string
-	ConnectorOnline  bool
+	Project            model.Project
+	OwnerDisplayName   string
+	ConnectorOnline    bool
+	ConnectorName      *string
+	ConnectorOwnerID   uuid.UUID
+	ConnectorOwnerName string
 }
 
 type scoredFile struct {
@@ -615,10 +620,11 @@ func (s *Service) finishPage(ctx context.Context, actor *model.User, mode string
 const searchProjectSelect = `
 SELECT p.project_id, p.connector_id, p.project_name, p.owner_id, u.display_name, p.summary, p.tags,
        p.project_max_classification, p.discoverability, p.created_at, p.updated_at,
-       c.credential_hash, c.last_seen_at
+       c.credential_hash, c.last_seen_at, c.name, c.owner_id, cu.display_name
 FROM projects p
 JOIN users u ON u.user_id = p.owner_id
-JOIN connectors c ON c.connector_id = p.connector_id`
+JOIN connectors c ON c.connector_id = p.connector_id
+JOIN users cu ON cu.user_id = c.owner_id`
 
 func (s *Service) loadProjects(ctx context.Context, now time.Time) ([]searchProject, error) {
 	rows, err := s.pool.Query(ctx, searchProjectSelect+` ORDER BY p.updated_at DESC, p.project_id ASC`)
@@ -636,7 +642,7 @@ func (s *Service) loadProjects(ctx context.Context, now time.Time) ([]searchProj
 		)
 		if err := rows.Scan(&p.ProjectID, &p.ConnectorID, &p.ProjectName, &p.OwnerID, &sp.OwnerDisplayName,
 			&p.Summary, &p.Tags, &p.ProjectMaxClassification, &p.Discoverability, &p.CreatedAt, &p.UpdatedAt,
-			&credHash, &lastSeen); err != nil {
+			&credHash, &lastSeen, &sp.ConnectorName, &sp.ConnectorOwnerID, &sp.ConnectorOwnerName); err != nil {
 			return nil, fmt.Errorf("scan project: %w", err)
 		}
 		p.CreatedAt = p.CreatedAt.UTC()
@@ -827,7 +833,7 @@ func buildCard(sp *searchProject, matched []scoredFile, accessSummary string, ac
 			MatchedBy:       sf.matchedBy,
 		})
 	}
-	return ProjectCard{
+	card := ProjectCard{
 		ProjectID:                sp.Project.ProjectID,
 		ConnectorID:              sp.Project.ConnectorID,
 		ConnectorOnline:          sp.ConnectorOnline,
@@ -840,4 +846,12 @@ func buildCard(sp *searchProject, matched []scoredFile, accessSummary string, ac
 		MatchedFiles:             matchedFiles,
 		AccessSummary:            accessSummary,
 	}
+	// 连接器名称/所有者按当前记录补充；连接器未命名时省略 connector_name。
+	if sp.ConnectorName != nil && *sp.ConnectorName != "" {
+		card.ConnectorName = sp.ConnectorName
+	}
+	if sp.ConnectorOwnerID != uuid.Nil {
+		card.ConnectorOwner = &model.UserRef{UserID: sp.ConnectorOwnerID, DisplayName: sp.ConnectorOwnerName}
+	}
+	return card
 }

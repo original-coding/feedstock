@@ -166,7 +166,7 @@ func TestProjectDetailVisibilityAndAccessStatus(t *testing.T) {
 
 	// 响应字段严格符合 schema（无额外字段）。
 	catalogAssertKeys(t, res.Body,
-		"project_id", "connector_id", "project_name", "project_summary", "tags", "project_max_classification",
+		"project_id", "connector_id", "connector_owner", "project_name", "project_summary", "tags", "project_max_classification",
 		"owner", "discoverability", "updated_at", "connector_online", "files")
 	var rawDetail struct {
 		Owner json.RawMessage   `json:"owner"`

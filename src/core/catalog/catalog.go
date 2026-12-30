@@ -50,17 +50,19 @@ type FileDetail struct {
 
 // ProjectDetail 是 POST /projects/detail 与 /projects/update 的响应（spec ProjectDetail）。
 type ProjectDetail struct {
-	ProjectID                uuid.UUID     `json:"project_id"`
-	ConnectorID              uuid.UUID     `json:"connector_id"`
-	ProjectName              string        `json:"project_name"`
-	ProjectSummary           string        `json:"project_summary"`
-	Tags                     []string      `json:"tags"`
-	ProjectMaxClassification string        `json:"project_max_classification"`
-	Owner                    model.UserRef `json:"owner"`
-	Discoverability          string        `json:"discoverability"`
-	UpdatedAt                time.Time     `json:"updated_at"`
-	ConnectorOnline          bool          `json:"connector_online"`
-	Files                    []FileDetail  `json:"files"`
+	ProjectID                uuid.UUID      `json:"project_id"`
+	ConnectorID              uuid.UUID      `json:"connector_id"`
+	ConnectorName            *string        `json:"connector_name,omitempty"`
+	ConnectorOwner           *model.UserRef `json:"connector_owner,omitempty"`
+	ProjectName              string         `json:"project_name"`
+	ProjectSummary           string         `json:"project_summary"`
+	Tags                     []string       `json:"tags"`
+	ProjectMaxClassification string         `json:"project_max_classification"`
+	Owner                    model.UserRef  `json:"owner"`
+	Discoverability          string         `json:"discoverability"`
+	UpdatedAt                time.Time      `json:"updated_at"`
+	ConnectorOnline          bool           `json:"connector_online"`
+	Files                    []FileDetail   `json:"files"`
 }
 
 // ProjectPatch 是 /projects/update 的可选字段（nil 表示未提供）。
@@ -199,23 +201,30 @@ type discard struct{}
 
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
-// projectRecord 是项目行 + owner 显示名。
+// projectRecord 是项目行 + owner 显示名 + 所属连接器名称/所有者（查询时按当前记录解析）。
 type projectRecord struct {
-	Project          model.Project
-	OwnerDisplayName string
+	Project            model.Project
+	OwnerDisplayName   string
+	ConnectorName      *string
+	ConnectorOwnerID   uuid.UUID
+	ConnectorOwnerName string
 }
 
 const projectSelect = `
 SELECT p.project_id, p.connector_id, p.project_name, p.owner_id, u.display_name, p.summary, p.tags,
-       p.project_max_classification, p.discoverability, p.current_snapshot_hash, p.created_at, p.updated_at
-FROM projects p JOIN users u ON u.user_id = p.owner_id`
+       p.project_max_classification, p.discoverability, p.current_snapshot_hash, p.created_at, p.updated_at,
+       c.name, c.owner_id, cu.display_name
+FROM projects p
+JOIN users u ON u.user_id = p.owner_id
+JOIN connectors c ON c.connector_id = p.connector_id
+JOIN users cu ON cu.user_id = c.owner_id`
 
 func scanProjectRecord(row pgx.Row) (*projectRecord, error) {
 	var rec projectRecord
 	p := &rec.Project
 	if err := row.Scan(&p.ProjectID, &p.ConnectorID, &p.ProjectName, &p.OwnerID, &rec.OwnerDisplayName,
 		&p.Summary, &p.Tags, &p.ProjectMaxClassification, &p.Discoverability, &p.CurrentSnapshotHash,
-		&p.CreatedAt, &p.UpdatedAt); err != nil {
+		&p.CreatedAt, &p.UpdatedAt, &rec.ConnectorName, &rec.ConnectorOwnerID, &rec.ConnectorOwnerName); err != nil {
 		return nil, err
 	}
 	p.CreatedAt = p.CreatedAt.UTC()
@@ -440,7 +449,7 @@ func buildProjectDetail(rec *projectRecord, visible []model.File, actor *model.U
 			UpdatedAt:       f.UpdatedAt,
 		})
 	}
-	return &ProjectDetail{
+	detail := &ProjectDetail{
 		ProjectID:                rec.Project.ProjectID,
 		ConnectorID:              rec.Project.ConnectorID,
 		ProjectName:              rec.Project.ProjectName,
@@ -453,6 +462,14 @@ func buildProjectDetail(rec *projectRecord, visible []model.File, actor *model.U
 		ConnectorOnline:          connectorOnline,
 		Files:                    files,
 	}
+	// 连接器名称/所有者按当前记录补充；连接器未命名时省略 connector_name。
+	if rec.ConnectorName != nil && *rec.ConnectorName != "" {
+		detail.ConnectorName = rec.ConnectorName
+	}
+	if rec.ConnectorOwnerID != uuid.Nil {
+		detail.ConnectorOwner = &model.UserRef{UserID: rec.ConnectorOwnerID, DisplayName: rec.ConnectorOwnerName}
+	}
+	return detail
 }
 
 // buildFileDetail 将文件模型转为 FileDetail（access_status 由 policy 计算）。

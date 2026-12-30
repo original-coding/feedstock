@@ -216,6 +216,7 @@ h.Embedder.LastTexts    // 最近一次输入（测试可控）
 | `users_groups_test.go` | 用户/组端点权限、admin 保护、停用/启用、重置、组与成员管理、审计 |
 | `connectors_test.go` | 连接器创建/列表/详情/重置/撤销、凭据只显示一次、心跳校验、在线/离线（注入时钟）、审计 |
 | `audit_test.go` | 审计写入自动填充、查询范围（admin/owner/actor/connector/grant 参与者/组受益人/管理者）、过滤/排序/分页、字段完整、无敏感、只读 |
+| `name_enrichment_test.go` | 人读名称增补：Grant 响应资源/主体/创建者/期限与可见性、Connector.name 与项目检索/详情连接器信息、审计显示名与 `actor_username` 过滤、按当前记录解析 |
 | `policy_integration_test.go` | `policy.LoadUserGrants` + 可见性/原文/访问状态/管理权矩阵（SQL seed；含隐藏/移除/过期/待审批/动态组/并集） |
 
 策略纯函数矩阵与文档见 `src/core/policy/README.md` 与 `src/core/policy/policy_test.go`；

@@ -18,6 +18,7 @@ import (
 
 type connectorJSON struct {
 	ConnectorID       string   `json:"connector_id"`
+	Name              *string  `json:"name"`
 	Owner             userRefJ `json:"owner"`
 	Online            bool     `json:"online"`
 	FetchURL          *string  `json:"fetch_url"`

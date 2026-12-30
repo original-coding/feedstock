@@ -637,7 +637,15 @@ paths:
       security:
       - bearerAuth: []
       summary: 创建连接器并返回凭据
-      description: 凭据只在创建响应中显示一次。
+      description: |
+        凭据只在创建响应中显示一次。
+        可选请求体 `{"name": string}` 为连接器设置人读名称：去首尾空白后 1..128 个字符且不得包含控制字符；非法名称返回 422 validation.failed（field=name）。省略请求体、空请求体或 `{}` 创建未命名连接器（行为与旧客户端一致）；响应 `connector.name` 回显名称。名称不要求唯一。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorCreateRequest'
       responses:
         '201':
           description: 连接器已创建
@@ -775,7 +783,7 @@ paths:
       security:
       - bearerAuth: []
       summary: 项目详情
-      description: 返回调用方可见的项目及文件；hidden 资源按访问规则处理。
+      description: 返回调用方可见的项目及文件；hidden 资源按访问规则处理。响应按当前连接器记录补充 connector_name（连接器已命名时）与 connector_owner（连接器所有者）；不扩大连接器枚举范围。
       parameters:
       - $ref: '#/components/parameters/ProjectId'
       responses:
@@ -866,7 +874,7 @@ paths:
       security:
       - bearerAuth: []
       summary: 项目检索
-      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 8 通道加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。
+      description: 返回调用方可见的项目卡片。精确条件使用 AND。q 存在时按 8 通道加权 RRF 召回：名称/标签/路径词法、摘要关键词、项目/文件元数据向量与摘要向量；search_mode 控制启用通道（hybrid 默认启用全部；semantic 仅元数据词法+向量；keyword 仅词法），结果按相关度（RRF）排序后分页；可选查询参数可覆盖权重/下限/k/候选深度，未传使用系统默认。未提供 q 时按更新时间排序，matched_files 为空数组，matched_by 不返回；文件浏览走项目详情。hidden 资源及无可见文件的项目（所有者/管理员除外）不返回。项目卡片按当前连接器记录补充 connector_name（连接器已命名时）与 connector_owner（连接器所有者）；不扩大连接器枚举范围。
       parameters:
       - name: q
         in: query
@@ -1044,7 +1052,9 @@ paths:
       security:
       - bearerAuth: []
       summary: 授权列表
-      description: 结果按服务端权限范围过滤；可按状态、资源、主体和动作过滤。
+      description: |
+        结果按服务端权限范围过滤（范围不变）；可按状态、资源、主体和动作过滤。
+        响应 Grant 的 resources/subject 按当前记录解析名称、所有者、密级与受益人显示名，并补充 created_by 与 requested_days；仅对调用方可见的资源返回资源名称/父项目/owner/密级，不可见资源只保留 type/id；不开放按名称枚举用户或资源。
       parameters:
       - name: state
         in: query
@@ -1249,7 +1259,10 @@ paths:
       security:
       - bearerAuth: []
       summary: 查询审计
-      description: 结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。
+      description: |
+        结果按调用方权限范围过滤；不返回原文、凭据或未脱敏个人信息。不改变审计可见范围 SQL。
+        查询时按当前记录补充 `actor.username` / `actor.display_name`（user actor）、`actor.connector_name`（connector actor，且连接器对调用方可见）、`resource.group_name`、`resource.display_name`、`resource.project_name`、`resource.connector_name`、`resource.path`。
+        资源名称仅在调用方按当前策略可查看该资源时返回：不可见、已删除或文件已移出当前快照的资源只保留原有 ID/路径字段，不返回名称或父项目名；不存名称快照，不开放用户/连接器/隐藏资源枚举。
       parameters:
       - name: action
         in: query
@@ -1296,6 +1309,16 @@ paths:
         required: false
         schema:
           type: string
+      - name: actor_username
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 64
+        description: |
+          按操作者当前用户名精确匹配 user actor（先去除首尾空白；区分大小写，与登录用户名匹配一致）；不匹配连接器/系统 actor；未找到对应用户名时返回空结果。
+          去空白后为空、超过 64 个字符或包含 NUL 返回 422 validation.failed（field=actor_username）。与 actor_id 等其他过滤条件为 AND 关系；不改变可见范围，仅排除不匹配的可见事件。
       - name: resource_type
         in: query
         required: false
@@ -1845,6 +1868,11 @@ components:
         connector_id:
           type: string
           format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: 连接器人读名称（创建时可选设置）；未命名（旧连接器或创建时未提供）时省略，不要求唯一
         owner:
           $ref: '#/components/schemas/UserRef'
         online:
@@ -1866,6 +1894,15 @@ components:
         created_at:
           type: string
           format: date-time
+    ConnectorCreateRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: 可选连接器名称；去首尾空白后 1..128 个字符且不得包含控制字符；省略、空请求体或 {} 表示创建未命名连接器；非法值返回 422 validation.failed（field=name）
     ConnectorCreateResponse:
       type: object
       additionalProperties: false
@@ -1917,6 +1954,13 @@ components:
         connector_id:
           type: string
           format: uuid
+        connector_name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: 项目所属连接器的名称（查询时按当前连接器记录补充）；连接器未命名时省略
+        connector_owner:
+          $ref: '#/components/schemas/UserRef'
         project_name:
           type: string
           minLength: 1
@@ -2065,6 +2109,72 @@ components:
         id:
           type: string
           format: uuid
+    GrantResource:
+      type: object
+      additionalProperties: false
+      description: |
+        授权响应中的资源视图（仅用于响应；创建请求仍使用 ResourceRef）。
+        仅当调用方按当前策略可查看该资源（owner/admin/可见/有效授权）时返回 project_id、project_name、file_path、classification 与 owner；
+        不可见、hidden、已删除或已移出当前快照的资源只保留 type/id，不返回父项目、名称、所有者或密级。
+      required:
+      - type
+      - id
+      properties:
+        type:
+          type: string
+          enum:
+          - project
+          - file
+        id:
+          type: string
+          format: uuid
+        project_id:
+          type: string
+          format: uuid
+          description: 资源所属项目 ID（file 的所属项目；project 资源等于 id）；仅资源可见时返回
+        project_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: 资源所属项目当前名称；仅资源可见时返回
+        file_path:
+          type: string
+          minLength: 1
+          maxLength: 4096
+          description: 文件路径；仅 file 资源且可见时返回
+        classification:
+          type: string
+          enum:
+          - L1
+          - L2
+          description: 授权记录中的资源密级；仅资源可见时返回
+        owner:
+          $ref: '#/components/schemas/UserRef'
+    GrantSubject:
+      type: object
+      additionalProperties: false
+      description: 授权响应中的受益人视图；仅对可见授权补充显示名/用户名，不开放按名称枚举用户。
+      required:
+      - type
+      - id
+      properties:
+        type:
+          type: string
+          enum:
+          - user
+          - group
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+          minLength: 1
+          description: user.display_name 或 group.name（查询时按当前记录解析）
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: user.username；仅 user 受益人
     Grant:
       type: object
       additionalProperties: false
@@ -2084,9 +2194,9 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: '#/components/schemas/ResourceRef'
+            $ref: '#/components/schemas/GrantResource'
         subject:
-          $ref: '#/components/schemas/SubjectRef'
+          $ref: '#/components/schemas/GrantSubject'
         action:
           type: string
           enum:
@@ -2116,6 +2226,13 @@ components:
           format: date-time
         decided_by:
           $ref: '#/components/schemas/UserRef'
+        created_by:
+          $ref: '#/components/schemas/UserRef'
+        requested_days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          description: 申请/授予的授权有效期天数（与创建请求的 expires_in_days 对应；缺省时服务端默认 90）
     GrantCreateRequest:
       type: object
       additionalProperties: false

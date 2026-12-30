@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -71,14 +72,14 @@ func Online(c *model.Connector, now time.Time, offlineAfter time.Duration) bool 
 }
 
 const connectorSelect = `
-SELECT c.connector_id, c.owner_id, u.display_name, c.credential_hash, c.credential_created_at,
+SELECT c.connector_id, c.owner_id, u.display_name, c.name, c.credential_hash, c.credential_created_at,
        c.last_seen_at, c.fetch_url, c.software_version, c.disk_capacity_bytes, c.disk_used_bytes,
        c.created_at, c.updated_at
 FROM connectors c JOIN users u ON u.user_id = c.owner_id`
 
 func scanConnector(row pgx.Row, now time.Time, offlineAfter time.Duration) (*model.Connector, error) {
 	var c model.Connector
-	if err := row.Scan(&c.ConnectorID, &c.OwnerID, &c.Owner.DisplayName, &c.CredentialHash, &c.CredentialCreatedAt,
+	if err := row.Scan(&c.ConnectorID, &c.OwnerID, &c.Owner.DisplayName, &c.Name, &c.CredentialHash, &c.CredentialCreatedAt,
 		&c.LastSeenAt, &c.FetchURL, &c.SoftwareVersion, &c.DiskCapacityBytes, &c.DiskUsedBytes, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return nil, err
 	}
@@ -168,8 +169,32 @@ func (s *Service) Get(ctx context.Context, actor *model.User, id uuid.UUID) (*mo
 	return c, nil
 }
 
-// Create 为当前用户创建连接器并签发凭据（只返回一次）。写 connector.create 审计。
-func (s *Service) Create(ctx context.Context, actor *model.User) (*model.Connector, string, *apperr.Error) {
+// ValidateConnectorName 校验并规整可选连接器名称：去首尾空白后 1..128 个字符，
+// 且不得包含控制字符。返回规整后的名称；非法输入返回 422 validation.failed（field=name）。
+func ValidateConnectorName(name string) (string, *apperr.Error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > 128 {
+		return "", apperr.Validation(apperr.FieldError{Field: "name", Message: "must be 1..128 characters and must not contain control characters"})
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", apperr.Validation(apperr.FieldError{Field: "name", Message: "must be 1..128 characters and must not contain control characters"})
+		}
+	}
+	return trimmed, nil
+}
+
+// Create 为当前用户创建连接器并签发凭据（只返回一次）。name 可选：nil 表示未命名；
+// 提供时按 ValidateConnectorName 校验并规整后保存。写 connector.create 审计。
+func (s *Service) Create(ctx context.Context, actor *model.User, name *string) (*model.Connector, string, *apperr.Error) {
+	var normalizedName *string
+	if name != nil {
+		trimmed, aerr := ValidateConnectorName(*name)
+		if aerr != nil {
+			return nil, "", aerr
+		}
+		normalizedName = &trimmed
+	}
 	credential, err := auth.GenerateToken(auth.ConnectorPrefix)
 	if err != nil {
 		s.logger.Error("generate connector credential failed", "error", err.Error())
@@ -185,8 +210,8 @@ func (s *Service) Create(ctx context.Context, actor *model.User) (*model.Connect
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `
-INSERT INTO connectors (connector_id, owner_id, credential_hash, credential_created_at, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $4, $4)`, id, actor.UserID, hash, now); err != nil {
+INSERT INTO connectors (connector_id, owner_id, name, credential_hash, credential_created_at, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $5, $5)`, id, actor.UserID, normalizedName, hash, now); err != nil {
 		s.logger.Error("insert connector failed", "error", err.Error())
 		return nil, "", apperr.FromCode(apperr.CodeInternalError)
 	}

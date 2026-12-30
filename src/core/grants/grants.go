@@ -23,6 +23,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/apperr"
 	"github.com/original-coding/feedstock/src/core/audit"
 	"github.com/original-coding/feedstock/src/core/model"
+	"github.com/original-coding/feedstock/src/core/policy"
 	"github.com/original-coding/feedstock/src/core/store"
 )
 
@@ -41,25 +42,49 @@ type ResourceRef struct {
 	ID   uuid.UUID `json:"id"`
 }
 
-// SubjectRef 是授权受益人引用（spec SubjectRef）。
+// SubjectRef 是授权受益人引用（spec SubjectRef；仅用于创建请求）。
 type SubjectRef struct {
 	Type string    `json:"type"`
 	ID   uuid.UUID `json:"id"`
 }
 
-// Grant 是 API 响应中的授权视图（spec Grant；decided_at/decided_by 仅存在时返回）。
-// 资源顺序保持创建时的 ordinal 顺序；resources 仅暴露 type/id（additionalProperties: false）。
+// GrantResource 是授权响应中的资源视图（spec GrantResource）：type/id 必填；
+// project_id/project_name/file_path/classification/owner 仅在调用方按当前策略可查看
+// 该资源时返回，不可见/hidden/已删除/已移出快照的资源只保留 type/id。
+type GrantResource struct {
+	Type           string         `json:"type"`
+	ID             uuid.UUID      `json:"id"`
+	ProjectID      *uuid.UUID     `json:"project_id,omitempty"`
+	ProjectName    *string        `json:"project_name,omitempty"`
+	FilePath       *string        `json:"file_path,omitempty"`
+	Classification *string        `json:"classification,omitempty"`
+	Owner          *model.UserRef `json:"owner,omitempty"`
+}
+
+// GrantSubject 是授权响应中的受益人视图（spec GrantSubject）：display_name/username
+// 查询时按当前记录解析（user.display_name 或 group.name；username 仅 user）。
+type GrantSubject struct {
+	Type        string    `json:"type"`
+	ID          uuid.UUID `json:"id"`
+	DisplayName *string   `json:"display_name,omitempty"`
+	Username    *string   `json:"username,omitempty"`
+}
+
+// Grant 是 API 响应中的授权视图（spec Grant；decided_at/decided_by/created_by 仅存在时返回）。
+// 资源顺序保持创建时的 ordinal 顺序；名称按当前记录解析，不存快照、不用于授权裁决。
 type Grant struct {
-	GrantID   uuid.UUID      `json:"grant_id"`
-	Resources []ResourceRef  `json:"resources"`
-	Subject   SubjectRef     `json:"subject"`
-	Action    string         `json:"action"`
-	State     string         `json:"state"`
-	Purpose   string         `json:"purpose"`
-	CreatedAt time.Time      `json:"created_at"`
-	ExpiresAt *time.Time     `json:"expires_at,omitempty"`
-	DecidedAt *time.Time     `json:"decided_at,omitempty"`
-	DecidedBy *model.UserRef `json:"decided_by,omitempty"`
+	GrantID       uuid.UUID       `json:"grant_id"`
+	Resources     []GrantResource `json:"resources"`
+	Subject       GrantSubject    `json:"subject"`
+	Action        string          `json:"action"`
+	State         string          `json:"state"`
+	Purpose       string          `json:"purpose"`
+	CreatedAt     time.Time       `json:"created_at"`
+	ExpiresAt     *time.Time      `json:"expires_at,omitempty"`
+	DecidedAt     *time.Time      `json:"decided_at,omitempty"`
+	DecidedBy     *model.UserRef  `json:"decided_by,omitempty"`
+	CreatedBy     *model.UserRef  `json:"created_by,omitempty"`
+	RequestedDays *int            `json:"requested_days,omitempty"`
 }
 
 // CreateRequest 是创建授权/提交申请的输入（JSON 字段与 GrantCreateRequest 对齐）。
@@ -124,49 +149,97 @@ func (s *Service) defaultDays() int {
 
 // resolvedResource 是创建/审批/撤销时解析出的资源（带项目与文件上下文，供 policy 复用）。
 type resolvedResource struct {
-	Ref            ResourceRef
-	Project        *model.Project
-	File           *model.File // 仅文件级资源非 nil
-	Classification string
+	Ref              ResourceRef
+	Project          *model.Project
+	File             *model.File // 仅文件级资源非 nil
+	Classification   string
+	OwnerDisplayName string // 项目所有者当前显示名（响应视图 owner 用）
 	// ProjectMixedClassification 仅项目级资源使用：项目当前 present 文件集合含多种密级
 	// （或与 project_max_classification 不一致），普通批量 view/fetch_raw 不得一笔覆盖。
 	ProjectMixedClassification bool
 }
 
-// grantRecord 是服务内部加载的完整授权记录（含资源、审批人显示名与 owner 信息）。
+// grantRecord 是服务内部加载的完整授权记录（含资源、受益人/创建者/审批人显示名与 owner 信息）。
 type grantRecord struct {
-	GrantID          uuid.UUID
-	SubjectType      string
-	SubjectID        uuid.UUID
-	Action           string
-	State            string
-	Purpose          string
-	CreatedBy        uuid.UUID
-	RequestedDays    int
-	PendingExpiresAt *time.Time
-	ExpiresAt        *time.Time
-	DecidedAt        *time.Time
-	DecidedBy        *uuid.UUID
-	DecidedByName    *string
-	CreatedAt        time.Time
-	UpdatedAt        time.Time
-	Resources        []resolvedResource
+	GrantID            uuid.UUID
+	SubjectType        string
+	SubjectID          uuid.UUID
+	Action             string
+	State              string
+	Purpose            string
+	CreatedBy          uuid.UUID
+	RequestedDays      int
+	PendingExpiresAt   *time.Time
+	ExpiresAt          *time.Time
+	DecidedAt          *time.Time
+	DecidedBy          *uuid.UUID
+	DecidedByName      *string
+	CreatedByName      *string
+	SubjectDisplayName *string
+	SubjectUsername    *string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	Resources          []resolvedResource
+}
+
+// grantResourceView 构造资源响应视图：仅当调用方按当前策略可查看该资源时返回
+// project_id/project_name/file_path/classification/owner；不可见、hidden、已删除或
+// 已移出当前快照的资源只保留 type/id，避免借授权响应探测隐藏资源。
+func grantResourceView(r resolvedResource, actor *model.User, ug *policy.UserGrants) GrantResource {
+	out := GrantResource{Type: r.Ref.Type, ID: r.Ref.ID}
+	switch r.Ref.Type {
+	case model.ResourceTypeProject:
+		if r.Project == nil || r.Project.ProjectName == "" || !policy.CanSeeProject(actor, r.Project, ug) {
+			return out
+		}
+	case model.ResourceTypeFile:
+		if r.Project == nil || r.File == nil || r.Project.ProjectName == "" || !policy.CanSeeFile(actor, r.Project, r.File, ug) {
+			return out
+		}
+	default:
+		return out
+	}
+	pid := r.Project.ProjectID
+	projectName := r.Project.ProjectName
+	out.ProjectID = &pid
+	out.ProjectName = &projectName
+	if r.Ref.Type == model.ResourceTypeFile && r.File != nil && r.File.Path != "" {
+		filePath := r.File.Path
+		out.FilePath = &filePath
+	}
+	if r.Classification != "" {
+		cls := r.Classification
+		out.Classification = &cls
+	}
+	if r.Project.OwnerID != uuid.Nil && r.OwnerDisplayName != "" {
+		out.Owner = &model.UserRef{UserID: r.Project.OwnerID, DisplayName: r.OwnerDisplayName}
+	}
+	return out
 }
 
 // apiGrant 转换为 API 响应：pending 返回待审批到期时间；active 返回授权到期；
-// 终态返回最后到期时间（expires_at 优先，回退 pending_expires_at）。
-func (g *grantRecord) apiGrant() *Grant {
+// 终态返回最后到期时间（expires_at 优先，回退 pending_expires_at）。资源/受益人名称
+// 按当前记录解析；可见性以调用方当前授权（ug）与 policy 判定。
+func (g *grantRecord) apiGrant(actor *model.User, ug *policy.UserGrants) *Grant {
 	out := &Grant{
 		GrantID:   g.GrantID,
-		Resources: make([]ResourceRef, 0, len(g.Resources)),
-		Subject:   SubjectRef{Type: g.SubjectType, ID: g.SubjectID},
+		Resources: make([]GrantResource, 0, len(g.Resources)),
+		Subject:   GrantSubject{Type: g.SubjectType, ID: g.SubjectID},
 		Action:    g.Action,
 		State:     g.State,
 		Purpose:   g.Purpose,
 		CreatedAt: g.CreatedAt.UTC(),
 	}
 	for _, r := range g.Resources {
-		out.Resources = append(out.Resources, r.Ref)
+		out.Resources = append(out.Resources, grantResourceView(r, actor, ug))
+	}
+	if g.SubjectDisplayName != nil && *g.SubjectDisplayName != "" {
+		name := *g.SubjectDisplayName
+		out.Subject.DisplayName = &name
+	}
+	if g.SubjectUsername != nil && *g.SubjectUsername != "" {
+		username := *g.SubjectUsername
+		out.Subject.Username = &username
 	}
 	var expires *time.Time
 	switch g.State {
@@ -197,6 +270,13 @@ func (g *grantRecord) apiGrant() *Grant {
 			ref.DisplayName = *g.DecidedByName
 		}
 		out.DecidedBy = &ref
+	}
+	if g.CreatedByName != nil && *g.CreatedByName != "" {
+		out.CreatedBy = &model.UserRef{UserID: g.CreatedBy, DisplayName: *g.CreatedByName}
+	}
+	if g.RequestedDays >= 1 && g.RequestedDays <= 3650 {
+		days := g.RequestedDays
+		out.RequestedDays = &days
 	}
 	return out
 }
@@ -339,88 +419,147 @@ func isGroupMember(ctx context.Context, q store.DBTX, groupID, userID uuid.UUID)
 	return err == nil, err
 }
 
-// loadGrant 按 ID 加载授权记录（含资源、项目/文件上下文与审批人显示名）。
-// forUpdate=true 时对 grants 行加 FOR UPDATE 锁，用于审批/撤销/过期的串行化。
-func (s *Service) loadGrant(ctx context.Context, q store.DBTX, grantID uuid.UUID, forUpdate bool) (*grantRecord, error) {
-	query := `
+// grantRecordSelect 加载授权主记录并补充审批人/创建者/受益人的当前显示信息
+// （查询时按当前记录解析，不存快照；列表与单条加载共用）。
+const grantRecordSelect = `
 SELECT g.grant_id, g.subject_type, g.subject_id, g.action, g.state, g.purpose, g.created_by,
        g.requested_days, g.pending_expires_at, g.expires_at, g.decided_at, g.decided_by,
-       du.display_name, g.created_at, g.updated_at
+       du.display_name, g.created_at, g.updated_at,
+       cu.display_name,
+       su.display_name, su.username,
+       sg.name
 FROM grants g
 LEFT JOIN users du ON du.user_id = g.decided_by
-WHERE g.grant_id = $1`
-	if forUpdate {
-		query += ` FOR UPDATE OF g`
-	}
+LEFT JOIN users cu ON cu.user_id = g.created_by
+LEFT JOIN users su ON g.subject_type = 'user' AND su.user_id = g.subject_id
+LEFT JOIN groups sg ON g.subject_type = 'group' AND sg.group_id = g.subject_id`
+
+// scanGrantRecord 扫描 grantRecordSelect 的列并归一化时间与受益人显示名。
+func scanGrantRecord(row pgx.Row) (*grantRecord, error) {
 	g := &grantRecord{}
-	var decidedByName *string
-	err := q.QueryRow(ctx, query, grantID).Scan(
+	var decidedByName, createdByName, subjectDisplayName, subjectUsername, subjectGroupName *string
+	if err := row.Scan(
 		&g.GrantID, &g.SubjectType, &g.SubjectID, &g.Action, &g.State, &g.Purpose, &g.CreatedBy,
 		&g.RequestedDays, &g.PendingExpiresAt, &g.ExpiresAt, &g.DecidedAt, &g.DecidedBy,
 		&decidedByName, &g.CreatedAt, &g.UpdatedAt,
-	)
-	if err != nil {
+		&createdByName,
+		&subjectDisplayName, &subjectUsername,
+		&subjectGroupName,
+	); err != nil {
 		return nil, err
 	}
 	g.DecidedByName = decidedByName
+	g.CreatedByName = createdByName
+	if g.SubjectType == model.SubjectTypeGroup {
+		g.SubjectDisplayName = subjectGroupName
+		g.SubjectUsername = nil
+	} else {
+		g.SubjectDisplayName = subjectDisplayName
+		g.SubjectUsername = subjectUsername
+	}
 	g.CreatedAt = g.CreatedAt.UTC()
 	g.UpdatedAt = g.UpdatedAt.UTC()
 	g.PendingExpiresAt = utcPtr(g.PendingExpiresAt)
 	g.ExpiresAt = utcPtr(g.ExpiresAt)
 	g.DecidedAt = utcPtr(g.DecidedAt)
+	return g, nil
+}
 
-	rows, err := q.Query(ctx, `
-SELECT resource_type, resource_id, project_id, file_id, classification
-FROM grant_resources
-WHERE grant_id = $1
-ORDER BY ordinal, resource_type, resource_id`, grantID)
+// grantResourcesSelect 批量加载授权资源及其项目/文件上下文与项目 owner 显示名。
+// LEFT JOIN 保证已删除/缺失记录仍返回资源 type/id（名称在响应视图中按可见性省略）。
+const grantResourcesSelect = `
+SELECT gr.grant_id, gr.resource_type, gr.resource_id, gr.project_id, gr.file_id, gr.classification,
+       p.project_id, p.connector_id, p.project_name, p.owner_id, pu.display_name, p.discoverability,
+       f.file_id, f.project_id, f.path, f.discoverability, f.present
+FROM grant_resources gr
+LEFT JOIN projects p ON p.project_id = gr.project_id
+LEFT JOIN users pu ON pu.user_id = p.owner_id
+LEFT JOIN files f ON f.file_id = gr.file_id
+WHERE gr.grant_id = ANY($1::uuid[])
+ORDER BY gr.grant_id, gr.ordinal, gr.resource_type, gr.resource_id`
+
+// loadGrantResources 按授权 ID 批量加载资源（避免逐条 N+1）；返回按授权分组的资源列表，
+// 组内保持 ordinal 顺序。
+func loadGrantResources(ctx context.Context, q store.DBTX, grantIDs []uuid.UUID) (map[uuid.UUID][]resolvedResource, error) {
+	out := make(map[uuid.UUID][]resolvedResource, len(grantIDs))
+	if len(grantIDs) == 0 {
+		return out, nil
+	}
+	rows, err := q.Query(ctx, grantResourcesSelect, grantIDs)
 	if err != nil {
 		return nil, err
 	}
-	type rawResource struct {
-		rt     string
-		rid    uuid.UUID
-		pid    uuid.UUID
-		fileID *uuid.UUID
-		cls    string
-	}
-	var raw []rawResource
+	defer rows.Close()
 	for rows.Next() {
-		var r rawResource
-		if err := rows.Scan(&r.rt, &r.rid, &r.pid, &r.fileID, &r.cls); err != nil {
-			rows.Close()
+		var (
+			grantID    uuid.UUID
+			rt         string
+			rid        uuid.UUID
+			pid        uuid.UUID
+			fileID     *uuid.UUID
+			cls        string
+			pID        *uuid.UUID
+			pConn      *uuid.UUID
+			pName      *string
+			pOwner     *uuid.UUID
+			pOwnerName *string
+			pDisc      *string
+			fID        *uuid.UUID
+			fProject   *uuid.UUID
+			fPath      *string
+			fDisc      *string
+			fPresent   *bool
+		)
+		if err := rows.Scan(&grantID, &rt, &rid, &pid, &fileID, &cls,
+			&pID, &pConn, &pName, &pOwner, &pOwnerName, &pDisc,
+			&fID, &fProject, &fPath, &fDisc, &fPresent); err != nil {
 			return nil, err
 		}
-		raw = append(raw, r)
+		r := resolvedResource{Ref: ResourceRef{Type: rt, ID: rid}, Classification: cls}
+		if pID != nil && pConn != nil && pName != nil && pOwner != nil && pDisc != nil {
+			r.Project = &model.Project{
+				ProjectID: *pID, ConnectorID: *pConn, ProjectName: *pName, OwnerID: *pOwner, Discoverability: *pDisc,
+			}
+			if pOwnerName != nil {
+				r.OwnerDisplayName = *pOwnerName
+			}
+		} else {
+			// grant_resources.project_id 有 FK 约束，正常不会发生；保持健壮（无名称可解析）。
+			r.Project = &model.Project{ProjectID: pid}
+		}
+		if rt == model.ResourceTypeFile && fileID != nil {
+			if fID != nil && fProject != nil && fPath != nil && fDisc != nil && fPresent != nil {
+				r.File = &model.File{
+					FileID: *fID, ProjectID: *fProject, Path: *fPath, Discoverability: *fDisc, Present: *fPresent,
+				}
+			} else {
+				r.File = &model.File{FileID: *fileID, ProjectID: pid}
+			}
+		}
+		out[grantID] = append(out[grantID], r)
 	}
 	if err := rows.Err(); err != nil {
-		rows.Close()
 		return nil, err
 	}
-	rows.Close()
+	return out, nil
+}
 
-	for _, rr := range raw {
-		proj, err := loadProject(ctx, q, rr.pid)
-		if err != nil {
-			return nil, err
-		}
-		if proj == nil {
-			// grant_resources.project_id 有 FK 约束，正常不会发生；保持健壮。
-			proj = &model.Project{ProjectID: rr.pid}
-		}
-		r := resolvedResource{Ref: ResourceRef{Type: rr.rt, ID: rr.rid}, Project: proj, Classification: rr.cls}
-		if rr.rt == model.ResourceTypeFile && rr.fileID != nil {
-			f, err := loadFile(ctx, q, *rr.fileID)
-			if err != nil {
-				return nil, err
-			}
-			if f == nil {
-				f = &model.File{FileID: *rr.fileID, ProjectID: rr.pid}
-			}
-			r.File = f
-		}
-		g.Resources = append(g.Resources, r)
+// loadGrant 按 ID 加载授权记录（含资源、项目/文件上下文与受益人/创建者/审批人显示名）。
+// forUpdate=true 时对 grants 行加 FOR UPDATE 锁，用于审批/撤销/过期的串行化。
+func (s *Service) loadGrant(ctx context.Context, q store.DBTX, grantID uuid.UUID, forUpdate bool) (*grantRecord, error) {
+	query := grantRecordSelect + ` WHERE g.grant_id = $1`
+	if forUpdate {
+		query += ` FOR UPDATE OF g`
 	}
+	g, err := scanGrantRecord(q.QueryRow(ctx, query, grantID))
+	if err != nil {
+		return nil, err
+	}
+	resources, err := loadGrantResources(ctx, q, []uuid.UUID{grantID})
+	if err != nil {
+		return nil, err
+	}
+	g.Resources = resources[grantID]
 	return g, nil
 }
 

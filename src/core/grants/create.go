@@ -458,5 +458,5 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 		s.logError("commit create grant failed", err)
 		return nil, apperr.FromCode(apperr.CodeInternalError)
 	}
-	return created.apiGrant(), nil
+	return created.apiGrant(actor, ug), nil
 }

@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/original-coding/feedstock/src/core/apperr"
@@ -99,12 +100,34 @@ type connectorCreateResponse struct {
 	Credential string `json:"credential"`
 }
 
+// connectorCreateRequest 是 /connectors/create 的可选请求体（spec ConnectorCreateRequest）。
+// Name 用 RawMessage 以便区分“未提供”与显式 null/非字符串（后者按非法 name 返回 422）。
+type connectorCreateRequest struct {
+	Name json.RawMessage `json:"name"`
+}
+
+// handleConnectorCreate 实现 POST /connectors/create：可选请求体 {name}；空 body/{} 创建未命名连接器；
+// 严格解码（未知字段/类型错误/尾随数据 → 422），名称校验与规整由 core 完成。
 func (s *Server) handleConnectorCreate(w http.ResponseWriter, r *http.Request) {
 	actor := s.requireUser(r)
 	if actor == nil {
 		return
 	}
-	conn, credential, aerr := s.connectors.Create(r.Context(), actor)
+	var req connectorCreateRequest
+	if aerr := s.decodeOptionalJSON(r, &req); aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	var name *string
+	if len(req.Name) > 0 {
+		var parsed string
+		if isJSONNull(req.Name) || json.Unmarshal(req.Name, &parsed) != nil {
+			s.writeProblem(w, r, apperr.Validation(apperr.FieldError{Field: "name", Message: "must be a string"}))
+			return
+		}
+		name = &parsed
+	}
+	conn, credential, aerr := s.connectors.Create(r.Context(), actor, name)
 	if aerr != nil {
 		s.writeProblem(w, r, aerr)
 		return

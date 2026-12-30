@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/original-coding/feedstock/src/core/app"
 	"github.com/original-coding/feedstock/src/core/apperr"
 	"github.com/original-coding/feedstock/src/core/model"
+	"github.com/original-coding/feedstock/src/core/policy"
 )
 
 // grantScopeSQL 是授权列表的非管理员可见范围（$1=调用者 user_id，$2=now）：
@@ -66,15 +69,9 @@ const grantScopeSQL = `(
     )
 )`
 
-const listGrantSelect = `
-SELECT g.grant_id, g.subject_type, g.subject_id, g.action, g.state, g.purpose, g.created_by,
-       g.requested_days, g.pending_expires_at, g.expires_at, g.decided_at, g.decided_by,
-       du.display_name, g.created_at, g.updated_at
-FROM grants g
-LEFT JOIN users du ON du.user_id = g.decided_by`
-
 // List 实现 POST /grants/list：先惰性持久化到期授权（并写 grant.expire 审计），再按
 // 调用方权限范围与过滤条件（全部 AND）返回授权；按 created_at 倒序、grant_id 倒序。
+// 资源/受益人/创建者名称在查询时按当前记录解析；资源名称仅对调用方当前可查看的资源返回。
 func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter) ([]Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -124,7 +121,7 @@ func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter
 	if len(where) > 0 {
 		whereSQL = " WHERE " + strings.Join(where, " AND ")
 	}
-	query := listGrantSelect + whereSQL + ` ORDER BY g.created_at DESC, g.grant_id DESC`
+	query := grantRecordSelect + whereSQL + ` ORDER BY g.created_at DESC, g.grant_id DESC`
 
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
@@ -133,23 +130,12 @@ func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter
 	}
 	records := []*grantRecord{}
 	for rows.Next() {
-		g := &grantRecord{}
-		var decidedByName *string
-		if err := rows.Scan(
-			&g.GrantID, &g.SubjectType, &g.SubjectID, &g.Action, &g.State, &g.Purpose, &g.CreatedBy,
-			&g.RequestedDays, &g.PendingExpiresAt, &g.ExpiresAt, &g.DecidedAt, &g.DecidedBy,
-			&decidedByName, &g.CreatedAt, &g.UpdatedAt,
-		); err != nil {
+		g, err := scanGrantRecord(rows)
+		if err != nil {
 			rows.Close()
 			s.logError("scan grant row failed", err)
 			return nil, apperr.FromCode(apperr.CodeInternalError)
 		}
-		g.DecidedByName = decidedByName
-		g.CreatedAt = g.CreatedAt.UTC()
-		g.UpdatedAt = g.UpdatedAt.UTC()
-		g.PendingExpiresAt = utcPtr(g.PendingExpiresAt)
-		g.ExpiresAt = utcPtr(g.ExpiresAt)
-		g.DecidedAt = utcPtr(g.DecidedAt)
 		records = append(records, g)
 	}
 	if err := rows.Err(); err != nil {
@@ -159,32 +145,26 @@ func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter
 	}
 	rows.Close()
 
-	// 关闭结果集后再加载资源，避免在持有连接池连接时再取第二条连接。
+	// 关闭结果集后再批量加载资源，避免在持有连接池连接时再取第二条连接；同时加载
+	// 调用方当前有效授权，用于判定资源名称是否可见（policy 复用）。
+	grantIDs := make([]uuid.UUID, 0, len(records))
+	for _, g := range records {
+		grantIDs = append(grantIDs, g.GrantID)
+	}
+	resources, err := loadGrantResources(ctx, s.pool, grantIDs)
+	if err != nil {
+		s.logError("list grant resources failed", err)
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
+	ug, err := policy.LoadUserGrants(ctx, s.pool, actor.UserID, now)
+	if err != nil {
+		s.logError("list grants load actor grants failed", err)
+		return nil, apperr.FromCode(apperr.CodeInternalError)
+	}
 	out := make([]Grant, 0, len(records))
 	for _, g := range records {
-		resRows, err := s.pool.Query(ctx, `
-SELECT resource_type, resource_id FROM grant_resources
-WHERE grant_id = $1 ORDER BY ordinal, resource_type, resource_id`, g.GrantID)
-		if err != nil {
-			s.logError("list grant resources failed", err)
-			return nil, apperr.FromCode(apperr.CodeInternalError)
-		}
-		for resRows.Next() {
-			var ref ResourceRef
-			if err := resRows.Scan(&ref.Type, &ref.ID); err != nil {
-				resRows.Close()
-				s.logError("scan grant resource failed", err)
-				return nil, apperr.FromCode(apperr.CodeInternalError)
-			}
-			g.Resources = append(g.Resources, resolvedResource{Ref: ref})
-		}
-		if err := resRows.Err(); err != nil {
-			resRows.Close()
-			s.logError("iterate grant resources failed", err)
-			return nil, apperr.FromCode(apperr.CodeInternalError)
-		}
-		resRows.Close()
-		out = append(out, *g.apiGrant())
+		g.Resources = resources[g.GrantID]
+		out = append(out, *g.apiGrant(actor, ug))
 	}
 	return out, nil
 }

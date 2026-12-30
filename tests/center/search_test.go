@@ -187,7 +187,7 @@ func TestSearchNoQuerySortingPaginationFilters(t *testing.T) {
 	}
 	catalogAssertKeys(t, res.Body, "schema_version", "items", "page", "page_size", "total")
 	catalogAssertKeys(t, raw.Items[0],
-		"project_id", "connector_id", "connector_online", "project_name", "project_summary", "tags",
+		"project_id", "connector_id", "connector_online", "connector_owner", "project_name", "project_summary", "tags",
 		"project_max_classification", "owner", "updated_at", "matched_files", "access_summary")
 	if strings.Contains(res.Text(), `"matched_by"`) {
 		t.Errorf("no-q response must not include matched_by: %s", res.Text())

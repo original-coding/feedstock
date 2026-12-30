@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/original-coding/feedstock/src/internal/connector/app"
 	"github.com/original-coding/feedstock/src/internal/connector/config"
+	"github.com/original-coding/feedstock/src/internal/connector/mcp"
 )
 
 const usage = `feedstock-connector
@@ -93,10 +95,20 @@ func runServe(args []string) int {
 		return 2
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	absoluteConfigPath, err := filepath.Abs(configPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "error: unable to resolve config path")
+		return 2
+	}
+	mcpHandler, err := mcp.NewHandler(cfg, filepath.Dir(absoluteConfigPath), logger)
+	if err != nil {
+		logger.Error("failed to initialize local MCP", "error", err.Error())
+		return 1
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	handle, err := app.Start(ctx, cfg, app.Options{Logger: logger})
+	handle, err := app.Start(ctx, cfg, app.Options{Logger: logger, MCPHandler: mcpHandler})
 	if err != nil {
 		logger.Error("failed to start connector", "error", err.Error())
 		return 1

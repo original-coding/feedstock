@@ -65,7 +65,7 @@
 | 数据治理 SKILL | `.agents/skills/feedstock-data-governance/SKILL.md` frontmatter `version` | 技能包应用版本 |
 
 - **发布版本**统一为 `<应用版本>-<短提交>`；短提交取 git commit 的前 9 位。例如 `0.2.0-1a2b3c4d5`。
-- 构建/发布元数据（中心 `RELEASE-INFO`、连接器 `BUILD-INFO.json`/容器包 `RELEASE-INFO`、SKILL 包 `RELEASE-INFO`）同时记录 `version`（应用版本）、`release_version`（发布版本）、`project_version`（项目版本）与 `commit`（完整提交）。
+- 构建/发布元数据（中心 `RELEASE-INFO`、连接器与容器包 `RELEASE-INFO`、SKILL 包 `RELEASE-INFO`）同时记录 `version`（应用版本）、`release_version`（发布版本）、`project_version`（项目版本）与 `commit`（完整提交）；连接器包另附 `SHA256SUMS` 校验包内文件。
 - 中心/连接器安装包、容器离线包、SKILL 包的归档名使用发布版本；构建主机镜像标签也使用发布版本。中心/连接器安装器的 `SOURCE_VERSION` 记录发布版本，`SOURCE_APP_VERSION` 记录应用版本；安装输出同时展示应用版本、发布版本与 commit。
 - 连接器运行时 `--version`、全局 CLI/实例控制入口 `--version` 与 agent 工具 `--version` 输出发布版本；连接器配置的默认 `software_version` 使用发布版本。本地 MCP 的 `serverInfo.version` 仍跟随连接器的应用版本（当前 `0.2.0`），以保证 MCP 契约示例稳定。
 - `web/package.json`、`src/embedding/pyproject.toml` 与 `src/sdk/package.json` 是内部组件/库版本来源，各自独立；中心离线镜像包属于中心应用，其归档名以中心应用发布版本为准，不以这些组件版本命名。

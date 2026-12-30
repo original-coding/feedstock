@@ -31,3 +31,10 @@
 - 包版本：`0.2.0-1deb21460`（HEAD 含 Go TTY 修复后的已提交快照）
 - 结果：**通过 173 / 失败 0**
 - 覆盖：包完整性/受管参数门禁；首次安装与权限；全局 CLI/指针；status/info/mcp config/logs；同目录升级保留 data/、身份、PAT；`--reconfigure` 换端口；CLI 冲突与旧 marker；**旧 Node 同目录布局升级（安全停止旧进程、清理 dist/runtime/旧 helper/skills/.download-tmp、保留 data）**；fake root 系统信任安装/失败继续；卸载保留数据、多实例、`--purge-data`、CLI/指针清理。
+
+## 容器离线包安装器验证
+
+- 命令（项目 Python 3.12 工具链）：`bash tests/connector/test-container-install.sh`（真实 Docker + fake 中心，隔离项目/目录/端口）
+- 包版本：`0.2.0-d941acdd0`（HEAD 含容器 setup 暂存输入文件/uid 修复）
+- 结果：**通过 100 / 失败 0**
+- 覆盖：容器包首次安装（bootstrap one-shot setup 暂存密码文件、`/data` 视图、非 root、host 网络、三二进制/无 Node、健康与在线）、升级保留 data/身份/PAT、`--reconfigure` 换端口、stop/start、卸载保留 data/不删镜像、全局 CLI/指针清理。

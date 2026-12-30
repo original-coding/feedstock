@@ -58,6 +58,7 @@ func (b *syncBuffer) String() string {
 }
 
 type recordedCenterRequest struct {
+	Ctx       context.Context
 	Path      string
 	Query     url.Values
 	Body      any
@@ -98,12 +99,13 @@ func (f *fakeCenter) respond(path string, res *CenterResponse) {
 	f.route(path, func(recordedCenterRequest) (*CenterResponse, error) { return res, nil })
 }
 
-func (f *fakeCenter) Post(_ context.Context, pat, suffix string, query url.Values, body any, requestID string) (*CenterResponse, error) {
+func (f *fakeCenter) Post(ctx context.Context, pat, suffix string, query url.Values, body any, requestID string) (*CenterResponse, error) {
 	var bodyRaw []byte
 	if body != nil {
 		bodyRaw, _ = json.Marshal(body)
 	}
 	record := recordedCenterRequest{
+		Ctx:       ctx,
 		Path:      suffix,
 		Query:     cloneValues(query),
 		Body:      body,
@@ -152,15 +154,16 @@ func (f *fakeCenter) reset() {
 }
 
 type envOptions struct {
-	center      *fakeCenter
-	dir         string
-	patFile     string
-	writePAT    bool
-	patContent  string
-	configure   func(*config.Config, string)
-	logger      *slog.Logger
-	handlerOpts []Option
-	mcpPort     int
+	center          *fakeCenter
+	dir             string
+	patFile         string
+	writePAT        bool
+	patContent      string
+	configure       func(*config.Config, string)
+	logger          *slog.Logger
+	handlerOpts     []Option
+	mcpPort         int
+	useConfigCenter bool
 }
 
 type testEnv struct {
@@ -213,7 +216,7 @@ func newTestEnv(t *testing.T, opts ...func(*envOptions)) *testEnv {
 		}
 	}
 	center := options.center
-	if center == nil {
+	if center == nil && !options.useConfigCenter {
 		center = newFakeCenter()
 	}
 	cfg := testConfig(dir)
@@ -228,7 +231,10 @@ func newTestEnv(t *testing.T, opts ...func(*envOptions)) *testEnv {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(logs, nil))
 	}
-	handlerOpts := []Option{WithCenter(center), WithPATFile(patFile)}
+	handlerOpts := []Option{WithPATFile(patFile)}
+	if center != nil {
+		handlerOpts = append([]Option{WithCenter(center)}, handlerOpts...)
+	}
 	handlerOpts = append(handlerOpts, options.handlerOpts...)
 	handler, err := NewHandler(cfg, dir, logger, handlerOpts...)
 	if err != nil {
@@ -249,6 +255,10 @@ func newTestEnv(t *testing.T, opts ...func(*envOptions)) *testEnv {
 
 func itoa(value int) string {
 	return strconv.Itoa(value)
+}
+
+func (e *testEnv) reset() {
+	e.center.reset()
 }
 
 func (e *testEnv) host() string {

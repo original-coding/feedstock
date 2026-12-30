@@ -105,7 +105,7 @@ func runServe(args []string) int {
 		fmt.Fprintln(os.Stderr, "error: unable to resolve config path")
 		return 2
 	}
-	mcpHandler, err := mcp.NewHandler(cfg, filepath.Dir(absoluteConfigPath), logger)
+	mcpHandler, err := mcp.NewHandler(cfg, filepath.Dir(absoluteConfigPath), logger, mcp.WithVersion(appVersion))
 	if err != nil {
 		logger.Error("failed to initialize local MCP", "error", err.Error())
 		return 1

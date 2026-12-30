@@ -31,11 +31,6 @@ const (
 	WWWAuthenticate = `Bearer realm="feedstock-mcp"`
 )
 
-const (
-	mcpServerName  = "feedstock_mcp"
-	mcpServerTitle = "feedstock MCP"
-)
-
 //go:embed contract/tools.json
 var toolsJSON []byte
 

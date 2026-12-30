@@ -98,8 +98,6 @@ func NewHandler(cfg *config.Config, dataDir string, logger *slog.Logger, opts ..
 			return nil, errors.New("mcp: data directory is required")
 		}
 		patFile = filepath.Join(dataDir, "secrets", "pat.txt")
-	} else if dataDir == "" {
-		// PAT location is explicit; dataDir is not required.
 	}
 	center := options.center
 	if center == nil {

@@ -448,7 +448,7 @@ func parseRFC3339(raw string) (epochSeconds int64, nanos int64, fraction string,
 		if offsetHour > 23 || offsetMinute > 59 {
 			return 0, 0, "", false
 		}
-		offsetMinutes = (offsetHour*60 + offsetMinute) * 1
+		offsetMinutes = offsetHour*60 + offsetMinute
 		if match[9] == "-" {
 			offsetMinutes = -offsetMinutes
 		}

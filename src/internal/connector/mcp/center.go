@@ -17,7 +17,10 @@ import (
 	"unicode/utf8"
 )
 
-const maxCenterResponseBytes = 64 * 1024 * 1024
+// maxCenterResponseBytes bounds a center response body; a larger body is treated
+// as an incomplete center response (mcp.center_unreachable). It is a variable only
+// so tests can exercise the boundary without transferring 64 MiB.
+var maxCenterResponseBytes = 64 * 1024 * 1024
 
 // ErrCenterUnreachable reports that no complete HTTP response was received from
 // the center (DNS/TCP/TLS failure, timeout, aborted body or oversized body).
@@ -136,7 +139,7 @@ func (c *HTTPCenterClient) Post(ctx context.Context, pat, suffix string, query u
 		return nil, ErrCenterUnreachable
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCenterResponseBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxCenterResponseBytes)+1))
 	if err != nil {
 		return nil, ErrCenterUnreachable
 	}

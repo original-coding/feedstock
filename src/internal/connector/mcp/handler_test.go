@@ -25,14 +25,20 @@ func TestPathMethodAndQueryRouting(t *testing.T) {
 	// Only the exact /mcp path is served.
 	for _, path := range []string{"/mcp/", "/mcp/extra", "/other", "/", "/v1/projects/ingest", "/v1/files/content", "/health"} {
 		rec := env.serve(env.newRequest(http.MethodPost, path, []byte(`{}`)))
-		expectProblem(t, rec, http.StatusNotFound, "resource.not_found")
+		body := expectProblem(t, rec, http.StatusNotFound, "resource.not_found")
+		if body["title"] != "Resource not found" {
+			t.Fatalf("404 problem title: got %v", body["title"])
+		}
 	}
 
 	// Non-POST methods return 405 + Allow: POST, including HEAD and OPTIONS.
 	for _, method := range []string{http.MethodGet, http.MethodDelete, http.MethodOptions, http.MethodPut, http.MethodPatch, http.MethodHead} {
 		request := env.newRequest(method, Path, nil)
 		rec := env.serve(request)
-		expectProblem(t, rec, http.StatusMethodNotAllowed, "mcp.method_not_allowed")
+		body := expectProblem(t, rec, http.StatusMethodNotAllowed, "mcp.method_not_allowed")
+		if body["title"] != "Method not allowed" {
+			t.Fatalf("405 problem title: got %v", body["title"])
+		}
 		expectHeader(t, rec, "Allow", "POST")
 		if got := headerOf(rec, "WWW-Authenticate"); got != "" {
 			t.Fatalf("405 must not carry WWW-Authenticate, got %q", got)

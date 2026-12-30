@@ -218,7 +218,7 @@ func toolSearchProjects(ctx context.Context, center CenterClient, pat string, ar
 	if err != nil {
 		return unreachableOutcome(rid)
 	}
-	if res.XRequestID != "" {
+	if validRequestID(res.XRequestID) {
 		rid = res.XRequestID
 	}
 	if res.Status != 200 {
@@ -251,7 +251,7 @@ func toolGetProject(ctx context.Context, center CenterClient, pat string, args m
 	if err != nil {
 		return unreachableOutcome(rid)
 	}
-	if res.XRequestID != "" {
+	if validRequestID(res.XRequestID) {
 		rid = res.XRequestID
 	}
 	if res.Status != 200 {
@@ -334,7 +334,7 @@ func toolRequestAccess(ctx context.Context, center CenterClient, pat string, arg
 	if err != nil {
 		return unreachableOutcome(rid)
 	}
-	if meRes.XRequestID != "" {
+	if validRequestID(meRes.XRequestID) {
 		rid = meRes.XRequestID
 	}
 	if meRes.Status != 200 {
@@ -359,7 +359,7 @@ func toolRequestAccess(ctx context.Context, center CenterClient, pat string, arg
 	if err != nil {
 		return unreachableOutcome(rid)
 	}
-	if res.XRequestID != "" {
+	if validRequestID(res.XRequestID) {
 		rid = res.XRequestID
 	}
 	if res.Status != 200 && res.Status != 201 {

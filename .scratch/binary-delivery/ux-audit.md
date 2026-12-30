@@ -101,7 +101,7 @@
 | W-23 | `web/src/pages/AuditPage.tsx:426-431` | 页脚明确写“未找到对应记录时仅展示 ID”和完整字段名清单；当前实现只补了 `actor.username`/`resource.group_name` | P0 文案（补字段后应更新） | A3 落地后改为“名称由服务端对可见事件按当前记录解析；未解析时在技术详情显示 ID”；字段清单可保留为技术说明。 |
 | W-24 | `web/src/pages/AuditPage.tsx:148-155`；`web/src/types.ts:266-276` | `hasFilters` 只认 `actor_id`/`resource_id` 等；没有“按操作者用户名”或“按资源选择”的筛选路径；普通用户也不能调用 `/users/list` 做选择器 | P0/P1 输入 | 最小：保留高级 ID 输入并折叠；建议低成本加 `actor_username`（A3）和“从当前可见事件/候选列表选择操作者”（A4 可选 `/audit/actors`）；资源筛选可用可见项目选择器预填 `resource_id`，不可见/已删除资源仍走高级 ID。 |
 
-> 注：`AuditPage.tsx:191-228` 的两个输入框是 Web 端仅有的两个 `placeholder` 明确写“UUID/ID”的输入点之一；另一个是 `GrantsPage.tsx:236`。
+> 注：`AuditPage.tsx:191-228` 的两个输入框 + `GrantsPage.tsx:236` 的资源 ID 输入框，是 `web/src` 中仅有的三个在 placeholder 中明确写“UUID/ID”的输入点。
 
 ### 3.4 数据管理、发现与项目详情
 
@@ -126,7 +126,7 @@
 | W-43 | `web/src/pages/ConnectorsPage.tsx:151`；`web/src/pages/ConnectorsPage.tsx:59-72` | “创建连接器”一键调用 `/connectors/create`，未收集名称；空态引导用户复制 `connector_id` 到配置 | P0/P1 交互 | 创建请求支持可选 `name`：Web 可沿用一键创建并自动命名（如“<显示名> 的连接器”），或弹出预填名称的小弹窗；`setup` 自动用主机名命名。保持凭据一次性展示不变。 |
 | W-44 | `web/src/pages/GroupsPage.tsx:299-316` | 组卡片 badges 中直接展示 `ID {group_id}`（完整 UUID），所有登录用户可见 | P0 展示 | 从主卡片移除；放 `title`/技术详情/复制；组名+负责人+创建时间已足够定位。 |
 | W-45 | `web/src/pages/GroupsPage.tsx:360-383` | 成员行在 `显示名 @用户名` 后直接显示 `member.user_id` 完整 UUID | P0 展示 | 移除主行 UUID；放 tooltip/技术详情；`data-user-id` 保留供测试/操作；按姓名/用户名搜索添加保持不变。 |
-| W-46 | `web/src/pages/GroupsPage.tsx:501-505`；`web/src/pages/UsersPage.tsx:374-378` | 编辑用户组弹窗副标题 `组 ID：<uuid>`；编辑用户弹窗副标题 `用户 ID：<uuid>`（均仅管理员） | P2 调试/技术信息 | 从副标题移除，或移到弹窗内“技术信息”；管理员排障仍可在用户/组管理外的技术详情复制。 |
+| W-46 | `web/src/pages/GroupsPage.tsx:501-505`；`web/src/pages/UsersPage.tsx:374-378` | 编辑用户组弹窗副标题 `组 ID：<uuid>`；编辑用户弹窗副标题 `用户 ID：<uuid>`（均仅管理员） | P2 调试/技术信息 | 从副标题移除，或移到弹窗内“技术信息”；管理员排障可通过 API/技术详情获取，不必占据弹窗标题。 |
 | W-47 | `web/src/pages/PatsPage.tsx:311` | 个人令牌创建成功提示中包含原始 `expires_at` ISO 时间（`（${secret.pat.expires_at}）`）；PAT 列表不显示 `pat_id`，无 UUID 输入 | P2 调试 | 可去掉原始 ISO，仅保留本地格式化时间；PAT 页面其余符合要求，无需改。 |
 | W-48 | `web/src/pages/LoginPage.tsx`、`ChangePasswordPage.tsx`、`OAuthCallbackPage.tsx` | 登录、改密、PKCE 回调无 UUID/ID 输入或展示；只有用户名/密码/状态 | 通过 | 无需改动。 |
 | W-49 | `web/src/components/FileAccessActions.tsx`、`DownloadProvider.tsx`、`lib/download.ts` | 下载按钮/校验流程不要求 UUID；错误 Toast 展示 code/摘要；下载文件名回退可能为 `file-<id>`（`download.ts:109`，仅连接器/路径均缺文件名时） | 通过 / P2 边缘 | 正常路径无 UUID；`file-<id>` 回退可保留为边缘兜底，不必改。 |
@@ -142,8 +142,8 @@
 | S-03 | `2145-2177,2182-2196` | TLS 默认自动签发，但仍询问“TLS 证书来源”（自动/已有/复用）；选已有证书后再问证书/私钥路径 | P1 高级流程 | 默认自动申请，不提问；仅在显式传 `--tls-cert-file/--tls-key-file` 时走已有证书路径；已有配置中的证书自动复用。 |
 | S-04 | `1409-1434,1378,1459,2127` | CA 来源选择（下载/文件/系统）+ 指纹核对 `输入该指纹或 yes` + 系统信任确认 | P1 安全确认（应保留） | 保留指纹核对与系统信任确认（不自动信任、不弱化）；默认下载+复用已有 CA/系统信任状态；指纹提示属于安全步骤，不列为 UUID 痛点。 |
 | S-05 | `2271-2341` | PAT 来源选择（登录创建/复用文件/粘贴）+ 文件路径 + 用户名/密码 + 强制改密两次输入 | P0 主流程（必要） | 保留“登录创建（默认）/ 复用已有 PAT 文件”两条主路径；粘贴 PAT 与文件路径作为高级/显式选择；用户名/密码/改密必要。若已有 `secrets/pat.txt` 则默认复用不再提问；登录后自动创建 PAT（默认名 `feedstock-connector-<hostname>`），不必再问 PAT 名称。 |
-| S-06 | `2125-2134`（系统信任）、`2284-2300`（PAT 来源）、`2228-2264`（身份）等 | 多处 `promptChoice` 默认选项编号/顺序在提示中呈现但未在问题里说明默认值（如 `连接器身份` 只有选项列表），文案与默认语义不够直观 | P2 文案 | 统一提示格式“问题（默认：X）”；选择列表显示 `[1]`/`[2]` 并明确默认项；避免内部字段名。 |
-| S-07 | 代码顺序：先身份/PAT 选择，后登录/创建 PAT，再校验 owner | 复用连接器的身份选择发生在认证之前，导致只能要 UUID；且登录路径先创建 PAT 再校验 owner，失败会留下 PAT | P1 实现/副作用 | 调整顺序：中心 URL → CA/系统信任 → 认证（已有 PAT 或登录）→ 列出/选择或新建连接器 → 校验 owner → 创建 PAT（登录路径）→ 自动签发证书 → 写配置/摘要；避免先产生 PAT 副作用。 |
+| S-06 | `776-800`（`promptChoice`）及多处调用 | `promptChoice` 已渲染 `[1]…[n]（默认 1）`，默认值本身可发现；但大量问题叠加后选项编号/默认项（如“复用已有连接器/新建连接器”“复用 PAT/登录创建”）对首次用户仍需逐个理解，且部分问题文案带内部字段名 | P2 文案 | 精简提示数量后统一中文标签与默认值说明；`listen_host`/`storage_dir` 等内部字段名只留在高级/帮助中。 |
+| S-07 | 代码顺序：先身份/PAT 选择，后登录/创建 PAT，再校验 owner | 复用连接器的身份选择发生在认证之前，导致只能要 UUID；登录路径虽先校验 owner 再建 PAT（`2380-2384`），但整体顺序仍无法在认证后列出连接器 | P1 实现/顺序 | 调整顺序：中心 URL → CA/系统信任 → 认证（已有 PAT 或登录）→ 列出/选择或新建连接器 → 校验 owner → 创建 PAT（登录路径）→ 自动签发证书 → 写配置/摘要；保证“先校验 owner 再创建 PAT”的既有约束不被破坏。 |
 | S-08 | `1801` 摘要、`2243/2416/2445` 输出、`docs/connector-setup.md:236-237` | 摘要/输出以完整 UUID 呈现连接器；`docs/connector-setup.md` 明示“显示新建的 connector_id” | P1 展示/文档 | 摘要显示连接器名称 + 所有者 + “ID 已写入 connector.json”；完整 ID 放“技术信息”或 `--json`；文档同步更新。 |
 
 **setup 高级字段默认推导建议表（详见 4.4）**
@@ -390,7 +390,7 @@ Grant:                    # 现有 required 不变；新增可选字段
 
 - **语义建议**：`resource.display_name` 为 best-effort 通用标签：user → 显示名；group → 组名；project → 项目名；file → `project_name / path`（或至少 path）；connector → 连接器名；pat → PAT 名称；grant/ticket 等其他资源类型可省略或后续补充。`group_name` 保留兼容，`display_name` 可同时填组名。
 - **可见性/隐私规则**：仅对 `audit/query` 已经返回的可见事件补充；不改变审计范围 SQL。资源名称仅当调用方按当前策略可查看该资源时返回（hidden/已删除资源不泄露名称/父项目；若事件本身可见但资源不可见，只保留现有 ID 字段）。`actor.display_name` 与既有 `actor.username` 同一范围；不对外开放用户枚举。
-- **筛选增补**：`POST /audit/query` 增加可选 `actor_username`（query/header 参数，`string`，按当前用户记录精确匹配 username，去空白；大小写规则在 spec 明确）；`actor_id`、`resource_id` 保留（高级/自动化）。`resource_type` 保持现有自由字符串枚举；是否新增 `resource_name` 不做（名称过滤会与可见性/索引耦合，最小不增）。
+- **筛选增补**：`POST /audit/query` 增加可选查询参数 `actor_username`（`string`，按当前用户记录精确匹配 username，去空白；大小写规则在 spec 明确）；`actor_id`、`resource_id` 保留（高级/自动化）。`resource_type` 保持现有自由字符串枚举；是否新增 `resource_name` 不做（名称过滤会与可见性/索引耦合，最小不增）。
 - **实现落点**：`src/core/audit/audit.go`（当前 join `users`+`groups`，扩展 join `projects`/`files`/`connectors`/`pats` 或按结果批量解析；`AuditEvent` 扫描/组装；`actor_username` 过滤条件）、`src/core/model/model.go`（`AuditActor`/`AuditResource` 新字段）、查询参数解析（`audit_routes.go`/handler）、测试。
 - **前端使用**：`types.ts`（AuditEvent/AuditFilters）、`AuditPage.tsx`（主列名称优先、技术详情原始 ID、`actor_username` 输入/可选选择器）；`docs/web.md:37,§8.2`、`docs/current.md:204`、`spec/README.md` 第 8 节。
 - **可选 A4（非最小必需）**：`POST /audit/actors`（只读、按可见审计范围去重，返回 `{type,id,username?,display_name?,connector_name?}`）用于审计操作者下拉选择器；不提供该端点时用 `actor_username` + 高级 ID 即可满足“主流程不要求 UUID”。是否做由 lead/产品定。

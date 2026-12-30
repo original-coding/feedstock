@@ -1536,6 +1536,9 @@ print_summary() {
 # ---------------------------------------------------------------------------
 main() {
   HOST_ARCH="$(host_arch)"
+  # 先计算宿主 uid/gid：容器安装的 data/ 属主与权限分支在 container_prepare 之前就要用到。
+  HOST_UID="$(id -u)"
+  HOST_GID="$(id -g)"
   parse_args "$@"
   validate_setup_args
   resolve_effective_trust_mode
@@ -1598,7 +1601,7 @@ main() {
   mkdir -p "$TARGET" 2>/dev/null || die "无法创建安装目录: $TARGET" "请检查权限，或使用可写的 --install-dir。"
   mkdir -p "$DATA_DIR" 2>/dev/null || die "无法创建数据目录: $DATA_DIR" "请检查安装目录权限后重试。"
   if [ "$PACKAGE_KIND" = "container" ]; then
-    if [ "$HOST_UID" -eq 0 ] || [ "$(id -u)" -eq 0 ]; then
+    if [ "$HOST_UID" -eq 0 ]; then
       chown 0:0 "$DATA_DIR" 2>/dev/null || true
       chmod 0770 "$DATA_DIR" || die "无法设置数据目录权限: $DATA_DIR" "请检查安装目录权限后重试。"
     else

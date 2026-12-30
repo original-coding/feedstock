@@ -85,7 +85,11 @@ command -v docker >/dev/null 2>&1 || { echo "FAIL: 需要 Docker（未找到 doc
 docker info >/dev/null 2>&1 || { echo "FAIL: Docker daemon 不可用（请启动 Docker 后重试）" >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "FAIL: 需要 Docker Compose 插件（docker compose）" >&2; exit 1; }
 
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/feedstock-connector-container-test.XXXXXX")" || exit 1
+# 默认为仓库内 tmp/ 下的隔离目录：Docker daemon 需能看到 bind mount 源（部分沙箱的 /tmp 为会话私有）。
+# 可用 CONNECTOR_TEST_TMPDIR 覆盖。
+WORK_ROOT="${CONNECTOR_TEST_TMPDIR:-$ROOT/tmp/connector-test-work}"
+mkdir -p "$WORK_ROOT" || exit 1
+WORK="$(mktemp -d "$WORK_ROOT/run.XXXXXX")" || exit 1
 export HOME="$WORK/home"
 export XDG_CONFIG_HOME="$WORK/xdg"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME"

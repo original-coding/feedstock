@@ -1,4 +1,5 @@
-﻿# feedstock 连接器托盘应用（Windows，当前用户；由连接器安装器安装为 <InstallDir>\app\feedstock-connector-tray.ps1）。
+﻿# feedstock-connector-managed: v1
+# feedstock 连接器托盘应用（Windows，当前用户；由连接器安装器安装为 <InstallDir>\app\feedstock-connector-tray.ps1）。
 # 启动并守护 app\bin\feedstock-connector.exe serve --config <data>\connector.json（后台、无控制台窗口），
 # 提供状态/日志/数据目录/重启/自启/MCP 信息/退出菜单。菜单中的状态与 MCP 信息通过控制入口调用 Go 二进制。
 # 不注册 Windows Service；不依赖 Node（pid/命令行归属核对兼容基线 Node 进程）。编码：UTF-8（带 BOM）+ CRLF。

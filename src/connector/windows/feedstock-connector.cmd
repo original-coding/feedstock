@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+rem feedstock-connector-managed: v1
 rem feedstock-connector command entry (package root / installed app directory).
 rem Forwards every argument to feedstock-connector.ps1 next to this script and returns its exit code.
 set "PS1=%~dp0feedstock-connector.ps1"

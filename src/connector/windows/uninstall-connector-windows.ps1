@@ -1,4 +1,5 @@
-﻿# feedstock 连接器 Windows 卸载脚本（当前用户安装）。
+﻿# feedstock-connector-managed: v1
+# feedstock 连接器 Windows 卸载脚本（当前用户安装）。
 # 交互模式先确认卸载，再询问是否同时清除数据目录（默认否）；非交互必须显式 -Yes；
 # -PurgeData 在非交互下配合 -Yes 删除安装目录内的 data\；交互模式仍会询问是否清除数据。
 # 清理动作交给 Go 二进制（停止托盘/连接器、清理 app\、入口、日志、旧 skills、全局 CLI/agent 工具、

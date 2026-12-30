@@ -14,6 +14,6 @@
   "local_api_url": "https://127.0.0.1:9044",
   "storage_dir": "/var/lib/feedstock/connector",
   "allowed_origins": ["https://localhost:9043"],
-  "software_version": "0.1.0",
+  "software_version": "0.2.0",
   "heartbeat_interval_ms": 15000
 }

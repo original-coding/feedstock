@@ -1,6 +1,6 @@
 {
   "name": "feedstock-connector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "feedstock connector: local HTTPS ingest/fetch service and local ingest CLI (zero runtime npm dependencies)",
   "license": "UNLICENSED",

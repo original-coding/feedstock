@@ -55,7 +55,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 - 中心 API 路径前缀 `/api/v1`；连接器本机 API 路径前缀 `/v1`。
 - 跨组件或持久化的结构化 payload（快照、检索结果、审计事件、ticket、心跳、核销、接入结果、embedding 请求/响应、连接器证书签发请求/响应）使用 `schema_version` 字段；v1 当前值为字符串 `"1"`。普通 REST 资源对象由 API 路径的 `v1` 版本化；中心 `/api/v1/health` 与 embedding `/healthz` 是运维探针，不携带版本字段；`GET /api/v1/ca` 返回 PEM 证书链，不携带 `schema_version`。
 - 快照 hash 使用 `snapshot_hash_algorithm` 标识算法；v1 为 `sha256-jcs-v1`。
-- 连接器内嵌本地 MCP 不改变中心/连接器 API 版本：协议修订仅支持初始化握手时代的 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28` 无握手修订；`serverInfo.name` 为 `feedstock_mcp`，`serverInfo.version` 跟随连接器版本（当前 `0.1.0`），工具列表与 schema 每个连接器版本固定，结果带 `schema_version: "1"`。详见 [mcp/README.md](mcp/README.md) 与 [versioning.md](versioning.md)。
+- 连接器内嵌本地 MCP 不改变中心/连接器 API 版本：协议修订仅支持初始化握手时代的 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28` 无握手修订；`serverInfo.name` 为 `feedstock_mcp`，`serverInfo.version` 跟随连接器版本（当前 `0.2.0`），工具列表与 schema 每个连接器版本固定，结果带 `schema_version: "1"`。详见 [mcp/README.md](mcp/README.md) 与 [versioning.md](versioning.md)。
 - 当前不定义 v1 之外的兼容、迁移或旧客户端支持窗口。详细边界见 [versioning.md](versioning.md)。
 
 ## 5. 草案默认值（v1 实现基线）

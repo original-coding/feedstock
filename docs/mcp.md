@@ -162,7 +162,7 @@ curl -sS http://127.0.0.1:9045/mcp \
 
 预期：
 
-- `initialize` 返回 `serverInfo.name` 为 `feedstock_mcp`、`serverInfo.version` 跟随连接器版本（当前 `0.1.0`）、`protocolVersion` 为协商结果，`instructions` 说明本地 HTTP 回环 MCP、CLI 下载与 `ca trust` 提示；`capabilities` 只含 `tools.listChanged=false`。
+- `initialize` 返回 `serverInfo.name` 为 `feedstock_mcp`、`serverInfo.version` 跟随连接器版本（当前 `0.2.0`）、`protocolVersion` 为协商结果，`instructions` 说明本地 HTTP 回环 MCP、CLI 下载与 `ca trust` 提示；`capabilities` 只含 `tools.listChanged=false`。
 - `tools/list` 返回三个工具且顺序为 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`，无下载工具。
 - 所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`；通知（如 `notifications/initialized`）返回 `202` 空响应体。
 - 请求 ID 沿用连接器 `X-Request-Id` 规则：客户端可发送匹配 `^[A-Za-z0-9_.-]{1,128}$` 的合法值并被原样回显，未提供或非法时由连接器生成 `req_<32 位十六进制>`；响应头、连接器日志、工具结果与中心请求关联使用该 ID（中心 problem/响应头返回合法 ID 时以中心值作为工具结果 `request_id`，见第 6.4 节）。不会使用 UUID v4 作为默认传输 ID。

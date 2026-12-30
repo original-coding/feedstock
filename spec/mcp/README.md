@@ -100,7 +100,7 @@
 - 工具列表在每个连接器版本内固定：名称、顺序、描述与输入/输出 schema 必须与 [tools.json](tools.json) 完全一致；不随用户、角色或连接状态变化，不分页，不返回 `nextCursor`。工具集合变化必须发布新的连接器版本并同批更新 `spec/mcp/`。
 - 每用户可见的工具集合相同；某个用户能检索/申请哪些资源完全由中心裁决，不由工具列表表达。
 - 结果契约版本：所有成功工具结果包含 `schema_version: "1"`。新增可选输出字段可作为同版本增量；删除/改义字段、改变必填性或错误语义属于破坏性变更，需要新的契约主版本。
-- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器版本（`src/connector/package.json` 的 `version`，当前 `0.1.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致，并明确说明下载需在连接器主机执行 `feedstock-connector-download`。
+- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器版本（`src/connector/package.json` 的 `version`，当前 `0.2.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致，并明确说明下载需在连接器主机执行 `feedstock-connector-download`。
 
 ### 4.3 Streamable HTTP 传输
 

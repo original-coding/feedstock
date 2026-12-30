@@ -2,7 +2,7 @@
 # feedstock 契约门禁统一入口：
 #   1. Python 契约测试（OpenAPI 3.1 + JSON Schema 2020-12 正/负例 + 向量 + embedding 契约）
 #   2. 生成物无漂移检查与编译检查（TypeScript 类型、Go 类型）
-#   3. 跨语言快照向量（Go 中心 go test ./src/core/canonical/ 与连接器 npm test）
+#   3. 快照向量与契约测试（Go 中心 go test ./src/core/canonical/ 与连接器 Go 包）
 #
 # 用法：
 #   bash scripts/contract-check.sh
@@ -94,17 +94,9 @@ if [[ "$CONTRACT_SKIP_IMPL" == "1" || "$CONTRACT_SKIP_IMPL" == "true" || "$CONTR
   exit 0
 fi
 
-log "3/3 运行跨语言快照向量"
+log "3/3 运行快照向量与连接器 Go 测试"
 [[ -d "$ROOT/src/core/canonical" ]] || fail "未找到 src/core/canonical/；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
 [[ -f "$ROOT/go.mod" ]] || fail "未找到根 go.mod；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
-(cd "$ROOT" && go test ./src/core/canonical/ -count=1)
+(cd "$ROOT" && go test ./src/core/canonical/ ./src/internal/connector/... ./src/internal/agentcli/... -count=1)
 
-CONNECTOR_DIR="$ROOT/src/connector"
-[[ -f "$CONNECTOR_DIR/package.json" ]] || fail "未找到 src/connector/package.json；若依赖未就绪，请设置 CONTRACT_SKIP_IMPL=1 仅运行契约测试与生成物检查。"
-if [[ -f "$CONNECTOR_DIR/package-lock.json" && ! -d "$CONNECTOR_DIR/node_modules" ]]; then
-  log "安装连接器依赖（npm ci --prefix src/connector）"
-  npm ci --no-audit --no-fund --prefix "$CONNECTOR_DIR"
-fi
-(cd "$CONNECTOR_DIR" && npm test)
-
-log "全部通过：契约测试、生成物无漂移/编译、跨语言快照向量。"
+log "全部通过：契约测试、生成物无漂移/编译、快照向量与连接器 Go 测试。"

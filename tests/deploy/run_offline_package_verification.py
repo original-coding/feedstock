@@ -603,7 +603,7 @@ def main() -> int:
         project_version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         try:
             H.validate_release_info(
-                connector_info, pattern="container", platform=f"linux/{host_arch()}",
+                connector_info, pattern="container", platform=f"linux-{host_arch()}",
                 app_version=connector_app_version, project_version=project_version,
                 image=f"feedstock-connector:{connector_release_version}",
             )
@@ -1046,7 +1046,7 @@ def main() -> int:
         capture_proc("connector:ingest-agent-help", agent_help)
         assert_rc(agent_help, 0, "feedstock-connector-ingest --help")
         ahelp = (agent_help.stdout or "") + (agent_help.stderr or "")
-        for token in (".ingest-tmp", "/data", "容器"):
+        for token in (".ingest-tmp", "容器", "任务"):
             expect(token in ahelp, f"feedstock-connector-ingest --help 缺少 {token!r}")
         expect("只读挂载" not in ahelp and "--direct" not in ahelp,
                "agent ingest --help 不应描述宿主只读挂载或 --direct")

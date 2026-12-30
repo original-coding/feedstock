@@ -395,11 +395,14 @@ redact_test_tail() {
 
 run_connector_tests() {
   local t name out rc=0 logdir="$WORK_DIR/logs/connector-tests"
-  mkdir -p "$logdir"
-  log "运行仓库根连接器测试（${#CONNECTOR_TEST_SCRIPTS[@]} 个脚本）..."
+  local test_tmp="$WORK_DIR/tmp/connector-tests"
+  mkdir -p "$logdir" "$test_tmp"
+  log "运行仓库根连接器测试（${#CONNECTOR_TEST_SCRIPTS[@]} 个脚本；临时目录 ${test_tmp#$ROOT/}）..."
   for t in "${CONNECTOR_TEST_SCRIPTS[@]}"; do
     name="$(basename "$t" .sh)"
-    if ( cd "$ROOT" && bash "$ROOT/$t" ) >"$logdir/$name.log" 2>&1; then
+    # 临时目录放在工作目录内（仓库 tmp/ 下），使 Docker daemon 能看到容器测试的绑定挂载源；
+    # 同时避免测试产物落入宿主 /tmp 或在异常退出后残留。
+    if ( cd "$ROOT" && TMPDIR="$test_tmp" bash "$ROOT/$t" ) >"$logdir/$name.log" 2>&1; then
       ok "$name 通过"
     else
       rc=1

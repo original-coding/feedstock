@@ -138,6 +138,34 @@ func (o *runOptions) caDataDir() string {
 	return cwd
 }
 
+// resolveInstanceConfigPath maps a connector.json path to a host path for
+// host-side CA commands. Container installs write the /data view into
+// connector.json, so /data/... must be resolved against the host dataDir;
+// relative paths resolve against dataDir; other absolute paths are kept.
+// Paths escaping dataDir are rejected.
+func resolveInstanceConfigPath(dataDir, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	within := func(host string) (string, error) {
+		check, err := filepath.Rel(dataDir, host)
+		if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("连接器部署配置包含越界的数据目录路径：%s", raw)
+		}
+		return filepath.Clean(host), nil
+	}
+	if raw == "/data" || strings.HasPrefix(raw, "/data/") {
+		rel := strings.TrimPrefix(raw, "/data")
+		rel = strings.TrimPrefix(rel, "/")
+		return within(filepath.Join(dataDir, filepath.FromSlash(rel)))
+	}
+	if filepath.IsAbs(raw) {
+		return filepath.Clean(raw), nil
+	}
+	return within(filepath.Join(dataDir, filepath.FromSlash(raw)))
+}
+
 // acquireInstanceCA returns the deployment CA for an instance: the local
 // <data>/secrets/ca.crt when present, otherwise fetched from the instance center
 // over verified TLS and checked against X-Feedstock-CA-SHA256.
@@ -176,10 +204,14 @@ func acquireInstanceCA(o *runOptions, dataDir string) (*caLease, error) {
 	}
 	var tlsCA []byte
 	if cfg.CACertFile != "" {
-		if data, err := os.ReadFile(cfg.CACertFile); err == nil && len(bytes.TrimSpace(data)) > 0 {
+		caPath, mapErr := resolveInstanceConfigPath(dataDir, cfg.CACertFile)
+		if mapErr != nil {
+			return nil, setupErrorf(2, "实例 CA 文件路径无效：%s；请重新运行 feedstock-connector setup，或把部署 CA 放到 %s 后重试。", mapErr.Error(), localCA)
+		}
+		if data, err := os.ReadFile(caPath); err == nil && len(bytes.TrimSpace(data)) > 0 {
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM(data) {
-				return nil, setupErrorf(2, "从中心获取部署 CA 失败：实例 CA 文件无效（%s）；请重新运行 feedstock-connector setup，或把部署 CA 放到 %s 后重试。", cfg.CACertFile, localCA)
+				return nil, setupErrorf(2, "从中心获取部署 CA 失败：实例 CA 文件无效（%s）；请重新运行 feedstock-connector setup，或把部署 CA 放到 %s 后重试。", caPath, localCA)
 			}
 			tlsCA = data
 		}

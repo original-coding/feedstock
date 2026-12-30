@@ -326,6 +326,83 @@ func TestCADownloadFromCenter(t *testing.T) {
 	}
 }
 
+func TestResolveInstanceConfigPath(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "data")
+	cases := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{"empty", "", "", false},
+		{"container-data-root", "/data", dataDir, false},
+		{"container-data-file", "/data/secrets/ca.crt", filepath.Join(dataDir, "secrets", "ca.crt"), false},
+		{"relative-file", "secrets/ca.crt", filepath.Join(dataDir, "secrets", "ca.crt"), false},
+		{"relative-dotdot-escape", "../outside.crt", "", true},
+		{"container-dotdot-escape", "/data/../outside.crt", "", true},
+		{"container-deep-escape", "/data/secrets/../../outside.crt", "", true},
+		{"other-absolute", "/opt/feedstock/ca.crt", "/opt/feedstock/ca.crt", false},
+	}
+	for _, tc := range cases {
+		got, err := resolveInstanceConfigPath(dataDir, tc.raw)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("%s: expected error, got path %q", tc.name, got)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Fatalf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Container installs store /data/... paths in connector.json; when the local CA
+// file is absent, host-side `ca download` must map ca_cert_file to the host
+// data directory to verify center TLS and fetch the CA.
+func TestCADownloadFromCenterContainerDataView(t *testing.T) {
+	ca := newTestCA(t)
+	fc := newFakeCenter(t, ca)
+	installDir := t.TempDir()
+	dataDir := filepath.Join(installDir, "data")
+	writeFile(t, filepath.Join(dataDir, "secrets", "ca-tls-copy.crt"), ca.certPEM, 0o600)
+	writeInstanceConfig(t, dataDir, fc.url, "/data/secrets/ca-tls-copy.crt")
+	installEnv := filepath.Join(installDir, "install.env")
+	writeFile(t, installEnv, "INSTALL_FORMAT=1\nINSTALL_KIND=container\nCA_TRUST_STATE=missing\nCA_TRUST_STORE=\n", 0o644)
+	if _, err := os.Stat(filepath.Join(dataDir, "secrets", "ca.crt")); err == nil {
+		t.Fatal("test fixture must not contain a local secrets/ca.crt")
+	}
+	workdir := t.TempDir()
+
+	res := runCACmd(t, []string{"download", "--out", filepath.Join(workdir, "from-center.crt"), "--json"},
+		WithDataDir(dataDir), WithInstallEnvPath(installEnv), WithCwd(workdir))
+	if res.code != 0 || res.stderr != "" {
+		t.Fatalf("container center download: exit=%d stdout=%s stderr=%s", res.code, res.stdout, res.stderr)
+	}
+	var payload struct {
+		CAFile string `json:"ca_file"`
+		SHA256 string `json:"sha256"`
+		Source string `json:"source"`
+		Bytes  int    `json:"bytes"`
+	}
+	if err := json.Unmarshal([]byte(res.stdout), &payload); err != nil {
+		t.Fatalf("decode JSON: %v (%s)", err, res.stdout)
+	}
+	if payload.Source != "center" || payload.SHA256 != ca.fingerprint || payload.Bytes != len(ca.certPEM) {
+		t.Fatalf("unexpected center download JSON: %+v", payload)
+	}
+	if got := readFileTrim(t, payload.CAFile); got != strings.TrimSpace(ca.certPEM) {
+		t.Fatalf("center CA bytes mismatch")
+	}
+	// Mapping must not rebuild the missing local CA nor modify connector.json.
+	if _, err := os.Stat(filepath.Join(dataDir, "secrets", "ca.crt")); err == nil {
+		t.Fatal("ca download must not recreate secrets/ca.crt")
+	}
+}
+
 func TestCATrustLocal(t *testing.T) {
 	ca := newTestCA(t)
 	otherCA := newTestCA(t)

@@ -9,3 +9,6 @@ __pycache__/
 
 # Web E2E（Playwright）产物与临时 HOME
 .browser-tmp/
+
+# 本地 git worktree
+/.worktrees/

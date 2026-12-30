@@ -61,7 +61,7 @@
 | --- | --- | --- |
 | feedstock 项目 | 仓库根 `VERSION` | 项目自身版本，不取代各应用版本 |
 | 中心 | `src/cmd/center/VERSION` | 中心应用版本；二进制 `feedstock-center --version` 输出发布版本 |
-| 连接器 | `src/connector/package.json` 的 `version` | 连接器应用版本；`src/connector/src/version.ts` 是构建生成物，不单独维护 |
+| 连接器 | `src/cmd/feedstock-connector/VERSION` | 连接器应用版本；`feedstock-connector` 与两个 agent 工具共用该来源，构建时派生发布版本 |
 | 数据治理 SKILL | `.agents/skills/feedstock-data-governance/SKILL.md` frontmatter `version` | 技能包应用版本 |
 
 - **发布版本**统一为 `<应用版本>-<短提交>`；短提交取 git commit 的前 9 位。例如 `0.2.0-1a2b3c4d5`。

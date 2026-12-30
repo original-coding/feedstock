@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """feedstock 演示环境种子数据脚本。
 
-前置：`scripts/demo-up.sh` 已启动 Compose 栈、生成证书，并构建了连接器 dist。
+前置：`scripts/demo-up.sh` 已启动 Compose 栈、生成证书，并准备好 Go 连接器运行时
+（开发工作区为 `tmp/connector-binaries/` 三二进制 + 最小运行镜像；独立部署为快照 Dockerfile
+构建的连接器镜像）。
 本脚本只通过公开 API + 连接器本机接入接口工作，不直接改数据库：
   1. 初始化 admin、创建演示用户/用户组/连接器/PAT（固定演示密码）；
-  2. 启动两个本机连接器（张伟 9443 / 王强 9444），等待中心显示在线；
+  2. 以 Docker 容器（Go 二进制，host 网络）启动两个本机连接器（张伟 9443 / 王强 9444），等待中心显示在线；
   3. 写入合成 Markdown 原文并接入 12 个演示项目（含 L1/L2、restricted、hidden、隐藏文件）；
   4. 构造 pending / active / rejected / revoked 授权、组授权、项目级管理权；
   5. 用公开 API 做一轮演示数据自检（检索可见性、访问状态、下载取数、待办），并写出：
@@ -536,18 +538,63 @@ def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, conne
     return path
 
 
-def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path: Path, container_prefix: str) -> str:
-    """以 Docker 容器（host 网络、挂载部署目录同路径）启动连接器，使其在脚本退出后持续运行。"""
-    server = repo_root / "src" / "connector" / "dist" / "server.js"
-    if not server.is_file():
-        raise RuntimeError(f"未找到连接器构建产物 {server}；请先执行 bash scripts/demo-up.sh（会自动构建连接器）")
+def resolve_connector_runtime(repo_root: Path) -> dict:
+    """确定演示连接器运行方式（由 demo-up.sh 通过环境变量传入，或按现有产物推断）。
+
+    返回：
+      - binaries：{"mode": "binaries", "bin_dir": Path, "server": Path, "runtime_image": str}
+        开发工作区路径：Go 三二进制挂载进最小运行镜像（host 网络）；
+      - image：{"mode": "image", "image": str}
+        独立部署路径：快照内 docker/connector.Dockerfile 构建的连接器镜像（不要求宿主机 Go/Node）。
+    """
+    mode = os.environ.get("DEMO_CONNECTOR_MODE", "").strip().lower()
+    if not mode:
+        bin_dir_raw = os.environ.get("DEMO_CONNECTOR_BIN_DIR") or str(repo_root / "tmp" / "connector-binaries")
+        bin_dir = Path(bin_dir_raw)
+        bin_dir = (bin_dir if bin_dir.is_absolute() else repo_root / bin_dir).resolve()
+        if (bin_dir / "feedstock-connector").is_file():
+            mode = "binaries"
+        elif os.environ.get("DEMO_CONNECTOR_IMAGE", "").strip():
+            mode = "image"
+        else:
+            raise RuntimeError(
+                "未确定演示连接器运行方式：请通过 bash scripts/demo-up.sh 启动演示环境"
+                "（开发工作区构建 tmp/connector-binaries/；独立部署构建连接器镜像）"
+            )
+    if mode == "binaries":
+        bin_dir_raw = os.environ.get("DEMO_CONNECTOR_BIN_DIR") or str(repo_root / "tmp" / "connector-binaries")
+        bin_dir = Path(bin_dir_raw)
+        bin_dir = (bin_dir if bin_dir.is_absolute() else repo_root / bin_dir).resolve()
+        server = bin_dir / "feedstock-connector"
+        if not server.is_file() or not os.access(server, os.X_OK):
+            raise RuntimeError(
+                f"未找到连接器 Go 主二进制 {server}；请先执行 bash scripts/demo-up.sh（会自动构建连接器三二进制）"
+            )
+        runtime_image = os.environ.get("DEMO_CONNECTOR_RUNTIME_IMAGE", "").strip() or "debian:bookworm-slim"
+        return {"mode": "binaries", "bin_dir": bin_dir, "server": server, "runtime_image": runtime_image}
+    if mode == "image":
+        image = os.environ.get("DEMO_CONNECTOR_IMAGE", "").strip()
+        if not image:
+            raise RuntimeError(
+                "未设置 DEMO_CONNECTOR_IMAGE；请通过 bash scripts/demo-up.sh 启动（独立部署会从快照构建连接器镜像）"
+            )
+        return {"mode": "image", "image": image}
+    raise RuntimeError(f"未知 DEMO_CONNECTOR_MODE: {mode!r}（可选 binaries、image）")
+
+
+def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path: Path, container_prefix: str,
+                    runtime: dict) -> tuple[str, str]:
+    """以 Docker 容器（host 网络、挂载部署根目录同路径）启动 Go 连接器，使其在脚本退出后持续运行。
+
+    返回 (容器名, 运行方式描述)。
+    """
     if not shutil.which("docker"):
         raise RuntimeError("未找到 docker；演示连接器需要 Docker 容器才能持续运行")
     container = f"{container_prefix}-{owner_key}"
     subprocess.run(["docker", "rm", "-f", container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-    node_image = os.environ.get("NODE_IMAGE", "node:20-slim")
     uid = os.getuid() if hasattr(os, "getuid") else 1000
     gid = os.getgid() if hasattr(os, "getgid") else 1000
+    repo_root = repo_root.resolve()
     cmd = [
         "docker", "run", "-d",
         "--name", container,
@@ -557,19 +604,28 @@ def start_connector(repo_root: Path, demo_dir: Path, owner_key: str, config_path
         "-e", "HOME=/tmp",
         "-w", str(repo_root),
         "-v", f"{repo_root}:{repo_root}",
-        node_image,
-        "node", str(server), "--config", str(config_path),
     ]
+    if runtime["mode"] == "binaries":
+        bin_dir = runtime["bin_dir"].resolve()
+        if not bin_dir.is_relative_to(repo_root):
+            cmd += ["-v", f"{bin_dir}:{bin_dir}:ro"]
+        # 直接以宿主机构建的 Go 二进制为 entrypoint（不依赖运行镜像内是否有该二进制/入口脚本）。
+        cmd += ["--entrypoint", str(runtime["server"]), runtime["runtime_image"], "serve", "--config", str(config_path)]
+        runtime_desc = f"binaries:{runtime['runtime_image']}"
+    else:
+        # 连接器镜像 entrypoint 即 /app/bin/feedstock-connector；用 serve 覆盖默认 CMD。
+        cmd += [runtime["image"], "serve", "--config", str(config_path)]
+        runtime_desc = f"image:{runtime['image']}"
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"启动演示连接器容器失败（{container}）: {proc.stderr.strip()[:300]}")
     (demo_dir / f"connector-{owner_key}.container").write_text(container + "\n", encoding="utf-8")
     # 容器 ID 仅用于诊断；停止由 demo-down.sh 按 .container 文件/容器名处理。
     (demo_dir / f"connector-{owner_key}.container-id").write_text(proc.stdout.strip()[:12] + "\n", encoding="utf-8")
-    return container
+    return container, runtime_desc
 
 
-def wait_connector_online(admin: ec.Client, connector_id: str, owner_key: str, timeout: float = 30.0) -> dict:
+def wait_connector_online(admin: ec.Client, connector_id: str, owner_key: str, container: str, timeout: float = 30.0) -> dict:
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
@@ -580,7 +636,7 @@ def wait_connector_online(admin: ec.Client, connector_id: str, owner_key: str, t
         time.sleep(0.5)
     raise RuntimeError(
         f"连接器 {owner_key} 未在 {timeout:.0f}s 内上线: HTTP {getattr(last, 'status', '?')} code={getattr(last, 'code', '?')}；"
-        f"查看 tmp/demo/logs/connector-{owner_key}.log"
+        f"查看容器日志: docker logs {container}"
     )
 
 
@@ -673,6 +729,13 @@ def main(argv: list[str]) -> int:
     demo_dir.mkdir(parents=True, exist_ok=True)
     # e2e_common 使用模块级 CA_CERT；让 connector_http/connector_download 使用当前证书。
     ec.CA_CERT = ca_cert
+
+    # 连接器运行时：开发工作区为 Go 三二进制 + 最小运行镜像，独立部署为快照 Dockerfile 构建的镜像。
+    connector_runtime = resolve_connector_runtime(repo_root)
+    if connector_runtime["mode"] == "binaries":
+        log(f"演示连接器运行时: Go 三二进制 {connector_runtime['bin_dir']}（运行镜像 {connector_runtime['runtime_image']}）")
+    else:
+        log(f"演示连接器运行时: 连接器镜像 {connector_runtime['image']}")
 
     def c(base: str, origin_: str, ca: str, name: str) -> ec.Client:
         return ec.Client(base, origin_, ca, name=name)
@@ -771,8 +834,10 @@ def main(argv: list[str]) -> int:
             demo_dir, certs_dir, base_url, conn["connector_id"], credential, cspec["key"],
             cspec["port"], cspec["mcp_port"],
         )
-        container = start_connector(repo_root, demo_dir, cspec["key"], cfg_path, connector_prefix)
-        detail = wait_connector_online(admin, conn["connector_id"], cspec["key"])
+        container, runtime_desc = start_connector(
+            repo_root, demo_dir, cspec["key"], cfg_path, connector_prefix, connector_runtime
+        )
+        detail = wait_connector_online(admin, conn["connector_id"], cspec["key"], container)
         connectors[cspec["key"]] = {
             "connector_id": conn["connector_id"],
             "owner": cspec["owner"],
@@ -781,6 +846,9 @@ def main(argv: list[str]) -> int:
             "label": cspec["label"],
             "config_path": str(cfg_path),
             "container": container,
+            "runtime": connector_runtime["mode"],
+            "runtime_image": connector_runtime.get("image") or connector_runtime.get("runtime_image"),
+            "runtime_desc": runtime_desc,
             "fetch_url": detail.get("fetch_url"),
             "credential": credential,  # 仅运行期使用，不写入 demo-info / 日志
         }
@@ -1169,6 +1237,8 @@ def main(argv: list[str]) -> int:
                 "fetch_url": v["fetch_url"],
                 "config_path": v["config_path"],
                 "container": v["container"],
+                "runtime": v["runtime"],
+                "runtime_image": v["runtime_image"],
             }
             for k, v in connectors.items()
         },
@@ -1183,6 +1253,14 @@ def main(argv: list[str]) -> int:
     def account_line(key: str) -> str:
         a = info["accounts"][key]
         return f"| `{a['username']}` | {a['display_name']} | `{a['password']}` | {a['role']} |"
+
+    if connector_runtime["mode"] == "binaries":
+        runtime_summary = (
+            f"Go 三二进制 `{connector_runtime['bin_dir']}`"
+            f"（运行镜像 `{connector_runtime['runtime_image']}`）"
+        )
+    else:
+        runtime_summary = f"连接器镜像 `{connector_runtime['image']}`（由快照内 `docker/connector.Dockerfile` 构建）"
 
     summary = f"""# feedstock 演示环境摘要
 
@@ -1222,9 +1300,9 @@ def main(argv: list[str]) -> int:
 
 ## 关于连接器与下载
 
-- 两个连接器以 Docker 容器（`{connectors['zhangwei']['container']}` / `{connectors['wangqiang']['container']}`，host 网络、挂载当前部署目录同路径）后台运行；配置在 `tmp/demo/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`（独立部署可用其 `bin/demo-down.sh`）。
+- 两个连接器以 Docker 容器（`{connectors['zhangwei']['container']}` / `{connectors['wangqiang']['container']}`，host 网络、挂载当前部署根目录同路径）后台运行，运行时为 {runtime_summary}；配置在 `tmp/demo/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`（独立部署用 `./demo.sh down`）。
 - 浏览器下载走中心签发 ticket → 浏览器直连连接器 HTTPS → SHA-256 校验；浏览器需信任 `{ca_cert}`（详见 `docs/demo.md`）。
-- 连接器当前在线；若手动关闭/撤销凭据，对应项目会显示离线、取数失败，可重启 `bash scripts/demo-up.sh` 重置演示数据。
+- 连接器当前在线；若手动关闭/撤销凭据，对应项目会显示离线、取数失败，可重启 `bash scripts/demo-up.sh`（独立部署用 `./demo.sh up`）重置演示数据。
 
 ## 自检结果（{len(checks)} 项）
 

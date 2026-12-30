@@ -3,6 +3,7 @@
 #
 # 与开发环节解耦：人工验收环境默认部署在项目 tmp/acceptance/feedstock-demo，运行的是提交快照（默认 main）；
 # 独立 Compose 项目/网络/端口/镜像/卷/连接器容器，开发栈（feedstock、8443/9443,9444、e2e）可同时运行。
+# 独立部署用快照内 docker/connector.Dockerfile 构建 Go 连接器镜像（不要求宿主机 Go/Node）；
 # 部署后目标目录只有一个管理脚本 <target>/demo.sh；访问地址、账号与命令均通过 ./demo.sh --help 给出。
 #
 # 快速开始：
@@ -173,13 +174,15 @@ $(print_accounts)
 
 命令:
   deploy      部署/更新人工验收环境到指定目录（须在开发仓库执行）
+                （在目标目录内用提交快照构建中心/embedding 镜像，并用快照 docker/connector.Dockerfile 构建
+                 Go 连接器镜像；不要求目标机/宿主机 Go 或 Node）
                 选项: --dir <目录>（或位置参数）  部署父目录（默认 tmp/acceptance；实际环境目录为 <父目录>/<project-name>）
                       --ref <git-ref>             部署提交，默认 main（只含已提交内容）
                       --center-port <port>         中心端口，默认 8543
                       --connector-ports <a,b>      两个连接器 HTTPS 端口，默认 9543,9544
                       --connector-mcp-ports <a,b>  两个连接器本地 MCP HTTP 回环端口，默认 9545,9546（须与 HTTPS/中心端口不同）
                       --project-name <name>        Compose 项目/网络/镜像/连接器前缀，默认 feedstock-demo
-                      --no-build                  复用已有镜像
+                      --no-build                  复用已有镜像（连接器镜像缺失时仍会按需构建）
                       --force                     允许写入非空且非既有演示部署的目录
   info        单独输出访问地址与演示账号（便于演示时直接查看/复制；不含健康检查与日志）
                 选项: --dir <目录>
@@ -226,8 +229,8 @@ $(print_accounts)
 
 隔离说明:
   - 目标目录自包含：app/ 为提交快照，运行期在 app/tmp/；不挂载开发工作区；不自动跟随开发改动（更新需重新 deploy）。
-  - 默认独立标识: Compose 项目/网络 feedstock-demo；端口 ${center}/${conns}（MCP 回环 ${mcp_ports:-9545,9546}）；镜像 feedstock-demo-*:<sha>；
-    数据卷 feedstock-demo_*；连接器容器 feedstock-demo-connector-*。
+  - 默认独立标识: Compose 项目/网络 feedstock-demo；端口 ${center}/${conns}（MCP 回环 ${mcp_ports:-9545,9546}）；镜像 feedstock-demo-*:<sha>（中心、embedding 与连接器）；
+    数据卷 feedstock-demo_*；连接器容器 feedstock-demo-connector-*（Go 连接器镜像，host 网络）。
   - 开发栈/E2E 默认: Compose 项目 feedstock；端口 8443/9443,9444（MCP 回环 9445,9446）；镜像 feedstock-*:local；可同时运行。
   - 人工验收环境默认位于项目 tmp/acceptance/feedstock-demo，也可放在仓库外目录；禁止使用开发默认端口 8443/9443,9444 与项目名 feedstock（脚本会拒绝）。
   - 重部署会先停旧演示并重置数据；零中断可用新目录 + 其他空闲端口/项目名切换。
@@ -362,6 +365,7 @@ cmd_deploy() {
   log "目标目录: ${TARGET}"
   CENTER_IMAGE="${PROJECT_NAME}-center:${COMMIT_SHORT}"
   EMBEDDING_IMAGE="${PROJECT_NAME}-embedding:${COMMIT_SHORT}"
+  CONNECTOR_IMAGE="${PROJECT_NAME}-connector:${COMMIT_SHORT}"
   CONNECTOR_PREFIX="${PROJECT_NAME}-connector"
   WEB_ORIGIN="https://localhost:${CENTER_PORT}"
 
@@ -386,6 +390,7 @@ cmd_deploy() {
   mkdir -p "$TARGET/app" "$TARGET/.deploy"
   git -C "$ROOT" archive --format=tar "$COMMIT_FULL" | tar -xf - -C "$TARGET/app"
   [ -f "$TARGET/app/scripts/demo-up.sh" ] || die "快照缺少 scripts/demo-up.sh；请确认 --ref 指向包含演示部署能力的提交"
+  [ -f "$TARGET/app/docker/connector.Dockerfile" ] || die "快照缺少 docker/connector.Dockerfile；独立演示连接器镜像需要快照内 Go 多阶段 Dockerfile"
   ok "已导出代码快照: ${TARGET}/app（${COMMIT_SHORT}）"
 
   {
@@ -403,6 +408,7 @@ cmd_deploy() {
     printf 'DEMO_CONNECTOR_MCP_PORTS=%q\n' "$CONNECTOR_MCP_PORTS"
     printf 'CENTER_IMAGE=%q\n' "$CENTER_IMAGE"
     printf 'EMBEDDING_IMAGE=%q\n' "$EMBEDDING_IMAGE"
+    printf 'CONNECTOR_IMAGE=%q\n' "$CONNECTOR_IMAGE"
   } >"$TARGET/deploy.env"
   chmod 0644 "$TARGET/deploy.env"
 
@@ -411,6 +417,8 @@ cmd_deploy() {
   local deployed_env=(
     FEEDSTOCK_DEPLOYED=1
     FEEDSTOCK_SKIP_TOOLCHAIN=1
+    DEPLOY_REF="$REF"
+    DEPLOY_COMMIT="$COMMIT_FULL"
     COMPOSE_PROJECT_NAME="$PROJECT_NAME"
     COMPOSE_NETWORK="$PROJECT_NAME"
     CONNECTOR_CONTAINER_PREFIX="$CONNECTOR_PREFIX"
@@ -420,6 +428,7 @@ cmd_deploy() {
     WEB_ORIGIN="$WEB_ORIGIN"
     CENTER_IMAGE="$CENTER_IMAGE"
     EMBEDDING_IMAGE="$EMBEDDING_IMAGE"
+    CONNECTOR_IMAGE="$CONNECTOR_IMAGE"
   )
   if [ "$NO_BUILD" -eq 1 ]; then
     env "${deployed_env[@]}" bash "$TARGET/app/scripts/demo-up.sh" --no-build
@@ -446,6 +455,7 @@ connector_mcp_ports=${CONNECTOR_MCP_PORTS}
 connector_prefix=${CONNECTOR_PREFIX}
 center_image=${CENTER_IMAGE}
 embedding_image=${EMBEDDING_IMAGE}
+connector_image=${CONNECTOR_IMAGE}
 ca_sha256=$(sha256sum "$TARGET/app/docker/certs/test-ca.crt" | awk '{print $1}')
 EOF
   chmod 0644 "$TARGET/.deploy/manifest"
@@ -460,7 +470,7 @@ EOF
 - **演示账号**：\`admin / DemoAdmin123\`；\`zhangwei / lina / wangqiang / chenjing\` 均为 \`DemoUser123\`
 - **部署版本**：\`${REF}@${COMMIT_SHORT}\`（${DEPLOYED_AT}）
 - **演示目录**：\`${TARGET}\`（\`app/\` 为代码快照；\`deploy.env\` 为配置；运行期在 \`app/tmp/\`）
-- **隔离标识**：Compose 项目/网络 \`${PROJECT_NAME}\`；镜像 \`${CENTER_IMAGE}\` / \`${EMBEDDING_IMAGE}\`；连接器 \`${CONNECTOR_PREFIX}-zhangwei/wangqiang\`（HTTPS 端口 ${CONNECTOR_PORTS}，本地 MCP HTTP 回环 ${CONNECTOR_MCP_PORTS}）；卷 \`${PROJECT_NAME}_pgdata\`、\`${PROJECT_NAME}_center-data\`
+- **隔离标识**：Compose 项目/网络 \`${PROJECT_NAME}\`；镜像 \`${CENTER_IMAGE}\` / \`${EMBEDDING_IMAGE}\` / \`${CONNECTOR_IMAGE}\`；连接器 \`${CONNECTOR_PREFIX}-zhangwei/wangqiang\`（HTTPS 端口 ${CONNECTOR_PORTS}，本地 MCP HTTP 回环 ${CONNECTOR_MCP_PORTS}）；卷 \`${PROJECT_NAME}_pgdata\`、\`${PROJECT_NAME}_center-data\`
 - **测试 CA**：\`${TARGET}/app/docker/certs/test-ca.crt\`（固定测试 CA，与开发/演示环境相同，Windows 无需重装）
 
 ## 单脚本管理
@@ -504,7 +514,7 @@ feedstock 独立演示部署完成：
   访问地址   ${WEB_ORIGIN}/
   演示账号   admin / DemoAdmin123；zhangwei、lina、wangqiang、chenjing / DemoUser123
   隔离       project=${PROJECT_NAME} network=${PROJECT_NAME} center=${CENTER_PORT} connectors=${CONNECTOR_PORTS} mcp=${CONNECTOR_MCP_PORTS}
-             镜像 ${CENTER_IMAGE} / ${EMBEDDING_IMAGE}；连接器 ${CONNECTOR_PREFIX}-*
+             镜像 ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${CONNECTOR_IMAGE}；连接器容器 ${CONNECTOR_PREFIX}-*
              （开发栈默认 project=feedstock、端口 8443/9443,9444、MCP 9445,9446，可同时运行）
   CA 证书    ${TARGET}/app/docker/certs/test-ca.crt（固定测试 CA；Windows 无需重装）
   帮助       在部署目录运行：./demo.sh --help
@@ -584,6 +594,7 @@ cmd_status() {
   echo "  端口:       中心 ${CENTER_PORT}；连接器 HTTPS ${CONNECTOR_PORT_1},${CONNECTOR_PORT_2}；本地 MCP HTTP 回环 ${CONNECTOR_MCP_PORT_1:-9545},${CONNECTOR_MCP_PORT_2:-9546}"
   echo "  项目/网络:  ${COMPOSE_PROJECT_NAME} / ${COMPOSE_NETWORK}"
   echo "  连接器容器: ${CONNECTOR_CONTAINER_PREFIX}-zhangwei / ${CONNECTOR_CONTAINER_PREFIX}-wangqiang"
+  echo "  连接器镜像: ${CONNECTOR_IMAGE:-（未记录）}"
   echo "  CA 证书:    ${TARGET}/app/docker/certs/test-ca.crt"
   echo "--- 健康检查 ---"
   if [ -s "$APP_DIR/tmp/certs/ca.crt" ] && curl -fsS --max-time 5 --cacert "$APP_DIR/tmp/certs/ca.crt" "${WEB_ORIGIN}/api/v1/health"; then

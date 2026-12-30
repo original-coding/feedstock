@@ -118,8 +118,8 @@ want = {
     'bin/feedstock-connector.exe', 'bin/feedstock-connector-download.exe', 'bin/feedstock-connector-ingest.exe',
     'config.example.json', 'README.md', 'RELEASE-INFO', 'SHA256SUMS',
 }
-with zipfile.ZipFile(path) as zf:
-    names = zf.namelist()
+zf = zipfile.ZipFile(path)
+names = zf.namelist()
 tops = {n.split('/', 1)[0] for n in names}
 if len(tops) != 1:
     print('multiple top dirs:', tops, file=sys.stderr); sys.exit(1)
@@ -148,6 +148,7 @@ for name in ('bin/feedstock-connector.exe', 'bin/feedstock-connector-download.ex
     data = zf.read(top + '/' + name)
     if data[:2] != b'MZ':
         print('not PE:', name, file=sys.stderr); sys.exit(1)
+zf.close()
 PY
 else
   printf '跳过：未找到 Windows 包（先运行 scripts/package-connector.sh）\n'

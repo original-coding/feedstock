@@ -20,29 +20,24 @@ const (
 	bootstrapEnv         = "FEEDSTOCK_CONNECTOR_BOOTSTRAP"
 )
 
-// ttyReader reports whether r is an interactive terminal.
+// ttyReader reports whether r is an interactive terminal. Character devices
+// such as /dev/null and NUL are not terminals, so platform code must probe
+// terminal-specific APIs (TCGETS on Linux, GetConsoleMode on Windows) instead
+// of relying on os.ModeCharDevice alone.
 func ttyReader(r io.Reader) bool {
 	file, ok := r.(*os.File)
-	if !ok {
+	if !ok || file == nil {
 		return false
 	}
-	info, err := file.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isTTY(file)
 }
 
 func ttyWriter(w io.Writer) bool {
 	file, ok := w.(*os.File)
-	if !ok {
+	if !ok || file == nil {
 		return false
 	}
-	info, err := file.Stat()
-	if err != nil {
-		return false
-	}
-	return info.Mode()&os.ModeCharDevice != 0
+	return isTTY(file)
 }
 
 func (c *runContext) stdinIsTTY() bool {

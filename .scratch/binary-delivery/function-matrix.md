@@ -11,7 +11,7 @@
 
 - **按场景验收，不按 Node 文件/旧单测验收**：每项以用户可观察结果、HTTP/MCP/CLI 外部行为、落盘文件与安全边界判定；不要求实现文件、函数、日志文案或脚本结构与旧实现一致。
 - **“核心”**：阻断二进制交付验收的主链路、外部契约、数据安全/完整性、安装/升级/卸载与基线迁移项。**“非核心”**：完整发布前应覆盖的边缘、诊断、静态检查或体验项；不单独阻断核心场景，但不得回归核心行为。
-- **验收方式**使用 §4 定义的 H1–H6 验收手段，并给出具体场景、API 或命令。H2/H3/H4 使用真实二进制与外部输入，不以源码/单元测试文件名替代行为断言；仅高风险算法（快照 hash、存储恢复、路径/原子写、CA 链校验、MCP 契约）保留 Go 级测试（H1）。
+- **验收方式**使用 §3 定义的 H1–H6 验收手段，并给出具体场景、API 或命令。H2/H3/H4 使用真实二进制与外部输入，不以源码/单元测试文件名替代行为断言；仅高风险算法（快照 hash、存储恢复、路径/原子写、CA 链校验、MCP 契约）保留 Go 级测试（H1）。
 - **旧 Node 实现可丢弃**：当前分支删除 Node 连接器源码后，任何只能由旧文件/旧脚本结构解释的行为都不再是验收对象（见 §1.2）。
 
 ### 0.2 对象与术语
@@ -41,9 +41,9 @@
 | CLI 命令名与参数 | `feedstock-connector`：`serve`、`setup`、`status [--json]`、`start [--timeout]`、`stop`、`restart [--timeout]`、`logs [--lines N] [-f]`、`info [--json]`、`use <目录>`、`uninstall [--purge-data] [--yes]`、`mcp config [--client\|--json]`、`ca download/trust`、`download`、`ingest`、`help [命令]`、`--help`、`--version`；全局参数 `--home`/`--home=`、`--json` 白名单、`--` 透传；`feedstock-connector-download`：`--project-id`、`--file-id`、`--out`、`--force`、`--json`、`--home`；`feedstock-connector-ingest`：`--request <文件\|->`、`--home`；已文档化环境变量（`FEEDSTOCK_CONNECTOR_HOME`、`FEEDSTOCK_PAT*`、`FEEDSTOCK_CA_*`、`FEEDSTOCK_CENTER_URL`、`FEEDSTOCK_USERNAME`、`CONNECTOR_MCP_PORT` 等） | 需求“CLI 命令名保持兼容”；`docs/connector.md` §6、`docs/mcp.md` §7；命令退出码 `0/1/2`（setup 另有 `130`）与 JSON 字段见各域；包内/全局入口可合并，但已文档化参数默认保留 |
 | 用户可见行为 | setup 的默认值/交互确认（默认是、空回车=是、EOF 取消）/CA 指纹核对/所有权约束/证书签发失败不降级；系统信任检查/确认/安装/复检/跳过与 `install.env` 记录；`status --json` 固定 8 字段、`info --json` 固定 9 字段及 `online` 三态；`ca download`/`ca trust` 的 JSON/退出码/手工命令；download 目标路径/覆盖/原子写/1 GiB 上限；卸载默认保留数据、非交互需 `--yes`；安装/升级保留 `data/`；全局 CLI 冲突不静默覆盖；多实例安全 | `docs/connector.md` §6–§7、`docs/connector-setup.md` §5–§6、`docs/mcp.md` §7、`docs/connector-container.md`；新增可选字段须向后兼容并同批更新文档/契约 |
 | 安全边界 | 接入与 MCP 仅本机回环直连且不信任转发头；MCP Host 白名单/拒绝 Origin/每请求读 PAT；ticket 不在 URL、不转发 `Authorization` 给中心、一次性核销；连接器不裁决授权、不缓存/签发 ticket、不代理原文、不回传下载结果；TLS 1.2+ 校验证书链/主机名，不跟随重定向、不读代理环境变量、无跳过校验开关；日志/错误最小披露；不修改浏览器 NSS、不接触 CA 私钥、不提供 CA 管理界面/API | `docs/current.md` §6/§9、`spec/mcp/README.md`、`docs/mcp.md` §8；任何重写不得弱化 |
-| 版本与发布 | 应用版本唯一来源（目标态需从 Node 包版本迁移到 Go 版本源）；发布版本 `<应用版本>-<短提交>`；`--version` 输出发布版本；MCP `serverInfo.version` 跟随应用版本；安装包/容器包/SKILL 包归档名与 `SOURCE_VERSION`/`SOURCE_APP_VERSION`/`SOURCE_COMMIT`；发布物含 `SHA256SUMS`；不做代码签名/自动更新 | `spec/versioning.md` §5、`.scratch/binary-delivery/spec.md` §2；`src/connector/package.json` 不能继续作为版本源（见 §5） |
+| 版本与发布 | 应用版本唯一来源（目标态需从 Node 包版本迁移到 Go 版本源）；发布版本 `<应用版本>-<短提交>`；`--version` 输出发布版本；MCP `serverInfo.version` 跟随应用版本；安装包/容器包/SKILL 包归档名与 `SOURCE_VERSION`/`SOURCE_APP_VERSION`/`SOURCE_COMMIT`；发布物含 `SHA256SUMS`；不做代码签名/自动更新 | `spec/versioning.md` §5、`.scratch/binary-delivery/spec.md` §2；`src/connector/package.json` 不能继续作为版本源（见 §1.3 第 7 项、§4） |
 | 错误与失败语义 | problem+json 字段与稳定错误码；中心合法 problem 透传（`type` 重生成、`request_id` 用连接器 ID）；非 problem/5xx 按规则回退；接入失败 `current` 不变、不产生半成品；取数先核销后本地校验（本地失败 ticket 已消费，需重签）；下载失败清理临时文件、保留旧目标；MCP 错误为 HTTP 200 + `isError:true`；退出码错误分类 | `docs/connector.md` §4.5/§5、`spec/errors.md`、`spec/mcp/README.md` §5；不得改变既有错误码语义 |
-| 部署布局与升级 | `<安装目录>/{app/,data/,connector.sh|connector.cmd,install.env,install-info.txt}`；容器 `connector.env`、host 网络；`install.env` 既有字段（`INSTALL_FORMAT=1`、`INSTALL_KIND`、`INSTALL_DIR`、`CONNECTOR_DATA_DIR`/`DATA_DIR`、`CONNECTOR_PORT`、`MCP_PORT`、`SOURCE_*`、`GLOBAL_CLI_PATH`、`CA_TRUST_STATE`/`CA_TRUST_STORE`、Windows `CONTROL_ENTRY`/`GLOBAL_CLI_HELPER`/`CLI_DIR`/`PATH_ENTRY_ADDED` 等）语义；升级保留 `data/`、指针与 CLI 目录；卸载默认保留数据 | `docs/connector.md` §7.2、`docs/connector-container.md`、`docs/design/windows-connector-tray.md`；`app/` 内部内容与旧脚本文件可变化，但升级/卸载必须兼容基线安装 |
+| 部署布局与升级 | `<安装目录>/{app/,data/,connector.sh 或 connector.cmd,install.env,install-info.txt}`；容器 `connector.env`、host 网络；`install.env` 既有字段（`INSTALL_FORMAT=1`、`INSTALL_KIND`、`INSTALL_DIR`、`CONNECTOR_DATA_DIR`/`DATA_DIR`、`CONNECTOR_PORT`、`MCP_PORT`、`SOURCE_*`、`GLOBAL_CLI_PATH`、`CA_TRUST_STATE`/`CA_TRUST_STORE`、Windows `CONTROL_ENTRY`/`GLOBAL_CLI_HELPER`/`CLI_DIR`/`PATH_ENTRY_ADDED` 等）语义；升级保留 `data/`、指针与 CLI 目录；卸载默认保留数据 | `docs/connector.md` §7.2、`docs/connector-container.md`、`docs/design/windows-connector-tray.md`；`app/` 内部内容与旧脚本文件可变化，但升级/卸载必须兼容基线安装 |
 | 平台与交付范围 | Linux 容器离线包、Linux 独立包、Windows 包；macOS 不交付；不注册 systemd/Windows Service；Windows 托盘后台应用（可用 PowerShell/WinForms）与安装/卸载脚本保留；SKILL 独立交付且连接器包不含 `skills/`；连接器包提供三二进制与必要引导/最小说明 | `.scratch/binary-delivery/spec.md` §2、`docs/current.md` §1、`docs/windows-connector-acceptance.md`；入口名与安装形态保持 |
 | 权限与安全落盘 | 秘密文件 `0600`、目录 `0700`（Linux）；Windows 依赖用户 ACL 并以 `icacls` 收紧指针；原子写临时文件后重命名；覆盖/卸载不写穿符号链接；`--purge-data` 仅允许安装目录内的数据目录；递归删除前校验目标在安装目录内 | `docs/connector-setup.md` §2、`docs/connector.md` §6.4、`docs/design/windows-connector-tray.md` §6 |
 
@@ -77,7 +77,7 @@
 
 ## 2. 功能与场景矩阵
 
-> 说明：每项给出用户目标、前置/输入、期望结果、验收方式与是否核心。验收方式中的 H1–H6 定义见 §4；“见/同 XXX”表示同一验收复用，不重复展开。
+> 说明：每项给出用户目标、前置/输入、期望结果、验收方式与是否核心。验收方式中的 H1–H6 定义见 §3；“见/同 XXX”表示同一验收复用，不重复展开。
 
 ### 2.1 交付物、安装、升级与卸载
 
@@ -94,7 +94,7 @@
 | PKG-07 Linux 独立包首次安装 | 无 Docker 主机完成离线安装与后台启动 | 独立包、安装目录/端口、中心与 setup 参数 | 复制运行时到 `app/`（三二进制与必要文件/入口）；执行 setup（直接 setup 处理系统信任）；后台启动 `serve`，pid 写 `.run/connector.pid`，日志写 `logs/connector.out.log`/`.err.log`；等待 HTTPS 与 MCP 端口就绪（默认 30s）；生成 `connector.sh`、`install.env`（独立包不生成 `install-info.txt`）；安装全局 CLI/agent/指针；无 Docker/systemd 依赖 | H3 + H4：真实独立包安装、`status`、`start/stop`、`ingest`、下载、卸载；H1：包内容与运行时无 Node | 核心 |
 | PKG-08 Linux 独立包运行与升级 | 后台服务可管理，升级保留数据与身份 | 已安装独立包实例、新版本包 | `start`/`stop`/`restart`：后台 `serve`、pid+进程命令行核对归属、先 SIGTERM 后必要时 SIGKILL、陈旧/错配 pid 不误杀；`logs` 读 out/err；`stop`/`restart` 不删 `data/`；升级替换 `app/`、保留 `data/`、默认不重跑 setup、`--reconfigure` 可重配、变更端口需 `--reconfigure`；升级安全处理旧 Node 进程与旧 pid；`setup` 仅当原先运行时自动重启 | H3：pid 错配/陈旧/PID 复用、升级、重配、端口复用；H4：真实独立包升级与数据/身份验证 | 核心 |
 | PKG-09 Linux 独立包卸载 | 卸载并保留/清理数据 | 已安装独立包实例 | 与 PKG-06 相同的确认、数据保留/清除、指针/CLI/agent 归属、符号链接安全与目录内校验；移除 `app/`、日志、`.run/`、入口、`install.env` 与残留；不误删其他实例 CLI/PATH/指针 | H3 + H4（同 PKG-06 场景） | 核心 |
-| PKG-10 Windows 安装与首次配置 | 普通用户无 Node 环境安装并配置 Windows 连接器 | Windows x64、zip（可含空格路径）、安装器参数、中心与数据源账户 | 解包后运行 `install-connector-windows.cmd`；无管理员权限可安装到默认 `%LOCALAPPDATA%\feedstock-connector`；`app/` 仅运行时与托盘/入口脚本，无 skills/docs/源码/Node；`-InstallDir/-CliDir/-ListenPort/-McpPort/-SetupArgs/-Reconfigure/-Status/-ForceCli` 行为正确；默认 HTTPS 9045/MCP 9046；首次 setup 或保留已有配置；写 `install.env`（UTF-8 BOM+CRLF）、`install-info.txt`、开始菜单/卸载注册项、HKCU PATH（保留类型/顺序/空项，不用 setx）、指针（当前用户 ACL）；`-Start/-AutoStart` 可选；安装后 `Get-Command feedstock-connector` 指向 CLI | H1：交叉编译、归档结构/哈希/编码/marker 静态断言；H5：Windows 实机安装、CLI PATH、指针 ACL、setup；发布前人工验收 | 核心（H5 发布前人工） |
+| PKG-10 Windows 安装与首次配置 | 普通用户无 Node 环境安装并配置 Windows 连接器 | Windows x64、zip（可含空格路径）、安装器参数、中心与数据源账户 | 解包后运行 `install-connector-windows.cmd`；无管理员权限可安装到默认 `%LOCALAPPDATA%\feedstock-connector`；`app/` 仅运行时与托盘/入口脚本，无 skills/docs/源码/Node；`-InstallDir/-CliDir/-ListenPort/-McpPort/-SetupArgs/-Reconfigure/-Status/-ForceCli/-Start/-AutoStart/-NoAutoStart/-NoPrompt` 行为正确；默认 HTTPS 9045/MCP 9046；首次 setup 或保留已有配置；写 `install.env`（UTF-8 BOM+CRLF）、`install-info.txt`、开始菜单/卸载注册项、HKCU PATH（保留类型/顺序/空项，不用 setx）、指针（当前用户 ACL）；`-Start/-AutoStart` 可选；安装后 `Get-Command feedstock-connector` 指向 CLI | H1：交叉编译、归档结构/哈希/编码/marker 静态断言；H5：Windows 实机安装、CLI PATH、指针 ACL、setup；发布前人工验收 | 核心（H5 发布前人工） |
 | PKG-11 Windows 启动、托盘与生命周期 | 托盘后台运行并统一控制 | 已安装 Windows 实例、开始菜单/托盘入口 | `start` 启动托盘与连接器并等待就绪；`stop` 停止托盘与连接器且保留 `data\`；`restart`；`logs` 读 out/err；托盘单实例、无控制台窗口、使用品牌图标；菜单 `Status`/`Open log`/`Open data directory`/`Restart connector`/`Start with Windows`/`Copy MCP server info`/`Exit` 可用；`Copy MCP server info` 输出 `mcp config --client` JSON；退出时停连接器并清理 pid；pid 归属按进程命令行核对，CIM 不可用时保守不杀；不注册 Windows Service | H5：托盘、菜单、启停、自启、无残留进程；H1：静态脚本/编码/菜单项检查 | 核心（启停/托盘主链路）；菜单本地化、消息框与气泡细节 非核心 |
 | PKG-12 Windows 升级与重配置 | 同目录更新且保留数据/身份 | 新版本 zip、原 `-InstallDir`、旧托盘/连接器 | 重跑安装脚本：停止旧进程（含基线 Node 进程），原子替换 `app/`，保留 `data/`、连接器身份、PAT、证书、CA、storage；未 `-Reconfigure` 不重跑 setup；`-Reconfigure`/`-SetupArgs` 可重配；端口沿用或显式覆盖；CLI 目录未显式传时沿用旧位置；清理残留 `skills/`；升级前托盘在运行则恢复；`install.env` 版本更新 | H5 实机 + H1 静态；升级前后身份/数据/在线/取数验证 | 核心（H5 发布前人工） |
 | PKG-13 Windows 卸载 | 按归属安全卸载、保留或清除数据 | 已安装 Windows 实例、多实例、确认输入 | 交互确认（默认否）+ 数据询问（默认否）；`-Yes` 跳过，非交互未 `-Yes` 退出 2 且不做修改；`-PurgeData` 交互仍询问、非交互需 `-Yes`；按归属核对并清理快捷方式/卸载注册项/本项目 CLI 与 helper/仅本安装追加的 PATH 项，不误删其他实例；`data\` 默认保留，删除前校验在安装目录内；自删除被占用时提示关闭终端后手动删除；多实例/指针非 self 时保守保留并提示 | H5 实机；静态断言归属/确认/清理规则 | 核心（H5 发布前人工） |
@@ -121,7 +121,7 @@
 | CFG-07 CA 来源与指纹核对 | 建立对中心 TLS 的信任锚，避免仅凭下载就信任 | `--ca-source download/file/system`、`--ca-file`、`--ca-fingerprint`/env；中心 `/api/v1/ca` | 下载模式：先以未验证 TLS 单次 `GET /api/v1/ca`，校验响应头 `X-Feedstock-CA-SHA256` 与响应体首张证书独立计算的 SHA-256 一致；再与期望指纹核对（规范化大小写/冒号/`sha256:` 前缀；非交互未给期望指纹退出 2）；确认后写 `secrets/ca.crt(0600)` 并用它校验中心 TLS/健康检查；未配置 CA 返回 503 时提示改用 CA 文件/联系管理员，不写信任/配置。文件模式：仅 `CERTIFICATE` 块、签发 CA 在前；显示指纹/按期望或交互确认后复制；非交互给文件视为完成信任引导。系统模式：先用系统信任校验中心 TLS 与健康检查，再经校验后的 TLS 取 `/api/v1/ca` 校验签发链；系统信任不含 CA 时 TLS 直接失败，不回退跳过 | H2：fake 中心（头/体指纹不一致、错误 PEM、503、指纹不符、非交互缺指纹、文件/系统模式）；H4：真实中心 CA 获取与签发；H6：不打印私钥/证书内容（指纹可显示） | 核心 |
 | CFG-08 系统信任默认处理 | 安装/setup 后浏览器与 HTTPS 客户端能信任部署 CA，同时不误报、不阻塞 | 已核对 CA（`secrets/ca.crt` 或系统信任模式）、权限/交互输入 | 先检查是否已信任：已信任不提示、不修改，摘要显示“已信任”；未信任：交互确认默认是（空回车=是；EOF/读取失败取消），确认后请求权限安装并复检；非交互尝试安装（Linux 仅 root 或 `sudo -n`、不等待密码；Windows 当前用户根、管理员时本机根）；拒绝/失败/无权限给中文手工命令并继续，不误报已安装；安装后复检；系统信任模式或 CA 文件缺失时跳过自动检查并明确提示；升级/同目录重装（不跑 setup）只要 `secrets/ca.crt` 存在也检查；`--reconfigure` 同样处理；信任失败不改变 setup 退出码；摘要准确显示 `已信任/已安装/未安装/已跳过` 与手工命令 | H3：fake root + fake `openssl`/`sudo`/`install`/`update-*` 覆盖已信任/未信任确认/空回车/EOF/拒绝/sudo -n 失败/复检失败/CA 缺失/升级；H4：目标主机真实 root/管理员成功路径（人工补测）；H6：自动化不触真实宿主信任 | 核心 |
 | CFG-09 系统信任平台覆盖 | 不同 Linux 发行版与 Windows 均能检查/安装/复检 | 发行版/系统证书存储、CA 文件 | Linux 锚文件名 `feedstock-connector-ca.crt`：Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine 使用各自 bundle/锚目录/更新命令；检查优先 `openssl verify`，不可用时回退锚文件内容比对，无法确认视为未信任；复制/更新/复检失败如实返回未安装、原因与手工命令；Windows 计算 CA SHA-1 指纹查 `CurrentUser\Root` 与 `LocalMachine\Root`，普通用户 `certutil -user -addstore Root`、管理员 `certutil -addstore Root`，安装后复检；其他平台仅给手工命令；不修改浏览器独立 NSS 信任库 | H3：逐发行版 fake root + fake 命令、openssl 缺失回退、更新失败；H5：Windows certutil/存储实机；H4：真实发行版目标机（人工）；H6：不修改 NSS | 核心 |
-| CFG-10 显式信任选项与真正跳过 | 用户/自动化能明确强制安装或完全跳过检查 | `--install-system-ca`/`--no-install-system-ca`；Linux 安装器 `--trust-system-ca`/`--no-trust-system-ca`、`CONNECTOR_INSTALL_TRUST_CA=1\|0`；Windows `-TrustSystemCa`/`-NoTrustSystemCa`；`--`/`-SetupArgs` 映射 | 强制安装不再询问；显式跳过**真正跳过检查与安装**（不读取系统 bundle/证书存储），输出“已跳过/未检查”，记录 `CA_TRUST_STATE=skipped`，不误报已信任/已安装；两者同时使用报错；安装器始终向 setup 传 `--no-install-system-ca`，由宿主统一处理，并剥离 `--`/`-SetupArgs` 中的信任参数；容器内不安装系统信任；失败/跳过仍给手工命令；升级/无 setup 且 CA 存在时检查（除非显式跳过） | H3：各开关/环境变量/冲突/参数映射/不读 bundle 断言；H5：Windows 安装器参数静态与实机；H4：安装器宿主流程 | 核心 |
+| CFG-10 显式信任选项与真正跳过 | 用户/自动化能明确强制安装或完全跳过检查 | `--install-system-ca`/`--no-install-system-ca`；Linux 安装器 `--trust-system-ca`/`--no-trust-system-ca`、`CONNECTOR_INSTALL_TRUST_CA=1\|0`；Windows `-TrustSystemCa`/`-NoTrustSystemCa`；`--`/`-SetupArgs` 映射 | 强制安装不再询问（交互 TTY 下允许 sudo 提示密码；非交互需 root 或 `sudo -n`）；显式跳过**真正跳过检查与安装**（不读取系统 bundle/证书存储），输出“已跳过/未检查”，记录 `CA_TRUST_STATE=skipped`，不误报已信任/已安装；两者同时使用报错；安装器始终向 setup 传 `--no-install-system-ca`，由宿主统一处理，并剥离 `--`/`-SetupArgs` 中的信任参数；容器内不安装系统信任；失败/跳过仍给手工命令；升级/无 setup 且 CA 存在时检查（除非显式跳过） | H3：各开关/环境变量/冲突/参数映射/不读 bundle 断言；H5：Windows 安装器参数静态与实机；H4：安装器宿主流程 | 核心 |
 | CFG-11 TLS 自动签发 | 连接器自动取得部署 CA 签发的短期 TLS 证书且私钥不出本机 | 中心启用签发；`connector_id`；SAN 推导输入 | 本机生成 RSA 2048 密钥对（Go crypto）；只发送 SPKI 公钥 PEM（`BEGIN PUBLIC KEY`）与 SAN 列表；调用 `POST /api/v1/connectors/certificate/issue?connector_id=<uuid>`；私钥不发送、不上传、不落日志；验证通过后写入 `secrets/tls.crt`、`secrets/tls.key(0600)`；不提供“仅输出待签公钥/CSR”单步模式；重跑 setup 可复用身份只轮换证书 | H2：fake 中心捕获请求并断言无私钥/SPKI 正确/写入文件；H4：真实签发与 TLS 连接；H6：私钥不出现于中心/logs/输出 | 核心 |
 | CFG-12 SAN 派生、校验与中心拒绝 | 自动生成覆盖实际访问地址的 SAN，并在中心拒绝时给出可操作错误 | `external_ip`、`extra_sans`、`listen_host`、`public_fetch_origin`、`local_api_url`、`connector_id`、中心允许策略 | SAN 自动包含 loopback（`dns:localhost`、`ip:127.0.0.1` 及实际使用的 loopback）、自动域名 `<sha256(connector_id)[:8]>.feedstock-connector.internal`、`external_ip`（默认 `127.0.0.1`）、`extra_sans`；非通配 `listen_host` 加入；`public_fetch_origin` 主机必须在 SAN 集合；`local_api_url` 主机须 loopback 或已被 SAN 覆盖；DNS 小写 LDH、无通配/尾点/端口/下划线，IPv4/IPv6 规范化、mapped 归一，最多 8 项；中心规则：loopback 始终允许，中心自身访问身份/保留名拒绝，其余限来源 IP/允许域名后缀/允许 CIDR；503 未启用签发、422 `connector.certificate_san_not_allowed`（逐项错误码）、404 非所有者分别给出可操作提示；不静默降级/改自签/明文 | H2：SAN 推导矩阵与 fake 中心拒绝响应；H4：启用/禁用签发、组织 CA、跨设备 SAN 与 hosts；H6：错误不回显敏感信息 | 核心 |
 | CFG-13 证书响应完整校验与失败不落盘 | 防止写入被篡改/不匹配的证书，签发失败不产生半成品 | 中心签发响应、本机私钥、已信任 CA | 写入前校验：响应字段与 `schema_version`；`ca_certificate_pem` 首张指纹等于已信任部署 CA；叶子证书链到该 CA；`CA:FALSE`；EKU 含 `serverAuth`；签发 SAN 集合与请求完全一致；`fingerprint_sha256` 等于独立计算；`expires_at` 等于叶子 `notAfter`；叶子公钥与本机私钥匹配；证书在有效期内；全部通过才写 `tls.crt`/`tls.key`；任一失败给出具体原因并中止，不写证书/私钥/配置、不降级 | H2：逐项篡改响应（CA/链/SAN/EKU/指纹/有效期/公钥不匹配/schema）；H4：真实签发正向；H6：失败后文件不存在、无私钥泄露 | 核心 |
@@ -165,13 +165,13 @@
 | STO-02 清单结构与不可变性 | 快照清单可被恢复与消费，且不被覆盖篡改 | 一次成功接入的快照 | 清单符合 `spec/schemas/snapshot-manifest.json`：`schema_version`、`snapshot_hash_algorithm`、`snapshot_hash`、`project`（tags 已排序）、`files`（按 path 排序、密级已解析）；同一路径清单已存在不重写（不可变）；读取时校验形状/项目/key/hash 一致性，损坏清单按损坏处理，不静默当有效；`current` 只通过清单定位 | H2：接入后解析清单并比对；预置/手工替换清单后验证行为；H1：schema/向量；H4 | 核心 |
 | STO-03 快照 hash 规范化 | 跨语言、跨实现得到一致快照 hash，幂等判断可靠 | `spec/fixtures/snapshot-hash-v1.json`、乱序输入、不同请求时间/请求 ID/文件顺序、标签重复/排序 | 按 `sha256-jcs-v1` 规范化：包含项目名、摘要、排序后的标签、按路径排序的文件列表（路径、内容 hash、摘要、解析后密级）；请求时间/请求 ID/文件顺序不参与；重复标签按 UTF-8 字节序排序后参与；固定向量输出完全一致；不支持算法拒绝；Go 连接器与中心/Python 契约向量一致 | H1：Go 实现跑固定向量 + 乱序/元数据不变性；`scripts/contract-check.sh`（跨语言）；H2：真实接入回报 hash 等于独立计算；H6 | 核心 |
 | STO-04 原子写与 blob 写入 | 任何时刻磁盘上都只有完整的旧版本或新版本 | 接入/写入失败/并发写同一 blob/已有损坏 blob | 所有修改操作：`tmp/` 临时文件 → `fsync` 文件 → `rename` 到目标 → 尽力 `fsync` 目标目录；失败删除临时文件、旧目标不变；blob 写入前先校验源文件（流式 SHA-256），再复制到 `tmp/<hash>.<ts>.<rand>.tmp`、`fsync`、再次校验、`rename`、`fsync` 目录；已有且校验通过的 blob 复用；已有损坏 blob 按流程重写；并发写同一 blob 后写者发现目标有效可安全复用；临时文件从不重命名到最终位置直到校验通过；失败后无残留 tmp/未引用 blob | H2：正常写入/故障注入（写失败、rename 失败、校验失败、并发 blob）；H4：真实磁盘；H6：临时文件清理与权限 | 核心 |
-| STO-05 pending 与启动恢复 | 进程在任意时刻崩溃后重启，存储回到一致状态 | 预置 `tmp/`、`pending(prepared|submitted)`、损坏 `pending`、缺失/存在清单、`current` | 启动/每次项目接入锁内恢复：清理 `tmp/` 全部残留；`pending=prepared` → 删除 pending，不切 current；`pending=submitted` 且清单存在 → 原子切 current 到该清单并删除 pending（不重复提交中心、不产生额外版本）；`pending=submitted` 但清单缺失 → 丢弃 pending，current 不变；`pending` 损坏 → 删除并继续启动；恢复幂等（重复启动/重复接入安全）；`storage.init` 由常驻服务独占执行 | H2：恢复矩阵（逐项预置状态后启动/接入，断言 current/pending/tmp/清单）；H1：恢复函数级测试（高风险）；H4：真实重启；H6 | 核心 |
+| STO-05 pending 与启动恢复 | 进程在任意时刻崩溃后重启，存储回到一致状态 | 预置 `tmp/`、`pending(prepared\|submitted)`、损坏 `pending`、缺失/存在清单、`current` | 启动/每次项目接入锁内恢复：清理 `tmp/` 全部残留；`pending=prepared` → 删除 pending，不切 current；`pending=submitted` 且清单存在 → 原子切 current 到该清单并删除 pending（不重复提交中心、不产生额外版本）；`pending=submitted` 但清单缺失 → 丢弃 pending，current 不变；`pending` 损坏 → 删除并继续启动；恢复幂等（重复启动/重复接入安全）；`storage.init` 由常驻服务独占执行 | H2：恢复矩阵（逐项预置状态后启动/接入，断言 current/pending/tmp/清单）；H1：恢复函数级测试（高风险）；H4：真实重启；H6 | 核心 |
 | STO-06 崩溃窗口结果矩阵 | 理解并验证各崩溃窗口的用户可见结果 | 在 7 个关键点注入进程终止/故障（prepared 前、prepared 后中心前、中心提交后未写 submitted、submitted 后清单前、清单后 current 前、current 后删 pending 前、blob 临时写入中） | 分别得到文档规定的安全结果：无副作用；丢弃 pending/current 不变；重试同请求 `unchanged` 后切换；清单缺失丢弃 pending、重试可切换；启动恢复切 current；幂等再写 current 并删 pending；tmp 清理且不出现未校验 blob；中心已确认版本保持幂等；不出现“current 指向不完整快照” | H2：故障注入 + 重启/重试矩阵；H4：真实重启（选定窗口）；H6 | 核心 |
 | STO-07 故障注入：current 切换失败 | 极端磁盘故障下不破坏旧快照，且可恢复 | 清单已写、`current` 切换失败；`pending=submitted` 保留 | 接入返回 `500 internal.error`；`current` 保持旧值；`pending(submitted)` 与已写清单保留；下一次该项目接入或重启先执行恢复，切到已确认清单；中心已确认版本幂等；不重复向中心提交新版本；错误不含内部细节 | H2：故障注入（只读/重命名失败）验证 500/状态保留/重启恢复/重试幂等；H4：可选真实磁盘故障；H6 | 核心 |
 | STO-08 历史密级与最高密级推导 | 本地在提交前按中心语义解析密级，且只信任已确认历史 | 历史清单集合、当前请求、被手工清空/破坏存储的边界 | 本地仅从 `manifests/` 已确认清单推导历史密级与 `projectMax`（已移除文件仍记忆）；新路径省略默认 L2；冲突/超高/不支持按 ING-03 拒绝；本地与中心正常一致；若本地历史被删除/损坏，本地可能放行而由中心最终拒绝（或本地更严格），中心始终独立校验；损坏历史不当作有效确认 | H2：移除后重加、历史清单缺失、损坏清单、最高密级场景；H4：中心最终裁决；H6 | 核心 |
 | STO-09 并发与不可变读取 | 接入/取数/恢复并发时不读到半成品 | 并发接入（同/不同项目）、并发取数、写入中读取 current/manifest/blob | 同项目串行、不同项目并行（ING-08）；`current` 原子替换使读者看到旧或新完整快照；清单不可变；blob 校验通过才可被清单/取数引用；并发读不出现半文件/空 current；不依赖 `storage/locks`；多实例共享同一 `storage_dir` 明确不在支持范围（文档/错误需提醒） | H2：并发读写与原子性断言（读循环 + 写入/切换）；H4：真实并发接入/取数；H6 | 核心 |
 | STO-10 升级与基线数据兼容 | 从基线 Node 存储升级到 Go 后数据可读、hash 语义不变 | 基线 Node 生成的 `storage/`（blobs/manifests/current/pending）、`connector.json`、`install.env` | 新 Go 二进制可直接读取同一布局与清单而不迁移/重建；已有项目可继续更新（幂等/版本递进）、取数；`projectKey`/清单/快照 hash 与基线一致；不提供旧数据迁移/回填工具（按发布前兼容策略）；若未来改变算法/布局需重置数据并重新接入；固定向量与基线一致 | H4：基线 Node 安装→Go 升级→已有项目检索/取数/更新/幂等；H1：基线清单/固定向量重算；H6 | 核心 |
-| STO-11 容量、清理与故障边界 | 不在故障时产生隐性数据破坏，明确不自动清理 | 磁盘满、权限错误、陈旧临时文件、历史增长 | 不自动清理历史 blob/manifest（无容量预警，由运维处理）；启动仅清理 `storage/tmp/` 与处理 `pending`；`<data>/.ingest-tmp`/`.download-tmp` 的陈旧清理规则独立且不影响 `storage/`；磁盘满/写失败返回明确错误、无半成品、旧版本保留；取数前重新校验 blob，缺失/损坏返回 503 而非发送错误字节；备份/恢复不在范围 | H2：磁盘/权限/只读/陈旧临时目录注入；H4：真实磁盘满（可选/目标机）；H6 | 非核心（故障边界为高风险点，建议核心级别的故障注入覆盖） |
+| STO-11 容量、清理与故障边界 | 不在故障时产生隐性数据破坏，明确不自动清理 | 磁盘满、权限错误、陈旧临时文件、历史增长 | 不自动清理历史 blob/manifest（无容量预警，由运维处理）；启动仅清理 `storage/tmp/` 与处理 `pending`；`<data>/.ingest-tmp`/`.download-tmp` 的陈旧清理规则独立且不影响 `storage/`；磁盘满/写失败返回明确错误、无半成品、旧版本保留；取数前重新校验 blob，缺失/损坏返回 503 而非发送错误字节；备份/恢复不在范围 | H2：磁盘/权限/只读/陈旧临时目录注入；H4：真实磁盘满（可选/目标机）；H6 | 核心（故障边界）；容量管理/历史清理策略 非核心 |
 
 ### 2.5 HTTPS 取数（ticket 直连）
 
@@ -256,7 +256,7 @@
 | CLI-10 经全局 CLI/控制入口执行 `setup` | 安装后直接通过 CLI 重新配置实例 | `feedstock-connector setup [setup 参数...]` 或 `<安装目录>/connector.sh setup ...`；`--` 透传；`--install-system-ca`/`--no-install-system-ca` | 参数透传给 setup（完整选项见 CFG-01/02）；拒绝入口管理的 `--install-dir`/`--config`/`--secrets-dir`/`--storage-dir`/`--listen-port`（容器还含端口/数据目录），退出 2；容器：停服→一次性/宿主侧 setup→启动并等健康→宿主侧系统信任处理（`--install-system-ca`/`--no-install-system-ca` 映射为宿主信任请求并剥离，容器 setup 始终收到 `--no-install-system-ca`）；独立包：停服→直接 setup（自行处理信任）→仅原先运行才自动重启；Windows：委托 setup 并处理宿主信任；非 TTY 且未 `--non-interactive` 退出 2 并给示例；成功/失败退出码透传；不打印秘密 | H2/H3/H4：参数约束/透传/信任映射/停启顺序/退出码；H5：Windows；H6 | 核心 |
 | CLI-11 `mcp config` / `ca` 转发与参数校验 | 全局 CLI 正确校验并转发到实例控制入口，不提前读取秘密 | `mcp config [--client\|--json]`；`ca download [--out] [--force] [--json]`；`ca trust [--yes] [--json]`；可 `--home` | 全局 CLI 只做参数校验/实例选择/转发，不读取请求文件、配置或 PAT（`mcp config` 的配置/PAT 读取由控制入口/实例侧完成）；`ca` 子命令与 `--out`/`--force`/`--yes` 在全局 CLI 校验后转发；`--json` 仅追加到支持命令后；`--home` 不传给控制入口；`mcp config --client` 作为命令参数原样转发；退出码透传；帮助提供中文用法/示例；错误参数退出 2 | H2/H3：转发参数/退出码/不读配置/帮助；H4 | 核心 |
 | CLI-12 `download` / `ingest` 委托 | 全局 CLI 的下载/接入与 agent 工具完全一致 | `feedstock-connector download ...`、`feedstock-connector ingest --request ...` | 使用同目录绝对路径委托 `feedstock-connector-download`/`feedstock-connector-ingest`，把已解析实例通过 `--home` 显式传入；退出码/输出透传；`ingest` 不提供 PAT 覆盖参数；`--request -` 从 stdin 读取；`download` 需要连接器运行；不因全局 CLI 存在而绕过 agent 工具的错误/输出规则；帮助可发现两个 agent 工具 | H2/H4：两入口输出/退出码一致、`--home` 传递、无 PAT 覆盖；H6 | 核心 |
-| CLI-13 `use` | 切换当前实例指针 | `use <安装目录>` | 校验目标目录为合法安装（CLI-05）后原子更新当前指针；支持 `--home` 选择操作实例？`use` 本身更新当前指针，不受 `--home` 临时选择影响；无效目标/相对路径/符号链接/非安装退出 2 且指针不变；成功输出新实例提示；安装/升级自动更新指针 | H2/H3：合法/非法目标/指针不变/原子性；H4 | 核心 |
+| CLI-13 `use` | 切换当前实例指针 | `use <安装目录>` | 校验目标目录为合法安装（CLI-05）后原子更新当前指针；`use` 以目录参数为唯一目标（`--home` 仅用于其他命令的临时实例选择，不改变 `use` 的目标/当前指针）；无效目标/相对路径/符号链接/非安装退出 2 且指针不变；成功输出新实例提示；安装/升级自动更新指针 | H2/H3：合法/非法目标/指针不变/原子性；H4 | 核心 |
 | CLI-14 `uninstall` | 通过全局 CLI/控制入口安全卸载实例 | `uninstall [--purge-data] [--yes]`；交互/非交互；Windows `-PurgeData/-Yes` | 交互先确认卸载（默认否；答否输出已取消、退出 0），再问是否清数据（默认否；空回车/否保留）；非交互未 `--yes` 退出 2 且不修改；`--yes` 跳过确认；`--purge-data` 交互仍询问、非交互需 `--purge-data --yes`；停止服务后按 §1.1/PKG-06/09/13 清理文件；数据目录在安装目录外拒绝删除（退出 2）；符号链接只 unlink；仅指针 self 时删除本项目全局 CLI/agent/指针；Windows 额外清理归属匹配的快捷方式/注册项/PATH 项；保留数据时输出下一步；自删除失败提示手动处理 | H2/H3/H4：确认/非交互/清除/保留/指针四态/多实例/外部数据目录/符号链接；H5：Windows；H6 | 核心 |
 | CLI-15 多实例隔离 | 多实例并存时管理命令作用于正确实例 | 两个不同 `--install-dir` 实例；`use`/`--home`/环境变量 | 两实例 `connector.sh`/`install.env`/`data/`/端口互不影响；`use` 切换当前指针；`--home` 与 `FEEDSTOCK_CONNECTOR_HOME` 临时操作另一实例且不写指针；卸载一个不影响另一个进程/数据/CLI；共享全局 CLI 位置时仅当前指针指向的实例卸载才删除 CLI/agent/指针；Windows 快捷方式/注册项/PATH 项归属核对 | H3：双实例全生命周期；H5：Windows 多实例；H4 | 核心 |
 | CLI-16 实例控制入口直接调用 | 用户可直接用 `<安装目录>/connector.sh`/`connector.cmd` 完成管理与运维 | 直接执行控制入口（不经全局 CLI） | 命令面与全局 CLI 公共命令一致（`status`/`info`/`start`/`stop`/`restart`/`logs`/`setup`/`ingest`/`download`/`mcp config`/`ca`/`uninstall`/`help`）；`--home` 不传给控制入口；直接调用时 `start`/`restart` 支持 `--timeout`，全局 CLI 的 `start`/`stop`/`restart` 不接受额外参数；帮助退 0、未知命令/参数退 2；Linux 控制入口 `0755`；Windows `.cmd`/`.ps1` 相同语义；退出码与输出与经由全局 CLI 调用一致（`--json` 行为一致） | H2/H3：直接调用命令矩阵/参数/退出码/`--timeout`；H4；H5；H6 | 核心 |
@@ -308,7 +308,7 @@
 
 ### 2.12 交互与“主要流程去除 UUID”（连接器相关）
 
-> 依据 `.scratch/binary-delivery/spec.md` §2.9：交互调整覆盖全部页面与 setup；主要流程去除 UUID；高级 ID 筛选收进高级选项；服务端补充主体/资源显示信息。Web/中心页面的完整交互由其他子任务验收；本节只列连接器/MCP/CLI 相关约束与依赖。
+> 依据 `.scratch/binary-delivery/spec.md` §2 第 9 项：交互调整覆盖全部页面与 setup；主要流程去除 UUID；高级 ID 筛选收进高级选项；服务端补充主体/资源显示信息。Web/中心页面的完整交互由其他子任务验收；本节只列连接器/MCP/CLI 相关约束与依赖。
 
 | ID / 交互目标 | 用户目标/场景 | 前置与输入 | 期望结果 | 验收方式 | 核心 |
 | --- | --- | --- | --- | --- | --- |
@@ -318,4 +318,93 @@
 | UX-04 服务端显示字段与 MCP 输出投影 | 中心新增向后兼容显示字段后，Web/MCP 能展示名称而非 ID | 中心 API 增补（主体显示名、资源名、连接器可辨识信息等）；MCP `tools.json`/outputSchema | 新增字段必须向后兼容（可选、不改变既有字段语义/必填性、`schema_version`/API 版本不变）；Web 使用显示字段，UUID 回退/高级 ID 输入降级到高级选项；MCP 仅输出 `outputSchema` 声明字段：若某显示字段需要进入 MCP 工具结果（如授权主体显示名、连接器显示信息），必须同批更新 `spec/mcp/tools.json`、`outputSchema`、示例与工具描述；否则 MCP 按契约投影丢弃；连接器/MCP 不自行拼装未声明字段；审计/授权筛选高级化不改变审计范围与最小披露 | H1：契约/schema/生成物；H2/H4：MCP 结果字段投影与中心新字段兼容；H6 | 核心（依赖中心 API/MCP 契约同批更新） |
 | UX-05 高级 ID 筛选与审计/管理不依赖 UUID 主流程 | 管理员/所有者高频流程用名称/选择器，UUID 仅高级选项 | Web 授权筛选、审计筛选、待办/审批、连接器管理（由 Web/中心子任务验收；连接器侧提供显示字段消费） | 授权/审批/待办/列表默认展示项目名、文件名、用户名/组名及状态，不依赖 UUID 回退；资源/主体筛选从选择器或可折叠“高级选项”输入 ID；审计高级筛选可折叠；连接器 `setup`/CLI 管理不需要 UUID 主流程；本文矩阵只验收连接器/MCP/CLI 侧消费与不阻断；Web 页面行为由中心/Web 子任务按其矩阵验收 | 由 Web/中心子任务执行；本矩阵关注连接器/MCP 消费字段（UX-04）与 setup/CLI 去 UUID（UX-01/02/03） | 非核心（本子任务范围外；接口依赖同 UX-04） |
 
-<!-- PART5 -->
+## 3. 验收执行建议
+
+### 3.1 验收手段 H1–H6
+
+| 编号 | 手段 | 内容与边界 | 主要用途 |
+| --- | --- | --- | --- |
+| H1 | 构建与契约门禁 | 交叉编译三二进制（linux/amd64、windows/amd64）；包内容与 `SHA256SUMS`；`scripts/contract-check.sh`（或 Go 化后的等价命令）；快照固定向量（`spec/fixtures/snapshot-hash-v1.json`）；`spec/mcp/tools.json`/`server.json`/`errors.json` 与实时响应深比较；OpenAPI/JSON Schema 校验；保留的 Go 高风险单测（规范化 hash、存储恢复/原子写、CA 链/信任检查、证书校验、路径/脱敏）；**不运行 npm/Node/旧 TS 测试** | 契约不变、构建产物、算法与安全关键点 |
+| H2 | 黑盒功能（真实二进制 + fake 中心） | 启动真实 `feedstock-connector serve --config`，以临时 PKI 启动 fake 中心（实现 heartbeat、ingest、tickets/redeem、`/api/v1/ca`、connector 证书签发、登录/改密、PAT/连接器详情、授权创建、健康检查），用 HTTP/MCP 客户端/CLI/文件系统/日志断言矩阵项；可编程注入慢响应、断连、重定向、problem/非 problem/畸形响应、并发延迟、端口占用、磁盘/权限错误、时钟推进（心跳/离线） | 功能、协议、错误、恢复、并发、脱敏的主要自动化载体 |
+| H3 | 安装器/控制入口沙箱 | 临时安装目录 + fake root/证书存储 + fake 命令（`openssl`/`sudo`/`install`/`update-*`/`certutil`）+ fake Docker/Compose + fake PATH；验证安装/升级/重配/卸载、全局 CLI、指针/权限、多实例、CA 信任流程、容器路径重写与任务目录；**不读写真实宿主信任、不启动真实 Docker/中心、不触碰人工验收环境** | 安装/升级/卸载/CLI/CA 信任/指针/端口/参数矩阵 |
+| H4 | 真实栈 E2E（Linux） | 独立 Compose 项目/端口/目录启动真实中心（含 PostgreSQL、真实 HTTPS/部署 CA/组织 CA）；真实连接器容器离线包与独立包；真实 MCP 客户端与 agent 工具；浏览器直连下载；跨设备/基线 Node 安装升级；全链路敏感扫描与清理。可复用/改造 `scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 的隔离与清理框架，或新增场景脚本；不得与开发栈/人工验收环境重叠 | 安装包、真实 TLS/CA、MCP/下载闭环、基线升级、跨设备、发布门禁 |
+| H5 | Windows（静态/交叉编译 + 实机） | Linux 侧：交叉编译、归档结构/PE 头/文件哈希/脚本编码（ASCII+CRLF、UTF-8 BOM+CRLF）/marker/命令转发静态断言；Windows 实机：按更新后的 `docs/windows-connector-acceptance.md` 逐项验收安装、CA 信任、接入、跨节点取数、托盘、全局 CLI PATH、指针 ACL、多实例、卸载自删除、本地 `/mcp`/`mcp config`/`download`/`ca`；发布前完成并记录（不含秘密） | Windows 交付与平台差异（发布前人工门禁） |
+| H6 | 安全与脱敏 | 全量哨兵扫描（PAT/连接器凭据/ticket/密码/私钥/原文标记/本地路径/`connector_url` 出现在日志、错误、stdout/stderr、包、镜像、临时目录、证据）；文件/目录权限与符号链接/路径穿越；监听地址/`ss`；TLS/CA 负向；NSS/宿主信任未被自动化修改；Windows ACL；包内容禁用项 | 安全边界、最小披露、制品与运行态脱敏 |
+
+### 3.2 夹具与测试数据
+
+- **账户与资源**：系统管理员、资源所有者、普通用户（至少两名）、用户组与组成员、停用用户；L1/L2、public/restricted/hidden 项目与文件；已移除后重现文件、hash 变化的新版本、改名文件；授权状态（pending/active/rejected/revoked/expired；由中心/时间注入构造）。
+- **连接器本地夹具**：临时 PKI（部署 CA/组织 CA、错误/过期/缺 SAN/错 EKU/私钥不匹配证书）；fake 中心（正常/故障/慢速/重定向）；baseline Node 安装冻结夹具（`connector.json`、`install.env`、指针、`storage/` 小项目/快照清单/current/pending），用于 STO-10/PKG-15；固定向量与快照输入。
+- **路径与平台夹具**：带空格/Unicode 路径、符号链接（指向普通文件/目录/悬空）、相对路径、只读目录/磁盘满、Windows 盘符/反斜杠/重解析点、容器 `/data` 视图与宿主路径、长路径。
+- **安全哨兵**：每类流程注入唯一可搜索的合成秘密/原文标记，扫描所有输出与落盘物；不使用生产原文、真实凭据或未脱敏个人信息。
+- **大文件与边界**：0 字节、接近/超过 1 GiB（可用伪造 `Content-Length`/流式超限模拟，避免真实超大夹具）、1 MiB MCP 请求、4096 字节 PAT、字段码点边界、标签上限（本地 10/中心 128）。
+
+### 3.3 环境隔离与证据
+
+- 自动化使用独立安装目录、端口、Compose 项目、数据目录与临时目录；不重置/不触碰人工验收环境（`tmp/acceptance/feedstock-demo`）；仅在确需时使用开发栈并确认端口空闲；`scripts/e2e.sh` 会重置开发数据卷，执行前确认。
+- 系统信任自动化一律使用 fake root/命令/证书存储或测试接缝，不修改宿主 `/etc`、证书存储或 NSS；真实 root/免密 sudo/管理员成功路径在目标主机按清单人工补测。
+- 证据记录建议（不含秘密）：场景 ID、环境（OS/架构/版本/commit/包 SHA-256）、输入夹具摘要、命令/API、期望 vs 实际、日志/截图/DB/落盘路径、结果（通过/失败/未执行）、缺陷链接与重测结论。E2E 证据放 `tmp/` 或验收记录，不入库秘密/原文。
+- 每个发布物记录包 SHA-256 与 `SHA256SUMS` 校验结果；Windows 人工验收使用 `docs/windows-connector-acceptance.md` §7 模板（更新后）。
+
+### 3.4 门禁分层与旧测试处理
+
+- **日常改动**：H1（构建/契约/相关向量）+ 与改动相关的 H2 场景 + H3 对应安装/CLI 场景 + H6 脱敏。
+- **集成/合并前**：H2 全量核心场景 + H3 全量 + H4 核心闭环（安装→setup→接入→检索/MCP→取数/下载→升级→卸载）+ 基线升级（PKG-15/STO-10）。
+- **发布前**：H4 全量 + H5 Windows 实机清单 + 目标主机系统信任成功路径 + 全量 H6 扫描 + `SHA256SUMS` + 文档/契约门禁。
+- **旧测试处理**：不逐文件移植 Node 单测；高风险算法/安全点保留 Go 单测并纳入 H1；行为/协议/安装/CLI/恢复场景迁移为 H2/H3/H4 的场景断言；删除 Node 测试与 `npm test` 门禁后，确保 `scripts/contract-check.sh`、`scripts/e2e.sh`、`tests/*/README.md` 指向新门禁。
+
+## 4. 需要新增/修改的文档与 spec 点
+
+> 以下为二进制交付落地时必须同步更新/新增的文档与契约点；优先级 P0 为交付阻断，P1 为发布前完成/随实现同步。不改业务规则；任何契约字段/错误码变化须走“先 `spec/`、再实现、再文档”的流程。
+
+| 文件/位置 | 需要的修改 | 原因/依赖 | 优先级 |
+| --- | --- | --- | --- |
+| 新增 `docs/adr/0015-connector-go-binary-delivery.md`；更新 `docs/adr/README.md`、`docs/design/README.md`、`docs/design/systems/connector.md`、`docs/design/systems/platform.md`、`docs/design/systems/contract.md`；将 `docs/adr/0001-runtime-and-connector-delivery.md` 标为被取代（或补充说明） | 记录连接器 Go 重写、三二进制、无 Node 运行时/源码、安装/控制/CLI 收敛、容器与 Windows 交付、发布校验；系统划分/技术基线/跨语言 hash 测试由 Node 改为 Go；`contract.md` 的“跨语言 hash”改为 Go 连接器/中心/Python 向量 | ADR-0001 当前仍写 TypeScript/Node 与内置 Node LTS，与目标冲突；设计文档多处引用 `src/connector/`、`npm test` | P0 |
+| `docs/connector.md` | 重写实现/打包/运行/CLI 章节：Go 实现与三二进制；删除 Node/TypeScript/dist/runtime/npm/`server.js`/`cli.js`/`instance.js`/`bin/feedstock-connector.cjs`；合并包内/全局 CLI 描述；更新安装布局（`app/` 内容、辅助脚本去留、入口形式）；更新打包/校验/构建命令（Go 交叉编译、`SHA256SUMS`、包内容检查）；更新测试/验收入口；保留协议/配置/存储/错误/安全语义；按实现更新容器一次性执行/`.download-tmp` 说明；把 `config.example.json` 迁到新位置并更新 `docs/connector.md` §2、`docs/connector-setup.md` 的引用（当前指向 `src/connector/config.example.json`） | 当前文档以 Node 实现为正文，大量 Node 文件/运行时描述将与交付不符 | P0 |
+| `docs/connector-setup.md` | 删除 Node `crypto`/文件模式/`node dist/cli.js`/`bin/feedstock-connector`/`dist/cli.js` 表述；更新包内/已安装入口与下一步；按 Go 实现更新系统信任/CA helper 描述（行为与参数保持）；更新验证命令（去 npm）；保留交互/非交互/CA/TLS/所有权/退出码规则 | 文档多处描述 Node 实现与源码入口；setup 行为是核心契约，不能随重写丢失 | P0 |
+| `docs/connector-container.md` | 镜像不再使用 Node/npm 基础镜像与镜像内 `dist/`；改为 Go 三二进制镜像与构建参数；更新包文件清单（新增三二进制；说明 `connector-control.sh`/`connector-ca-trust.sh` 等模板去留）；更新 `setup`/`ingest`/`download` 执行机制与 `.ingest-tmp`/`.download-tmp` 描述；更新 `status`/`info` Docker 不可用行为；更新升级/卸载清理项与验证命令 | 容器离线包是 Linux 主交付；当前文档绑定 Node 基础镜像、`NPM_REGISTRY`、包内 5 脚本 | P0 |
+| `spec/versioning.md` | §5 连接器应用版本唯一来源从 `src/connector/package.json` 改为 Go 版本源（如 `src/cmd/feedstock-connector/VERSION`，由实现确定）；更新连接器 `BUILD-INFO`/容器 `RELEASE-INFO` 字段说明（去 node runtime 字段，保留 version/release_version/project_version/commit）；明确 `--version` 发布版本、`serverInfo.version` 应用版本、`software_version` 默认发布版本 | Node 移除后版本源失效；MCP `serverInfo.version` 与包版本/契约示例依赖此规则 | P0 |
+| `spec/README.md` | §7 校验方式：`bash scripts/contract-check.sh` 中连接器 `npm test` 改为 Go 测试/新命令；MCP 契约校验、固定向量、跨语言实现说明更新；§8 若新增字段/MCP 投影同步；保持 v1 版本与兼容规则 | 当前校验流程引用 Node 连接器测试；契约先行要求门禁可执行 | P0 |
+| `spec/mcp/README.md`、`spec/mcp/server.json` | 更新 `serverInfo.version` 来源说明（不再 `src/connector/package.json`）；更新第 9 节校验点/测试位置为 Go 连接器测试；如需调整 `instructions` 措辞，与 `server.json`、`docs/mcp.md` 同批更新（保持语义）；工具名/顺序/协议版本/错误码不变 | 契约正文引用 Node 包版本与测试路径；MCP 客户端可能依赖 `instructions` 语义 | P0 |
+| `spec/mcp/tools.json`、`spec/mcp/errors.json`、`spec/mcp/examples/`、`spec/mcp/schemas/` | 默认不变；仅当需要向 MCP 暴露新增显示字段（UX-04）或新增下载选择参数时，按同版本增量更新 schema/示例/错误；保持 `tools/list` 与 `tools.json` 深一致、无下载工具、工具集合固定 | 去 UUID/显示信息增补可能影响 MCP 输出投影；不更新会导致字段被投影丢弃或契约漂移 | P1（若涉及字段则 P0） |
+| `spec/openapi/center-v1.yaml`、`spec/schemas/*`、`spec/fixtures/*`、`src/sdk/` 生成物 | 若中心新增向后兼容显示字段（连接器可辨识信息、授权主体/资源显示名等）：更新 OpenAPI/schema/示例/生成物/契约测试与 SDK；只增可选字段、不改既有字段语义/必填性；不新增中心 API/权限/审计；与 Web/中心子任务同批 | 支撑“服务端补充主体/资源显示信息”与 setup 去 UUID；跨语言 SDK/契约门禁必须无漂移 | P1（依赖中心子任务） |
+| `spec/openapi/connector-v1.yaml`、`spec/schemas/{ingest-request,ingest-result,ticket-redemption,problem,heartbeat,snapshot-manifest}.json`、`spec/canonicalization.md`、`spec/fixtures/snapshot-hash-v1.json` | 原则上**保持不变**；仅在确需向后兼容增补连接器本地 API 字段时更新（并保持 `schema_version`/错误码/CORS/头语义）；快照规范化/hash/存储布局与向量冻结；验收以不改这些文件为默认预期 | 需求已确认 API/存储/hash 兼容；避免把实现重写误变成契约变更 | P0（核对不漂移） |
+| `spec/errors.md` | 保留既有错误码语义；核对本地错误码/CLI 下载错误码/退出码（含 `mcp.*` 仅用于 CLI 下载、`download.*`）；如新增 setup/CA/status/安装的稳定 CLI 错误码或 `download` 选择参数错误码，按同版本增量补充并同步测试；MCP 错误仍单独见 `spec/mcp/errors.json` | 重写可能产生新的本地错误分支；验收需有稳定码与退出码依据 | P1 |
+| `docs/mcp.md` | 更新 `serverInfo.version` 来源/版本说明、测试/验证命令（去 Node 包/源码路径）；如工具结果新增显示字段或下载便捷参数，更新第 3/6/7 节与示例；其余安全边界/关闭流程保持 | 面向用户的 MCP 指南引用 `src/connector` 与 Node 构建；需与 `spec/mcp/` 同步 | P1 |
+| `docs/windows-connector-acceptance.md`、`docs/design/windows-connector-tray.md` | 包结构改为三二进制/新入口/无 Node runtime；说明全局 CLI 形态（`.cmd/.ps1` 转发或 `.exe`）与归属判定；进程归属检查从 `node.exe`/`server.js` 改为 Go 进程；补充基线 Node 安装升级、旧 pid/旧 helper 处理、PATH/ACL/多实例/自删除验收；更新命令/测试/待人工项 | Windows 实机验收清单是发布门禁；当前清单与包结构深度绑定 Node 实现 | P0 |
+| `docs/design/acceptance.md`、`docs/acceptance-record.md`、`docs/deployment.md`（§7.4、§8.4 等）、`docs/README.md`、`tests/connector/README.md`、`tests/deploy/README.md`、`AGENTS.md` | 更新验证/门禁命令与路径（去 `npm test`/`src/connector`/Node 运行时缓存；新增 Go 构建/场景/H1–H6 入口）；更新测试范围/部署说明/文档地图；验收记录记录本轮二进制交付验收与本矩阵覆盖；AGENTS 命令与范围描述同步；`check-docs.sh` 保持通过 | 入口文档/AGENTS/测试 README 是 agent 与验收执行依据，旧命令会误导 | P0 |
+| `docs/adr/0011-deployment-ca-and-connector-enrollment.md`、`docs/adr/0013-connector-hosted-local-mcp.md`、`docs/adr/0014-agent-cli-boundary.md` | 清理 Node 专属片段（如 0011 的 Node.js 指纹示例可改语言中立/Go）；0013/0014 的测试/实现路径引用更新为 Go 位置；不改变 CA/MCP/Agent CLI 决策 | 保持 ADR 与当前实现/测试事实一致 | P1 |
+| `scripts/connector-container-package-files.txt`、`scripts/package-connector*.sh` 相关文档/README | 更新容器包文件清单（三二进制；新增/移除 helper/模板）；移除 Node 运行时下载/镜像/`NPM_REGISTRY`/`NODE_IMAGE` 等打包参数说明；打包产物命名/`SHA256SUMS`/元数据与 `spec/versioning.md`、`docs/connector*.md` 一致 | 包清单与打包脚本/文档/验收共用；否则 H1/H4 包内容断言与文档不一致 | P0 |
+| `docs/data-governance.md`、`.agents/skills/feedstock-data-governance/` | 原则上不改流程与边界；仅当容器 `.ingest-tmp`/agent 工具行为变化时同步说明；保持 SKILL 只使用 `feedstock-connector-ingest`、不引用运维命令/Node/内部文件；确认 SKILL 独立包测试通过 | 数据治理依赖 ingest 工具与容器任务目录语义；旧测试已禁止 Node/控制入口引用 | P1（核对） |
+| `docs/current.md`、`spec/auth.md` | 原则上不改业务规则/认证主体；仅当“setup 不复用 UUID”被确认为业务规则描述时，在连接器/setup 段落补一句；不改变权限/审批/审计/取数规则 | `current.md` 是业务规则唯一来源；交互收敛不应改变业务规则 | P1（核对） |
+| `README.md`、`docs/README.md`、`docs/center-install.md` | 核对是否有 Node/连接器包路径/命令引用需更新；中心安装/中心离线镜像由中心子任务同步；本矩阵不要求改中心交付文档，但必须保证连接器包名/路径/命令引用一致 | 文档入口与跨文档链接；`check-docs.sh` 预算 | P1 |
+
+## 5. 覆盖对照与执行建议
+
+### 5.1 对照 `.scratch/binary-delivery/spec.md` §4 场景
+
+| spec.md §4 场景 | 本矩阵覆盖 | 说明 |
+| --- | --- | --- |
+| 安装与升级（Linux 容器/独立、Windows；setup、首次启动、升级、卸载） | PKG-01～PKG-20、CFG-01～CFG-21、CLI-01～CLI-19 | 含基线 Node 安装升级、旧进程/旧指针/旧 CLI 迁移 |
+| 连接器配置（新建/已有 PAT/登录、CA 信任、TLS、监听与 MCP 端口、高级字段推导） | CFG-01～CFG-21、UX-01、UX-02 | 含系统信任默认/跳过/失败、SAN/证书失败不降级 |
+| 数据接入（回环接入、快照校验、原子落盘、历史与 pending 恢复、重复/冲突/失败） | ING-01～ING-14、STO-01～STO-11、PKG-15 | 含容器路径改写/任务目录、中心失败/重试、崩溃窗口 |
+| 检索与本地 MCP（检索、项目详情、访问申请；仅 loopback、Host 白名单、PAT 认证） | MCP-01～MCP-19、UX-03、UX-04 | 中心检索/权限/审批本身由中心/部署门禁验收；本矩阵验收 MCP 适配、安全边界、与真实客户端闭环 |
+| 取数（ticket 核销、连接器完整性校验、浏览器直连下载、agent 下载与校验） | FET-01～FET-13、AGT-01～AGT-12、MCP-11 | 含 CORS、Range/ZIP 边界、一次性、并发、离线、1 GiB 上限、下载报告/脱敏 |
+| 运维（status/info/start/stop/restart/logs/use/uninstall/mcp config/ca） | CLI-01～CLI-19、CFG-19/20/21、PKG-04/06/08/09/11/13、MCP-15～MCP-17 | 含多实例、指针、控制入口直接调用、Docker 降级 |
+| 中心（离线镜像安装/升级、部署 CA 与连接器证书签发、健康检查） | 中心交付由其他子任务覆盖；连接器侧覆盖 CFG-07～CFG-15、PKG-03/05、H4 | 本矩阵只验连接器对中心 CA/签发/健康/心跳/取数的消费 |
+| 交互（授权、审批、撤销、资源/用户显示不依赖 UUID；审计高级筛选可折叠） | UX-01～UX-05（连接器/MCP/CLI 部分）；Web 页面由 Web/中心子任务验收 | 依赖中心 API 向后兼容增补与 MCP schema 同批更新 |
+| 失败语义（网络中断、中心拒绝、hash 不一致、磁盘错误、并发接入、进程重启） | ERR-01～ERR-12、STO-04～STO-11、FET-04/05/08/11、MCP-12/13、AGT-03/04/11、CFG-08/13/16 | 统一失败状态不变式与脱敏要求 |
+
+### 5.2 建议的执行顺序
+
+1. **先冻结契约与验收骨架（M0）**：确定 §1.3 的版本源、Windows CLI 形态、CLI 输出字段与 UUID 范围；落 §4 的 P0 契约/规范修改（ADR、`spec/versioning.md`、`spec/README.md`、`spec/mcp/server.json`）；先把 H1 固定向量/MCP 契约与基线 Node 安装夹具搭好。
+2. **先验基线迁移（M1/M2 早期）**：用基线 Node 安装夹具验证 Go 二进制读取 `connector.json`/`install.env`/指针/`storage/` 与旧进程停止（PKG-15、STO-10），避免删除 Node 后才发现迁移缺口。
+3. **按域实现并同步场景（M1–M2）**：服务/存储/接入/取数/MCP/心跳 → setup/CA/TLS/CLI/全局 CLI/安装器 → 容器/Windows/发布校验；每个域以 H2/H3 场景作为完成证据，H1 保留高风险点。
+4. **真实栈与跨平台（M3–M5）**：H4 覆盖容器离线包/独立包/中心/真实 MCP/下载/浏览器/跨设备；H5 完成 Windows 实机清单；H6 全量扫描；发布物 `SHA256SUMS` 校验；更新 `docs/acceptance-record.md`。
+5. **收尾**：删除 Node 实现/旧测试/旧脚本与文档引用；确认 `scripts/contract-check.sh`、`scripts/e2e.sh --with-gates` 门禁改用新入口并通过；确认包内无 Node/源码/技能残留。
+
+### 5.3 与旧验收清单的关系
+
+- 本矩阵替代“按 Node 文件/旧单测逐项对照”的验收方式；旧测试仅作为查询历史行为的线索，不作为二进制交付的验收对象。
+- 旧测试中仍有价值的高风险断言（快照 hash 向量、pending 恢复、原子写、CA 信任分支、证书校验、MCP 协议/认证、脱敏）应迁入 H1 的 Go 测试或 H2/H3/H4 的场景断言；其余以用户场景覆盖。
+- 任何矩阵项标记“核心”但无法自动化（如真实 root/管理员信任成功路径、Windows 实机项、跨设备防火墙/NAT）必须在发布前按清单人工确认并记录证据；不得用“脚本静态检查通过”替代实机结论。

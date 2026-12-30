@@ -122,3 +122,15 @@ SELECT action, decision, reason, actor_type, occurred_at FROM audit_events
 - 测试备份（含配置凭据副本）已删除；测试日志/`summary.json`/`download.bin` 中不含密码、PAT/连接器凭据或 ticket 明文（脚本执行了精确值扫描并通过；`download.bin` 仅为 409 字节演示文件）。
 - 保留的测试产物：`tmp/baseline/go-serve-test/{run_go_serve_test.py,run.log,summary.json,build.log,download.bin,logs/go-serve.log,bin/*}`。`bin/` 为本次构建的三二进制，可按需删除。
 - 本报告 `tmp/baseline/GO-SERVE-TEST.md` 不含密码/PAT/ticket 明文。
+
+## 7. 后续复跑（统一实例控制后）
+
+> 2026-12-30T08:32Z–08:33Z · worktree HEAD `b6ecacf57`（统一全局 CLI/实例控制，`instance.Run` 接管 serve）· 同一基线环境。
+
+在 `main` 改为由 `instance.Run` 统一分派后，使用同一脚本 `tmp/baseline/go-serve-test/run_go_serve_test.py` 复跑，结果 **PASS**：
+
+- 构建产物 `feedstock-connector 0.2.0-b6ecacf57`，7,721,112 bytes。
+- 用同一 wangqiang Node 配置启动 Go `serve`，0.0s 内中心 `online=true`；ticket 取数 HTTP 200、12ms、409 bytes，SHA-256 与基线 blob 一致。
+- Go 以 SIGTERM 退出码 0 停止；Node 容器恢复并重新在线；基线配置与 22 个存储文件 inventory diff=0。
+- 结论：统一实例控制后的 serve 路径仍满足真实中心/真实 ticket/真实存储取数。
+

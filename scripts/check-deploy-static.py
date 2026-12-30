@@ -93,7 +93,7 @@ def check_center_offline_db_image() -> None:
     require_contains("scripts/package-center-offline.sh", "feedstock-postgres:pg16", "中心数据库镜像稳定标签")
     require_contains("scripts/install-center.sh", "OFFLINE_DB_FILE", "中心安装器数据库离线镜像")
     require_contains("scripts/install-center.sh", "IMAGE_DB_NAME", "中心安装器数据库离线镜像清单")
-    require_contains("scripts/install-center.sh", "feedstock-postgres:pg16", "中心安装器数据库镜像稳定标签")
+    require_contains("scripts/install-center.sh", 'DB_IMAGE="$OFFLINE_DB_IMAGE"', "中心安装器固定使用清单数据库镜像")
     compose = (ROOT / "docker" / "compose.yaml").read_text(encoding="utf-8")
     match = re.search(r"(?ms)^  db:\n(.*?)(?=^  [A-Za-z0-9_-]+:)", compose)
     if not match:
@@ -170,12 +170,114 @@ def check_center_script_info() -> None:
     ok("生成的 center.sh info 可读取版本/额外 SAN 并正常输出")
 
 
+def check_center_binary_delivery() -> None:
+    """中心二进制交付静态门禁：Web 嵌入、最小运行镜像、离线镜像唯一安装路径。"""
+    if (ROOT / "scripts" / "package-center.sh").exists():
+        fail("scripts/package-center.sh 应已删除（中心只通过离线镜像包交付）")
+    if (ROOT / "docker" / "center-entrypoint.sh").exists():
+        fail("docker/center-entrypoint.sh 应已删除（直接以 feedstock-center 为 entrypoint）")
+
+    offline = (ROOT / "scripts" / "package-center-offline.sh").read_text(encoding="utf-8")
+    for needle, label in (
+        ('git -C "$ROOT" archive --format=tar "$COMMIT"', "直接由 git archive 导出构建快照"),
+        ("images/center.tar", "中心镜像"),
+        ("images/embedding.tar", "embedding 镜像"),
+        ("images/db.tar", "数据库镜像"),
+        ("images/manifest.env", "镜像清单"),
+        ("--entrypoint sh", "中心运行镜像内容校验"),
+    ):
+        if needle not in offline:
+            fail(f"scripts/package-center-offline.sh 缺少 {label}（{needle!r}）")
+    if "package-center.sh" in offline:
+        fail("scripts/package-center-offline.sh 不应再调用/引用 package-center.sh")
+    if "RUNTIME_IMAGE:-debian:bookworm-slim" not in offline:
+        fail("scripts/package-center-offline.sh 的 RUNTIME_IMAGE 默认应为 debian:bookworm-slim")
+
+    installer = (ROOT / "scripts" / "install-center.sh").read_text(encoding="utf-8")
+    for forbidden, label in (
+        ("SOURCE_MODE", "源码/git 来源模式"),
+        ("git -C", "git 快照导出"),
+        ("docker/center.Dockerfile", "源码构建 Dockerfile 引用"),
+        ("ensure_db_image", "源码拉取数据库镜像分支"),
+        ("rm -rf \"$NEW_APP/web/dist\"", "源码快照清理分支"),
+    ):
+        if forbidden in installer:
+            fail(f"scripts/install-center.sh 不应包含 {label}（{forbidden!r}）")
+    for needle, label in (
+        ("images/manifest.env", "离线镜像清单校验"),
+        ("load_offline_images", "离线镜像加载"),
+        ("offline-images", "RELEASE-INFO pattern 校验"),
+        ("# --- center trust test seam begin", "系统信任测试接缝起点"),
+        ("# --- center trust test seam end", "系统信任测试接缝终点"),
+    ):
+        if needle not in installer:
+            fail(f"scripts/install-center.sh 缺少 {label}（{needle!r}）")
+    if "docker load" not in installer:
+        fail("scripts/install-center.sh 缺少 docker load 离线镜像加载")
+    usage_text = installer.split("usage_full()", 1)[1].split("EOF", 1)[0]
+    if re.search(r"(?m)^\s*--no-build\)", installer) or "up [--no-build]" in installer or "--no-build" in usage_text:
+        fail("scripts/install-center.sh 不应再接受或宣传 --no-build（仅离线镜像路径）")
+
+    dockerfile = (ROOT / "docker" / "center.Dockerfile").read_text(encoding="utf-8")
+    for needle, label in (
+        ("COPY --from=web-build /build/web/dist /build/src/webdist/dist", "构建期复制 Web 产物到嵌入目录"),
+        ("-tags embedweb", "embedweb 构建标签"),
+        ("ARG RUNTIME_IMAGE=debian:bookworm-slim", "运行基础镜像"),
+        ("ca-certificates", "CA 证书"),
+        ("USER 10001:10001", "非 root 运行用户"),
+        ('ENTRYPOINT ["/usr/local/bin/feedstock-center"]', "二进制直连 entrypoint"),
+    ):
+        if needle not in dockerfile:
+            fail(f"docker/center.Dockerfile 缺少 {label}（{needle!r}）")
+    runtime = dockerfile.split("# ---------- 阶段 3：", 1)
+    if len(runtime) != 2:
+        fail("docker/center.Dockerfile 缺少运行阶段标记")
+    runtime_stage = runtime[1]
+    for forbidden, label in (
+        ("NODE_IMAGE", "运行阶段 Node 基础镜像参数"),
+        ("/app/web/dist", "运行阶段外置 Web 目录"),
+        ("center-entrypoint.sh", "入口脚本"),
+        ("FROM ${NODE_IMAGE}", "Node 运行基础镜像"),
+    ):
+        if forbidden in runtime_stage:
+            fail(f"docker/center.Dockerfile 运行阶段不应包含 {label}（{forbidden!r}）")
+
+    compose = (ROOT / "docker" / "compose.yaml").read_text(encoding="utf-8")
+    if "WEB_DIST_DIR:" in compose:
+        fail("docker/compose.yaml 不应注入 WEB_DIST_DIR（生产镜像使用嵌入资源）")
+    if "${RUNTIME_IMAGE:-node:20-slim}" in compose:
+        fail("docker/compose.yaml 的 RUNTIME_IMAGE 默认不再使用 Node")
+    for needle, label in (
+        ("healthcheck:", "健康检查"),
+        ("/certs/ca.crt:/certs/ca.crt:ro", "CA 只读挂载"),
+        ("/certs/center.key:/certs/center.key:ro", "中心私钥只读挂载"),
+    ):
+        if needle not in compose:
+            fail(f"docker/compose.yaml 缺少 {label}（{needle!r}）")
+
+    # 旧引用扫描：正式交付路径不应再引用源码发布包或源码构建入口。
+    old_ref = re.compile(r"package-center\.sh|tmp/center-package(?!-offline)|center-entrypoint\.sh")
+    scan_roots = [ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "docs", ROOT / "scripts", ROOT / "tests"]
+    allowed = {ROOT / "docs" / "acceptance-record.md", ROOT / "scripts" / "check-deploy-static.py"}
+    for root in scan_roots:
+        files = [root] if root.is_file() else [p for p in root.rglob("*") if p.is_file()]
+        for f in files:
+            if f in allowed or f.suffix not in {".md", ".sh", ".py", ".yaml", ".yml", ".txt"}:
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace")
+            m = old_ref.search(text)
+            if m:
+                fail(f"{f.relative_to(ROOT)} 仍引用已移除的中心源码包/入口脚本: {m.group(0)!r}")
+    ok("中心 Web 嵌入、最小运行镜像与离线镜像唯一安装路径静态检查通过")
+
+
 def main() -> int:
     check_mcp_download_command()
     check_package_manifest()
     check_bash_compatibility()
     check_center_offline_db_image()
     check_center_script_info()
+    check_center_binary_delivery()
     print("deploy-static: OK")
     return 0
 

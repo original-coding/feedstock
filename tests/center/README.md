@@ -40,10 +40,12 @@ TEST_DATABASE_URL='postgres://feedstock:feedstock@127.0.0.1:55433/feedstock_test
 
 ## 2. `NewHarness`
 
+> Web 静态服务：`WEB_DIST_DIR` 指向的磁盘目录存在时优先；不存在时回退构建期嵌入资源（`src/webdist`，`embedweb` tag）；都没有返回 404 problem。默认测试未带 `embedweb`，嵌入分支由 `src/surfaces/http/web_assets_test.go` 用 `fstest.MapFS` 覆盖。
+
 ```go
 h := center.NewHarness(t)                          // 标准配置
 h := center.NewHarnessWithConfig(t, func(cfg *app.Config) {
-    cfg.WebDistDir = distDir                       // 测试 SPA
+    cfg.WebDistDir = distDir                       // 测试 SPA（磁盘覆盖；目录不存在时回退嵌入资源）
     cfg.ClockOffset = 2 * time.Minute              // 时钟偏移（E2E 场景）
     cfg.OAuthCodeTTL = time.Second                 // 如确需缩短 TTL（一般用 h.Advance 即可）
 })

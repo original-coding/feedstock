@@ -179,6 +179,18 @@ def container_id(project: str, service: str) -> str:
     return last_line(proc.stdout)
 
 
+def https_get(url: str, ca_path: Path, *, method: str = "GET",
+              headers: dict[str, str] | None = None) -> tuple[int, dict, bytes]:
+    """用部署 CA 做 TLS 校验的简单 HTTP 请求（用于中心 Web/静态资源断言）。"""
+    ctx = ssl.create_default_context(cafile=str(ca_path))
+    req = urllib.request.Request(url, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
 def host_arch() -> str:
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64"):
@@ -589,6 +601,7 @@ def main() -> int:
         expect("系统信任" in c_out and "跳过" in c_out, "中心安装输出应说明系统信任已跳过（--no-trust-system-ca）")
         center_state = H.load_env_file(center_install / "install.env")
         expect_eq(center_state.get("CA_TRUST_STATE"), "skipped", "中心离线安装 CA_TRUST_STATE")
+        expect_eq(center_state.get("IMAGE_SOURCE"), "package", "中心离线安装 IMAGE_SOURCE 应为 package")
         expect("deploy-ca.crt" in center_state.get("CA_TRUST_STORE", ""), "中心离线安装 CA_TRUST_STORE")
         expect("CA_TRUST_INSTALLED" not in center_state and "CA_TRUST_FILE" not in center_state, "中心离线安装不应再写旧信任字段")
         center_env_data = H.load_env_file(center_install / "center.env")
@@ -609,6 +622,36 @@ def main() -> int:
         ca_path = center_install / "app" / "tmp" / "certs" / "ca.crt"
         ca_fp = H.cert_fingerprint(ca_path)
         center_url = f"https://127.0.0.1:{args.center_port}"
+        # 中心运行镜像验收：无 Node/外置 Web/源码，Web 由嵌入资源提供。
+        c_image = f"{center_project}-center:{center_release_version}"
+        c_user = run(["docker", "image", "inspect", "-f", "{{.Config.User}}", c_image]).stdout.strip()
+        expect_eq(c_user, "10001:10001", "中心运行镜像默认用户")
+        c_ep = run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}", c_image]).stdout.strip()
+        expect_eq(c_ep, '["/usr/local/bin/feedstock-center"]', "中心运行镜像 entrypoint")
+        minimal_cmd = (
+            "if command -v node >/dev/null 2>&1; then exit 1; fi; "
+            "if command -v npm >/dev/null 2>&1; then exit 1; fi; "
+            "test ! -e /app/web/dist && test ! -e /app/src && test -s /etc/ssl/certs/ca-certificates.crt"
+        )
+        for label, cmd in (
+            ("镜像", ["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", c_image, "-c", minimal_cmd]),
+            ("容器", ["docker", "exec", center_cid, "sh", "-c", minimal_cmd]),
+        ):
+            assert_rc(run(cmd, check=False), 0, f"中心离线{label}应无 Node/外置 Web/源码且含 CA 证书")
+        web_status, web_hdrs, web_html_raw = https_get(center_url + "/", ca_path, headers={"Accept": "text/html"})
+        expect_eq(web_status, 200, "中心首页 GET /")
+        web_html = web_html_raw.decode("utf-8", "replace")
+        web_m = re.search(r"/assets/index-[A-Za-z0-9_-]+\.js", web_html)
+        expect(web_m is not None, "中心首页未引用 /assets/index-*.js（Web 未内嵌）")
+        expect("no-cache" in (web_hdrs.get("Cache-Control") or "").lower(), "中心首页 Cache-Control 应含 no-cache")
+        js_status, js_hdrs, js_raw = https_get(center_url + web_m.group(0), ca_path)
+        expect_eq(js_status, 200, f"中心嵌入 JS {web_m.group(0)}")
+        expect("javascript" in (js_hdrs.get("Content-Type") or "").lower(), "中心嵌入 JS Content-Type 非 javascript")
+        expect(bool(js_raw), "中心嵌入 JS 为空")
+        spa_status, _, spa_raw = https_get(center_url + "/discover/projects/00000000-0000-0000-0000-000000000000", ca_path,
+                                           headers={"Accept": "text/html"})
+        expect_eq(spa_status, 200, "中心 SPA fallback")
+        expect("/assets/index-" in spa_raw.decode("utf-8", "replace"), "中心 SPA fallback 未返回 index.html")
         initial_admin_pw = last_line(run(["bash", str(center_install / "center.sh"), "read-password"]).stdout)
         expect(bool(initial_admin_pw), "未读到中心初始密码")
         add_secret("passwords", initial_admin_pw)

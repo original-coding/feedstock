@@ -44,7 +44,7 @@
 
 合并集成分支（`integration/mcp-http-ca-trust` 合并提交 `b54a88f`，代码与 `1aa9f0e` 一致）后复跑：`cd src/connector && npm test` 274/274、`npm run typecheck` 通过、`bash scripts/check-docs.sh` OK、`git -c core.whitespace=cr-at-eol diff --check` 通过；`bash scripts/e2e-installers.sh` 通过（8 个连接器脚本；29/29 用例，验证 74.9s；基于该提交重建的连接器包 Linux `dcba4ef6…` / Windows `78f0aaf8…` 与中心发布包 `30c2f5ec…`；敏感扫描 167 目标 / 16 条已知秘密 / 5 类兜底模式 → 0 命中；9143/9644/9645 空闲）。
 
-`e2e-installers.sh` 另验证中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与自定义 MCP 端口、旧 `skills/` 清理、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复与 MCP 端口沿用）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
+`e2e-installers.sh` 另验证中心安装包安装、健康/证书/CA 指纹、`/api/v1/ca`、初始密码交付、启用/禁用签发、组织 CA 切换与重跑保留数据；`e2e-offline-packages.sh` 验证容器离线包的安装布局/权限、`install.env` 字段、全局 CLI/指针/PATH、`status`/`info --json` 与 `online` 三态、启停重启、升级保留 `data/` 与自定义 MCP 端口、旧 `skills/` 清理、非交互卸载拒绝、当前指针指向其他实例时保留 CLI/指针、`--purge-data --yes` 清理与从保留 `data/` 重装（含 MCP 恢复与 MCP 端口沿用）。全量 E2E 另覆盖重置开发栈、Compose 构建与健康、后端 1–12 项、连接器包冒烟、Web Playwright、日志敏感扫描、Go 中心/集成测试、契约与生成物/跨语言向量、embedding pytest 与 Web 检查。
 
 ### 1.1 本轮产物摘要
 
@@ -52,7 +52,7 @@
 | --- | --- |
 | 连接器 Linux 独立包 `tmp/connector-package/feedstock-connector-linux-x86_64.tar.gz` | 43 文件；44,148,836 字节；sha256 `d0be62114a47c14b2429f143177fb40204aadbab8fafe7bd36ea9e0a0285d872`；内置 Node v22.22.2；BUILD-INFO commit `1aa9f0e`（`e2e.sh` 内最终重建；同 commit、同输入的先前构建 `e683a4be…` 已用于 `e2e-installers.sh` 29/29 验证）；顶层 5 脚本含 `connector-ca-trust.sh` |
 | 连接器 Windows 包 `tmp/connector-package/feedstock-connector-windows-x64.zip` | 50 文件；33,444,889 字节；sha256 `cd4c96d5db10be9c21574888a0fe08bc0e1769f3f568210ea3c20e64bf3b5afd`；仅结构/哈希/脚本与编码检查，原生执行未验证（`e2e-installers.sh` 使用同 commit 的 `b2d4a692…`，最终包由 `--smoke` 重建） |
-| 中心源码发布包（`e2e-installers.sh` 现场构建） | commit `1aa9f0e`；sha256 `4657bdbf19143dac35e73c2229d11a832cce1d92375807548f8d020a0b8e0f44`；验证后工作目录清理，未保留副本 |
+| 中心发布包（历史基线，已由离线镜像包取代；`e2e-installers.sh` 现场构建） | commit `1aa9f0e`；sha256 `4657bdbf19143dac35e73c2229d11a832cce1d92375807548f8d020a0b8e0f44`；验证后工作目录清理，未保留副本 |
 | 中心离线包 `tmp/center-package-offline/feedstock-center-1aa9f0ed2-linux-amd64.tar.gz` | 390,990,981 字节；sha256 `dbc0c01cf1c69ca637d93421d831ad2ed1f3e08a8808571710474b2a8b1b94fa`；`center_tar_sha256=a2dae240f19bebd08c9f753832999493a338baef160b997cc2c9a71f9a2a92bd`、`embedding_tar_sha256=deb31340c002482d8a7885e4bd1fc6b8899ae11d5d9f57275ac811dbcf545363`；`contents=install-files-and-images` |
 | 连接器 Linux 容器离线包 `tmp/connector-container-package/feedstock-connector-1aa9f0ed2-linux-amd64.tar.gz` | 12 文件；70,665,022 字节；sha256 `322cd4266a746b28b43b31faa0aa671e719dc9b09ae2bb0a6f8d01b3a5f8a872`；`image_tar_sha256=7a4881bde623c4fc4de7f22f036b13d099a11860212a67dbaa3fae136a163a02`；`contents=installer-control-cli-and-image`；commit `1aa9f0e` |
 | SKILL 独立包 `tmp/skill-packages/feedstock-data-governance.zip` | 9 文件；53,080 字节；sha256 `24a3ae2b3fb7c272a73292de601a2ff6fcad20fa9b1468ce105ca48d57289f21` |
@@ -113,7 +113,7 @@
 - 全局 CLI `feedstock-connector download`（中心详情/ticket、直连连接器取数、SHA-256、目标规则/`--force`/原子写、容器 `.download-tmp` 任务目录与宿主复制）；容器 `ingest` 任务临时目录；旧独立 MCP 退役。
 - 数据治理 SKILL（独立包）：包结构、frontmatter、CLI-only 工作流、停止条件与辅助校验脚本。
 - 连接器全局 CLI、统一实例控制入口、当前实例指针与 PATH/冲突处理；Linux 容器离线包与独立包、Windows 安装包与托盘应用的安装/升级/卸载；连接器包不含 `skills/`。
-- 中心 Linux 安装器与发布包、自签部署 CA/组织 CA、连接器证书自动签发、CA 指纹与系统信任处理、禁用签发拒绝、重跑保留数据。
+- 中心 Linux 离线镜像安装/更新包（Web 产物嵌入二进制、运行镜像无 Node/外置 `web/dist`、安装器只接受离线镜像包）、自签部署 CA/组织 CA、连接器证书自动签发、CA 指纹与系统信任处理、禁用签发拒绝、重跑保留数据。
 - 连接器终端 `setup`（交互/非交互、所有权、CA 指纹核对、系统信任、自动签发/已有证书、PAT 文件）、Linux/Windows 包与 `serve`/`ingest`/ticket 取数。
 - Docker Compose 本地栈、独立演示部署（双连接器显式 MCP 端口）、本地验收脚本与文档入口门禁。
 
@@ -141,7 +141,7 @@ cd src/connector && npm test && npm run typecheck
 bash scripts/package-skills.sh
 bash scripts/package-connector.sh        # 需要离线运行时缓存时设置 FEEDSTOCK_NODE_OFFLINE=1 与 FEEDSTOCK_NODE_CACHE_DIR
 cd src/connector && npm run verify-package
-bash scripts/package-center.sh           # 生成 tmp/center-package/，供 e2e-installers --no-build 复用
+bash scripts/package-center-offline.sh   # 中心离线镜像安装/更新包 → tmp/center-package-offline/（供 e2e-installers [--no-build] 复用）
 bash scripts/package-connector-container.sh
 
 # 全局 CLI / 实例控制入口 / CA 信任库 / 安装器 / SKILL 包测试（仓库根）
@@ -156,7 +156,7 @@ bash tests/connector/test-skill-package.sh
 
 # 真实部署与离线包实栈（独立项目/端口/目录，默认自清理；不要与开发栈/人工验收环境重叠）
 bash scripts/e2e-installers.sh           # 先跑 8 个连接器测试，再验证中心安装器 + 连接器独立包（HTTP /mcp、mcp config --client/--json、download、ca download/trust、L2 申请）
-bash scripts/e2e-installers.sh --no-build  # 复用 tmp/center-package 与兼容的连接器包快速复跑
+bash scripts/e2e-installers.sh --no-build  # 复用 tmp/center-package-offline 中当前 HEAD 的离线包与兼容的连接器包快速复跑
 bash scripts/e2e-offline-packages.sh     # 验证连接器容器离线包与中心离线包；必要时 --rebuild
 
 # 全量验收（会重置开发栈数据卷与 tmp/e2e，不要在有价值数据上运行；不要与上述实栈并行）
@@ -168,7 +168,7 @@ git -c core.whitespace=cr-at-eol diff --check
 ```
 
 - 全量验收 `bash scripts/e2e.sh --with-gates` 会重置开发栈 `feedstock` 的数据卷并重建 Compose；分项命令见 [docs/deployment.md](deployment.md) 第 8.4 节。`scripts/e2e.sh` 与 `scripts/dev-up.sh` 不更新人工验收环境 `tmp/acceptance/feedstock-demo`。
-- 本轮产物位于 `tmp/connector-package/`、`tmp/center-package/`、`tmp/center-package-offline/`、`tmp/connector-container-package/`、`tmp/skill-packages/`、`tmp/logs/e2e-run/`；`tmp/` 已 gitignore，不提交、不外传。
+- 本轮产物位于 `tmp/connector-package/`、`tmp/center-package-offline/`、`tmp/connector-container-package/`、`tmp/skill-packages/`、`tmp/logs/e2e-run/`；`tmp/` 已 gitignore，不提交、不外传。
 - 部署/离线实栈使用工作目录内隔离 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`--cli-dir`，不写真实 `~/.local/bin`、`~/.config/feedstock-connector/current`、`/usr/local/bin`；验证结束后清理临时容器/网络/卷/镜像与工作目录。`mcp config` 输出按设计含 PAT，不会被写入日志/捕获文件；复跑时不要把其输出重定向到仓库或共享日志。
 - 复跑前确认 `9143/9644/9645`（独立包）、`9153/9654/9665`（离线包）及开发/人工验收端口无冲突；不要与开发栈或人工验收环境共用 Compose 项目；全量 E2E 会重置开发栈，需与开发栈使用协调。
 - 连接器包复用/兼容检查覆盖 `src/connector`、`scripts/install-connector*.sh`、`scripts/connector-control.sh`、`scripts/connector-cli*.sh`、`scripts/connector-ca-trust.sh`、`scripts/package-connector*.sh`、`docker/connector*`、`docs/connector*.md`、`docs/mcp.md`、`docs/center-install.md` 等当前源码/文档；任一变化需重建相应包（`--no-build` 会直接失败并提示）。

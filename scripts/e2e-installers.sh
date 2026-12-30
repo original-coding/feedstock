@@ -5,8 +5,8 @@
 #   bash scripts/e2e-installers.sh [选项]
 #
 #   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：CA 信任库/控制入口/全局 CLI/
-#                     容器安装器/独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心发布包；复用/构建
-#                     连接器 Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中
+#                     容器安装器/独立包安装器/Windows 静态/SKILL 包）；从 HEAD 构建中心离线镜像安装/更新包；
+#                     复用/构建连接器 Linux+Windows 包；在临时目录、独立 Compose 项目/网络/端口/持久化数据目录中
 #                     真实安装中心（显式 --no-trust-system-ca 跳过宿主信任）；从 Linux 独立包顶层安装器
 #                     安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP 端口 = 连接器端口 + 1，显式跳过宿主
 #                     信任）→ 全局 CLI 驱动 status/start/stop/restart/logs/ingest → 检索/ticket/直连下载 →
@@ -22,8 +22,9 @@
 #                     其他实例保护）→ 中心同目录重跑（禁用签发，fake root 已信任）→ 组织 CA 切换（环境变量
 #                     跳过信任）→ 错误路径 → 敏感扫描（`mcp config` 仅 PAT 按设计例外、不落日志）；
 #                     结束后默认清理全部临时资源。
-#   --no-build        不构建发布包：复用已有 tmp/center-package/*.tar.gz 与 tmp/connector-package/*；
-#                     要求连接器包与当前 HEAD 的安装相关源码/文档一致。
+#   --no-build        不构建包：复用已有 tmp/center-package-offline/feedstock-center-*.tar.gz 与
+#                     tmp/connector-package/*；要求中心离线包 commit 与当前 HEAD 一致、连接器包与当前 HEAD
+#                     的安装相关源码/文档一致。
 #   --rebuild-connector  强制重新构建连接器 Linux/Windows 包（默认在包缺失或与当前 HEAD 的安装相关
 #                     源码/文档不一致时构建）。
 #   --keep-work       保留工作目录与临时中心栈（容器/卷/网络/镜像）用于排查；默认不保留。
@@ -46,8 +47,9 @@
 #
 # 退出码：0 全部通过且清理完成；1 验证失败（含连接器测试失败）或清理/残留/栈保持校验失败；
 #         2 前置/参数/构建失败。
-# 说明：首次安装需构建中心/embedding 镜像（依赖 Docker 构建缓存/网络）；连接器包缺失时需可用
-#       Node 运行时缓存或网络（scripts/package-connector.sh 会明确报错）。完整说明见 tests/deploy/README.md。
+# 说明：默认从 HEAD 构建中心离线镜像包（含中心/embedding 镜像，依赖 Docker 构建缓存/网络）；
+#       --no-build 复用已有离线中心包与连接器包。连接器包缺失时需可用 Node 运行时缓存或网络
+#       （scripts/package-connector.sh 会明确报错）。完整说明见 tests/deploy/README.md。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -385,21 +387,27 @@ run_connector_tests() {
 }
 
 build_center_package() {
+  local head_short
+  head_short="$(git -C "$ROOT" rev-parse --short=9 HEAD 2>/dev/null || true)"
   if [ "$NO_BUILD" -eq 1 ]; then
-    CENTER_PACKAGE="$(find "$ROOT/tmp/center-package" -maxdepth 1 -type f -name 'feedstock-center-*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-    [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "--no-build 需要已有 tmp/center-package/feedstock-center-*.tar.gz；请先运行 scripts/package-center.sh"
-    log "复用中心发布包: ${CENTER_PACKAGE#$ROOT/}"
+    CENTER_PACKAGE="$(find "$ROOT/tmp/center-package-offline" -maxdepth 1 -type f -name "feedstock-center-*-${head_short}-linux-*.tar.gz" 2>/dev/null | sort | tail -n1 || true)"
+    if [ -z "$CENTER_PACKAGE" ] || [ ! -s "$CENTER_PACKAGE" ]; then
+      CENTER_PACKAGE="$(find "$ROOT/tmp/center-package-offline" -maxdepth 1 -type f -name 'feedstock-center-*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+      [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "--no-build 需要已有 tmp/center-package-offline/feedstock-center-*.tar.gz；请先运行 scripts/package-center-offline.sh"
+      die "--no-build 复用的中心离线包与当前 HEAD（${head_short}）不一致（${CENTER_PACKAGE##*/}）；请先运行 scripts/package-center-offline.sh 或去掉 --no-build"
+    fi
+    log "复用中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}（commit ${head_short}）"
     return 0
   fi
-  log "构建中心发布包（HEAD 快照）..."
-  if ! bash "$ROOT/scripts/package-center.sh" --out-dir "$WORK_DIR/packages/center" >"$WORK_DIR/logs/package-center.log" 2>&1; then
+  log "构建中心离线镜像安装/更新包（HEAD 已提交快照；含套件镜像构建）..."
+  if ! bash "$ROOT/scripts/package-center-offline.sh" --out-dir "$WORK_DIR/packages/center" >"$WORK_DIR/logs/package-center-offline.log" 2>&1; then
     local tail_txt
-    tail_txt="$(tail -n 20 "$WORK_DIR/logs/package-center.log" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
-    die "中心发布包构建失败: ${tail_txt}"
+    tail_txt="$(tail -n 20 "$WORK_DIR/logs/package-center-offline.log" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+    die "中心离线镜像包构建失败: ${tail_txt}"
   fi
   CENTER_PACKAGE="$(find "$WORK_DIR/packages/center" -maxdepth 1 -type f -name 'feedstock-center-*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-  [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "中心发布包未生成"
-  ok "中心发布包: ${CENTER_PACKAGE#$ROOT/}"
+  [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "中心离线镜像包未生成"
+  ok "中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}"
 }
 
 build_connector_package() {

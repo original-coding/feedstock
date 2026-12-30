@@ -23,7 +23,9 @@ type Config struct {
 	TLSKeyFile  string
 	WebOrigin   string
 	WebOrigins  []string
-	WebDistDir  string
+	// WebDistDir 是开发/测试用的磁盘 Web 资源目录（WEB_DIST_DIR）。目录存在时优先于
+	// 构建期嵌入资源；生产镜像不含该目录，直接使用嵌入资源。
+	WebDistDir string
 
 	// 认证与令牌
 	JWTSecret    string
@@ -75,8 +77,9 @@ type Config struct {
 
 // 默认值常量。测试与文档可引用。
 const (
-	DefaultHTTPAddr              = ":8443"
-	DefaultWebOrigin             = "https://localhost:8443"
+	DefaultHTTPAddr  = ":8443"
+	DefaultWebOrigin = "https://localhost:8443"
+	// DefaultWebDistDir 仅作为本地开发/测试的磁盘覆盖目录；目录不存在时回退嵌入资源。
 	DefaultWebDistDir            = "web/dist"
 	DefaultJWTIssuer             = "feedstock-center"
 	DefaultJWTAudience           = "feedstock-api"

@@ -2,8 +2,9 @@
 """部署验证与回归（Linux 自动化）。
 
 由 `scripts/e2e-installers.sh` 调用。流程：
-  1. 从发布包（scripts/package-center.sh 产物）在独立目录/Compose 项目/端口/持久化工作目录安装中心；
-     验证健康、权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
+  1. 从中心离线镜像安装/更新包（scripts/package-center-offline.sh 产物）在独立目录/Compose 项目/端口/
+     持久化工作目录安装中心；验证离线包内容（无源码/Node、无外置 web/dist、Web 已嵌入二进制）、健康、
+     权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
   2. 从 Linux 独立连接器包顶层 install-connector.sh 非交互安装到隔离安装目录（独立 HOME/XDG/CLI
      目录）：验证 app/data/connector.sh/install.env 布局、全局 CLI 与当前指针；经 PATH 在任意目录
      调用全局 CLI 验证帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）。
@@ -24,9 +25,9 @@
      L2 原文，申请 pending 与审计/待办可见；同目录重跑独立安装器升级保留 data/、连接器身份与默认 MCP
      端口、清理旧 skills、服务与 MCP 恢复；`--trust-system-ca` 在 fake root/fake sudo 下失败不误报。
   7. 卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理。
-  8. 同目录重跑中心安装器（禁用签发 + --no-build）：验证持久化工作目录/数据保留、/ca 仍可用、
+  8. 同目录重跑中心安装器（禁用签发）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
-  9. 切换组织 CA（org-ca + --no-build）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
+  9. 切换组织 CA（org-ca）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
  10. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
  11. 敏感扫描：安装器/setup/CLI/ingest/download/MCP/卸载输出与日志、连接器 install.env 与日志、中心
      install-info/install.env、center.sh 输出、容器日志、connector.json（允许自身连接器凭据）
@@ -549,7 +550,7 @@ class DeployCtx:
 # 预检
 # ---------------------------------------------------------------------------
 def preflight(ctx: DeployCtx) -> None:
-    with ctx.suite.case("0.1", "预检：发布包/连接器包/Windows 产物、端口空闲、无本项目残留"):
+    with ctx.suite.case("0.1", "预检：离线镜像包/连接器包/Windows 产物、端口空闲、无本项目残留"):
         for p in (ctx.center_package, ctx.connector_linux, ctx.connector_windows):
             must(p.is_file() and p.stat().st_size > 0, f"缺少产物: {mask_path(p)}")
         must(H.port_is_free(ctx.center_port), f"中心端口 {ctx.center_port} 已被占用；请使用 --center-port 指定空闲端口")
@@ -559,21 +560,35 @@ def preflight(ctx: DeployCtx) -> None:
         stale = ctx.stale_resources()
         must(not stale, f"检测到 {ctx.project} 残留资源（{', '.join(stale)}）；请先清理或加 --reset-stale")
 
-        # 解压中心发布包
+        # 解压中心离线镜像安装/更新包
         dst = ctx.work / "center-pkg"
         if dst.exists():
             shutil.rmtree(dst)
         dst.mkdir(parents=True)
         proc = ctx.run("preflight:untar-center-package", ["tar", "-xzf", str(ctx.center_package), "-C", str(dst)], timeout=120)
-        must(proc.returncode == 0, "解压中心发布包失败")
+        must(proc.returncode == 0, "解压中心离线镜像包失败")
         tops = [p for p in dst.iterdir() if p.is_dir()]
-        must(len(tops) == 1, "中心发布包顶层目录不唯一")
+        must(len(tops) == 1, "中心离线镜像包顶层目录不唯一")
         ctx.center_pkg_dir = tops[0]
         ctx.center_script = ctx.center_pkg_dir / "install-center.sh"
-        must(ctx.center_script.is_file(), "中心发布包缺少 install-center.sh")
-        must((ctx.center_pkg_dir / "RELEASE-INFO").is_file(), "中心发布包缺少 RELEASE-INFO")
+        must(ctx.center_script.is_file(), "中心离线镜像包缺少 install-center.sh")
+        must((ctx.center_pkg_dir / "RELEASE-INFO").is_file(), "中心离线镜像包缺少 RELEASE-INFO")
+        must((ctx.center_pkg_dir / "images" / "manifest.env").is_file(), "中心离线镜像包缺少 images/manifest.env")
+        for rel in ("images/center.tar", "images/embedding.tar", "images/db.tar"):
+            mp = ctx.center_pkg_dir / rel
+            must(mp.is_file() and mp.stat().st_size > 0, f"中心离线镜像包缺少镜像文件 {rel}")
+        manifest = H.load_env_file(ctx.center_pkg_dir / "images" / "manifest.env")
+        for key in ("IMAGE_ARCH", "IMAGE_CENTER_NAME", "IMAGE_EMBEDDING_NAME", "IMAGE_DB_NAME",
+                    "IMAGE_CENTER_FILE", "IMAGE_EMBEDDING_FILE", "IMAGE_DB_FILE"):
+            must(bool(manifest.get(key)), f"中心离线镜像清单缺少 {key}")
+        for forbidden in ("src", "web", "spec", "tests", "go.mod", "go.sum", ".dockerignore",
+                          "README.md", "AGENTS.md", "docker/center.Dockerfile"):
+            must(not (ctx.center_pkg_dir / forbidden).exists(), f"中心离线镜像包不应包含源码/构建文件: {forbidden}")
         ctx.release_info = H.load_env_file(ctx.center_pkg_dir / "RELEASE-INFO")
         expect(ctx.release_info.get("name") == "feedstock-center", "RELEASE-INFO name 非 feedstock-center")
+        expect_eq(ctx.release_info.get("pattern"), "offline-images", "RELEASE-INFO pattern 非 offline-images")
+        expect_eq(manifest.get("IMAGE_CENTER_NAME", "").split(":")[0], "feedstock-center", "离线镜像清单中心镜像名异常")
+        expect_eq(manifest.get("IMAGE_ARCH"), "linux/amd64" if os.uname().machine in ("x86_64", "amd64") else "linux/arm64", "离线镜像架构与主机不一致")
         commit = ctx.release_info.get("commit", "").lower()
         must(bool(re.match(r"^[0-9a-f]{40}$", commit)), "RELEASE-INFO commit 非 40 位 SHA-1")
         center_app_version = (ROOT / "src" / "cmd" / "center" / "VERSION").read_text(encoding="utf-8").strip()
@@ -698,7 +713,7 @@ def run_installer(ctx: DeployCtx, label: str, args: list[str], *, timeout: float
 
 
 def install_base_args(ctx: DeployCtx, install_dir: Path, *, issuance: str, tls_mode: str = "self-signed",
-                      build: bool = True, extra: list[str] | None = None,
+                      extra: list[str] | None = None,
                       port: int | None = None, trust: str = "no") -> list[str]:
     args = [
         "--install-dir", str(install_dir),
@@ -711,8 +726,6 @@ def install_base_args(ctx: DeployCtx, install_dir: Path, *, issuance: str, tls_m
         "--issuance", issuance,
         "--health-timeout", "300",
     ]
-    if not build:
-        args.append("--no-build")
     if trust == "no":
         args.append("--no-trust-system-ca")
     elif trust == "yes":
@@ -785,6 +798,62 @@ def assert_public_ca(ctx: DeployCtx, ca_path: Path, expected_fp: str, stage: str
     expect(b"PRIVATE KEY" not in r.raw, f"{stage} /ca 响应体包含 PRIVATE KEY")
     body_fp = H.cert_fingerprint_pem(r.raw)
     expect_eq(body_fp, expected_fp, f"{stage} /ca 响应体首张证书指纹")
+
+
+def assert_embedded_web(ctx: DeployCtx, ca_path: Path, stage: str) -> None:
+    """确认中心在无外置 web/dist 的运行镜像中仍通过嵌入资源提供 SPA 与静态资源。"""
+    r = http_request(ctx.web_origin + "/", "GET", headers={"Accept": "text/html"}, ca=str(ca_path), timeout=15)
+    expect_status(r, 200, label=f"{stage} GET /")
+    html = r.raw.decode("utf-8", errors="replace")
+    m = re.search(r"/assets/index-[A-Za-z0-9_-]+\.js", html)
+    expect(m is not None, f"{stage} 中心首页未引用 /assets/index-*.js（Web 未内嵌或资源缺失）")
+    cc = (r.headers.get("Cache-Control") or "").lower()
+    expect("no-cache" in cc, f"{stage} 首页 Cache-Control 应含 no-cache: {cc}")
+    js_path = m.group(0)
+    js = http_request(ctx.web_origin + js_path, "GET", headers={"Accept": "*/*"}, ca=str(ca_path), timeout=15)
+    expect_status(js, 200, label=f"{stage} GET {js_path}")
+    ct = (js.headers.get("Content-Type") or "").lower()
+    expect("javascript" in ct, f"{stage} 嵌入 JS Content-Type 非 javascript: {ct}")
+    expect(len(js.raw) > 0, f"{stage} 嵌入 JS 资源为空")
+    head = http_request(ctx.web_origin + "/", "HEAD", ca=str(ca_path), timeout=15)
+    expect_status(head, 200, label=f"{stage} HEAD /")
+    spa = http_request(ctx.web_origin + "/discover/projects/00000000-0000-0000-0000-000000000000", "GET",
+                       headers={"Accept": "text/html"}, ca=str(ca_path), timeout=15)
+    expect_status(spa, 200, label=f"{stage} SPA fallback")
+    expect("/assets/index-" in spa.raw.decode("utf-8", errors="replace"), f"{stage} SPA fallback 未返回 index.html")
+
+
+def assert_minimal_runtime_image(ctx: DeployCtx, stage: str) -> None:
+    """确认中心运行镜像/容器无 Node、无外置 web/dist 与源码，且含 CA 证书与直连二进制入口。"""
+    state = H.load_env_file(ctx.install_dir / "install.env")
+    image = f"{ctx.project}-center:{state.get('SOURCE_VERSION')}"
+    env = ctx.docker_env()
+    user = subprocess.run(["docker", "image", "inspect", "-f", "{{.Config.User}}", image],
+                          env=env, capture_output=True, text=True, timeout=30)
+    expect_eq(user.returncode, 0, f"{stage} docker image inspect {image}")
+    expect_eq((user.stdout or "").strip(), "10001:10001", f"{stage} 中心镜像默认运行用户应为 10001:10001")
+    ep = subprocess.run(["docker", "image", "inspect", "-f", "{{json .Config.Entrypoint}}", image],
+                        env=env, capture_output=True, text=True, timeout=30)
+    expect_eq((ep.stdout or "").strip(), '["/usr/local/bin/feedstock-center"]', f"{stage} 中心镜像应直接以二进制为 entrypoint")
+    chk = ctx.run(
+        f"{stage}:minimal-runtime-image",
+        ["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", image, "-c",
+         "if command -v node >/dev/null 2>&1; then echo node-found; exit 1; fi; "
+         "if command -v npm >/dev/null 2>&1; then echo npm-found; exit 1; fi; "
+         "if [ -e /app/web/dist ] || [ -e /app/src ]; then echo external-web-or-source; exit 1; fi; "
+         "test -s /etc/ssl/certs/ca-certificates.crt; test -x /usr/local/bin/feedstock-center"],
+        timeout=60,
+    )
+    expect_eq(chk.returncode, 0, f"{stage} 中心运行镜像应无 Node/外置 Web/源码且含 CA 证书与二进制")
+    c = ctx.compose(
+        ctx.install_dir,
+        ["exec", "-T", "center", "sh", "-c",
+         "if command -v node >/dev/null 2>&1; then exit 1; fi; "
+         "if command -v npm >/dev/null 2>&1; then exit 1; fi; "
+         "test ! -e /app/web/dist && test ! -e /app/src && test -s /etc/ssl/certs/ca-certificates.crt"],
+        f"{stage}:container-minimal-runtime",
+    )
+    expect_eq(c.returncode, 0, f"{stage} 运行中 center 容器应无 Node/外置 Web/源码且含 CA 证书")
 
 
 def assert_container_mounts(ctx: DeployCtx, stage: str, *, issuance_enabled: bool) -> tuple[str, dict[str, str]]:
@@ -878,7 +947,7 @@ def phase_install(ctx: DeployCtx) -> None:
             proc = run_installer(
                 ctx,
                 "install-port-conflict",
-                install_base_args(ctx, ctx.work / "install-port-conflict", issuance="off", build=False,
+                install_base_args(ctx, ctx.work / "install-port-conflict", issuance="off",
                                   port=busy_port),
                 timeout=300,
             )
@@ -893,11 +962,11 @@ def phase_install(ctx: DeployCtx) -> None:
         expect(not hits, f"端口占用诊断命中敏感模式: {sorted(hits)}")
 
     # 正常安装（启用签发）
-    with ctx.suite.case("1.2", "从发布包非交互安装中心（自签部署 CA + 启用签发，默认构建）"):
+    with ctx.suite.case("1.2", "从离线镜像包非交互安装中心（自签部署 CA + 启用签发，加载包内镜像）"):
         proc = run_installer(
             ctx,
             "install-main",
-            install_base_args(ctx, ctx.install_dir, issuance="on", build=True),
+            install_base_args(ctx, ctx.install_dir, issuance="on"),
             timeout=1800,
         )
         if proc.returncode != 0:
@@ -918,6 +987,7 @@ def phase_install(ctx: DeployCtx) -> None:
         assert_state_identity(ctx, state, "主安装")
         expect_eq(state.get("TLS_MODE"), "self-signed", "主安装 TLS_MODE")
         expect_eq(state.get("ISSUANCE_ENABLED"), "1", "主安装 ISSUANCE_ENABLED")
+        expect_eq(state.get("IMAGE_SOURCE"), "package", "主安装 IMAGE_SOURCE 应为 package（离线镜像包）")
         expect_eq(state.get("CA_TRUST_STATE"), "skipped", "主安装 install.env CA_TRUST_STATE")
         expect("deploy-ca.crt" in state.get("CA_TRUST_STORE", ""), "主安装跳过时 CA_TRUST_STORE 记录目标锚文件")
         expect("CA_TRUST_INSTALLED" not in state and "CA_TRUST_FILE" not in state, "主安装 install.env 不应再写旧信任字段")
@@ -990,6 +1060,7 @@ def phase_install(ctx: DeployCtx) -> None:
         expect(ca_fp in (collect["info_proc"].stdout + collect["info_proc"].stderr), "center.sh info 未显示 CA 指纹")
         expect("已启用" in (collect["info_proc"].stdout + collect["info_proc"].stderr), "center.sh info 未显示签发已启用")
         assert_public_ca(ctx, ca_path, ca_fp, "主安装")
+        assert_embedded_web(ctx, ca_path, "主安装")
 
     with ctx.suite.case("1.6", "初始密码文件权限 600、显式读取一致，安装输出/日志/信息文件无明文"):
         pw = ctx.read_initial_password(ctx.install_dir)
@@ -1014,6 +1085,7 @@ def phase_install(ctx: DeployCtx) -> None:
         expect_eq(env.get("CONNECTOR_CERT_MAX_SANS", "8"), "8", "默认 max-sans")
         expect_eq(env.get("CONNECTOR_OFFLINE_AFTER", ""), CONNECTOR_OFFLINE_AFTER,
                   "验收栈中心 CONNECTOR_OFFLINE_AFTER 应生效（用于验证 online=false）")
+        assert_minimal_runtime_image(ctx, "主安装")
 
     # 管理员登录/改密、创建数据源账户 alice
     with ctx.suite.case("1.8", "管理员初始密码登录→强制改密→重新登录；创建普通数据源账户 alice 与 bob（bob PAT 用于 L2 申请实栈）"):
@@ -3079,13 +3151,13 @@ def phase_connector(ctx: DeployCtx) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 阶段 3：同目录重跑（禁用签发 + --no-build）与数据保留
+# 阶段 3：同目录重跑（禁用签发）与数据保留
 # ---------------------------------------------------------------------------
 def phase_rerun(ctx: DeployCtx) -> None:
     ca_path = ctx.ca_path
     ca_fp = ctx.ca_fp_main
 
-    with ctx.suite.case("3.1", "同目录重跑安装器（--issuance off --no-build）：数据目录/管理员/项目/连接器保留、CA 不变"):
+    with ctx.suite.case("3.1", "同目录重跑安装器（--issuance off）：数据目录/管理员/项目/连接器保留、CA 不变"):
         expect(ctx.admin_client is not None, "管理员会话未建立")
         # 基线确认（重跑前）
         expect_eq(host_data_marker(ctx.install_dir), ctx.data_before, "重跑前数据目录标记")
@@ -3094,7 +3166,7 @@ def phase_rerun(ctx: DeployCtx) -> None:
         proc = run_installer(
             ctx,
             "install-rerun-off",
-            install_base_args(ctx, ctx.install_dir, issuance="off", build=False, trust="none"),
+            install_base_args(ctx, ctx.install_dir, issuance="off", trust="none"),
             timeout=900,
             env_overrides=trust_env(ctx, trusted_root),
         )
@@ -3206,11 +3278,11 @@ def phase_org(ctx: DeployCtx) -> None:
     expect(H.HEX64_RE.match(org_fp) is not None, "组织 CA 指纹格式非法")
     expect(org_fp != ctx.ca_fp_main, "组织 CA 指纹不应与自签 CA 相同")
 
-    with ctx.suite.case("4.1", "切换组织 CA（org-ca + --issuance off + --no-build）：CA 切换、/ca、503、数据保留"):
+    with ctx.suite.case("4.1", "切换组织 CA（org-ca + --issuance off）：CA 切换、/ca、503、数据保留"):
         proc = run_installer(
             ctx,
             "install-org-ca",
-            install_base_args(ctx, ctx.install_dir, issuance="off", tls_mode="org-ca", build=False,
+            install_base_args(ctx, ctx.install_dir, issuance="off", tls_mode="org-ca",
                               trust="env", extra=["--ca-cert", str(org_crt), "--ca-key", str(org_key)]),
             timeout=900,
             env_overrides={"CENTER_INSTALL_TRUST_CA": "0"},
@@ -3457,7 +3529,7 @@ def summary(ctx: DeployCtx) -> None:
     print(f"中心: project={ctx.project} origin={ctx.web_origin} version={art['center_version']} commit={art['center_commit']}", flush=True)
     print(f"连接器包: linux_sha256={art['connector_linux_sha256']} windows_sha256={art['connector_windows_sha256']} "
           f"build_commit={art['connector_build_commit']} node={art['connector_node_version']}", flush=True)
-    print(f"中心发布包 sha256={art['center_sha256']}", flush=True)
+    print(f"中心离线镜像包 sha256={art['center_sha256']}", flush=True)
     if ctx.connector_state:
         print(f"连接器独立包: kind={ctx.connector_state.get('INSTALL_KIND')} "
               f"cli={ctx.connector_state.get('GLOBAL_CLI_PATH')} "

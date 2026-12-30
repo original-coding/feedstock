@@ -130,8 +130,9 @@ bash ../scripts/run.sh npm run build          # 产出 web/dist（index.html + a
 bash ../scripts/run.sh npm run check          # typecheck + test + build
 ```
 
-- 构建产物 `web/dist` 由中心同源静态服务（`base: '/'`）。`web/dist/` 与 `web/node_modules/` 不提交（`web/.gitignore`）。
-- 修改 `web/` 后需重新构建并让中心提供新的 `web/dist`：Compose 部署执行 `scripts/dev-up.sh --build`（或重新 `docker compose build center`）并重启 `center`；`tests/web/run.sh` 会校验中心返回的首页资源与当前仓库的 `web/dist` 是否一致，不一致时以退出码 5 提前失败（可用 `WEB_E2E_SKIP_DIST_CHECK=1` 跳过）。
+- 构建产物 `web/dist`（`base: '/'`）在中心镜像构建期复制进 Go 模块 `src/webdist/dist`，并通过 `-tags embedweb` **嵌入 `feedstock-center` 二进制**；运行镜像不再包含 `web/dist` 或 Node。`web/dist/`、`src/webdist/dist/` 与 `web/node_modules/` 不提交。
+- 修改 `web/` 后需重建中心镜像以更新嵌入资源：`scripts/dev-up.sh --build`（或 `docker compose build center`）并重启 `center`；`tests/web/run.sh` 在本地存在 `web/dist` 时校验中心返回的首页资源与其一致，不一致时以退出码 5 提前失败（可用 `WEB_E2E_SKIP_DIST_CHECK=1` 跳过）；本地无 `web/dist` 时跳过该对比（镜像内嵌资源由 Playwright 用例验证）。
+- `WEB_DIST_DIR` 仅作为开发/测试的磁盘覆盖：目录存在时优先于嵌入资源（`WEB_DIST_DIR=/abs/dist go run ./src/cmd/center`）；生产镜像不注入 `WEB_DIST_DIR`，直接使用嵌入资源。默认 `go build ./...` / `go test ./...` 不要求 `web/dist` 存在（未带 `embedweb` 时嵌入资源为 `nil`）。
 
 ### 5.3 本地开发（可选）
 
@@ -140,7 +141,7 @@ cd web
 VITE_DEV_CENTER=https://localhost:8443 npm run dev   # http://127.0.0.1:5173，/api 代理到中心
 ```
 
-注意：OAuth 的 `redirect_uri` 必须等于允许的 Web origin 下的 `/oauth/callback`；允许列表由主 `WEB_ORIGIN` 与中心证书 SAN 决定。若用 Vite dev server 调试登录，需要把中心的 `WEB_ORIGIN` 配成 `http://127.0.0.1:5173`（或把该来源纳入允许 origin），并在连接器 `allowed_origins` 加入该来源；常规验收直接使用中心同源提供的 `web/dist`，无需 dev server。通过中心域名或 IP 访问 Web 时，各 origin 独立登录。
+注意：OAuth 的 `redirect_uri` 必须等于允许的 Web origin 下的 `/oauth/callback`；允许列表由主 `WEB_ORIGIN` 与中心证书 SAN 决定。若用 Vite dev server 调试登录，需要把中心的 `WEB_ORIGIN` 配成 `http://127.0.0.1:5173`（或把该来源纳入允许 origin），并在连接器 `allowed_origins` 加入该来源；调试非 Vite 构建产物时也可在本地运行中心并设置 `WEB_DIST_DIR` 指向 `web/dist`。常规验收直接使用中心同源提供的镜像内嵌资源，无需 dev server。通过中心域名或 IP 访问 Web 时，各 origin 独立登录。
 
 ### 5.4 运行时要求
 
@@ -154,7 +155,7 @@ VITE_DEV_CENTER=https://localhost:8443 npm run dev   # http://127.0.0.1:5173，/
 
 ```
 tests/web/
-  run.sh                  # 入口：读取 state、确保状态连接器在线、校验 web/dist、运行 Playwright、输出摘要与报告路径
+  run.sh                  # 入口：读取 state、确保状态连接器在线、校验 web/dist（本地存在时）、运行 Playwright、输出摘要与报告路径
   playwright.config.cjs   # 系统 Chrome、单 worker、串行、JSON/HTML/list 报告、global setup/teardown
   global-setup.cjs        # 唯一 runId：创建测试连接器并启动第二个真实连接器进程；通过连接器本机接入创建 6 个测试项目；创建 2 个测试用户
   global-teardown.cjs     # 停止测试连接器、尽力撤销 setup PAT
@@ -170,7 +171,7 @@ tests/web/
 ### 6.2 前置条件
 
 - 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器构建产物 `src/connector/dist/server.js`），并已完成后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
-- 中心同源提供当前仓库构建的 `web/dist`（见 5.2 的构建与校验）。
+- 中心同源提供 Web 静态资源：默认镜像在构建期把 `web/dist` 嵌入二进制（见 5.2）；本地开发可用 `WEB_DIST_DIR` 指向 `web/dist` 覆盖。
 - Playwright：`bash scripts/setup-env.sh` 安装到仓库 `tmp/playwright/node_modules`（`@playwright/test` 1.64；缺失时回退 `/opt/dsh-e2e/node_modules`）；系统 Chrome：`/opt/google/chrome/chrome`。
 - WSL 环境：`HOME` 不可写 → `run.sh` 将 `HOME` 指向 `.browser-tmp/home`；Chrome 以 `--no-sandbox --disable-dev-shm-usage` 启动；`NODE_EXTRA_CA_CERTS` 指向 state 的 `ca_cert` 供 Node API 辅助信任组织 CA；浏览器上下文 `ignoreHTTPSErrors: true`。Docker 等网络接口变化会让 Chrome 以 `ERR_NETWORK_CHANGED` 中止导航；`ui.goto`/`ui.login`/`ui.changePasswordAndWait` 只对该类暂态错误重试，其他失败直接抛出。所有临时产物在 `.browser-tmp/`（不提交）。
 - 若 `tmp/e2e/e2e-state.json` 不存在：`run.sh` 打印「等待平台栈就绪」并以退出码 **2** 结束，不运行浏览器测试、不伪造通过。
@@ -191,7 +192,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 1. 读取 state（优先 `E2E_STATE`；其次当前仓库 `tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
 2. 设置 `NODE_EXTRA_CA_CERTS`、`NODE_PATH`、可写 `HOME`、`E2E_*` 环境变量与产物目录 `.browser-tmp/out`。
-3. 校验中心可访问、且中心返回的 Web 入口与当前 `web/dist` 一致（防止测到旧界面）。
+3. 校验中心可访问；本地存在 `web/dist` 时校验中心返回的 Web 入口与其一致（防止测到旧界面），本地无 `web/dist` 时跳过该对比。
 4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
 5. 运行 Playwright（`global-setup` 创建唯一 runId 测试数据；`global-teardown` 清理测试连接器与 setup PAT）。
 6. 输出结果摘要（通过/失败/跳过数、耗时）与报告/截图路径；退出码即 Playwright 结果。

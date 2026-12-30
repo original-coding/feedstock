@@ -324,8 +324,9 @@ elif [ ! -f "$ROOT/tests/web/run.sh" ]; then
 else
   # Web 测试可能自行启动连接器；先确保 9443 空闲（后端/打包已停止连接器）。
   stop_e2e_connector >/dev/null 2>&1 || true
-  # 本次若已重新构建镜像（默认），中心静态资源即来自当前 web 源码；跳过 run.sh 对本地 web/dist 的对比，
-  # 避免本地遗留的旧 web/dist 造成误报。--no-build 时保留 run.sh 的一致性检查。
+  # 本次若已重新构建镜像（默认），Web 产物在镜像构建期嵌入中心二进制，即来自当前 web 源码；
+  # 跳过 run.sh 对本地 web/dist 的对比，避免本地遗留的旧 web/dist 造成误报。
+  # --no-build 时保留 run.sh 的一致性检查（本地有 web/dist 才对比，缺失时仅验证服务可用）。
   if [ "$NO_BUILD" -eq 0 ]; then
     export WEB_E2E_SKIP_DIST_CHECK=1
   fi

@@ -5,8 +5,9 @@
 #   bash scripts/package-center-offline.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
-#   - 先用 scripts/package-center.sh 从 git 已提交快照生成完整源码，仅用于构建 center/embedding 镜像
-#     （标签 feedstock-center:<version>、feedstock-embedding:<version>）；
+#   - 直接从 git 已提交快照（git archive）导出构建上下文，不产生/交付源码包；中心镜像构建期把
+#     web/dist 嵌入 Go 二进制，运行镜像为 debian:bookworm-slim（无 Node、无外置 web/dist）。
+#   - 构建 center/embedding 镜像（标签 feedstock-center:<version>、feedstock-embedding:<version>）；
 #     数据库镜像取自 DB_IMAGE（默认 pgvector/pgvector:pg16），本机缺失时拉取，并以
 #     稳定标签 feedstock-postgres:pg16 打入离线包。
 #   - 最终发布包只含安装/运行所需文件（一级目录安装器、证书脚本、Compose、安装文档）与镜像；不含
@@ -88,18 +89,21 @@ fi
 ensure_docker_config
 require_cmd docker
 WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
-SRC_PKG_DIR="$WORK/source-package"
 BUILD_SRC="$WORK/build-src"
-mkdir -p "$SRC_PKG_DIR" "$BUILD_SRC"
+mkdir -p "$BUILD_SRC"
 
-log "生成构建用源码快照（${REF}@${VERSION}）..."
-bash "$ROOT/scripts/package-center.sh" --ref "$REF" --out-dir "$SRC_PKG_DIR" >/dev/null
-SRC_TAR="$(ls "$SRC_PKG_DIR"/feedstock-center-"$VERSION".tar.gz 2>/dev/null | head -n1 || true)"
-[ -f "$SRC_TAR" ] || die "未找到中心源码包: $SRC_PKG_DIR/feedstock-center-${VERSION}.tar.gz"
-tar -xzf "$SRC_TAR" -C "$BUILD_SRC"
-PKG="$BUILD_SRC/feedstock-center-${VERSION}"
-[ -d "$PKG" ] || die "源码包顶层目录不是 feedstock-center-${VERSION}"
-[ -f "$PKG/install-center.sh" ] || die "源码包缺少 install-center.sh"
+# 构建上下文直接来自已提交快照：不生成源码包、不包含未提交改动/本地产物/秘密。
+log "导出构建用已提交快照（${REF}@${VERSION}）..."
+git -C "$ROOT" archive --format=tar "$COMMIT" -- \
+  .dockerignore go.mod go.sum src web docker VERSION | tar -xf - -C "$BUILD_SRC" \
+  || die "导出构建快照失败（请确认提交 ${COMMIT_SHORT} 包含构建所需文件）"
+# 仓库固定测试 CA 不进入构建上下文（.dockerignore 亦排除，此处防御性移除）。
+rm -rf "$BUILD_SRC/docker/certs"
+for req in .dockerignore go.mod go.sum docker/center.Dockerfile src/embedding/Dockerfile \
+  web/package.json web/package-lock.json src/webdist/embed_enabled.go src/cmd/center/VERSION; do
+  [ -e "$BUILD_SRC/$req" ] || die "构建快照缺少必需文件: $req（请确认提交 ${COMMIT_SHORT} 包含该文件）"
+done
+PKG="$BUILD_SRC"
 
 CENTER_REF="feedstock-center:${VERSION}"
 EMBEDDING_REF="feedstock-embedding:${VERSION}"
@@ -138,7 +142,7 @@ if [ "$need_center" -eq 1 ]; then
     -f "$PKG/docker/center.Dockerfile" \
     -t "$CENTER_REF" \
     --build-arg "NODE_IMAGE=${NODE_IMAGE:-node:20-slim}" \
-    --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE:-node:20-slim}" \
+    --build-arg "RUNTIME_IMAGE=${RUNTIME_IMAGE:-debian:bookworm-slim}" \
     --build-arg "GO_DOWNLOAD_URL=${GO_DOWNLOAD_URL:-$GO_DEFAULT}" \
     --build-arg "GOPROXY=${GOPROXY:-https://goproxy.cn,direct}" \
     --build-arg "GOSUMDB=${GOSUMDB:-off}" \
@@ -147,7 +151,7 @@ if [ "$need_center" -eq 1 ]; then
     --build-arg "APP_COMMIT=${COMMIT}" \
     "$PKG" >"$WORK/center-build.log" 2>&1 || {
       tail -n 40 "$WORK/center-build.log" >&2 || true
-      die "中心镜像构建失败（完整日志在临时目录，已清理；请重跑或设置 NODE_IMAGE/GOPROXY/NPM_REGISTRY 等构建参数）"
+      die "中心镜像构建失败（完整日志在临时目录，已清理；请重跑或设置 NODE_IMAGE/RUNTIME_IMAGE/GOPROXY/NPM_REGISTRY 等构建参数）"
     }
   ok "中心镜像构建完成: $CENTER_REF"
 else
@@ -177,7 +181,30 @@ for img in "$CENTER_REF" "$EMBEDDING_REF" "$DB_REF"; do
   [ "$img_arch" = "$ARCH" ] || die "镜像 $img 架构为 ${img_arch:-未知}，与目标 ${ARCH} 不一致"
 done
 
-# 最终发布包只取安装/运行所需文件；源码快照仅用于上面的镜像构建。
+# 中心运行镜像验收：非 root、直连二进制、无 Node/外置 Web/源码、CA 证书可用。
+CENTER_USER="$(docker image inspect -f '{{.Config.User}}' "$CENTER_REF" 2>/dev/null || true)"
+[ "$CENTER_USER" = "10001:10001" ] || die "中心镜像运行用户应为 10001:10001（当前: ${CENTER_USER:-未知}）"
+CENTER_EP="$(docker image inspect -f '{{json .Config.Entrypoint}}' "$CENTER_REF" 2>/dev/null || true)"
+[ "$CENTER_EP" = '["/usr/local/bin/feedstock-center"]' ] || die "中心镜像 entrypoint 应为 /usr/local/bin/feedstock-center（当前: ${CENTER_EP:-未知}）"
+log "校验中心运行镜像内容（无 Node/外置 Web/源码，内嵌 Web 与 CA 证书）..."
+if ! docker run --rm --network none --entrypoint sh "$CENTER_REF" -c '
+  set -eu
+  if command -v node >/dev/null 2>&1; then echo "unexpected node in runtime image"; exit 1; fi
+  if command -v npm >/dev/null 2>&1; then echo "unexpected npm in runtime image"; exit 1; fi
+  if [ -e /app/web/dist ] || [ -e /app/src ] || [ -e /app/docker ]; then echo "unexpected external web/source in runtime image"; exit 1; fi
+  test -x /usr/local/bin/feedstock-center
+  test -s /etc/ssl/certs/ca-certificates.crt
+' >"$WORK/center-image-check.log" 2>&1; then
+  tail -n 20 "$WORK/center-image-check.log" >&2 || true
+  die "中心运行镜像内容校验失败（应无 Node、无 /app/web/dist、无源码，且含 CA 证书与可执行二进制）"
+fi
+if ! docker run --rm --network none "$CENTER_REF" --version >"$WORK/center-version.log" 2>&1; then
+  tail -n 20 "$WORK/center-version.log" >&2 || true
+  die "中心镜像二进制运行校验失败（feedstock-center --version）"
+fi
+ok "中心运行镜像校验通过（非 root、无 Node/外置 Web/源码，--version 可运行）"
+
+# 最终发布包只取安装/运行所需文件；构建快照仅用于上面的镜像构建。
 RUNTIME_STAGE="$WORK/package"
 RUNTIME_PKG="$RUNTIME_STAGE/feedstock-center-${VERSION}"
 mkdir -p "$RUNTIME_PKG/images"

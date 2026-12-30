@@ -28,7 +28,7 @@
 | L1 单元/组件 | 策略矩阵、状态机、规范化、原子写、token/ticket 状态、下载路径与 hash 校验 | 各系统 | 单元测试报告；失败用例名 |
 | L2 集成 | 中心 + 真实 PostgreSQL；连接器 + 临时工作目录 + 中心边界；Web + 真实 API；连接器本地 MCP/下载 + fake 中心/连接器 | 各系统 | 集成测试报告；数据库/文件状态断言；`src/connector/test/mcp-*.test.ts`、`download.test.ts` 矩阵 |
 | L3 后端闭环 | 真实中心、连接器、PostgreSQL、HTTP 与本地 MCP/CLI 调用方（不依赖 Web）；真实 ticket 直连取数；重启和离线 | `platform` | 后端闭环报告；部署实栈 MCP/下载报告；脱敏请求记录 |
-| L4 真实环境/运维 | 干净主机部署、TLS、中心安装器与发布包、部署 CA/连接器证书签发、连接器 `setup`/打包、离线恢复（Linux 自动化；Windows 实机人工） | `platform` + 验收人 | `tests/deploy` 验证报告；部署验收清单；命令输出；人工验收记录 |
+| L4 真实环境/运维 | 干净主机部署、TLS、中心离线镜像包与安装器、部署 CA/连接器证书签发、连接器 `setup`/打包、离线恢复（Linux 自动化；Windows 实机人工） | `platform` + 验收人 | `tests/deploy` 验证报告；部署验收清单；命令输出；人工验收记录 |
 | L5 质量评估 | 检索相关性、交互可用性、场景真实使用效果 | 产品/场景负责人 + 研发 | `tests/semantic-recall` 冻结门禁与评测报告；人工验收记录；场景反馈 |
 
 L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、服务安装、证书签发/信任、跨平台分发至少做一次真实环境确认。Web 界面验收独立执行（Chrome 自动化、Edge 人工），不作为后端闭环的依赖。
@@ -37,7 +37,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 
 - **本地 MCP 与下载**：契约与工具定义以 `spec/mcp/` 为准；连接器内嵌 HTTP 回环 `POST /mcp` 的协议/认证/Host 白名单/本地限制/三工具由 `src/connector/test/mcp-contract.test.ts`、`mcp-protocol.test.ts`、`mcp-auth-local.test.ts`、`mcp-tools.test.ts` 覆盖（`cd src/connector && npm test`）；`mcp config`、`download` 的目标路径/覆盖/原子写/哈希校验/失败清理/容器任务临时目录由 `src/connector/test/download.test.ts` 与 `tests/connector/test-*.sh` 覆盖；部署实栈（真实中心/连接器/容器/独立包）的本地 `/mcp`、`mcp config`、`download` 与容器 `ingest`/`download` 任务临时目录由 [tests/deploy/README.md](../../tests/deploy/README.md) 的部署门禁覆盖（`bash scripts/e2e-installers.sh`、`bash scripts/e2e-offline-packages.sh`）。MCP 仅同主机 loopback、Host 白名单、单用户连接器 PAT、无需 CA；HTTPS 端口不提供 `/mcp`；不提供 stdio、远端 MCP/远端文件系统/远端下载交付或共享 HTTP 多用户部署；不新增权限/审批规则，验收以服务端裁决与最小披露为准。
 - **检索质量**：查询集与冻结门禁见 [tests/semantic-recall/README.md](../../tests/semantic-recall/README.md)；演示/挑战/留出三集分别以 R@5 与反例条数冻结（留出集加 bootstrap 1000），公开集 EcomRetrieval 以既有离线脚本的校准 RRF 基线为不回退门槛（不经过中心新词法，新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描仅作诊断。所有结论附查询集、命令、参数、模型/环境版本；L5 未完成前不宣称领域验收。
-- **部署与安装**：Linux 自动化矩阵见 [tests/deploy/README.md](../../tests/deploy/README.md)（`bash scripts/e2e-installers.sh`，独立 Compose 项目/端口/数据卷，覆盖中心发布包安装、健康/证书/CA 指纹、`/api/v1/ca`、启用/禁用签发、组织 CA 切换、重跑保留数据、Linux 独立包安装/升级/卸载与全局 CLI、连接器 `setup`/`serve`/`ingest`/ticket 下载、本地 `/mcp`/`mcp config`/`download`、敏感扫描与清理）；容器离线包安装/升级/卸载与 `ingest`/`download` 任务临时目录由 `bash scripts/e2e-offline-packages.sh` 覆盖；全局 CLI、实例控制入口、安装器与 SKILL 包的沙箱/静态测试见 [tests/connector/README.md](../../tests/connector/README.md)（`bash tests/connector/test-*.sh`）。Windows 包只做结构/哈希/脚本与编码检查，实机按 [docs/windows-connector-acceptance.md](../windows-connector-acceptance.md) 人工验收。
+- **部署与安装**：Linux 自动化矩阵见 [tests/deploy/README.md](../../tests/deploy/README.md)（`bash scripts/e2e-installers.sh`，独立 Compose 项目/端口/数据卷，覆盖中心离线镜像包安装（无 Node/外置 Web、嵌入 Web）、健康/证书/CA 指纹、`/api/v1/ca`、启用/禁用签发、组织 CA 切换、重跑保留数据、Linux 独立包安装/升级/卸载与全局 CLI、连接器 `setup`/`serve`/`ingest`/ticket 下载、本地 `/mcp`/`mcp config`/`download`、敏感扫描与清理）；容器离线包安装/升级/卸载与 `ingest`/`download` 任务临时目录由 `bash scripts/e2e-offline-packages.sh` 覆盖；全局 CLI、实例控制入口、安装器与 SKILL 包的沙箱/静态测试见 [tests/connector/README.md](../../tests/connector/README.md)（`bash tests/connector/test-*.sh`）。Windows 包只做结构/哈希/脚本与编码检查，实机按 [docs/windows-connector-acceptance.md](../windows-connector-acceptance.md) 人工验收。
 
 ## 3. 验收环境与夹具
 
@@ -60,7 +60,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 非质量类集成测试可用确定性 embedding 替身；中文检索质量评估要使用真实模型和记录版本的评测。
 - 中文评测使用演示集（56+4）、挑战集（58+10）、留出集（39+10）与公开集 EcomRetrieval；留出集只做最终判定、不参与调参；真实业务语料由使用方在人工验收时按接入标准组织。
 - 本地 MCP/下载夹具：fake 中心/连接器（HTTPS、problem/重定向/截断/分块响应）、临时 PKI、合成下载文件、目标路径/符号链接场景与秘密登记/扫描；真实链路使用独立临时部署与演示账号。MCP/下载不新增业务夹具，复用既有 L1/L2、visible/hidden、pending 等场景。
-- 部署安装夹具：临时发布包与独立 Compose 项目/网络/数据卷/端口；自签部署 CA 与独立组织 CA（仅测试期生成）；禁用签发与启用签发两种模式；合成 `alice` 数据源账户、L1 夹具与唯一原文标记。
+- 部署安装夹具：临时中心离线镜像安装/更新包与独立 Compose 项目/网络/数据卷/端口；自签部署 CA 与独立组织 CA（仅测试期生成）；禁用签发与启用签发两种模式；合成 `alice` 数据源账户、L1 夹具与唯一原文标记。
 
 ### 3.3 时间与故障注入
 
@@ -87,7 +87,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 | 12 主业务链路 | 中心、连接器、HTTP 与本地 MCP/CLI 调用方 | 后端主链路闭环 + 至少一个越权分支；本地 MCP 检索/详情/申请与 CLI `download` 实栈 | 干净环境完整跑通一次（2026-12-30 三设备验收已覆盖跨节点主链路）；Web 另行验收 |
 | 本地 MCP 与下载（`spec/mcp/`） | 连接器、中心 | 工具契约一致；HTTP 回环 `/mcp` 仅 loopback、Host 白名单、拒绝 Origin、PAT 认证（含 initialize/tools/list）、三工具、无下载工具；HTTPS `/mcp` 为 404；`download` 目标路径/覆盖/原子写/哈希校验/失败清理；`mcp config` 字段与离线行为；离线、越权与不可见拒绝；日志/输出无 PAT/ticket/原文 | 真实 MCP 客户端接入；Windows 实机 |
 | 检索质量（演示/挑战/留出/Ecom） | 检索、评测 | 三集冻结门禁（R@5 与反例条数）；holdout bootstrap CI；Ecom 既有离线脚本基线不回退（新代码未在 Ecom live 重测）；`keyword` 消融与参数扫描可复现 | 真实业务语料（L5）与默认参数重标定 |
-| 部署与安装（中心 Linux / 连接器 Linux 容器与独立包 / Windows） | 平台、连接器 | 中心发布包安装与重跑保留数据；CA 指纹与 `/api/v1/ca`；启用/禁用签发与组织 CA 切换；连接器 Linux 容器/独立包安装、升级、`--reconfigure`、形态切换拒绝、全局 CLI 与指针、启停不删数据、卸载语义、`ingest`/`download` 任务临时目录与本地 `/mcp`/`mcp config`；SKILL 独立包；敏感扫描与清理 | Windows 实机主链路（安装、CA 信任、接入/取数）已由 2026-12-30 三设备验收覆盖；其余 Windows 清单项（托盘、全局 CLI PATH/指针 ACL、卸载、本地 MCP/`mcp config`/`ca`）；系统信任自动写入成功路径；NAT/复杂网络；CRL/OCSP |
+| 部署与安装（中心 Linux / 连接器 Linux 容器与独立包 / Windows） | 平台、连接器 | 中心离线镜像包安装、Web 嵌入与运行镜像无 Node、重跑保留数据；CA 指纹与 `/api/v1/ca`；启用/禁用签发与组织 CA 切换；连接器 Linux 容器/独立包安装、升级、`--reconfigure`、形态切换拒绝、全局 CLI 与指针、启停不删数据、卸载语义、`ingest`/`download` 任务临时目录与本地 `/mcp`/`mcp config`；SKILL 独立包；敏感扫描与清理 | Windows 实机主链路（安装、CA 信任、接入/取数）已由 2026-12-30 三设备验收覆盖；其余 Windows 清单项（托盘、全局 CLI PATH/指针 ACL、卸载、本地 MCP/`mcp config`/`ca`）；系统信任自动写入成功路径；NAT/复杂网络；CRL/OCSP |
 
 ### 4.1 必须存在的行为验收（完整验收范围内）
 
@@ -104,7 +104,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - Web 下载走中心 ticket + 连接器取数，属于独立 Web 界面验收；Chrome 自动化、Edge 人工；不作为后端闭环的依赖。
 - 本地 MCP 与下载：连接器内嵌 HTTP 回环 `/mcp` 三工具（检索/详情/申请）实栈可用，无需 CA；HTTPS `/mcp` 为 404；`mcp config --client` 输出 HTTP URL/PAT/`mcpServers`，`--json` 输出 URL/PAT/CA/数据目录/下载命令；`feedstock-connector-download` 经真实 ticket 直连连接器、校验 SHA-256 并原子落盘（目标存在/覆盖/目录/符号链接/失败清理）；无/错 PAT、非 loopback、Host 不在白名单、`Origin`、越权、不可见资源、hash 不符、截断/过大响应与连接器离线被拒绝；`mcp config`/`download`/MCP 输出与日志 0 敏感命中（`mcp config` 按设计输出 PAT 除外）。
 - 检索冻结门禁：演示集 `--min-recall 1.0 --max-negative-hits 2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）；Ecom 既有离线脚本校准 RRF 基线 R@5 0.668 / R@10 0.767 / R@100 0.916 / nDCG@10 0.5819 不回退（不经过中心新词法；新代码对 Ecom 的直接影响未做 live 重测）。
-- 部署安装：从中心发布包在临时目录/独立 Compose 项目/端口完成安装与健康检查；部署 CA 指纹与 `/api/v1/ca` 一致；启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；重跑保留数据；组织 CA 切换可用；日志与配置 0 敏感命中。
+- 部署安装：从中心离线镜像包在临时目录/独立 Compose 项目/端口完成安装与健康检查；部署 CA 指纹与 `/api/v1/ca` 一致；启用签发时连接器 `setup` 自动申请证书并可 `serve`/`ingest`/取数；禁用签发返回 503 且不挂载 CA 私钥；重跑保留数据；组织 CA 切换可用；日志与配置 0 敏感命中。
 
 ### 4.2 范围口径
 
@@ -117,7 +117,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 
 当前全量验收的环境、命令、结果、未完成项与复跑方式见 [docs/acceptance-record.md](../acceptance-record.md)；全量入口脚本为 `bash scripts/e2e.sh --with-gates`（说明见 [docs/deployment.md](../deployment.md) 第 8 节）；MCP、部署安装器、检索评测与打包为独立分项门禁（命令见第 6.2 节与 [docs/deployment.md](../deployment.md) 第 8.4 节）。
 
-- **L4 实际范围**：完成本机 Linux/WSL2 的 Compose 部署与 TLS（测试 CA）、中心 Linux 安装器/发布包（部署 CA、启用/禁用签发、组织 CA 切换）、连接器 Linux 容器/独立包安装/升级/卸载与全局 CLI、`setup`/`serve`/`ingest`/ticket 取数、`ingest`/`download` 任务临时目录、本地 `/mcp`、`mcp config`、`download` 与 SKILL 独立包的自动化验证；Windows 连接器实机主链路（安装、CA 信任、接入与跨节点取数）已由 2026-12-30 三设备验收覆盖；Windows 其余清单项（全局 CLI PATH、指针 ACL、托盘、卸载、本地 MCP/`mcp config`/`download`/`ca`）、系统信任自动写入成功路径、NAT/复杂网络、浏览器/Edge 人工路径与 systemd/Windows Service 服务化未完成。
+- **L4 实际范围**：完成本机 Linux/WSL2 的 Compose 部署与 TLS（测试 CA）、中心 Linux 离线镜像包/安装器（Web 嵌入、运行镜像无 Node、部署 CA、启用/禁用签发、组织 CA 切换）、连接器 Linux 容器/独立包安装/升级/卸载与全局 CLI、`setup`/`serve`/`ingest`/ticket 取数、`ingest`/`download` 任务临时目录、本地 `/mcp`、`mcp config`、`download` 与 SKILL 独立包的自动化验证；Windows 连接器实机主链路（安装、CA 信任、接入与跨节点取数）已由 2026-12-30 三设备验收覆盖；Windows 其余清单项（全局 CLI PATH、指针 ACL、托盘、卸载、本地 MCP/`mcp config`/`download`/`ca`）、系统信任自动写入成功路径、NAT/复杂网络、浏览器/Edge 人工路径与 systemd/Windows Service 服务化未完成。
 - **L5 实际范围**：完成演示/挑战/留出集冻结门禁与公开集 EcomRetrieval 回归（[docs/semantic-recall.md](../semantic-recall.md)）；真实业务语料领域验收未完成，不能宣称领域检索验收通过。
 
 ## 5. 待验证与待评审

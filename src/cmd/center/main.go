@@ -73,7 +73,9 @@ Usage:
   center --version | -v             show the center release version
 
 Configuration is read from environment variables (DATABASE_URL, HTTP_ADDR, TLS_CERT_FILE,
-TLS_KEY_FILE, WEB_ORIGIN, WEB_DIST_DIR, JWT_SECRET, ADMIN_*, EMBEDDING_URL, ...).`)
+TLS_KEY_FILE, WEB_ORIGIN, WEB_DIST_DIR, JWT_SECRET, ADMIN_*, EMBEDDING_URL, ...).
+WEB_DIST_DIR overrides the embedded web assets when the directory exists; production images
+serve the assets embedded at build time.`)
 }
 
 func newLogger(level string) *slog.Logger {
@@ -224,6 +226,7 @@ func runServe(args []string) int {
 		"addr", cfg.HTTPAddr,
 		"tls", tlsEnabled,
 		"web_origin", cfg.WebOrigin,
+		"web_assets", centerhttp.WebAssetsSource(cfg),
 		"web_dist_dir", cfg.WebDistDir,
 		"embedding_url", cfg.EmbeddingURL,
 		"clock_offset", cfg.ClockOffset.String(),

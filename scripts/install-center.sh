@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# 安装/升级 feedstock 中心（Linux，Docker Compose）。
+# 安装/升级 feedstock 中心（Linux，Docker Compose，离线镜像包）。
 #
 # 行为概要：
 #   - 仅支持 Linux；检查 Docker/Compose、openssl、curl 等依赖。
+#   - 仅从解压后的中心离线镜像安装/更新包内运行（含 RELEASE-INFO、images/manifest.env 与三镜像）；
+#     仓库中的 scripts/install-center.sh 仅作为打包源与开发/CI 帮助入口，直接运行时提示先构建离线包。
 #   - 交互式提问（中文；秘密不回显），也支持全套非交互参数/环境变量（供自动化）。
-#   - 从当前仓库的已提交快照或发布包复制安装/运行文件到 <安装目录>/app；离线镜像包只复制运行文件，不打包/复制 tmp、构建产物与秘密。
+#   - 复制离线包内安装/运行文件（docker/ scripts/ docs/ 与 RELEASE-INFO）到 <安装目录>/app；不复制源码。
 #   - 生成部署独占 CA（自签模式）或使用组织 CA；用 scripts/gen-certs.sh 签发含访问主机的中心证书。
 #   - 生成独立 center.env（0600，随机 JWT/DB 密钥）、Compose 项目/网络/端口与安装目录下 data/ 数据目录；不灌演示数据、不调用 E2E。
 #   - 启用连接器证书签发时叠加 docker/compose.connector-ca.yaml 并把 CA 私钥只读挂载进中心；
 #     不启用时使用仅提供部署 CA 证书的最小覆盖，使 GET /api/v1/ca 可用且不挂载 CA 私钥。
-#   - 启动 db/embedding/center，等待健康检查并校验 /api/v1/ca、CA 指纹、容器内 CA 材料与初始密码文件。
-#   - 重复运行用于升级/重建镜像/重启：保留数据目录、部署 CA、随机密钥与初始密码文件。
+#   - docker load 离线包内 center/embedding/db 镜像（同架构已有则复用）并启动 Compose（不构建），
+#     等待健康检查并校验 /api/v1/ca、CA 指纹、容器内 CA 材料与初始密码文件。
+#   - 重复运行用于升级/重启：保留数据目录、部署 CA、随机密钥与初始密码文件。
 #
 # 完整说明：docs/center-install.md
 # 安装后在 <安装目录>/center.sh 提供 status|up|down|logs|info|ca|read-password 管理入口。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" && pwd -P)"
-if [ -f "$SCRIPT_DIR/RELEASE-INFO" ]; then
-  SOURCE_ROOT="$SCRIPT_DIR"
-else
-  SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
-fi
+# 离线镜像包内安装器位于解压目录顶层；仓库内运行时位于 scripts/，仅支持 --help。
+PKG_ROOT="$SCRIPT_DIR"
 
 # ---------------------------------------------------------------------------
 # 输出与错误
@@ -406,7 +406,6 @@ SET_ALLOWED_CIDRS=0; CLI_ALLOWED_CIDRS=""
 SET_CERT_TTL=0; CLI_CERT_TTL=""
 SET_MAX_SANS=0; CLI_MAX_SANS=""
 SET_TRUST_CA=0; CLI_TRUST_CA=""
-SET_NO_BUILD=0; CLI_NO_BUILD=0
 SET_FORCE_CERTS=0; CLI_FORCE_CERTS=0
 SET_HEALTH_TIMEOUT=0; CLI_HEALTH_TIMEOUT=""
 
@@ -417,7 +416,8 @@ usage_full() {
 
 说明:
   - 仅支持 Linux；交互式安装/升级 feedstock 中心（Docker Compose）。
-  - 从当前仓库的已提交快照或发布包安装到 <安装目录>/app；不打包 tmp、构建产物与秘密。
+  - 仅从解压后的中心离线镜像安装/更新包内运行；从离线包内 docker load 预构建镜像并按需复用同架构已有镜像，
+    目标机不构建镜像、不访问构建网络，也不包含/复制源码。
   - 自签部署 CA 模式默认生成部署独占 CA 与中心证书；组织 CA 模式可使用组织 CA/预签中心证书。
   - 不默认使用仓库固定测试 CA，不灌演示数据，不调用 E2E；重复运行保留数据目录、CA 与密钥。
 
@@ -446,7 +446,6 @@ usage_full() {
   默认系统信任行为: 先检查部署 CA 是否已受系统信任（已信任不提示不安装）；未信任时交互确认（默认是），
   非交互模式尝试安装（仅 root 或 sudo -n，不等待密码）；拒绝/失败/无权限时警告并给出
   手工命令，继续完成安装，不误报已安装。支持 Debian/Ubuntu、RHEL/Fedora、SUSE、Arch、Alpine。
-  --no-build                    不构建/重建镜像；源码包复用对应版本标签的已有镜像（离线镜像包固定加载包内镜像）
   --force-certs                 强制重签中心证书（CA 不变；用于精确收缩旧 SAN）
   --health-timeout <秒>         健康检查等待时间（默认 300；1..3600）
   --non-interactive             非交互模式：不提示，使用参数/环境变量/已有安装值/默认值
@@ -483,7 +482,7 @@ usage_full() {
     --project-name feedstock-center --admin-user admin \
     --tls-mode self-signed --issuance on \
     --allowed-domains center.example.internal --allowed-cidrs 192.168.1.0/24 \
-    --trust-system-ca --no-build
+    --trust-system-ca
 
 安装后:
   <安装目录>/center.sh --help
@@ -518,7 +517,6 @@ while [ $# -gt 0 ]; do
     --max-sans) CLI_MAX_SANS="${2:?--max-sans 需要 1..8}"; SET_MAX_SANS=1; shift 2 ;;
     --trust-system-ca) CLI_TRUST_CA=1; SET_TRUST_CA=1; shift ;;
     --no-trust-system-ca) CLI_TRUST_CA=0; SET_TRUST_CA=1; shift ;;
-    --no-build) CLI_NO_BUILD=1; SET_NO_BUILD=1; shift ;;
     --force-certs) CLI_FORCE_CERTS=1; SET_FORCE_CERTS=1; shift ;;
     --health-timeout) CLI_HEALTH_TIMEOUT="${2:?--health-timeout 需要秒数}"; SET_HEALTH_TIMEOUT=1; shift 2 ;;
     -*) die "未知参数: $1（运行 --help 查看用法）" ;;
@@ -534,92 +532,67 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ ! -t 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 环境与源码模式（本节只读检查，不创建安装目录）
+# 环境与离线镜像包（本节只读检查，不创建安装目录）
 # ---------------------------------------------------------------------------
 case "$(uname -s)" in
   Linux) ;;
   *) die "仅支持 Linux（当前系统: $(uname -s)）；本安装器不适用于 macOS/Windows" ;;
 esac
 
+# 仅支持解压后的离线镜像安装/更新包；仓库内（scripts/install-center.sh）只支持 --help。
+[ -f "$PKG_ROOT/RELEASE-INFO" ] && [ -f "$PKG_ROOT/images/manifest.env" ] || die "install-center.sh 只能在解压后的中心离线镜像安装/更新包内运行；请先在构建机执行 bash scripts/package-center-offline.sh，解压产物后在包目录内运行（仓库内仅支持 --help）"
+
 require_commands docker openssl curl tar sha256sum stat chgrp realpath awk sed grep install find cmp
 docker compose version >/dev/null 2>&1 || die "缺少 Docker Compose 插件（docker compose）；请安装 docker-compose-plugin"
 
-if [ -f "$SOURCE_ROOT/RELEASE-INFO" ]; then
-  SOURCE_MODE="package"
-  SOURCE_APP_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" version)"
-  SOURCE_RELEASE_VERSION="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" release_version)"
-  SOURCE_COMMIT="$(env_file_get "$SOURCE_ROOT/RELEASE-INFO" commit)"
-  SOURCE_APP_VERSION="${SOURCE_APP_VERSION:-local}"
-  SOURCE_COMMIT="${SOURCE_COMMIT:-unknown}"
-elif git -C "$SOURCE_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  SOURCE_MODE="git"
-  SOURCE_COMMIT="$(git -C "$SOURCE_ROOT" rev-parse --verify HEAD 2>/dev/null || true)"
-  [ -n "$SOURCE_COMMIT" ] || die "无法解析 git HEAD；请在 feedstock 仓库或发布包内运行安装器"
-  SOURCE_APP_VERSION="$(tr -d '\r\n' < "$SOURCE_ROOT/src/cmd/center/VERSION" 2>/dev/null || true)"
-  [ -n "$SOURCE_APP_VERSION" ] || die "无法读取中心应用版本：$SOURCE_ROOT/src/cmd/center/VERSION"
-  SOURCE_RELEASE_VERSION="${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}"
-else
-  die "无法识别源码来源：请从 feedstock git 仓库、源码发布包或离线镜像发布包内运行安装器"
-fi
-if [ -z "$SOURCE_RELEASE_VERSION" ]; then
-  if [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{7,40}$ ]]; then
-    SOURCE_RELEASE_VERSION="${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}"
-  else
-    SOURCE_RELEASE_VERSION="$SOURCE_APP_VERSION"
-  fi
-fi
+# RELEASE-INFO 与离线镜像清单：固定离线镜像包模式。
+SOURCE_APP_VERSION="$(env_file_get "$PKG_ROOT/RELEASE-INFO" version)"
+SOURCE_RELEASE_VERSION="$(env_file_get "$PKG_ROOT/RELEASE-INFO" release_version)"
+SOURCE_COMMIT="$(env_file_get "$PKG_ROOT/RELEASE-INFO" commit)"
+RELEASE_PATTERN="$(env_file_get "$PKG_ROOT/RELEASE-INFO" pattern)"
+for field in "version:$SOURCE_APP_VERSION" "release_version:$SOURCE_RELEASE_VERSION" "commit:$SOURCE_COMMIT" "pattern:$RELEASE_PATTERN"; do
+  [ -n "${field#*:}" ] || die "RELEASE-INFO 缺少 ${field%%:*}，离线包不完整"
+done
+[ "$RELEASE_PATTERN" = "offline-images" ] || die "RELEASE-INFO pattern 应为 offline-images（当前: ${RELEASE_PATTERN}）；请使用中心离线镜像安装/更新包"
+[[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || die "RELEASE-INFO commit 格式无效: $SOURCE_COMMIT"
+[[ "$SOURCE_APP_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "RELEASE-INFO version 包含非法字符: $SOURCE_APP_VERSION"
+[[ "$SOURCE_RELEASE_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "发布版本号包含不适合 Docker 镜像标签的字符: $SOURCE_RELEASE_VERSION"
 SOURCE_VERSION="$SOURCE_RELEASE_VERSION"
+[ "$SOURCE_VERSION" = "${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}" ] || die "RELEASE-INFO release_version（$SOURCE_VERSION）与 version/commit 不一致（期望 ${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}）"
 
-case "$SOURCE_VERSION" in
-  *[!A-Za-z0-9_.-]*) die "源码版本号包含不适合 Docker 镜像标签的字符: $SOURCE_VERSION" ;;
-esac
-
-# 离线安装包：images/manifest.env 存在时，默认直接 docker load 包内镜像，不访问构建网络。
-OFFLINE_IMAGES=0
-OFFLINE_IMAGE_ARCH=""
-OFFLINE_CENTER_IMAGE=""
-OFFLINE_EMBEDDING_IMAGE=""
-OFFLINE_DB_IMAGE=""
-OFFLINE_CENTER_FILE=""
-OFFLINE_EMBEDDING_FILE=""
-OFFLINE_DB_FILE=""
-if [ -f "$SOURCE_ROOT/images/manifest.env" ]; then
-  OFFLINE_IMAGES=1
-  OFFLINE_IMAGE_ARCH="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_ARCH)"
-  OFFLINE_CENTER_IMAGE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_CENTER_NAME)"
-  OFFLINE_EMBEDDING_IMAGE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_EMBEDDING_NAME)"
-  OFFLINE_DB_IMAGE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_DB_NAME)"
-  OFFLINE_CENTER_FILE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_CENTER_FILE)"
-  OFFLINE_EMBEDDING_FILE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_EMBEDDING_FILE)"
-  OFFLINE_DB_FILE="$(env_file_get "$SOURCE_ROOT/images/manifest.env" IMAGE_DB_FILE)"
-  for pair in "IMAGE_ARCH:$OFFLINE_IMAGE_ARCH" "IMAGE_CENTER_NAME:$OFFLINE_CENTER_IMAGE" "IMAGE_EMBEDDING_NAME:$OFFLINE_EMBEDDING_IMAGE" "IMAGE_DB_NAME:$OFFLINE_DB_IMAGE" "IMAGE_CENTER_FILE:$OFFLINE_CENTER_FILE" "IMAGE_EMBEDDING_FILE:$OFFLINE_EMBEDDING_FILE" "IMAGE_DB_FILE:$OFFLINE_DB_FILE"; do
-    [ -n "${pair#*:}" ] || die "离线镜像清单损坏（缺少 ${pair%%:*}）: $SOURCE_ROOT/images/manifest.env"
-  done
-  for rel in "$OFFLINE_CENTER_FILE" "$OFFLINE_EMBEDDING_FILE" "$OFFLINE_DB_FILE"; do
-    case "$rel" in
-      /*|*..*) die "离线镜像清单包含不安全路径: $rel" ;;
-    esac
-    [ -f "$SOURCE_ROOT/$rel" ] || die "离线镜像文件缺失: $SOURCE_ROOT/$rel"
-  done
-  case "$(uname -m)" in
-    x86_64) HOST_ARCH=amd64 ;;
-    aarch64|arm64) HOST_ARCH=arm64 ;;
-    *) HOST_ARCH="$(uname -m)" ;;
+MANIFEST_FILE="$PKG_ROOT/images/manifest.env"
+OFFLINE_IMAGE_ARCH="$(env_file_get "$MANIFEST_FILE" IMAGE_ARCH)"
+OFFLINE_CENTER_IMAGE="$(env_file_get "$MANIFEST_FILE" IMAGE_CENTER_NAME)"
+OFFLINE_EMBEDDING_IMAGE="$(env_file_get "$MANIFEST_FILE" IMAGE_EMBEDDING_NAME)"
+OFFLINE_DB_IMAGE="$(env_file_get "$MANIFEST_FILE" IMAGE_DB_NAME)"
+OFFLINE_CENTER_FILE="$(env_file_get "$MANIFEST_FILE" IMAGE_CENTER_FILE)"
+OFFLINE_EMBEDDING_FILE="$(env_file_get "$MANIFEST_FILE" IMAGE_EMBEDDING_FILE)"
+OFFLINE_DB_FILE="$(env_file_get "$MANIFEST_FILE" IMAGE_DB_FILE)"
+for pair in "IMAGE_ARCH:$OFFLINE_IMAGE_ARCH" "IMAGE_CENTER_NAME:$OFFLINE_CENTER_IMAGE" "IMAGE_EMBEDDING_NAME:$OFFLINE_EMBEDDING_IMAGE" "IMAGE_DB_NAME:$OFFLINE_DB_IMAGE" "IMAGE_CENTER_FILE:$OFFLINE_CENTER_FILE" "IMAGE_EMBEDDING_FILE:$OFFLINE_EMBEDDING_FILE" "IMAGE_DB_FILE:$OFFLINE_DB_FILE"; do
+  [ -n "${pair#*:}" ] || die "离线镜像清单损坏（缺少 ${pair%%:*}）: $MANIFEST_FILE"
+done
+# RELEASE-INFO 与 manifest 的镜像名必须一致。
+for pair in "image_center:$OFFLINE_CENTER_IMAGE" "image_embedding:$OFFLINE_EMBEDDING_IMAGE" "image_db:$OFFLINE_DB_IMAGE"; do
+  key="${pair%%:*}"; want="${pair#*:}"
+  got="$(env_file_get "$PKG_ROOT/RELEASE-INFO" "$key")"
+  [ "$got" = "$want" ] || die "RELEASE-INFO ${key}（${got:-空}）与 images/manifest.env 镜像名（$want）不一致"
+done
+for rel in "$OFFLINE_CENTER_FILE" "$OFFLINE_EMBEDDING_FILE" "$OFFLINE_DB_FILE"; do
+  case "$rel" in
+    /*|*..*) die "离线镜像清单包含不安全路径: $rel" ;;
   esac
-  [ "$OFFLINE_IMAGE_ARCH" = "linux/$HOST_ARCH" ] || die "离线镜像架构 $OFFLINE_IMAGE_ARCH 与主机 linux/$HOST_ARCH 不一致；请在目标架构上重新打包"
-fi
+  [ -f "$PKG_ROOT/$rel" ] || die "离线镜像文件缺失: $PKG_ROOT/$rel"
+done
+case "$(uname -m)" in
+  x86_64) HOST_ARCH=amd64 ;;
+  aarch64|arm64) HOST_ARCH=arm64 ;;
+  *) HOST_ARCH="$(uname -m)" ;;
+esac
+[ "$OFFLINE_IMAGE_ARCH" = "linux/$HOST_ARCH" ] || die "离线镜像架构 $OFFLINE_IMAGE_ARCH 与主机 linux/$HOST_ARCH 不一致；请在目标架构上重新打包"
 
-if [ "$OFFLINE_IMAGES" = "1" ]; then
-  for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docs/center-install.md RELEASE-INFO; do
-    [ -e "$SOURCE_ROOT/$required" ] || die "离线镜像安装包不完整，缺少 $required"
-  done
-else
-  for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docker/center.Dockerfile src/cmd/center web/package.json go.mod .dockerignore README.md AGENTS.md; do
-    [ -e "$SOURCE_ROOT/$required" ] || die "源码不完整，缺少 $required；请从发布包或含完整提交的 git 仓库运行"
-  done
-fi
-DEFAULT_BUILD="1"
-[ "$OFFLINE_IMAGES" = "1" ] && DEFAULT_BUILD="0"
+for required in scripts/gen-certs.sh docker/compose.yaml docker/compose.host-data.yaml docker/compose.connector-ca.yaml docs/center-install.md RELEASE-INFO images/manifest.env; do
+  [ -e "$PKG_ROOT/$required" ] || die "离线镜像安装包不完整，缺少 $required"
+done
 
 # 默认值（后续由已有安装/环境变量/命令行覆盖）。
 INSTALL_DIR_RAW="${CENTER_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
@@ -648,7 +621,6 @@ SET_ALLOWED_CIDRS_ENV=0
 CERT_TTL_RAW="${CENTER_INSTALL_CERT_TTL:-$DEFAULT_CERT_TTL}"
 MAX_SANS_RAW="${CENTER_INSTALL_MAX_SANS:-$DEFAULT_MAX_SANS}"
 TRUST_CA_RAW="${CENTER_INSTALL_TRUST_CA:-}"
-BUILD_RAW="$DEFAULT_BUILD"
 FORCE_CERTS_RAW="${CENTER_INSTALL_FORCE_CERTS:-0}"
 HEALTH_TIMEOUT_RAW="${CENTER_INSTALL_HEALTH_TIMEOUT:-$DEFAULT_HEALTH_TIMEOUT}"
 
@@ -673,7 +645,6 @@ if [ "$SET_ALLOWED_CIDRS" -eq 1 ]; then ALLOWED_CIDRS_RAW="$CLI_ALLOWED_CIDRS"; 
 [ "$SET_CERT_TTL" -eq 1 ] && CERT_TTL_RAW="$CLI_CERT_TTL"
 [ "$SET_MAX_SANS" -eq 1 ] && MAX_SANS_RAW="$CLI_MAX_SANS"
 [ "$SET_TRUST_CA" -eq 1 ] && TRUST_CA_RAW="$CLI_TRUST_CA"
-[ "$SET_NO_BUILD" -eq 1 ] && BUILD_RAW="0"
 [ "$SET_FORCE_CERTS" -eq 1 ] && FORCE_CERTS_RAW="$CLI_FORCE_CERTS"
 [ "$SET_HEALTH_TIMEOUT" -eq 1 ] && HEALTH_TIMEOUT_RAW="$CLI_HEALTH_TIMEOUT"
 
@@ -698,21 +669,15 @@ resolve_install_dir() {
 
 resolve_install_dir "$INSTALL_DIR_RAW"
 
-# 安装目录安全边界。
+# 安装目录安全边界：不得位于离线包解压目录内，也不要在安装目录 app/ 内运行安装器。
 case "$TARGET/" in
-  "$SOURCE_ROOT"/*)
-    if [ "$SOURCE_MODE" = "package" ]; then
-      die "安装目录不能位于发布包解压目录内: $TARGET（请解压到其他位置或改用包外目录）"
-    fi
-    case "$TARGET/" in
-      "$SOURCE_ROOT"/tmp/*) ;;
-      *) die "安装目录请位于仓库外或仓库 tmp/ 下（当前: $TARGET）" ;;
-    esac
+  "$PKG_ROOT"/*)
+    die "安装目录不能位于离线包解压目录内: $TARGET（请解压到其他位置或改用包外目录）"
     ;;
 esac
-case "$SOURCE_ROOT/" in
+case "$PKG_ROOT/" in
   "$TARGET"/*)
-    die "不要在安装目录 app/ 内运行安装器（当前源码: $SOURCE_ROOT）；请从仓库或新解压的发布包运行"
+    die "不要在安装目录 app/ 内运行安装器（当前安装器位置: $PKG_ROOT）；请从新解压的离线镜像包运行"
     ;;
 esac
 
@@ -722,7 +687,7 @@ load_existing_state() {
   EX_TLS_MODE=""; EX_PROJECT_NAME=""; EX_NETWORK_NAME=""; EX_CENTER_PORT=""; EX_ACCESS_HOST=""; EX_ACCESS_HOST_KIND=""
   EX_WEB_ORIGIN=""; EX_ISSUANCE=""; EX_ALLOWED_DOMAINS=""; EX_ALLOWED_CIDRS=""; EX_EXTRA_SAN_IPS=""; EX_CERT_TTL=""; EX_MAX_SANS=""
   EX_CA_FINGERPRINT=""; EX_CA_TRUST_STORE=""; EX_CA_TRUST_STATE=""; EX_SOURCE_VERSION=""
-  EX_ADMIN_USERNAME=""; EX_ADMIN_PASSWORD=""; EX_JWT_SECRET=""; EX_DB_PASSWORD=""; EX_DB_IMAGE=""
+  EX_ADMIN_USERNAME=""; EX_ADMIN_PASSWORD=""; EX_JWT_SECRET=""; EX_DB_PASSWORD=""
   if [ -f "$TARGET/install.env" ] || [ -f "$TARGET/center.env" ]; then
     if [ ! -f "$TARGET/install.env" ] || [ ! -f "$TARGET/center.env" ]; then
       die "检测到不完整安装（缺少 install.env 或 center.env）: $TARGET；请修复文件或改用新目录"
@@ -753,7 +718,6 @@ load_existing_state() {
     EX_ADMIN_PASSWORD="$(env_file_get "$TARGET/center.env" ADMIN_INITIAL_PASSWORD)"
     EX_JWT_SECRET="$(env_file_get "$TARGET/center.env" JWT_SECRET)"
     EX_DB_PASSWORD="$(env_file_get "$TARGET/center.env" POSTGRES_PASSWORD)"
-    EX_DB_IMAGE="$(env_file_get "$TARGET/center.env" DB_IMAGE)"
   fi
   if [ -d "$TARGET" ] && [ "$HAD_EXISTING" -eq 0 ]; then
     local entry
@@ -812,7 +776,6 @@ EFFECTIVE_MAX_SANS="${EFFECTIVE_MAX_SANS:-$DEFAULT_MAX_SANS}"
 EFFECTIVE_EXTRA_SAN_IPS="${HAD_EXISTING:+$EX_EXTRA_SAN_IPS}"
 EFFECTIVE_EXTRA_SAN_IPS="${EFFECTIVE_EXTRA_SAN_IPS:-}"
 EFFECTIVE_TRUST_CA="$TRUST_CA_RAW"
-EFFECTIVE_BUILD="$BUILD_RAW"
 EFFECTIVE_FORCE_CERTS="$FORCE_CERTS_RAW"
 EFFECTIVE_HEALTH_TIMEOUT="$HEALTH_TIMEOUT_RAW"
 
@@ -840,7 +803,6 @@ if [ "$SET_EXTRA_SAN_IPS" -eq 1 ] || [ "$SET_EXTRA_SAN_IPS_ENV" -eq 1 ]; then EF
 [ "$SET_CERT_TTL" -eq 1 ] && EFFECTIVE_CERT_TTL="$CLI_CERT_TTL"
 [ "$SET_MAX_SANS" -eq 1 ] && EFFECTIVE_MAX_SANS="$CLI_MAX_SANS"
 [ "$SET_TRUST_CA" -eq 1 ] && EFFECTIVE_TRUST_CA="$CLI_TRUST_CA"
-[ "$SET_NO_BUILD" -eq 1 ] && EFFECTIVE_BUILD="0"
 [ "$SET_FORCE_CERTS" -eq 1 ] && EFFECTIVE_FORCE_CERTS="$CLI_FORCE_CERTS"
 [ "$SET_HEALTH_TIMEOUT" -eq 1 ] && EFFECTIVE_HEALTH_TIMEOUT="$CLI_HEALTH_TIMEOUT"
 
@@ -1243,9 +1205,6 @@ if [ "$NON_INTERACTIVE" -eq 0 ]; then
     prompt_value "管理员初始密码（留空 = 首次启动随机生成并写入密码文件；输入不回显）: " "$EFFECTIVE_ADMIN_PASSWORD" EFFECTIVE_ADMIN_PASSWORD 1
     [ -n "$EFFECTIVE_ADMIN_PASSWORD" ] && ADMIN_PASSWORD_SOURCE="interactive"
   fi
-  if [ "$OFFLINE_IMAGES" != "1" ]; then
-    prompt_yesno "是否构建/重建镜像（首次或升级建议是）" "$([ "$EFFECTIVE_BUILD" = "1" ] && printf 1 || printf 0)" EFFECTIVE_BUILD
-  fi
   if [ "$HAD_EXISTING" -eq 1 ] && [ "$EFFECTIVE_TLS_MODE" = "self-signed" ]; then
     printf '提示：已有安装将保留部署 CA 与随机密钥；如更改访问主机/端口，中心证书将按新 SAN 重签（CA 不变）。\n' >&2
   fi
@@ -1273,14 +1232,8 @@ case "${EFFECTIVE_TRUST_CA:-}" in
   0|false|FALSE|no|NO|off) EFFECTIVE_TRUST_MODE="no" ;;
   *) die "CENTER_INSTALL_TRUST_CA 只能是 1 或 0（当前: $EFFECTIVE_TRUST_CA）" ;;
 esac
-EFFECTIVE_BUILD="$(validate_bool 镜像构建开关 "$EFFECTIVE_BUILD")"
-if [ "$EFFECTIVE_BUILD" = "1" ]; then
-  IMAGE_SOURCE="build"
-elif [ "$OFFLINE_IMAGES" = "1" ]; then
-  IMAGE_SOURCE="package"
-else
-  IMAGE_SOURCE="existing"
-fi
+# 仅离线镜像包路径：镜像固定来自包内预构建镜像（安装状态字段保留供测试/center.sh info 读取）。
+IMAGE_SOURCE="package"
 EFFECTIVE_FORCE_CERTS="$(validate_bool CENTER_INSTALL_FORCE_CERTS "$EFFECTIVE_FORCE_CERTS")"
 
 if [ -n "$EFFECTIVE_ADMIN_PASSWORD" ]; then
@@ -1420,15 +1373,7 @@ fi
 IMAGE_TAG="$SOURCE_VERSION"
 CENTER_IMAGE="${EFFECTIVE_PROJECT}-center:${IMAGE_TAG}"
 EMBEDDING_IMAGE="${EFFECTIVE_PROJECT}-embedding:${IMAGE_TAG}"
-if [ "$OFFLINE_IMAGES" = "1" ]; then
-  DB_IMAGE="$OFFLINE_DB_IMAGE"
-elif [ -n "${DB_IMAGE:-}" ]; then
-  : # 源码构建允许通过环境变量指定，如外部私有镜像
-elif [ "$HAD_EXISTING" -eq 1 ] && [ -n "$EX_DB_IMAGE" ]; then
-  DB_IMAGE="$EX_DB_IMAGE"
-else
-  DB_IMAGE="feedstock-postgres:pg16"
-fi
+DB_IMAGE="$OFFLINE_DB_IMAGE"
 WEB_ORIGIN="https://$(host_url "$ACCESS_HOST"):${CENTER_PORT}"
 
 # 已有安装的密钥/管理员保留策略。
@@ -1529,35 +1474,22 @@ redact_stream() {
 }
 
 # ---------------------------------------------------------------------------
-# 1. 复制/解压安装/运行文件到 <安装目录>/app（保留 app/tmp 运行期文件；离线镜像包不复制源码）
+# 1. 复制安装/运行文件到 <安装目录>/app（保留 app/tmp 运行期文件；离线镜像包不复制源码）
 # ---------------------------------------------------------------------------
-log "准备安装文件（${SOURCE_MODE} ${SOURCE_VERSION}，$([ "$OFFLINE_IMAGES" = "1" ] && printf '离线镜像包' || printf '源码快照')）→ $APP_DIR"
+INCLUDE_PATHS=(docker scripts docs)
+log "准备安装文件（离线镜像包 ${SOURCE_VERSION}）→ $APP_DIR"
 NEW_APP="$TARGET/.app.new.$$"
 rm -rf "$NEW_APP"
 mkdir -p "$NEW_APP"
-if [ "$OFFLINE_IMAGES" = "1" ]; then
-  INCLUDE_PATHS=(docker scripts docs)
-else
-  INCLUDE_PATHS=(README.md AGENTS.md go.mod go.sum .dockerignore docker src web scripts docs spec)
+for p in "${INCLUDE_PATHS[@]}"; do
+  [ -e "$PKG_ROOT/$p" ] || die "离线镜像安装包不完整，缺少 $p"
+done
+if ! tar -C "$PKG_ROOT" -cf - "${INCLUDE_PATHS[@]}" 2>"$TMP_WORK/snapshot.err" | tar -xf - -C "$NEW_APP"; then
+  die "复制离线包安装/运行文件失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')"
 fi
-if [ "$SOURCE_MODE" = "git" ]; then
-  if ! git -C "$SOURCE_ROOT" archive --format=tar "$SOURCE_COMMIT" -- "${INCLUDE_PATHS[@]}" 2>"$TMP_WORK/snapshot.err" | tar -xf - -C "$NEW_APP"; then
-    die "导出源码快照失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')；请确认提交 ${SOURCE_COMMIT} 包含完整源码"
-  fi
-else
-  for p in "${INCLUDE_PATHS[@]}"; do
-    [ -e "$SOURCE_ROOT/$p" ] || die "发布包不完整，缺少 $p"
-  done
-  if ! tar -C "$SOURCE_ROOT" -cf - "${INCLUDE_PATHS[@]}" 2>"$TMP_WORK/snapshot.err" | tar -xf - -C "$NEW_APP"; then
-    die "复制发布包源码快照失败: $(head -n 3 "$TMP_WORK/snapshot.err" 2>/dev/null | tr '\n' ' ')"
-  fi
-  [ -f "$SOURCE_ROOT/RELEASE-INFO" ] && cp -f "$SOURCE_ROOT/RELEASE-INFO" "$NEW_APP/RELEASE-INFO"
-fi
-# 防御性剔除：测试 CA 私钥、运行期目录与构建产物绝不进入安装快照。
-rm -rf "$NEW_APP/docker/certs/test-ca.crt" "$NEW_APP/docker/certs/test-ca.key" "$NEW_APP/tmp" "$NEW_APP/.scratch" "$NEW_APP/tests"
-rm -rf "$NEW_APP/src/connector/test" "$NEW_APP/web/test"
-rm -rf "$NEW_APP/web/dist" "$NEW_APP/src/connector/dist" "$NEW_APP/src/connector/dist-package"
-find "$NEW_APP" -type d \( -name node_modules -o -name .venv -o -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} + 2>/dev/null || true
+cp -f "$PKG_ROOT/RELEASE-INFO" "$NEW_APP/RELEASE-INFO"
+# 防御性剔除：测试 CA 私钥与运行期目录不进入安装快照。
+rm -rf "$NEW_APP/docker/certs/test-ca.crt" "$NEW_APP/docker/certs/test-ca.key" "$NEW_APP/tmp"
 mkdir -p "$NEW_APP/tmp/certs" "$NEW_APP/tmp/logs"
 if [ -d "$APP_DIR/tmp" ]; then
   cp -a "$APP_DIR/tmp/." "$NEW_APP/tmp/"
@@ -1802,7 +1734,7 @@ prepare_data_dirs
 # ---------------------------------------------------------------------------
 # 3. 运行期 env、状态与 Compose 覆盖文件
 # ---------------------------------------------------------------------------
-# 保留已有 center.env 中非受管键（例如用户自定义的构建镜像源）。
+# 保留已有 center.env 中非受管键（例如用户自定义的环境变量）。
 MANAGED_KEYS_RE='^(COMPOSE_PROJECT_NAME|COMPOSE_NETWORK|CENTER_PORT|WEB_ORIGIN|HOST_UID|HOST_GID|CENTER_APP_UID|CENTER_DB_UID|CENTER_DB_GID|CENTER_DATA_DIR|CENTER_POSTGRES_DATA_DIR|CENTER_IMAGE|EMBEDDING_IMAGE|DB_IMAGE|APP_COMMIT|JWT_SECRET|ADMIN_USERNAME|ADMIN_INITIAL_PASSWORD|ADMIN_PASSWORD_FILE|POSTGRES_USER|POSTGRES_PASSWORD|POSTGRES_DB|DATABASE_URL|EMBEDDING_URL|CONNECTOR_CA_CERT_FILE|CONNECTOR_CA_KEY_FILE|CONNECTOR_CA_CERT_HOST_FILE|CONNECTOR_CA_KEY_HOST_FILE|CONNECTOR_CERT_TTL|CONNECTOR_CERT_ALLOWED_DOMAINS|CONNECTOR_CERT_ALLOWED_CIDRS|CONNECTOR_CERT_MAX_SANS)='
 UNKNOWN_ENV_LINES=""
 if [ -f "$TARGET/center.env" ]; then
@@ -2122,15 +2054,15 @@ feedstock 中心部署管理入口（读取 $INSTALL_DIR 下的 install.env / ce
   status                         显示安装信息、健康检查、容器与数据目录状态（不健康时非零退出）
   info                           显示访问地址、CA 路径/指纹、公开 CA 地址、初始密码读取方式与管理命令
   ca                             输出 CA 证书路径、CA 指纹（DER SHA-256 小写 hex）与公开 CA 下载地址
-  up [--no-build] [--timeout <秒>]   启动/重启；重建 center 容器以加载最新证书/配置；等待健康检查（--no-build 不重建镜像）
+  up [--timeout <秒>]            启动/重启；使用已加载的离线镜像重建 center 容器以加载最新证书/配置；等待健康检查
   down [--volumes]               停止并移除容器/网络；--volumes 同时删除数据目录（数据永久丢失）
   logs [--service center|db|embedding] [--lines <n>] [-f|--follow]   查看容器日志
   read-password                  显式读取初始密码（打印到 stdout；仅首次初始化有效；请勿记录/外传）
   help, --help                   显示本帮助
 
 说明:
-  - 升级/重建镜像：从仓库或新发布包重新运行 install-center.sh（同一安装目录）；
-    默认重建镜像并保留数据目录、部署 CA、随机密钥与初始密码文件。
+  - 升级：解压新版本的中心离线镜像安装/更新包，对同一安装目录重跑 install-center.sh；
+    安装器会加载包内预构建镜像并保留数据目录、部署 CA、随机密钥与初始密码文件。
   - center 证书以单文件 bind mount 挂载，up/安装会重建 center 容器以加载最新证书（数据目录保留）。
   - down 默认保留数据目录 $DATA_DIR；down --volumes 才会删除数据库与 /data（不可恢复）。
   - 系统信任未就绪时，可手动导入 $CA_CERT_FILE，或重跑安装器加 --trust-system-ca。
@@ -2179,28 +2111,22 @@ cmd_status() {
 }
 
 cmd_up() {
-  local build_flag="" timeout=300
+  local timeout=300
   while [ $# -gt 0 ]; do
     case "$1" in
-      --no-build) build_flag="--no-build"; shift ;;
       --timeout) timeout="${2:?--timeout 需要秒数}"; shift 2 ;;
       -h|--help) print_help; exit 0 ;;
       *) die "up 未知参数: $1（见 --help）" ;;
     esac
   done
   [[ "$timeout" =~ ^[0-9]+$ ]] && [ "$timeout" -ge 1 ] || die "--timeout 需为 1..3600 的秒数"
-  if [ -z "$build_flag" ] && [ "$IMAGE_SOURCE" = "package" ]; then
-    build_flag="--no-build"
-  fi
   mkdir -p "$LOG_DIR"
   local logf="$LOG_DIR/center-up-$(date +%Y%m%d-%H%M%S).log"
-  log "启动 Compose（project=${PROJECT_NAME}，${build_flag:-默认}）..."
-  local -a up_args=(up -d)
-  [ -n "$build_flag" ] && up_args+=("$build_flag")
-  if ! compose "${up_args[@]}" 2>&1 | tee "$logf" >&2; then
+  log "启动 Compose（project=${PROJECT_NAME}，使用已加载的离线镜像，不构建）..."
+  if ! compose up -d --no-build 2>&1 | tee "$logf" >&2; then
     warn "Compose 启动失败；最近日志已保存: $logf"
     compose ps 2>&1 || true
-    die "启动失败；请检查 $logf 与 $INSTALL_DIR/center.sh logs --service center"
+    die "启动失败；请检查 $logf 与 $INSTALL_DIR/center.sh logs --service center（如镜像未加载，请重跑安装器）"
   fi
   # 单文件 bind mount 不会随宿主机文件替换自动更新；重建 center 以加载最新证书/配置（数据目录保留）。
   if ! compose up -d --no-build --force-recreate --no-deps center 2>&1 | tee -a "$logf" >&2; then
@@ -2554,7 +2480,7 @@ esac
 write_install_state
 
 # ---------------------------------------------------------------------------
-# 5. 构建并启动 Compose
+# 5. 加载离线镜像并启动 Compose
 # ---------------------------------------------------------------------------
 if [ "$EFFECTIVE_ISSUANCE" = "1" ]; then
   COMPOSE_ARGS=(-f "$APP_DIR/docker/compose.yaml" -f "$APP_DIR/docker/compose.connector-ca.yaml" -f "$APP_DIR/docker/compose.host-data.yaml")
@@ -2577,8 +2503,6 @@ run_compose() {
 }
 
 load_offline_images() {
-  [ "$OFFLINE_IMAGES" = "1" ] || return 0
-  [ "$EFFECTIVE_BUILD" = "0" ] || return 0
   ensure_docker_config
   local role file actual expected image_arch
   for role in center embedding db; do
@@ -2608,9 +2532,9 @@ load_offline_images() {
       fi
     fi
     log "加载离线镜像（$role）: $file"
-    if ! docker load -i "$SOURCE_ROOT/$file" >"$TMP_WORK/docker-load-$role.log" 2>&1; then
+    if ! docker load -i "$PKG_ROOT/$file" >"$TMP_WORK/docker-load-$role.log" 2>&1; then
       tail -n 20 "$TMP_WORK/docker-load-$role.log" 2>/dev/null | redact_stream >&2 || true
-      die "加载离线镜像失败: $SOURCE_ROOT/$file"
+      die "加载离线镜像失败: $PKG_ROOT/$file"
     fi
     docker image inspect "$actual" >/dev/null 2>&1 || die "离线镜像加载后未找到清单中的镜像: $actual"
     docker tag "$actual" "$expected" || die "无法将离线镜像标记为部署镜像: $actual -> $expected"
@@ -2619,54 +2543,22 @@ load_offline_images() {
 }
 load_offline_images
 
-ensure_db_image() {
-  [ "$OFFLINE_IMAGES" = "1" ] && return 0
-  docker image inspect "$DB_IMAGE" >/dev/null 2>&1 && return 0
-  ensure_docker_config
-  local source_image="pgvector/pgvector:pg16"
-  if [ "$DB_IMAGE" != "feedstock-postgres:pg16" ]; then
-    source_image="$DB_IMAGE"
-  fi
-  if ! docker image inspect "$source_image" >/dev/null 2>&1; then
-    log "拉取数据库镜像 ${source_image}..."
-    if ! docker pull "$source_image" >"$TMP_WORK/db-pull.log" 2>&1; then
-      tail -n 20 "$TMP_WORK/db-pull.log" 2>/dev/null | redact_stream >&2 || true
-      die "数据库镜像拉取失败: ${source_image}"
-    fi
-  fi
-  if [ "$source_image" != "$DB_IMAGE" ]; then
-    docker tag "$source_image" "$DB_IMAGE" || die "无法标记数据库镜像: $source_image -> $DB_IMAGE"
-  fi
-  docker image inspect "$DB_IMAGE" >/dev/null 2>&1 || die "数据库镜像不可用: $DB_IMAGE"
-}
-ensure_db_image
-
 BUILD_LOG="$APP_DIR/tmp/logs/install-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$APP_DIR/tmp/logs"
-log "构建并启动 Compose（project=${EFFECTIVE_PROJECT} network=${NETWORK_NAME} port=${CENTER_PORT}；日志: ${BUILD_LOG#$TARGET/}）"
-UP_ARGS=(up -d)
-if [ "$EFFECTIVE_BUILD" = "1" ]; then
-  UP_ARGS+=(--build)
-  log "首次/升级构建镜像可能需要数分钟（CENTER_IMAGE=${CENTER_IMAGE}）..."
-else
-  UP_ARGS+=(--no-build)
-  if [ "$OFFLINE_IMAGES" = "1" ]; then
-    log "使用安装包内离线镜像（不构建）: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
-  else
-    log "跳过构建（--no-build），复用已有镜像: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
-  fi
-fi
+log "启动 Compose（project=${EFFECTIVE_PROJECT} network=${NETWORK_NAME} port=${CENTER_PORT}；使用离线镜像，不构建；日志: ${BUILD_LOG#$TARGET/}）"
+log "使用离线镜像包内预构建镜像: ${CENTER_IMAGE} / ${EMBEDDING_IMAGE} / ${DB_IMAGE}"
+UP_ARGS=(up -d --no-build)
 set +e
 run_compose "${UP_ARGS[@]}" 2>&1 | redact_stream | tee "$BUILD_LOG" >&2
 up_rc=${PIPESTATUS[0]}
 set -e
 chmod 0600 "$BUILD_LOG" 2>/dev/null || true
 if [ "$up_rc" -ne 0 ]; then
-  warn "Compose 启动/构建失败（退出码 ${up_rc}）；容器状态："
+  warn "Compose 启动失败（退出码 ${up_rc}）；容器状态："
   run_compose ps 2>&1 || true
   warn "脱敏后的日志末尾（完整日志: ${BUILD_LOG}）："
   tail -n 40 "$BUILD_LOG" 2>/dev/null | redact_stream >&2 || true
-  die "Compose 启动/构建失败；请检查上述日志，或修复后重跑安装器（数据目录/CA 保留）；构建失败常见原因：网络/镜像源不可达、磁盘不足、源码不完整"
+  die "Compose 启动失败；请检查上述日志，或修复后重跑安装器（数据目录/CA 保留）；常见原因：离线镜像未正确加载/打标、端口占用、磁盘不足、数据库或 embedding 未就绪"
 fi
 # 证书以单文件 bind mount 进入容器：重新签发/替换后必须重建 center 容器才能加载新文件
 # （即使 Compose 配置未变化，up -d 也不会自动重建容器）。只重建 center，不影响 db/embedding。
@@ -2827,7 +2719,7 @@ Commit:         $SOURCE_COMMIT
 额外 SAN IP:    ${CENTER_EXTRA_SAN_IPS_VALUE:-（无）}
 hosts 提示:     如需通过域名访问，请在客户端 Windows C:\Windows\System32\drivers\etc\hosts 或 Linux/macOS /etc/hosts 添加 "<中心IP> <中心域名>" 解析
 Compose:        project=$EFFECTIVE_PROJECT network=$NETWORK_NAME port=$CENTER_PORT
-镜像来源:       $IMAGE_SOURCE（package=安装包离线镜像，build=目标机构建，existing=复用已有镜像）
+镜像来源:       $IMAGE_SOURCE（固定为 package：来自离线镜像包内预构建镜像；目标机不构建）
 数据目录:       $DATA_DIR（数据库 $CENTER_POSTGRES_DATA_DIR、中心 $CENTER_DATA_DIR）
 TLS 模式:       $EFFECTIVE_TLS_MODE
 部署 CA 证书:   $CA_CERT_FILE

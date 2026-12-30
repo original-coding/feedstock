@@ -1,7 +1,7 @@
 # feedstock MVP 部署与验收手册
 
 > 适用版本：当前版本 · 2026-12-22
-> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 安装器与发布包、Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup`、Linux 容器/独立包与 Windows 安装包、连接器全局 CLI `feedstock-connector` 与实例控制入口、连接器内嵌本地 MCP、`mcp config` 与 CLI `download`、数据治理 SKILL 独立包、TLS 证书、验收脚本与运维注意事项。
+> 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup`、Linux 容器/独立包与 Windows 安装包、连接器全局 CLI `feedstock-connector` 与实例控制入口、连接器内嵌本地 MCP、`mcp config` 与 CLI `download`、数据治理 SKILL 独立包、TLS 证书、验收脚本与运维注意事项。
 > 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[本地 MCP 使用指南](mcp.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)、[ADR-0013 连接器内嵌本地 MCP](adr/0013-connector-hosted-local-mcp.md)。
 
 本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路及 TLS 数据链路；Windows 其余人工清单项（含 `ca` 命令、托盘、PATH/ACL、卸载等）、Linux 真实 root/免密 sudo 的系统信任自动写入成功路径与 NAT/复杂网络验收未完成（见第 13 节）。
@@ -30,7 +30,7 @@
 
 ## 2. 快速开始（干净部署）
 
-- **独立部署中心（Linux，推荐用于真实/人工环境）**：使用安装器 `bash scripts/install-center.sh`，生成独立目录/Compose 项目/网络、`<安装目录>/data` 持久化数据目录、部署 CA（或组织 CA）与证书、管理员初始密码与发布包；离线镜像安装/更新包（`scripts/package-center-offline.sh`）见 [center-install.md](center-install.md) 第 11.1 节；交互/非交互参数、证书签发开关、升级与清理见 [docs/center-install.md](center-install.md)。
+- **独立部署中心（Linux，推荐用于真实/人工环境）**：构建机执行 `scripts/package-center-offline.sh` 生成离线镜像安装/更新包；目标机解压后在包目录内运行 `install-center.sh`，生成独立目录/Compose 项目/网络、`<安装目录>/data` 持久化数据目录、部署 CA（或组织 CA）与证书、管理员初始密码；安装器加载包内预构建镜像（不构建、不访问构建网络）。详见 [center-install.md](center-install.md)（交互/非交互参数、证书签发开关、升级与清理；第 11 节离线镜像包）。仓库内 `scripts/install-center.sh` 仅支持 `--help`。
 - **开发/自动化验收栈**（本节与第 4 节）：使用 `scripts/dev-up.sh`，默认使用仓库固定测试 CA、Compose 项目 `feedstock`、端口 8443。**固定测试 CA 只用于开发/自动化验收，不得用于生产或人工验收信任根。**
 
 默认端口按环境隔离，互不重叠：
@@ -72,11 +72,11 @@ curl --cacert tmp/certs/ca.crt https://localhost:8443/api/v1/health
 `docker/compose.yaml` 默认使用本机已有镜像，不依赖 Docker Hub：
 
 - `db`：`pgvector/pgvector:pg16`
-- 构建阶段基础镜像：`node:20-slim`（Go 从 `golang.google.cn` 下载，Web 依赖用 npm）
-- 运行阶段：`node:20-slim`
+- 构建阶段基础镜像：`node:20-slim`（Go 从 `golang.google.cn` 下载，Web 依赖用 npm；Web 产物在构建期嵌入 Go 二进制）
+- 运行阶段：`debian:bookworm-slim` + `ca-certificates`（非 root 10001；无 Node、无外置 `web/dist`、无源码；直接以 `feedstock-center` 为 entrypoint）
 - embedding：`src/embedding/Dockerfile`（`python:3.12-slim` 基础，构建期经 `hf-mirror.com` 预下载模型）
 
-覆盖方式（写入 `tmp/compose.env` 或显式环境变量，见第 6 节）：`DB_IMAGE`、`NODE_IMAGE`、`RUNTIME_IMAGE`、`GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`、`UV_INDEX_URL`、`CENTER_IMAGE`、`EMBEDDING_IMAGE`、`EMBEDDING_DOCKERFILE`。
+覆盖方式（写入 `tmp/compose.env` 或显式环境变量，见第 6 节）：`DB_IMAGE`、`NODE_IMAGE`、`RUNTIME_IMAGE`、`GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`、`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`、`UV_INDEX_URL`、`CENTER_IMAGE`、`EMBEDDING_IMAGE`、`EMBEDDING_DOCKERFILE`。`WEB_DIST_DIR` 仅用于开发/测试覆盖磁盘资源（目录存在时优先于嵌入资源），生产 Compose 不再注入。
 
 ---
 
@@ -182,7 +182,7 @@ bash scripts/dev-down.sh --volumes --purge
 
 - 命名卷实际名为 `feedstock_pgdata`、`feedstock_center-data`（Compose 项目名 `feedstock`）。
 - 所有服务非 root 运行（center 运行用户 uid `10001`；主组为 `HOST_GID`，用于读取 `tmp/certs` 下宿主机属主的 `0640` 私钥；`/data` 与 `/app` 属主为 `10001`，无需 root）。
-- `center` 入口脚本 `docker/center-entrypoint.sh` 先执行 `feedstock-center migrate`，成功后再 `exec feedstock-center serve`；迁移失败不会启动服务。`center` 仅提供 `migrate` / `serve` / `health` 子命令，不提供回填或重建子命令；新部署直接使用当前 schema，换模型或向量方案变化时的重置步骤见第 6.4 节。
+- `center` 直接以 `/usr/local/bin/feedstock-center` 为 entrypoint（`CMD ["serve"]`）；`serve` 内部顺序为校验配置 → 连接数据库 → 迁移 → admin bootstrap → 监听；迁移失败不会启动服务。`center` 仅提供 `migrate` / `serve` / `health` 子命令，不提供回填或重建子命令；新部署直接使用当前 schema，换模型或向量方案变化时的重置步骤见第 6.4 节。
 - 网络：自定义桥接网络 `feedstock`；仅 center 发布端口；db/embedding 仅容器网络内可达。
 - 镜像内构建上下文受根目录 `.dockerignore` 约束（排除 `tmp/`、`node_modules`、构建产物、证书/秘密等）。
 
@@ -277,8 +277,9 @@ docker compose --env-file tmp/compose.env -f docker/compose.yaml exec center cat
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像；中心离线包以稳定标签 `feedstock-postgres:pg16` 打包并由安装器写入 `center.env`（源码安装默认使用该稳定标签，缺失时从 `pgvector/pgvector:pg16` 拉取并打标签） |
-| `NODE_IMAGE` / `RUNTIME_IMAGE` | `node:20-slim` | 构建阶段与运行阶段基础镜像 |
+| `DB_IMAGE` | `pgvector/pgvector:pg16` | 数据库镜像；中心离线包以稳定标签 `feedstock-postgres:pg16` 打包并由安装器写入 `center.env`（安装器固定使用离线包内数据库镜像） |
+| `NODE_IMAGE` / `RUNTIME_IMAGE` | `node:20-slim` / `debian:bookworm-slim` | 构建阶段（Node 仅用于 Web 与 Go 构建）与运行阶段基础镜像；`dev-up.sh` 会把旧 env 中的 `RUNTIME_IMAGE=node:20-slim` 迁移到新默认 |
+| `WEB_DIST_DIR` | 未设置（开发默认 `web/dist`） | 仅开发/测试：目录存在时优先于嵌入的 Web 资源；生产镜像不注入，使用构建期嵌入资源 |
 | `CENTER_IMAGE` / `EMBEDDING_IMAGE` | `feedstock-center:local` / `feedstock-embedding:local` | 本地构建镜像名 |
 | `GO_DOWNLOAD_URL` | `https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz` | Go 工具链下载地址（Dockerfile 内） |
 | `GOPROXY` | `https://goproxy.cn,direct` | Go 模块代理（构建参数） |
@@ -441,7 +442,8 @@ bash scripts/e2e.sh
 流程：预检（`9443` 空闲、Playwright/Chrome、无重启/不健康容器；失败退出 2 且不重置）→ `dev-down --volumes --purge`（重置数据卷与 `tmp/e2e`，保留 `tmp/compose.env` 与证书）→ `dev-up.sh`（构建/启动/健康）→ 后端 E2E → 连接器打包+冒烟（若 `src/connector/package.json` 就绪）→ Web E2E（若 `tests/web/run.sh` 就绪）→ 日志敏感扫描 → 汇总。
 
 - 任一步失败非零退出；失败后会尽量输出脱敏诊断（后端失败用例 ID、Web 日志路径、日志扫描命中类别/数量），并尝试恢复时钟偏移与停止连接器。
-- 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
+- 开关：`--skip-web`、`--skip-package`、`--skip-log-scan`、`--no-build`（不重建镜像；Web E2E 保留本地 `web/dist` 一致性检查）、`--keep-data`（不重置，要求当前干净）、`--fail-fast`、`--with-gates`。
+- Web 产物在中心镜像构建期嵌入二进制；默认 `dev-up.sh` 重建镜像后 Web E2E 命中当前嵌入资源（跳过本地 `web/dist` 对比）；`--no-build` 时若本地存在 `web/dist` 会对比入口资源。
 - 预检可通过 `E2E_ALLOW_UNSTABLE_CONTAINERS=1` 跳过容器稳定性检查（Chrome 会因 Docker/WSL 网络接口变化触发 `ERR_NETWORK_CHANGED` 并拖慢 Web E2E，不建议跳过）。
 - `--with-gates` 追加代码与文档门禁（顺序固定）：文档检查 `scripts/check-docs.sh`（README/AGENTS 入口预算与全部 Markdown 相对链接）→ 部署静态门禁 `scripts/check-deploy-static.py`（MCP 下载命令、容器包文件清单、生成的 `center.sh info`，不启动 Docker）→ Go 测试（`tests/center/run.sh`，临时 PG 端口默认 `55439`，`GATES_PG_PORT` 可覆盖）→ `scripts/contract-check.sh`（生成物临时目录为 `tmp/.sdk-gen`，点目录不被 Go 工具扫描，跑完仍清理）→ embedding `uv run pytest`（含真实模型，缓存缺失时按测试约定 skip）→ `web` `npm run check`（typecheck + 单测 + build）。默认不执行这些门禁；完整验收由 `bash scripts/e2e.sh --with-gates` 执行。
 - 产物：`tmp/logs/e2e-run/{dev-up,backend,package,web,logscan,summary}.log`、`tmp/e2e/*`、`tmp/connector-package/*`。
@@ -522,12 +524,11 @@ cd web && npm run check                 # typecheck + 单测 + build
 
 # 本地 MCP/下载：由连接器单测（src/connector/test/mcp*.test.ts、download.test.ts）与下方连接器测试/部署实栈门禁覆盖
 
-# 部署与安装：中心 Linux 安装器/发布包 + 连接器独立包/容器包端到端
-bash scripts/e2e-installers.sh          # 先跑仓库根 7 个连接器测试（含 CA 信任库、download/mcp config/ca）；再用独立项目 feedstock-eval-17、端口 9143/9644（MCP 9645）验证中心安装器 + 连接器独立包安装/升级/卸载、MCP HTTP、CA 信任与 CLI ca
-bash scripts/e2e-offline-packages.sh    # 离线镜像安装/更新包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖容器包安装/升级/卸载、ingest/download 任务临时目录、MCP HTTP 回环、CA 信任与 CLI ca
+# 部署与安装：中心离线镜像包 + 连接器独立包/容器包端到端
+bash scripts/e2e-installers.sh          # 先跑仓库根 7 个连接器测试（含 CA 信任库、download/mcp config/ca）；再构建/复用中心离线镜像包，用独立项目 feedstock-eval-17、端口 9143/9644（MCP 9645）验证中心安装器 + 连接器独立包安装/升级/卸载、MCP HTTP、CA 信任与 CLI ca
+bash scripts/e2e-offline-packages.sh    # 中心/连接器容器离线包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖中心离线安装（无 Node/外置 Web、嵌入 Web）与容器包安装/升级/卸载、ingest/download 任务临时目录、MCP HTTP 回环、CA 信任与 CLI ca
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
-bash scripts/package-center.sh          # 中心源码发布包 → tmp/center-package/
-bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/
+bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/（唯一交付包）
 bash scripts/package-connector.sh       # 连接器 Linux/Windows 独立包 → tmp/connector-package/
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 
@@ -594,7 +595,9 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 | 现象 | 可能原因 | 处理 |
 | --- | --- | --- |
 | `dev-up.sh` 报 Docker 连接失败 | Docker 未启动/无权限；`$HOME/.docker` 只读导致 buildx 失败 | 启动 Docker；脚本已自动把 `DOCKER_CONFIG` 指向 `tmp/docker-config`，手动命令时也设置该变量 |
-| 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；源码构建/开发栈的本机应已有 `node:20-slim`、`python:3.12-slim`（离线中心包已含数据库镜像，源码构建仍需数据库镜像或网络） |
+| 构建时下载 Go/npm/pypi/模型失败 | 网络/镜像源不可达 | 检查 `GO_DOWNLOAD_URL`、`GOPROXY`、`NPM_REGISTRY`/`NPM_REGISTRY_FALLBACK`、`HF_ENDPOINT`、`PIP_INDEX_URL`；源码构建/开发栈的本机应已有 `node:20-slim`、`debian:bookworm-slim`、`python:3.12-slim`（离线中心包已含数据库镜像；目标机安装不构建、不访问网络） |
+| 离线中心包安装报镜像/启动失败 | 镜像未正确加载/打标、端口占用、磁盘不足、数据库或 embedding 未就绪 | 看 `<安装目录>/app/tmp/logs/install-*.log` 与 `center.sh logs`；必要时用 `--rebuild` 重新构建离线包；不要手动 `docker compose up`（安装/运维均使用已加载离线镜像） |
+| 修改 Web 后页面未更新 | 中心镜像内嵌 Web 产物未重建 | 执行 `scripts/dev-up.sh --build`（或 `docker compose build center`）并重启 center；`WEB_DIST_DIR` 仅开发覆盖 |
 | center 一直 unhealthy，日志含 `open /certs/center.crt: permission denied` | `tmp/certs` 目录/私钥权限不对，或容器 gid 与证书属组不一致 | 重跑 `scripts/gen-certs.sh`（会修正目录 0755/私钥 0640），并确认 `tmp/compose.env` 的 `HOST_GID=$(id -g)` 与运行 `gen-certs.sh` 的用户一致；然后重跑 `scripts/dev-up.sh` |
 | center 一直 unhealthy | 迁移失败/数据库口令或 `DATABASE_URL` 不一致/embedding 未就绪/JWT_SECRET 太短 | 看 `docker compose ... logs center embedding db` 与 `tmp/logs/dev-up.log`；确认 `JWT_SECRET` ≥32 字符；`tmp/compose.env` 中 `POSTGRES_*` 与 `DATABASE_URL` 一致 |
 | health 正常但浏览器提示证书不受信任 | 未信任测试 CA/浏览器缓存了旧会话 | 运行 `scripts/windows-demo-setup.ps1`（Windows）或导入 `docker/certs/test-ca.crt` 后完全重启浏览器；`--force` 只重签叶子，无需重装 CA |
@@ -656,14 +659,13 @@ bash scripts/dev-down.sh --volumes --purge # 停止并清数据卷/tmp/e2e/连�
 bash scripts/e2e.sh                        # 全量验收（会重置开发数据卷）
 bash scripts/e2e.sh --with-gates           # 全量验收 + 代码/文档门禁
 bash scripts/e2e-backend.sh --fresh        # 单独跑后端（先重置）
-bash scripts/install-center.sh             # 中心 Linux 安装器（独立目录/项目/端口；详见 docs/center-install.md）
-bash scripts/package-center.sh             # 中心源码发布包 → tmp/center-package/
-bash scripts/package-center-offline.sh     # 中心离线镜像安装/更新包 → tmp/center-package-offline/
+bash scripts/package-center-offline.sh     # 中心离线镜像安装/更新包 → tmp/center-package-offline/（唯一交付包；详见 docs/center-install.md）
+# 目标机：tar -xzf tmp/center-package-offline/feedstock-center-<release>-linux-<arch>.tar.gz && cd 解压目录 && bash install-center.sh
 bash scripts/package-connector.sh          # 连接器 Linux/Windows 独立包 → tmp/connector-package/
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 bash scripts/package-skills.sh             # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance-<release-version>.zip
-bash scripts/e2e-installers.sh             # 中心安装器 + 连接器独立包端到端验证（独立栈，自清理）
-bash scripts/e2e-offline-packages.sh       # 连接器容器离线包端到端验证（独立栈，自清理）
+bash scripts/e2e-installers.sh             # 中心离线镜像包 + 连接器独立包端到端验证（独立栈，自清理）
+bash scripts/e2e-offline-packages.sh       # 中心/连接器容器离线包端到端验证（独立栈，自清理）
 bash tests/connector/test-global-cli.sh    # 全局 CLI：帮助/版本/实例选择/指针/冲突/转发
 bash tests/connector/test-control-entry.sh # 实例控制入口：status/info JSON、启停、卸载、Windows 模板静态
 bash tests/connector/test-container-install.sh  # 容器安装器 + 全局 CLI + ingest/download 任务临时目录与 mcp config（含 --mcp-port/MCP_PORT）

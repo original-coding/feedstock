@@ -7,6 +7,9 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
+# Web 嵌入产物（镜像构建期从 web/dist 复制，不提交）
+src/webdist/dist/
+
 # Web E2E（Playwright）产物与临时 HOME
 .browser-tmp/
 

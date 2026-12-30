@@ -15,12 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"mime"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -38,6 +40,7 @@ import (
 	"github.com/original-coding/feedstock/src/core/model"
 	"github.com/original-coding/feedstock/src/core/policy"
 	"github.com/original-coding/feedstock/src/core/users"
+	"github.com/original-coding/feedstock/src/webdist"
 )
 
 const (
@@ -65,6 +68,9 @@ type Server struct {
 	users      *users.Service
 	groups     *groups.Service
 	connectors *connectors.Service
+
+	// embeddedWebFS 仅测试注入用；为 nil 时使用构建期嵌入资源（webdist.FS()）。
+	embeddedWebFS fs.FS
 }
 
 // New 构造 HTTP 服务：创建核心服务并注册路由。
@@ -349,29 +355,60 @@ func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveSPA 服务非 /api/ 的 GET/HEAD：真实文件优先，否则 index.html fallback；
-// WEB_DIST_DIR 不存在时返回 404 problem。
+// serveSPA 服务非 /api/ 的 GET/HEAD：真实文件优先，否则 index.html fallback。
+// 资源来源按优先级选择：WEB_DIST_DIR 指向的磁盘目录（本地开发/测试覆盖）→ 构建期
+// 嵌入的 Web 资源（embedweb，生产镜像默认）→ 404 problem。
 func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request) {
-	root := s.cfg.WebDistDir
-	if root == "" {
-		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
-		return
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
-		return
-	}
-	if st, err := os.Stat(absRoot); err != nil || !st.IsDir() {
-		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
-		return
-	}
-	// 清理路径，拒绝目录穿越。
-	clean := filepath.Clean("/" + r.URL.Path)
+	// 清理路径并映射到资源相对路径；拒绝目录穿越与非法路径。
+	clean := path.Clean("/" + r.URL.Path)
 	rel := strings.TrimPrefix(clean, "/")
 	if rel == "" || rel == "." {
 		rel = "index.html"
 	}
+	if !fs.ValidPath(rel) {
+		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
+		return
+	}
+	if root := s.cfg.WebDistDir; root != "" {
+		if absRoot, err := filepath.Abs(root); err == nil {
+			if st, err := os.Stat(absRoot); err == nil && st.IsDir() {
+				s.serveSPADisk(w, r, absRoot, rel)
+				return
+			}
+		}
+	}
+	if assets := s.webAssets(); assets != nil {
+		s.serveSPAEmbedded(w, r, assets, rel)
+		return
+	}
+	s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
+}
+
+// webAssets 返回当前可用的嵌入资源树；测试可注入，默认取构建期嵌入。
+func (s *Server) webAssets() fs.FS {
+	if s.embeddedWebFS != nil {
+		return s.embeddedWebFS
+	}
+	return webdist.FS()
+}
+
+// WebAssetsSource 返回启动日志用的 Web 静态资源来源描述：disk:<abs>、embedded 或 none。
+func WebAssetsSource(cfg *app.Config) string {
+	if cfg != nil && cfg.WebDistDir != "" {
+		if absRoot, err := filepath.Abs(cfg.WebDistDir); err == nil {
+			if st, err := os.Stat(absRoot); err == nil && st.IsDir() {
+				return "disk:" + absRoot
+			}
+		}
+	}
+	if webdist.FS() != nil {
+		return "embedded"
+	}
+	return "none"
+}
+
+// serveSPADisk 从 WEB_DIST_DIR 磁盘目录提供静态资源（真实文件优先，否则 index.html）。
+func (s *Server) serveSPADisk(w http.ResponseWriter, r *http.Request, absRoot, rel string) {
 	target := filepath.Join(absRoot, filepath.FromSlash(rel))
 	if !withinRoot(absRoot, target) {
 		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
@@ -390,6 +427,20 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request) {
 	s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
 }
 
+// serveSPAEmbedded 从嵌入资源树提供静态资源（真实文件优先，否则 index.html）。
+func (s *Server) serveSPAEmbedded(w http.ResponseWriter, r *http.Request, assets fs.FS, rel string) {
+	if st, err := fs.Stat(assets, rel); err == nil && st.Mode().IsRegular() {
+		s.serveStaticFSFile(w, r, assets, rel, st)
+		return
+	}
+	const index = "index.html"
+	if st, err := fs.Stat(assets, index); err == nil && st.Mode().IsRegular() {
+		s.serveStaticFSFile(w, r, assets, index, st)
+		return
+	}
+	s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
+}
+
 func withinRoot(root, target string) bool {
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
@@ -398,23 +449,38 @@ func withinRoot(root, target string) bool {
 	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
 }
 
-func (s *Server) serveStaticFile(w http.ResponseWriter, r *http.Request, path string, st os.FileInfo) {
-	f, err := os.Open(path)
+func setStaticHeaders(w http.ResponseWriter, name string) {
+	ct := mime.TypeByExtension(path.Ext(name))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	if strings.HasSuffix(strings.ToLower(name), ".html") {
+		ct = "text/html; charset=utf-8"
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	w.Header().Set("Content-Type", ct)
+}
+
+func (s *Server) serveStaticFile(w http.ResponseWriter, r *http.Request, file string, st os.FileInfo) {
+	f, err := os.Open(file)
 	if err != nil {
 		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
 		return
 	}
 	defer f.Close()
-	ct := mime.TypeByExtension(filepath.Ext(path))
-	if ct == "" {
-		ct = "application/octet-stream"
+	setStaticHeaders(w, file)
+	http.ServeContent(w, r, filepath.Base(file), st.ModTime(), f)
+}
+
+// serveStaticFSFile 从 fs.FS 提供只读静态文件，保持与磁盘模式一致的 MIME/缓存/HEAD 行为。
+func (s *Server) serveStaticFSFile(w http.ResponseWriter, r *http.Request, assets fs.FS, name string, st fs.FileInfo) {
+	data, err := fs.ReadFile(assets, name)
+	if err != nil {
+		s.writeProblem(w, r, apperr.FromCode(apperr.CodeResourceNotFound))
+		return
 	}
-	if strings.HasSuffix(strings.ToLower(path), ".html") {
-		ct = "text/html; charset=utf-8"
-		w.Header().Set("Cache-Control", "no-cache")
-	}
-	w.Header().Set("Content-Type", ct)
-	http.ServeContent(w, r, filepath.Base(path), st.ModTime(), f)
+	setStaticHeaders(w, name)
+	http.ServeContent(w, r, path.Base(name), st.ModTime(), bytes.NewReader(data))
 }
 
 // handleHealth 是 GET /api/v1/health：无认证，Ping DB；失败返回 503 service.unavailable。

@@ -11,7 +11,8 @@
 # 前置：
 #   - tmp/e2e/e2e-state.json（后端 E2E 产物；缺失时报错退出码 2，不会伪造通过）
 #     查找顺序：E2E_STATE → 当前仓库 tmp/e2e
-#   - 中心服务（同源提供当前仓库的 web/dist）与连接器构建产物 src/connector/dist/server.js
+#   - 中心服务（生产/镜像构建时 Web 产物已嵌入二进制；本地开发可用 WEB_DIST_DIR 指向 web/dist 覆盖）
+#     与连接器构建产物 src/connector/dist/server.js
 #   - Playwright：仓库内 tmp/playwright/node_modules（@playwright/test 1.64）；缺失时回退
 #     /opt/dsh-e2e/node_modules；系统 Chrome：/opt/google/chrome/chrome
 # 行为：
@@ -133,7 +134,8 @@ if ! curl -sk --max-time 10 -o /dev/null "$BASE_URL/"; then
   exit 2
 fi
 
-# 中心同源提供的 Web 静态资源必须与当前仓库的 web/dist 一致，避免“测到旧界面”的假通过
+# 若本地存在 web/dist，核对其入口 JS 与中心实际提供的资源一致，避免“测到旧界面”的假通过。
+# 镜像构建时 Web 产物已嵌入中心二进制；本地无 web/dist 时跳过该对比（由 Playwright 验证服务可用性）。
 if [ "${WEB_E2E_SKIP_DIST_CHECK:-0}" != "1" ] && [ -f "$REPO_ROOT/web/dist/index.html" ]; then
   LOCAL_JS="$(grep -o '/assets/index-[A-Za-z0-9_-]*\.js' "$REPO_ROOT/web/dist/index.html" | head -n 1 || true)"
   SERVED_HTML="$(curl -sk --max-time 10 "$BASE_URL/" || true)"
@@ -142,7 +144,7 @@ if [ "${WEB_E2E_SKIP_DIST_CHECK:-0}" != "1" ] && [ -f "$REPO_ROOT/web/dist/index
     echo "[web-e2e] 中心提供的 Web 静态资源与当前仓库的 web/dist 不一致：" >&2
     echo "  本地: $LOCAL_JS" >&2
     echo "  中心: ${SERVED_JS:-<未找到>}" >&2
-    echo "  请重新构建并重启中心（如 bash scripts/dev-up.sh --build，或重新 docker compose build center），" >&2
+    echo "  Web 产物在中心镜像构建时嵌入二进制；修改 Web 后请重建并重启中心（如 bash scripts/dev-up.sh --build，或重新 docker compose build center），" >&2
     echo "  或设置 WEB_E2E_SKIP_DIST_CHECK=1 跳过此检查。" >&2
     exit 5
   fi

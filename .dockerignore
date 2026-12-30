@@ -12,6 +12,7 @@ node_modules
 **/.venv
 **/.mypy_cache
 web/dist
+src/webdist/dist
 src/connector/dist
 src/connector/dist-package
 docs

@@ -24,7 +24,7 @@
 - [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。
 - [语义召回设计](design/semantic-recall.md)：描述符多向量、8 通道加权 RRF、中文词法与 BM25、查询参数、重嵌入与数据生命周期、公开集评测与限制。
 - [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁（含 MCP/agent 表面、检索质量、部署安装）。
-- [架构决策记录（ADR）](adr/)（0001–0014）：语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)、混合检索质量见 [ADR-0012](adr/0012-hybrid-retrieval-quality.md)；本地 MCP 见 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)、agent CLI 边界见 [ADR-0014](adr/0014-agent-cli-boundary.md)（[ADR-0010](adr/0010-mcp-surface.md) 为已被取代的历史决策）；部署 CA 与连接器证书签发见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
+- [架构决策记录（ADR）](adr/)（0001–0015）：语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)、混合检索质量见 [ADR-0012](adr/0012-hybrid-retrieval-quality.md)；本地 MCP 见 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)、agent CLI 边界见 [ADR-0014](adr/0014-agent-cli-boundary.md)、连接器 Go 三二进制与无 Node/源码交付见 [ADR-0015](adr/0015-connector-binary-delivery.md)（[ADR-0010](adr/0010-mcp-surface.md) 为已被取代的历史决策）；部署 CA 与连接器证书签发见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
 - [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
 
 ## 方法沉淀（可复用）
@@ -37,7 +37,7 @@
 - [演示环境与演示脚本](demo.md)：`scripts/demo-up.sh` 开发工作区内置演示栈、固定演示账号、12 个示例项目、授权/待办数据、演示动线与证书处理。
 - [本地 MCP 使用指南](mcp.md)：连接器内嵌 HTTP 回环 `/mcp`（仅 loopback、Host 白名单、连接器 PAT、无需 CA）、`mcp config` 配置输出、CA 字段与 `ca trust` 用途、三工具示例、CLI `download` 下载闭环、错误排障与安全边界；契约见 [spec/mcp/](../spec/mcp/README.md)。
 - [数据治理规范](data-governance.md)：项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程。
-- [中心 Linux 交互式部署与发布包](center-install.md)：安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码、`center.sh` 与发布包。
+- [中心 Linux 交互式部署与离线镜像包](center-install.md)：离线镜像安装/更新包（Web 嵌入二进制、运行镜像无 Node）、安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码与 `center.sh`。
 - [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
 - [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包（顶层 5 脚本）、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`ingest` 任务临时目录与路径改写、`download`/`mcp config` 与卸载。
 - [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新/卸载脚本、实例控制入口、全局 CLI 与指针/PATH、`data\` 布局、启动项与验收边界。
@@ -58,7 +58,7 @@
 - [spec/README.md](../spec/README.md)：OpenAPI、JSON Schema、错误码、审计动作、规范化与固定向量；[spec/mcp/](../spec/mcp/README.md)：连接器内嵌本地 MCP 契约、三工具与示例。
 - `src/core/`（中心核心包，`src/core/policy/README.md`、`tests/center/README.md` 为策略与测试说明）；`src/surfaces/http/`（HTTP 表面）；`src/cmd/center/`（中心入口）；`src/sdk/`（生成物与无漂移检查）。
 - `.agents/skills/`（数据治理 SKILL，独立交付；`bash scripts/package-skills.sh` 打包 `feedstock-data-governance-<release-version>.zip`）。
-- `src/connector/README.md`、`tests/connector/README.md`（连接器包、内嵌本地 MCP 与下载测试、全局 CLI、实例控制入口、安装器与 SKILL 包测试）；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh`（Linux 中心安装器、连接器独立包与容器离线包部署验证）。
+- `src/connector/README.md`、`tests/connector/README.md`（连接器包、内嵌本地 MCP 与下载测试、全局 CLI、实例控制入口、安装器与 SKILL 包测试）；`src/embedding/README.md`、`tests/embedding/`；`web/README.md`、`tests/web/`；`tests/e2e/`（后端闭环 E2E 与日志扫描）；`tests/deploy/README.md`、`scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh`（Linux 中心离线镜像包、连接器独立包与容器离线包部署验证）。
 - 连接器全局 CLI `feedstock-connector` 与实例控制入口说明见 [connector.md](connector.md) 第 6 节；安装形态与目录布局见第 7 节。
 
 ## 文档约定

@@ -1,6 +1,6 @@
 # feedstock Web（管理与发现界面）
 
-React 18 + TypeScript + Vite 单页应用；构建产物 `dist/` 由中心同源静态服务。完整说明（页面清单、认证流、下载/CORS/CA、Playwright 运行方式、Chrome/Edge、限制与契约缺口）见 [docs/web.md](../docs/web.md)。
+React 18 + TypeScript + Vite 单页应用；构建产物 `dist/` 在中心镜像构建期嵌入 `feedstock-center` 二进制并由中心同源提供（运行镜像不含 `web/dist`、Node 或源码；`WEB_DIST_DIR` 仅作开发/测试的磁盘覆盖）。完整说明（页面清单、认证流、下载/CORS/CA、Playwright 运行方式、Chrome/Edge、限制与契约缺口）见 [docs/web.md](../docs/web.md)。
 
 ## 快速命令
 
@@ -11,7 +11,7 @@ cd web
 bash ../scripts/run.sh npm install      # 首次安装依赖
 bash ../scripts/run.sh npm run typecheck # tsc --noEmit
 bash ../scripts/run.sh npm run test      # 单元测试（PKCE / 令牌与 API 客户端 / 下载校验 / 表单与权限逻辑）
-bash ../scripts/run.sh npm run build     # 产出 dist/
+bash ../scripts/run.sh npm run build     # 产出 dist/（镜像构建期复制到 src/webdist/dist 并嵌入二进制）
 bash ../scripts/run.sh npm run check     # typecheck + test + build
 ```
 

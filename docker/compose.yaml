@@ -12,6 +12,8 @@
 #     （不整体挂载 certs 目录，避免 ca.key/connector.key 进入容器）；tmp/certs 由 scripts/gen-certs.sh 生成。
 #   - 数据卷：pgdata（PostgreSQL）、center-data（/data：admin 初始密码文件等）。
 #   - 构建上下文为仓库根目录，受根 .dockerignore 约束；镜像/代理参数可用环境变量覆盖。
+#   - 中心镜像在构建期把 Web 产物嵌入二进制，运行镜像为 debian:bookworm-slim（无 Node、
+#     无 /app/web/dist）；WEB_DIST_DIR 仅作为开发/测试的磁盘覆盖，不在 Compose 中注入。
 #   - 不打印/不注入任何秘密到镜像；JWT_SECRET 等只经 compose 运行时环境注入。
 #   - 隔离：COMPOSE_PROJECT_NAME / COMPOSE_NETWORK 可让独立演示部署与开发栈并存
 #     （默认 feedstock；独立演示默认 feedstock-demo，端口/镜像/卷/网络均独立，见 docs/demo-deploy.md）。
@@ -72,7 +74,7 @@ services:
       dockerfile: docker/center.Dockerfile
       args:
         NODE_IMAGE: ${NODE_IMAGE:-node:20-slim}
-        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-node:20-slim}
+        RUNTIME_IMAGE: ${RUNTIME_IMAGE:-debian:bookworm-slim}
         GO_DOWNLOAD_URL: ${GO_DOWNLOAD_URL:-https://golang.google.cn/dl/go1.23.6.linux-amd64.tar.gz}
         GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
@@ -87,7 +89,6 @@ services:
       HTTP_ADDR: ":8443"
       TLS_CERT_FILE: /certs/center.crt
       TLS_KEY_FILE: /certs/center.key
-      WEB_DIST_DIR: /app/web/dist
       WEB_ORIGIN: ${WEB_ORIGIN:-https://localhost:8443}
       # 依赖服务（内部网络地址，不对外发布）
       DATABASE_URL: ${DATABASE_URL:-postgres://feedstock:feedstock@db:5432/feedstock?sslmode=disable}

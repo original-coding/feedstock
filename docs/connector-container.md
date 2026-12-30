@@ -29,7 +29,7 @@ cd feedstock-connector-<release-version>
 bash install-connector.sh
 ```
 
-安装器默认交互式：依次询问安装目录、Compose 项目名、连接器 HTTPS 端口（默认 9044）与本地 MCP HTTP 回环端口（默认连接器端口 + 1，即 9045）；首次安装会确认，已有安装提供“1) 升级并复用现有配置（不重新运行 setup，默认）、2) 升级并重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT/连接器/MCP 端口）、3) 取消”；已有安装交互式升级沿用已保存/默认 MCP 端口时识别本实例旧服务占用，不误报端口冲突，首次安装遇到真实占用仍提示重输。首次安装加载镜像后，通过一次性容器（`docker run --rm --pull=never --network host --user <uid>:<gid> -v <data>:/data <image> setup --install-dir /data --listen-port <端口> --mcp-port <端口> ...`，引导模式）运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等；安装器传 `--no-install-system-ca`，容器内不检查/提示/安装系统信任），随后启动常驻服务并完成宿主侧系统信任处理（检查已信任→未信任交互确认默认是→root/sudo 安装→复检；失败/拒绝给出手工命令并继续）。安装完成后在 `<安装目录>/connector.sh` 生成实例控制入口，并安装全局 CLI、agent 工具与当前实例指针。
+安装器默认交互式：依次询问安装目录、Compose 项目名、连接器 HTTPS 端口（默认 9044）与本地 MCP HTTP 回环端口（默认连接器端口 + 1，即 9045）；首次安装会确认，已有安装提供“1) 升级并复用现有配置（不重新运行 setup，默认）、2) 升级并重新运行 setup（默认沿用已有配置，可修改证书/CA/PAT/连接器/MCP 端口）、3) 取消”；已有安装交互式升级沿用已保存/默认 MCP 端口时识别本实例旧服务占用，不误报端口冲突，首次安装遇到真实占用仍提示重输。首次安装加载镜像后，通过一次性容器（`docker run --rm --pull=never --network host --user <uid>:<gid> -v <data>:/data <image> setup --install-dir /data --listen-port <端口> --mcp-port <端口> ...`，引导模式）运行连接器 `setup`（提示中心地址、CA 指纹/文件、数据源账户、PAT 与对外取数地址等；安装器传 `--no-install-system-ca`，容器内不检查/提示/安装系统信任），随后启动常驻服务并完成宿主侧系统信任处理（检查已信任→未信任交互确认默认是→root/sudo 安装→复检；失败/拒绝给出手工命令并继续）。容器一次性 setup 只挂载 `<data>:/data`；`--` 后的宿主侧输入文件参数（`--password-file`/`--new-password-file`/`--pat-file`/`--ca-file`/`--connector-credential-file`/`--tls-cert-file`/`--tls-key-file`）由安装器安全暂存到 `<data>/.setup-tmp/` 并改写为 `/data/.setup-tmp/...`，`--pat-output-file` 回写宿主目标、`--password-stdin` 经 `-i` 传入，setup 结束后清理暂存目录。安装完成后在 `<安装目录>/connector.sh` 生成实例控制入口，并安装全局 CLI、agent 工具与当前实例指针。
 
 非交互安装（自动化）：
 
@@ -72,7 +72,7 @@ bash install-connector.sh --non-interactive \
 ### 2.1 CA 与证书
 
 - 默认 CA 来源为从中心下载并核对指纹（`--ca-fingerprint`）；也可用 `--ca-file` 提供经核对的部署 CA。
-- 宿主系统信任由安装器统一处理（容器内不执行）；`--trust-system-ca`/`--no-trust-system-ca`、交互确认默认是（空回车=是；EOF/读取失败取消）、非交互 `sudo -n`、失败继续与手工命令见第 2 节与 [connector-setup.md](connector-setup.md) 第 5.4 节。显式跳过真正跳过检查/安装，不误报已信任；安装器在 `install.env` 统一记录 `CA_TRUST_STATE`（`trusted`/`installed`/`skipped`/`missing`/`declined`/`not_installed`）与 `CA_TRUST_STORE`（锚文件路径/实际目标）。
+- 宿主系统信任由安装器统一处理（容器内不执行）；`--trust-system-ca`/`--no-trust-system-ca`、交互确认默认是（空回车=是；EOF/读取失败取消）、非交互 `sudo -n`、失败继续与手工命令见第 2 节与 [connector-setup.md](connector-setup.md) 第 5.4 节。显式跳过真正跳过检查/安装，不误报已信任；安装器在 `install.env` 统一记录 `CA_TRUST_STATE`（`trusted`/`installed`/`skipped`/`missing`/`declined`/`not_installed`；无本地 `secrets/ca.crt` 时写 `missing`，信任安装成功 `installed`、失败 `not_installed` 且不阻塞安装）与 `CA_TRUST_STORE`（锚文件路径/实际目标）。
 - 手动下载/信任可在宿主运行 `feedstock-connector ca download` / `ca trust`（不进入容器、不要求连接器运行）；系统信任未就绪时浏览器/HTTPS 客户端需重启或单独信任。
 - 默认向部署 CA 自动申请连接器证书；中心未启用签发时，使用已有证书路径：`--tls-cert-file`/`--tls-key-file`（证书与私钥须在数据目录内，容器路径如 `/data/connector.crt`）。完整规则见 [connector-setup.md](connector-setup.md)。
 - 自动签发的 SAN 由 `setup` 自动派生：loopback、`<SHA-256(connector_id)[:8]>.feedstock-connector.internal`、`external_ip`（默认 `127.0.0.1`）、非通配 `listen_host` 与 `--extra-san`；`public_fetch_origin` 主机必须在其中。跨设备调用时把 `external_ip` 设为连接器可达 IP，或把独立主机名加入 `--extra-san` 并把 `public-fetch-origin` 设为对应 origin，同时确保中心允许该 SAN（默认允许 `feedstock-connector.internal` 后缀）；详见 [connector-setup.md](connector-setup.md) 第 10 节。

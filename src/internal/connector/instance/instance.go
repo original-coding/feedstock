@@ -39,7 +39,7 @@ type Instance struct {
 	ConnectorImage   string
 	ConnectorUID     string
 	HostUID          string
-	HostGID           string
+	HostGID          string
 	GlobalCLIPath    string
 	LogDir           string
 	OutLog           string
@@ -312,7 +312,11 @@ func buildInstance(dir, requested string, strict bool, env *environment) (*Insta
 		inst.ConnectorPort = pickConnector("CONNECTOR_PORT")
 	}
 	if inst.ConnectorPort == "" {
-		inst.ConnectorPort = "9044"
+		if kind == KindWindows {
+			inst.ConnectorPort = "9045"
+		} else {
+			inst.ConnectorPort = "9044"
+		}
 	}
 	if inst.MCPPort == "" {
 		inst.MCPPort = pickConnector("MCP_PORT")

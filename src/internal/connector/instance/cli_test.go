@@ -354,6 +354,9 @@ func newInstallAt(t *testing.T, root string, spec installSpec) *installFixture {
 	}, "\n")+"\n", 0o644)
 	writeTestFile(t, filepath.Join(secretsDir, "pat.txt"), spec.pat+"\n", 0o600)
 	cfg := defaultConfigMap(spec.listenPort)
+	if spec.mcpPort != spec.listenPort+1 {
+		cfg["mcp_listen_port"] = spec.mcpPort
+	}
 	raw, _ := jsonMarshalIndent(cfg)
 	writeTestFile(t, filepath.Join(dataDir, "connector.json"), string(raw), 0o600)
 	_ = base
@@ -721,6 +724,7 @@ func TestMCPConfigOfflineAndPorts(t *testing.T) {
 		{"range", func(m map[string]any) { m["mcp_listen_port"] = 70000 }, []string{"mcp_listen_port"}},
 		{"underivable", func(m map[string]any) { delete(m, "mcp_listen_port"); m["listen_port"] = 65535 }, []string{"无法从 connector.json 推导 MCP 端口"}},
 		{"wrong type", func(m map[string]any) { m["mcp_listen_port"] = "abc" }, []string{"mcp_listen_port"}},
+		{"null", func(m map[string]any) { m["mcp_listen_port"] = nil }, []string{"mcp_listen_port"}},
 	} {
 		setConfig(tc.mutate)
 		res := runCLIWith(t, opts, "--home", fixture.Dir, "mcp", "config", "--json")
@@ -916,5 +920,149 @@ func TestIngestStdinPassthrough(t *testing.T) {
 	res := runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--request", "-")
 	if res.Code != 0 || !strings.Contains(res.Out, "payload-from-stdin") {
 		t.Errorf("ingest stdin passthrough: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+}
+
+func TestWindowsDefaultMCPPortFallback(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{kind: KindWindows})
+	// Remove listen_port from config and CONNECTOR_PORT from install.env so the
+	// Windows default (9045 -> MCP 9046) applies.
+	rawCfg, _ := os.ReadFile(fixture.ConfigPath)
+	var cfg map[string]any
+	_ = jsonUnmarshal(string(rawCfg), &cfg)
+	port, _ := cfg["listen_port"].(float64)
+	delete(cfg, "listen_port")
+	updated, _ := jsonMarshalIndent(cfg)
+	writeTestFile(t, fixture.ConfigPath, string(updated), 0o600)
+	rawEnv, _ := os.ReadFile(fixture.EnvPath)
+	writeTestFile(t, fixture.EnvPath, strings.ReplaceAll(string(rawEnv), "CONNECTOR_PORT="+itoa(int(port)), "CONNECTOR_PORT="), 0o644)
+	res := runCLIWith(t, Options{Env: baseTestEnv(t, home)}, "--home", fixture.Dir, "mcp", "config", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, "http://127.0.0.1:9046/mcp") {
+		t.Errorf("windows default mcp port: code=%d out=%s err=%s", res.Code, res.Out, res.Err)
+	}
+	info := runCLIWith(t, Options{Env: baseTestEnv(t, home)}, "--home", fixture.Dir, "info", "--json")
+	if info.Code != 0 || !strings.Contains(info.Out, `"mcp_url": "http://127.0.0.1:9046/mcp"`) {
+		t.Errorf("windows default info mcp_url: code=%d out=%s err=%s", info.Code, info.Out, info.Err)
+	}
+}
+
+func TestHiddenControlEntry(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	env := baseTestEnv(t, home)
+	opts := Options{Env: env}
+	// Hidden __control entry with leading --install-dir.
+	res := runCLIWith(t, opts, "__control", "--install-dir", fixture.Dir, "info", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, fixture.Dir) {
+		t.Fatalf("__control info: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	res = runCLIWith(t, opts, "__control", "--install-dir="+fixture.Dir, "status", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, `"install_kind": "standalone"`) {
+		t.Errorf("__control --install-dir= status: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	// A user-supplied --install-dir after the command must not override the wrapper.
+	res = runCLIWith(t, opts, "__control", "--install-dir", fixture.Dir, "status", "--install-dir", "/tmp/evil")
+	if res.Code != 2 || !strings.Contains(res.Err, "参数") {
+		t.Errorf("__control trailing --install-dir: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	// Control entry --timeout works through __control.
+	res = runCLIWith(t, opts, "__control", "--install-dir", fixture.Dir, "start", "--timeout", "0")
+	if res.Code != 2 || !strings.Contains(res.Err, "--timeout") {
+		t.Errorf("__control start --timeout: code=%d err=%q", res.Code, res.Err)
+	}
+}
+
+func TestMCPConfigDoesNotEchoArbitraryPortValue(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	rawCfg, _ := os.ReadFile(fixture.ConfigPath)
+	var cfg map[string]any
+	_ = jsonUnmarshal(string(rawCfg), &cfg)
+	cfg["mcp_listen_port"] = "sensitive-value-not-a-port"
+	updated, _ := jsonMarshalIndent(cfg)
+	writeTestFile(t, fixture.ConfigPath, string(updated), 0o600)
+	res := runCLIWith(t, Options{Env: baseTestEnv(t, home)}, "--home", fixture.Dir, "mcp", "config", "--json")
+	if res.Code != 2 || res.Out != "" {
+		t.Fatalf("invalid mcp port type: code=%d out=%q", res.Code, res.Out)
+	}
+	if strings.Contains(res.Err, "sensitive-value-not-a-port") {
+		t.Errorf("error echoed arbitrary config value: %q", res.Err)
+	}
+	if !strings.Contains(res.Err, "mcp_listen_port") {
+		t.Errorf("error missing field name: %q", res.Err)
+	}
+}
+
+func TestControlEnvDoesNotLeakToSpawnedServe(t *testing.T) {
+	home := t.TempDir()
+	base := t.TempDir()
+	listenPort := freePort(t)
+	mcpPort := freePort(t)
+	for mcpPort == listenPort {
+		mcpPort = freePort(t)
+	}
+	fixture := newInstallAt(t, filepath.Join(base, "install"), installSpec{listenPort: listenPort, mcpPort: mcpPort})
+	listenOn(t, listenPort)
+	listenOn(t, mcpPort)
+	// Fake connector refuses to run if control-entry env leaks into the child.
+	script := filepath.Join(t.TempDir(), "fake-connector")
+	writeTestFile(t, script, `#!/bin/sh
+if [ -n "${FEEDSTOCK_CONNECTOR_CONTROL_ENTRY:-}" ]; then
+  echo "control env leaked" >&2
+  exit 9
+fi
+echo "connector listening env-clean"
+trap 'exit 0' TERM INT
+while true; do sleep 0.1; done
+`, 0o755)
+	env := baseTestEnv(t, home,
+		"FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1",
+		"FEEDSTOCK_CONNECTOR_INSTALL_DIR="+fixture.Dir,
+	)
+	opts := Options{Env: env, ConnectorBinary: script}
+	res := runCLIWith(t, opts, "start")
+	if res.Code != 0 || !strings.Contains(res.Out, "已启动") {
+		outLog, _ := os.ReadFile(fixture.OutLog)
+		errLog, _ := os.ReadFile(fixture.ErrLog)
+		t.Fatalf("control start with env leak guard: code=%d out=%q err=%q outlog=%q errlog=%q", res.Code, res.Out, res.Err, outLog, errLog)
+	}
+	pid, _ := readPidFile(fixture.PidFile)
+	_ = terminateProcess(pid, true)
+	logsRaw, _ := os.ReadFile(fixture.OutLog)
+	if !strings.Contains(string(logsRaw), "env-clean") {
+		t.Errorf("child did not log clean env: %q", logsRaw)
+	}
+	// A spawned serve process would also work when a control env is inherited:
+	// `serve --help` is dispatched in global mode even with the marker set.
+	res = runCLIWith(t, opts, "serve", "--help")
+	if res.Code != 0 || !strings.Contains(res.Out, "feedstock-connector serve --config") {
+		t.Errorf("serve under control env: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+}
+
+func TestBootstrapTakesPrecedenceOverControlEnv(t *testing.T) {
+	home := t.TempDir()
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "install", "data")
+	env := baseTestEnv(t, home,
+		"FEEDSTOCK_CONNECTOR_BOOTSTRAP=1",
+		"FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1",
+		"FEEDSTOCK_CONNECTOR_INSTALL_DIR="+filepath.Join(base, "install"),
+	)
+	var calls []SetupRequest
+	opts := Options{
+		Env: env,
+		Setup: func(_ context.Context, req SetupRequest) int {
+			calls = append(calls, req)
+			return 0
+		},
+	}
+	res := runCLIWith(t, opts, "setup", "--install-dir", dataDir, "--listen-port", "19999", "--mcp-port", "20005", "--no-install-system-ca", "--non-interactive")
+	if res.Code != 0 || len(calls) != 1 {
+		t.Fatalf("bootstrap under control env: code=%d calls=%d out=%q err=%q", res.Code, len(calls), res.Out, res.Err)
+	}
+	if !strings.Contains(strings.Join(calls[0].Args, "|"), "--install-dir|"+dataDir) {
+		t.Errorf("bootstrap args lost: %v", calls[0].Args)
 	}
 }

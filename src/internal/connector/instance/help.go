@@ -284,7 +284,7 @@ CA 来源：优先实例 <data>/secrets/ca.crt；本地缺失时从实例配置�
 
   ca trust        检查系统是否已信任；已信任输出 already_trusted 并退出 0（不提示、不修改）
     --yes         非交互安装（跳过确认）；Linux 非 root 以 sudo -n 尝试，失败给出手工命令并退出 1
-    --json        输出 JSON：ca_file、ca_fingerprint、platform（linux）、trusted（布尔）、action
+    --json        输出 JSON：ca_file、ca_fingerprint、platform（linux|windows）、trusted（布尔）、action
                   （already_trusted|installed|failed）、store、manual_command、message
 
   --home <安装目录>  仅本次调用临时选择实例，不修改当前实例指针

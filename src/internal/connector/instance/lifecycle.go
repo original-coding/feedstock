@@ -2,6 +2,7 @@ package instance
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"io"
 	"net"
@@ -519,10 +520,29 @@ func probePorts(listenHost string, listenPort, mcpPort int) bool {
 	if listenPort < 1 || listenPort > 65535 || mcpPort < 1 || mcpPort > 65535 || mcpPort == listenPort {
 		return false
 	}
-	if !probeTCP(host, listenPort) {
+	if !probeHTTPS(host, listenPort) {
 		return false
 	}
 	return probeTCP("127.0.0.1", mcpPort)
+}
+
+// probeHTTPS checks the HTTPS listener readiness with a TLS handshake so the
+// Go TLS server does not log a spurious "TLS handshake error ... EOF" for a
+// bare TCP probe. Certificate verification is intentionally skipped: this is a
+// local liveness probe that sends no application data. A plain-TCP fallback
+// keeps readiness checks usable with simple test listeners.
+func probeHTTPS(host string, port int) bool {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	dialer := &net.Dialer{Timeout: 250 * time.Millisecond}
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{
+		InsecureSkipVerify: true, // local liveness probe only; no data is exchanged
+		MinVersion:         tls.VersionTLS12,
+	})
+	if err == nil {
+		_ = conn.Close()
+		return true
+	}
+	return probeTCP(host, port)
 }
 
 func probeTCP(host string, port int) bool {
@@ -533,4 +553,3 @@ func probeTCP(host string, port int) bool {
 	_ = conn.Close()
 	return true
 }
-

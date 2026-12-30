@@ -100,11 +100,11 @@ func TestServeForegroundStartsAndStops(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		done <- Run(ctx, []string{"serve", "--config", fixture.ConfigPath}, Options{
-			Env:    baseTestEnv(t, home),
-			Version: "9.9.9-abc123456",
-			IO:     IO{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errBuf},
-		StdinIsTTY:  boolPtr(false),
-		StdoutIsTTY: boolPtr(false),
+			Env:         baseTestEnv(t, home),
+			Version:     "9.9.9-abc123456",
+			IO:          IO{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errBuf},
+			StdinIsTTY:  boolPtr(false),
+			StdoutIsTTY: boolPtr(false),
 		})
 	}()
 	// Wait for the HTTPS listener (and MCP listener) to accept connections.

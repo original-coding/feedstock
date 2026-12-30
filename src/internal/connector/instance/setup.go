@@ -137,12 +137,12 @@ func (c *runContext) runSetup(ctx context.Context, inst *Instance, args []string
 				runner := c.setupRunner()
 				if runner != nil {
 					return runner(ctx, SetupRequest{
-						Instance:       inst,
-						Args:           []string{"--help"},
-						IO:             c.io(),
-						Env:            c.baseEnv(),
-						StdinIsTTY:     c.stdinIsTTY(),
-						StdoutIsTTY:    c.stdoutIsTTY(),
+						Instance:    inst,
+						Args:        []string{"--help"},
+						IO:          c.io(),
+						Env:         c.baseEnv(),
+						StdinIsTTY:  c.stdinIsTTY(),
+						StdoutIsTTY: c.stdoutIsTTY(),
 					})
 				}
 			}
@@ -269,6 +269,11 @@ func (c *runContext) runHostSetup(ctx context.Context, inst *Instance, args []st
 			"请重新安装连接器，或联系运维检查主命令集成。"))
 	}
 	wasRunning := false
+	if inst.Kind == KindWindows {
+		if pid, alive, owned := c.inspectTrayPID(inst); pid > 0 && alive && owned == ownershipOwned {
+			wasRunning = true
+		}
+	}
 	if _, state, _ := c.inspectConnectorPID(inst); state == processRunning {
 		wasRunning = true
 	}

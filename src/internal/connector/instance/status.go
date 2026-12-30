@@ -3,16 +3,17 @@ package instance
 import (
 	"context"
 	"crypto/tls"
-	"github.com/original-coding/feedstock/src/internal/connector/config"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"github.com/original-coding/feedstock/src/internal/connector/config"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // StatusJSON is the fixed 8-field `status --json` contract.
@@ -49,19 +50,19 @@ type StatusResult struct {
 }
 
 const (
-	reasonOK             = "ok"
-	reasonPATMissing     = "pat_missing"
-	reasonPATInvalid     = "pat_invalid"
-	reasonCAUnreadable   = "ca_unreadable"
-	reasonTokenRejected  = "token_rejected"
-	reasonNotFound       = "not_found"
-	reasonCenterError    = "center_error"
-	reasonUnreachable    = "unreachable"
-	reasonProtocol       = "protocol"
-	reasonDockerUnavail  = "docker_unavailable"
-	processRunning       = "running"
-	processStopped       = "stopped"
-	processUnknown       = "unknown"
+	reasonOK            = "ok"
+	reasonPATMissing    = "pat_missing"
+	reasonPATInvalid    = "pat_invalid"
+	reasonCAUnreadable  = "ca_unreadable"
+	reasonTokenRejected = "token_rejected"
+	reasonNotFound      = "not_found"
+	reasonCenterError   = "center_error"
+	reasonUnreachable   = "unreachable"
+	reasonProtocol      = "protocol"
+	reasonDockerUnavail = "docker_unavailable"
+	processRunning      = "running"
+	processStopped      = "stopped"
+	processUnknown      = "unknown"
 )
 
 // CollectStatus reads the installation, local process state and center online
@@ -142,6 +143,9 @@ func readStatusPAT(path string) statusPAT {
 	raw, err := readFileBounded(path, 64*1024)
 	if err != nil {
 		return statusPAT{reason: reasonPATMissing}
+	}
+	if !utf8.Valid(raw) {
+		return statusPAT{reason: reasonPATInvalid}
 	}
 	pat := strings.TrimSpace(string(raw))
 	if pat == "" {

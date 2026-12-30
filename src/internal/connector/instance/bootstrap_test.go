@@ -112,10 +112,10 @@ func TestBootstrapSyncsMCPPortAndWritesHostLayout(t *testing.T) {
 	opts := Options{
 		Env: env,
 		Setup: func(_ context.Context, req SetupRequest) int {
-		calls++
-		cfg := defaultConfigMap(19999)
-		cfg["mcp_listen_port"] = 20005
-		raw, _ := json.MarshalIndent(cfg, "", "  ")
+			calls++
+			cfg := defaultConfigMap(19999)
+			cfg["mcp_listen_port"] = 20005
+			raw, _ := json.MarshalIndent(cfg, "", "  ")
 			if err := os.WriteFile(filepath.Join(dataDir, "connector.json"), raw, 0o600); err != nil {
 				t.Errorf("write connector.json: %v", err)
 				return 1

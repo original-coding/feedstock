@@ -217,14 +217,20 @@ func setEnvFileValue(path, key, value string) error {
 		lines = lines[:len(lines)-1]
 	}
 	replaced := false
-	for i, line := range lines {
+	kept := make([]string, 0, len(lines)+1)
+	for _, line := range lines {
 		trimmed := strings.TrimSuffix(line, "\r")
 		if strings.HasPrefix(trimmed, key+"=") {
-			lines[i] = key + "=" + envFileQuote(value)
-			replaced = true
-			break
+			if !replaced {
+				kept = append(kept, key+"="+envFileQuote(value))
+				replaced = true
+			}
+			// Drop duplicate occurrences of the same key.
+			continue
 		}
+		kept = append(kept, line)
 	}
+	lines = kept
 	if !replaced {
 		lines = append(lines, key+"="+envFileQuote(value))
 	}

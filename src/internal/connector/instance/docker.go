@@ -25,9 +25,31 @@ func (c *runContext) baseEnv() []string {
 	return c.env.Slice()
 }
 
+// childEnv returns the environment for spawned services and delegated tools.
+// Control-entry markers are stripped so a spawned `serve` process or agent tool
+// is never mistaken for a control-entry invocation.
 func (c *runContext) childEnv() []string {
-	env := c.baseEnv()
-	return env
+	return filterEnv(c.baseEnv(), controlEntryEnv, controlInstallDirEnv)
+}
+
+func filterEnv(env []string, drop ...string) []string {
+	dropSet := make(map[string]struct{}, len(drop))
+	for _, key := range drop {
+		dropSet[key] = struct{}{}
+	}
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		idx := strings.Index(entry, "=")
+		key := entry
+		if idx > 0 {
+			key = entry[:idx]
+		}
+		if _, skip := dropSet[key]; skip {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func (c *runContext) lookPath(name string) (string, bool) {

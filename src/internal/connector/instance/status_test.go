@@ -236,7 +236,7 @@ func TestInfoJSONAndConfigErrors(t *testing.T) {
 		_, _ = w.Write([]byte(`{"online":true}`))
 	})
 	fixture := newInstall(t, installSpec{
-		caCertPEM: caPEM,
+		caCertPEM:  caPEM,
 		listenPort: 19888,
 		configMutate: func(m map[string]any) {
 			m["center_url"] = server.URL

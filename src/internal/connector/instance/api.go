@@ -14,6 +14,7 @@ package instance
 import (
 	"context"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -24,12 +25,16 @@ type IO struct {
 	Stderr io.Writer
 }
 
-// SetupRequest is passed to the setup dispatcher hook for the selected instance.
-// Args are the arguments after the `setup` command (a single leading `--`
-// separator has already been removed). HostTrustMode is "auto", "yes" or "no"
-// and is only meaningful for container installs, where --install-system-ca /
-// --no-install-system-ca are mapped to host-side trust handling and stripped
-// from Args. NonInteractive reports whether --non-interactive was supplied.
+// SetupRequest is passed to the setup dispatcher hook. Instance is the selected
+// installation for normal `setup`; it is nil for bootstrap invocations
+// (FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 / hidden __setup, used by installers and
+// container one-shot setup before an installation exists) and for control-entry
+// `setup --help`. Args are the arguments after the `setup` command (a single
+// leading `--` separator has already been removed). HostTrustMode is "auto",
+// "yes" or "no" and is only meaningful for container installs, where
+// --install-system-ca / --no-install-system-ca are mapped to host-side trust
+// handling and stripped from Args. NonInteractive reports whether
+// --non-interactive was supplied.
 type SetupRequest struct {
 	Instance       *Instance
 	Args           []string
@@ -155,10 +160,8 @@ func Run(ctx context.Context, args []string, opts Options) int {
 	}
 	opts = normalizeOptions(opts)
 	env := newEnvironment(opts.Env)
-	if envTruthy(env.Get(controlEntryEnv)) {
-		installDir := env.Get(controlInstallDirEnv)
-		return runControl(ctx, installDir, args, opts)
-	}
+	// Hidden/bootstrap entry points take precedence over the control-entry env so
+	// an installer can invoke setup even if it inherited a control-entry env.
 	if len(args) > 0 && args[0] == "__setup" {
 		c := newRunContext(ctx, opts, false)
 		return c.runBootstrapSetup(args[1:])
@@ -169,6 +172,22 @@ func Run(ctx context.Context, args []string, opts Options) int {
 			return printCLIError(opts.Stderr, err)
 		}
 		return runControl(ctx, installDir, rest, opts)
+	}
+	leading := leadingCommand(args)
+	// Bootstrap mode applies to direct installer setup calls regardless of
+	// control entry environment.
+	if envTruthy(env.Get(bootstrapEnv)) && leading == "setup" {
+		return runGlobal(ctx, args, opts)
+	}
+	// A launched service (`serve`) must always run in global/serve mode even when
+	// inherited environments carry the control-entry marker (for example a
+	// connector process started by a control wrapper or the Windows tray).
+	if leading == "serve" {
+		return runGlobal(ctx, args, opts)
+	}
+	if envTruthy(env.Get(controlEntryEnv)) {
+		installDir := env.Get(controlInstallDirEnv)
+		return runControl(ctx, installDir, args, opts)
 	}
 	return runGlobal(ctx, args, opts)
 }
@@ -191,6 +210,27 @@ func RunControl(ctx context.Context, installDir string, args []string, opts Opti
 	return runControl(ctx, installDir, args, opts)
 }
 
+// leadingCommand returns the first non-flag command token, skipping global
+// options that may appear before the command.
+func leadingCommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--home":
+			i++
+		case strings.HasPrefix(arg, "--home="), arg == "--json", arg == "--help", arg == "-h", arg == "--version", arg == "-V":
+			continue
+		case arg == "--":
+			return ""
+		case strings.HasPrefix(arg, "-"):
+			continue
+		default:
+			return arg
+		}
+	}
+	return ""
+}
+
 // runGlobal is the free-function entry for the global CLI mode.
 func runGlobal(ctx context.Context, args []string, opts Options) int {
 	c := newRunContext(ctx, opts, false)
@@ -199,8 +239,8 @@ func runGlobal(ctx context.Context, args []string, opts Options) int {
 
 func parseHiddenControlArgs(args []string, env *environment) (string, []string, *CLIError) {
 	installDir := env.Get(controlInstallDirEnv)
-	rest := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
+	i := 0
+	for i < len(args) {
 		arg := args[i]
 		switch {
 		case arg == "--install-dir":
@@ -208,12 +248,20 @@ func parseHiddenControlArgs(args []string, env *environment) (string, []string, 
 				return "", nil, usageErr("__control --install-dir 需要一个目录", "请通过实例控制入口调用。")
 			}
 			installDir = args[i+1]
+			i += 2
+		case strings.HasPrefix(arg, "--install-dir="):
+			value := strings.TrimPrefix(arg, "--install-dir=")
+			if value == "" {
+				return "", nil, usageErr("__control --install-dir 需要一个目录", "请通过实例控制入口调用。")
+			}
+			installDir = value
 			i++
-		case len(arg) > len("--install-dir=") && arg[:len("--install-dir=")] == "--install-dir=":
-			installDir = arg[len("--install-dir="):]
 		default:
-			rest = append(rest, arg)
+			// Everything from the first command token onward belongs to the
+			// control command; user-supplied --install-dir there is validated (and
+			// rejected) by the command itself instead of overriding the wrapper.
+			return installDir, args[i:], nil
 		}
 	}
-	return installDir, rest, nil
+	return installDir, nil, nil
 }

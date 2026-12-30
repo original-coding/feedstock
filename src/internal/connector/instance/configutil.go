@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	downloadCommand = "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>"
-	instructionsBase = "本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。"
+	downloadCommand       = "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>"
+	instructionsBase      = "本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。"
 	instructionsContainer = instructionsBase + "容器内数据目录为 /data。"
 )
 
@@ -133,7 +133,7 @@ func (r *rawConfig) rawMCPPort() (present bool, value int, validInt bool, token 
 		return false, 0, false, ""
 	}
 	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
+	if trimmed == "" {
 		return false, 0, false, ""
 	}
 	var out int
@@ -197,7 +197,7 @@ func mapConfigPath(inst *Instance, raw string) (string, error) {
 }
 
 // configListenPort resolves the HTTPS listen port from config > install.env >
-// default 9044.
+// platform default (Windows 9045, Linux 9044).
 func configListenPort(inst *Instance, raw *rawConfig) int {
 	if raw != nil {
 		if port, ok := raw.rawInt("listen_port"); ok && port >= 1 && port <= 65535 {
@@ -206,6 +206,9 @@ func configListenPort(inst *Instance, raw *rawConfig) int {
 	}
 	if port, ok := parsePortString(inst.ConnectorPort); ok {
 		return port
+	}
+	if inst.Kind == KindWindows {
+		return 9045
 	}
 	return 9044
 }
@@ -216,13 +219,15 @@ func resolveMCPPort(inst *Instance, raw *rawConfig) (int, *CLIError) {
 	listenPort := configListenPort(inst, raw)
 	if present, value, validInt, token := raw.rawMCPPort(); present {
 		if !validInt {
-			if len(token) > 64 {
-				token = token[:64] + "…"
-			}
-			return 0, configErr("connector.json 的 mcp_listen_port 无效："+token, "请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。")
+			// Never echo arbitrary config values in errors.
+			return 0, configErr("connector.json 的 mcp_listen_port 无效（必须是 1..65535 的整数）", "请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。")
 		}
 		if value < 1 || value > 65535 {
-			return 0, configErr(fmt.Sprintf("connector.json 的 mcp_listen_port 必须在 1..65535 之间：%s", token), "请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。")
+			detail := ""
+			if isAllDigits(token) && len(token) <= 10 {
+				detail = "：" + token
+			}
+			return 0, configErr("connector.json 的 mcp_listen_port 必须在 1..65535 之间"+detail, "请修改为 1..65535 且不等于 listen_port 的整数，或重新运行 feedstock-connector setup。")
 		}
 		if value == listenPort {
 			return 0, configErr(fmt.Sprintf("connector.json 的 mcp_listen_port 不能与 listen_port 相同（%d）", listenPort), "请修改为不同的端口（默认 listen_port + 1），或重新运行 feedstock-connector setup。")

@@ -41,7 +41,7 @@
 - [连接器终端配置（setup）](connector-setup.md)：交互/非交互配置、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
 - [连接器 Linux 容器化安装与升级](connector-container.md)：离线镜像包（顶层 5 脚本）、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`ingest` 任务临时目录与路径改写、`download`/`mcp config` 与卸载。
 - [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新/卸载脚本、实例控制入口、全局 CLI 与指针/PATH、`data\` 布局、启动项与验收边界。
-- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：待人工执行的实机验收步骤（包/编码、安装/升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载）与记录模板；未完成前不宣称 Windows 已验证。
+- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：实机验收步骤（包/编码、安装/升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载）与记录模板；2026-12-30 三设备验收已覆盖安装、CA 信任、接入与跨节点取数主链路，其余清单项逐项确认前不宣称 Windows 全清单已验证。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。

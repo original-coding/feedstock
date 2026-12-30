@@ -78,7 +78,7 @@ flowchart LR
 - Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段、证书签发与 SAN 策略已在 `spec` 与实现中确认。
 - 真实业务语料：已用公开集 EcomRetrieval 与演示/挑战/留出集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
-- 部署与信任：自签部署 CA 与连接器证书自动签发已在 Linux 自动化验证；系统信任安装成功路径需 root/免密 sudo 环境、CRL/OCSP、反向代理/TLS 终止、多机/NAT 与组织 CA 轮换策略仍待验证或另行设计。
+- 部署与信任：自签部署 CA 与连接器证书自动签发已在 Linux 自动化验证；跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收验证；系统信任自动写入成功路径需 root/免密 sudo 环境，CRL/OCSP、反向代理/TLS 终止、NAT/复杂网络与组织 CA 轮换策略仍待验证或另行设计。
 
 ## 5. 工作流与并行推进
 

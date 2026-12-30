@@ -1,6 +1,6 @@
 # Windows 连接器人工验收清单
 
-> 状态：**待人工执行**。本文是 Windows 连接器（托盘应用、安装/更新/卸载脚本、实例控制入口与全局 CLI）的实机验收步骤，不代表已经通过；自动化只在 Linux 上验证 Windows 包的结构、哈希、脚本内容与编码、CRLF、模板转发与静态契约。完成实机验收并记录结果前，不得在文档或交付说明中写“Windows 已验证”。设计见 [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)。
+> 状态：**部分已执行**。2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路（记录见 [acceptance-record.md](acceptance-record.md) 第 0 节）；本清单其余项（托盘、全局 CLI PATH、指针 ACL、卸载/多实例、本地 MCP/`mcp config`/`ca` 等）仍待逐项确认。自动化只在 Linux 上验证 Windows 包的结构、哈希、脚本内容与编码、CRLF、模板转发与静态契约；全清单逐项确认前，不得写“Windows 全清单已验证”。设计见 [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)。
 > 相关文档：[连接器终端配置](connector-setup.md) · [连接器实现说明](connector.md) · [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md) · [部署与验收手册](deployment.md) · [部署 CA 与连接器证书签发 ADR](adr/0011-deployment-ca-and-connector-enrollment.md)
 
 ## 1. 验收环境与包

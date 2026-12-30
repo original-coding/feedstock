@@ -37,7 +37,7 @@
 
 ## 3. 功能验收方式
 
-连接器验收分本机组件测试、连接器-中心集成测试、Linux 真实部署验证和跨设备真实环境测试。Linux 自动化；Windows 包已完成结构/哈希/入口检查，实机安装/证书信任/运行按 [windows-connector-acceptance.md](../../windows-connector-acceptance.md) 人工验收；macOS 不提供包（[ADR-0007](../../adr/0007-mvp-deployment-and-verification-scope.md)）。文件系统、时间、网络故障使用可控夹具和故障注入。
+连接器验收分本机组件测试、连接器-中心集成测试、Linux 真实部署验证和跨设备真实环境测试。Linux 自动化；Windows 包已完成结构/哈希/入口检查，实机主链路（安装、CA 信任、接入与跨节点取数）已由 2026-12-30 三设备验收覆盖，其余项按 [windows-connector-acceptance.md](../../windows-connector-acceptance.md) 逐项确认；macOS 不提供包（[ADR-0007](../../adr/0007-mvp-deployment-and-verification-scope.md)）。文件系统、时间、网络故障使用可控夹具和故障注入。
 
 ### 3.1 按业务规则章节验收
 
@@ -70,12 +70,12 @@
 - 至少一台非本机调用方通过连接器对外地址取数，验证 TLS、ticket 放在请求头、传输为 HTTPS。
 - Web 下载如果也作为人工验收路径，验证浏览器信任部署 CA、CORS 允许 Web 来源、Authorization 头传递正确。
 - 验证只有一个监听端口同时处理接入和跨设备取数；非回环来源依然不能接入。
-- Windows 实机按人工验收清单验证安装/升级、全局 CLI PATH 与 `-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘、接入/取数、证书信任、卸载确认/`-Yes`/`-PurgeData`、多实例归属与清理；系统信任安装成功路径需 root/免密 sudo 环境补测；macOS 不提供包。
+- 2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路；Windows 其余人工验收项（升级、全局 CLI PATH 与 `-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘、卸载确认/`-Yes`/`-PurgeData`、多实例归属与清理）仍需按清单逐项确认；系统信任自动写入成功路径需 root/免密 sudo 环境补测；macOS 不提供包。
 - 验证连接器取数地址在 NAT/反向代理后的可达性（未完成，属于生产部署事项）。
 
 ## 4. 待验证与待评审
 
-- Linux/Windows 安装包的签名与服务化细节（已定：内置官方 Node LTS，不要求单文件；Linux 容器/独立包与 Windows 安装包的安装/升级/卸载与全局 CLI 已交付）；Windows 实机验收待完成。
+- Linux/Windows 安装包的签名与服务化细节（已定：内置官方 Node LTS，不要求单文件；Linux 容器/独立包与 Windows 安装包的安装/升级/卸载与全局 CLI 已交付）；Windows 实机主链路（安装、CA 信任、接入与跨节点取数）已由 2026-12-30 三设备验收覆盖，其余 Windows 清单项待逐项确认。
 - 数据源机器的操作系统版本、服务安装方式、系统信任导入与 CA 分发方式。
 - Windows 下原子重命名与崩溃恢复的实机表现；Windows 下本地 HTTP `/mcp`（默认 `127.0.0.1:9046`）、`mcp config`、`download` 需按人工验收清单实机确认。
 - 契约默认值（ticket 形态、错误模型、hash 规范化）已在 `spec` 评审中确认。

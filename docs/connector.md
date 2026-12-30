@@ -641,7 +641,7 @@ bash tests/connector/test-skill-package.sh
 
 ## 10. 已知遗留与风险
 
-- Windows 原生执行（`.cmd`/`.ps1`/`node.exe`/证书存储/交互 TTY/托盘/全局 CLI PATH 与指针 ACL/安装卸载）与 macOS 未验证（见 §7.4）；Windows 包本身的结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，真实运行按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收，未完成前不写“Windows 已验证”。
+- 2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路；Windows 其余原生行为（托盘、全局 CLI PATH 与指针 ACL、卸载、本地 `/mcp`/`mcp config`/`ca` 等）与 macOS 仍未逐项验证（见 §7.4）；Windows 包结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，其余人工清单按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 逐项验收，全清单完成前不写“Windows 全清单已验证”。
 - 容器形态下 Docker 或镜像不可用时，`status --json` 走固定字段回退（`online:"unknown"`），无法校验损坏的 `connector.json`；`ingest`/`download` 的容器路径依赖 Docker 与连接器镜像可用，任务临时目录复制受 `data/` 所在磁盘空间约束。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
 - 项目锁为 serve 进程内锁，同项目并发由单个常驻服务内串行化；不要并发启动多个常驻连接器共享同一 `storage_dir`，`storage.init` 的启动恢复仍假定由单个常驻服务独占执行。多个实例共享同一全局 CLI 位置时，卸载按当前指针状态保守处理：仅指针指向本安装时删除 CLI 与指针；指针缺失、指向其他安装或无效时保留 CLI 与指针并提示。

@@ -5,7 +5,15 @@
 > 自动化验收环境：Linux 本机（Docker 29.7.2 / Docker Compose v5.5.0 / OpenSSL 3.0.2）；全量 E2E 按设计重置并重建开发栈 `feedstock`（8443）；人工验收环境 `feedstock-demo`（8543）未更新；部署/安装器/离线包验证使用独立临时项目、端口与工作目录并自清理
 > 人工验收环境：项目 `tmp/acceptance/feedstock-demo`（https://localhost:8543），本轮未创建或更新
 > 验收对象：连接器同进程的独立 HTTP 回环 MCP（`POST http://127.0.0.1:<mcp_port>/mcp`，仅回环 IPv4、Host 白名单、连接器 PAT、三工具、无下载工具、不代理原文；旧 HTTPS `/mcp` 移除）、`mcp_listen_port` 默认/自定义/冲突/升级保留、`mcp config`（HTTP URL；`--client` 无 CA/`type`；`--json` CA 字段保留）、`info --json` 的 `mcp_url`（`status --json` 仍 8 字段）、部署 CA 系统信任默认处理/真正跳过/EOF 取消（`--no-trust-system-ca`/`--no-install-system-ca`/`--trust-system-ca`/`CENTER_INSTALL_TRUST_CA`/`CONNECTOR_INSTALL_TRUST_CA`/`-NoTrustSystemCa`）、宿主侧 CLI `ca download`/`ca trust` 与中心获取稳定路径 `<data>/deployment-ca.crt`、`install.env` 统一字段 `CA_TRUST_STATE`/`CA_TRUST_STORE`、Linux 交互式升级默认 MCP 端口、Windows 安装器 `-ListenPort`/`-McpPort` 与端口预检/回读校准、演示双连接器显式 MCP 端口（9445/9446、9545/9546）、Linux 独立包/容器离线包/Windows 包清单与安装器、`download`、容器 `ingest` 任务临时目录、SKILL 独立包、中心安装器与部署 CA/签发流程回归
-> 结论：**本轮分项与全量门禁全部通过（退出码均为 0）**，含 `bash scripts/e2e.sh --with-gates` 全绿（270s）。代码评审修复项已逐项补齐测试/文档并验证：自动化测试通过默认 fake root、宿主信任命令守卫与 fake 命令断言不改写宿主信任；显式跳过真正跳过检查/安装；EOF 不按默认是安装；`ca trust` 中心获取路径在退出后可用；Windows 安装器端口显式传递/回读/预检；`install.env` 信任字段跨平台统一；中心安装器信任分支新增隔离单测。MCP 仅为连接器主机本地的同主机能力；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署或远端 MCP/远端文件系统/远端下载交付，这些不属于当前设计，也不列为待办。Windows 原生实机行为、Linux 真实 root/免密 sudo 的系统信任写入成功路径、L5 真实业务语料检索验收、真实多机/NAT 等仍未完成；语义召回冻结门禁/公开集评测本轮未重跑（见第 1.3 节与第 3 节）。
+> 结论：**本轮分项与全量门禁全部通过（退出码均为 0）**，含 `bash scripts/e2e.sh --with-gates` 全绿（270s）。代码评审修复项已逐项补齐测试/文档并验证：自动化测试通过默认 fake root、宿主信任命令守卫与 fake 命令断言不改写宿主信任；显式跳过真正跳过检查/安装；EOF 不按默认是安装；`ca trust` 中心获取路径在退出后可用；Windows 安装器端口显式传递/回读/预检；`install.env` 信任字段跨平台统一；中心安装器信任分支新增隔离单测。MCP 仅为连接器主机本地的同主机能力；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署或远端 MCP/远端文件系统/远端下载交付，这些不属于当前设计，也不列为待办。Windows 原生实机的其余人工验收项、Linux 真实 root/免密 sudo 的系统信任写入成功路径、L5 真实业务语料检索验收、NAT 等仍未完成；2026-12-30 三设备全流程补充验收见第 0 节；语义召回冻结门禁/公开集评测本轮未重跑（见第 1.3 节与第 3 节）。
+
+## 0. 2026-12-30 三设备全流程验收
+
+- **环境**：3 台设备——1 台 Linux 部署中心，2 台 Windows 分别部署数据接入节点与数据获取节点。
+- **结果**：三台设备完成部署与联通；实际数据链路经 TLS 加密；连接器证书由部署 CA 签发并完成信任校验。
+- **覆盖**：中心安装与运行、两个 Windows 连接器节点的安装/首次 setup/CA 信任、连接器证书签发、跨设备数据接入、数据获取节点取数。
+- **结论**：跨设备真实多机主链路、Windows 实机主流程（安装、CA 信任、接入、取数）与 TLS 加密数据链路验收通过。
+- **未在此次记录中逐项确认**：NAT/防火墙/DNS 复杂网络穿越、Windows 托盘、全局 CLI PATH/指针 ACL、卸载/多实例、本地 `/mcp`/`mcp config`/`ca` 命令、真实 root/免密 sudo 自动写入系统信任、反向代理/TLS 终止、CRL/OCSP、CA 轮换、systemd/Windows Service。
 
 ## 1. 本轮结果
 
@@ -111,15 +119,15 @@
 
 ## 3. 当前未完成项与人工验收项
 
-- **Windows 连接器实机验收**：Windows 包已完成结构/哈希/脚本与编码/C0 控制字符检查及宿主 Node 交叉验证；`download`/`mcp config`/`ca download`/`ca trust` 的 PowerShell 实现、`-ListenPort`/`-McpPort`/`-TrustSystemCa`/`-NoTrustSystemCa`、端口预检/回读校准、统一信任字段、`ca trust` 更新 `install.env`、`--json` 白名单与无旧独立 MCP 仅做静态断言。尚未在真实 Windows 上执行 `.cmd`/`.ps1`、PowerShell 5.1 中文输出、WinForms 托盘、安装/升级/启动项、`setup`（含系统信任）、`serve`/`ingest`/取数、本地 HTTP `/mcp`（loopback/非 loopback、Host 白名单、PAT、Origin、三工具）、`mcp config`（字段/离线/敏感提示）、`download`（宿主目标/覆盖/原子性）、`ca download`/`ca trust`、中心获取稳定 `deployment-ca.crt`、EOF 取消、`CA_TRUST_STATE`/`CA_TRUST_STORE` 写入与 CurrentUser/LocalMachine 根/`certutil`、全局 CLI 目标选择与 PATH 写入、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`-Yes`/`-PurgeData`、多实例归属、卸载自删除与残留检查；按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 人工验收完成前不写“Windows 已验证”。
-- **系统信任写入成功路径**：真实 Linux root 或免密 `sudo` 下把部署 CA 写入系统信任并复检成功的路径，以及交互式 `sudo` 密码输入，需在具备权限的目标主机补测；自动化使用 `CONNECTOR_CA_TRUST_ROOT` fake root、`CONNECTOR_CA_TRUST_EUID`、fake `sudo`、宿主信任命令守卫覆盖已信任、失败、无权限、真正跳过、EOF 与手工命令分支，不修改宿主信任；中心安装器信任分支由 `test-center-ca-trust.sh` 隔离单测覆盖，真实 root/免密 sudo 成功路径仍未执行。
+- **Windows 连接器实机验收**：2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路（见第 0 节）；Windows 包结构/哈希/入口/编码自动化检查保持通过。托盘、全局 CLI PATH、指针 ACL、卸载/多实例、本地 `/mcp`/`mcp config`/`ca` 命令、管理员权限证书存储等其余人工清单项尚未在本记录中逐项确认，仍按 [docs/windows-connector-acceptance.md](windows-connector-acceptance.md) 逐项验收。
+- **系统信任写入成功路径**：真实 Linux root 或免密 `sudo` 下把部署 CA 写入系统信任并复检成功的路径，以及交互式 `sudo` 密码输入，需在具备权限的目标主机补测；自动化使用 `CONNECTOR_CA_TRUST_ROOT` fake root、`CONNECTOR_CA_TRUST_EUID`、fake `sudo`、宿主信任命令守卫覆盖已信任、失败、无权限、真正跳过、EOF 与手工命令分支，不修改宿主信任；中心安装器信任分支由 `test-center-ca-trust.sh` 隔离单测覆盖。2026-12-30 三设备验收中 TLS 校验使用已受信任的部署 CA；安装器自动写入的真实 root/免密 sudo 成功路径仍未单独确认。
 - **L5 真实业务语料检索验收**：尚未使用真实业务语料完成检索质量验收；合成演示/挑战/留出集与 Ecom 公开集不能冒充领域验收通过。
 - **新代码在 Ecom 公开集的直接验证缺口**：EcomRetrieval 复跑使用既有离线脚本，不经过中心 Go 新词法/摘要关键词实现，且 Ecom 仅商品标题；新代码对 Ecom 的直接影响未做 live 重测，列为剩余风险。
 - **首次接入归属的服务端校验缺口**：`setup` 复用已有连接器时强制校验 owner 与登录账户一致，但中心 `POST /api/v1/connector/ingest` 只校验连接器凭据与有效用户身份，不额外做服务端“连接器 owner == PAT 所属用户”校验；首次接入的项目 owner 归属由流程与 `setup` 约束保证，接入后应按 [docs/data-governance.md](data-governance.md) 第 7.1 节核对项目 `owner`。
 - **连接器与安装器边界**：项目锁仅在 serve 进程内，同一 `storage_dir` 不支持多个常驻连接器或跨进程共享写入；容器 `ingest` 复制源文件到 `data/.ingest-tmp/` 会带来额外磁盘/耗时（磁盘不足/复制失败在启动容器前报错并清理；`.ingest-tmp`/`.download-tmp` 空根保留，超过 1 小时且无存活持有进程的残留由 `start`/`setup` 清理，PID 复用保守保留）；磁盘不足/复制失败与 root 安装 `chown` 由控制入口测试用 stub/fake 覆盖，未在真实 root 安装实跑；同版本容器升级可能保持同一容器；交互式 TTY 安装/setup 仅由 `tests/connector/test-*.sh` 的伪 TTY 覆盖部分分支；卸载在指针缺失/无效/指向其他安装时保守保留 CLI/指针，需按提示确认无其他实例后手动清理。
 - **MCP 边界**：MCP 仅用于连接器主机本地的单用户 agent/CLI（共享同一连接器 PAT 身份）；不提供独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付（不属于设计，不列为待办）；MCP 仅监听 `127.0.0.1:<mcp_port>`，非 loopback 请求在 TCP 层即不可达，由 `ss` 监听地址与非 loopback 连接拒绝、容器 host 网络实栈与单测分类覆盖；`[::1]:<mcp_port>` 仅作为 Host 白名单兼容项，实际监听仍为 IPv4 回环；`request_access` pending 成功流程由 `e2e-installers` 两用户/L2 场景覆盖；1 MiB 请求体上限与分块超限、PAT 文件不可读/悬空或目录符号链接/内部空白/含控制字符/>4096 字节、自定义 `storage_dir` 的 PAT 路径、中心 15 秒总超时（慢滴流响应）与客户端断连取消、`2026-07-28` 无握手修订回退、未知/畸形信封、重复/并发请求等边界由 `src/connector/test/mcp*.test.ts` 覆盖，未在真实安装栈逐项重复；1 GiB 下载上限以超限 `Content-Length` 用例覆盖，未构造真实 >1 GiB 流式响应；审批/拒绝/撤销/过期由中心/后端 E2E 覆盖，MCP 不提供审批入口；Windows 上的 `/mcp`/`mcp config`/`download`/`ca` 实机仅静态/单测覆盖，待实机验证。
 - **CA 与 CLI 边界**：不提供 CA 上传/轮换/私钥管理界面或 API；不修改浏览器独立 NSS 信任库，浏览器可能需重启或单独导入；`ca download` 从中心获取依赖 `curl`（独立包无 curl 时回退包内 Node；容器宿主无 curl/Node 时给出明确错误）；中心不可达/TLS 校验失败时退出 2 并提示；`ca trust` 交互式确认默认是、回答 `n` 与 EOF 取消由 `test-control-entry.sh`/`test-ca-trust.sh` 伪 TTY 覆盖；中心获取的 CA 稳定副本 `<data>/deployment-ca.crt` 为普通文件写入（失败/拒绝/非 TTY/EOF 手工命令退出后可用）；真实管理员权限下的 Windows 证书存储写入待实机验证。
-- **真实环境与生产事项**：跨设备真实多机/NAT 取数、浏览器/Edge 人工证书信任、反向代理/TLS 终止、CRL/OCSP、部署 CA 轮换、systemd/Windows Service 未完成；`e2e-installers.sh` 与 `e2e-offline-packages.sh` 使用独立临时栈，不验证生产网络。
+- **真实环境与生产事项**：跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收验证；NAT/复杂网络穿越、浏览器/Edge 人工证书信任、反向代理/TLS 终止、CRL/OCSP、部署 CA 轮换、systemd/Windows Service 未完成；`e2e-installers.sh` 与 `e2e-offline-packages.sh` 使用独立临时栈，不验证生产网络。
 - **人工验收环境**：`tmp/acceptance/feedstock-demo` 本轮未创建或更新；人工验收仍需在明确要求时另行执行。
 - **当前版本不包含**：检索 CLI、检索 SKILL、数据治理 MCP、L3/L4 密级、SSO/MFA、字段级脱敏、项目 ZIP、断点续传、HTTP Range、取数回执、备份恢复、登录失败锁定、连接器 IP 白名单、默认 LLM 重排/查询改写/新 embedding 模型、系统配置 API/界面；独立 MCP 进程、stdio、共享 HTTP 多用户部署、远端 MCP/远端文件系统/远端下载交付、`--direct` 与宿主文件只读挂载、跨进程项目锁、`feedstock_download_file` 下载工具均不提供；旧机制已退役。
 
@@ -172,4 +180,4 @@ git -c core.whitespace=cr-at-eol diff --check
 - 环境：人工验收环境 `tmp/acceptance/feedstock-demo`（https://localhost:8543），基于 API 进行；本轮未创建或更新该环境。
 - 结果：**通过（初步）**。
 - 覆盖链路：数据接入、项目/文件检索、所有者取数下载与 SHA-256 校验、取数凭证一次性校验、非所有者 L1/L2 权限边界、L2 申请与所有者批准、授权后取数、撤销授权后旧 ticket 与新 ticket 均被拒绝、连接器本地存储目录与 manifest 检查。
-- 范围说明：这是 API 版本核心链路的人工初步验收，不等同于 L5 真实业务语料验收，也不覆盖 Windows 实机、连接器内嵌本地 MCP 实栈、CA 系统信任/CLI `ca` 或中心安装器；第 3 节未完成项仍然有效。
+- 范围说明：这是 2026-12-18 API 版本核心链路的人工初步验收，不等同于 L5 真实业务语料验收，也不覆盖当时尚未验证的 Windows 实机、连接器内嵌本地 MCP 实栈、CA 系统信任/CLI `ca` 或中心安装器；2026-12-30 三设备验收见第 0 节，第 3 节未完成项仍按当前状态有效。

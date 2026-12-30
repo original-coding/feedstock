@@ -1,6 +1,6 @@
 # Windows 连接器托盘后台应用设计
 
-> 状态：已确认方向并实现（待 Windows 实机人工验收） · 2026-12-22
+> 状态：已确认方向并实现；2026-12-30 三设备验收已覆盖 Windows 实机安装、CA 信任、接入与跨节点取数主链路，其余 Windows 人工清单项待逐项确认 · 2026-12-22
 > 相关文档：[连接器实现说明](../connector.md) · [连接器终端配置](../connector-setup.md) · [Windows 连接器人工验收](../windows-connector-acceptance.md) · [连接器 Linux 容器化安装](../connector-container.md)
 > 范围：Windows x64 连接器的交付形态、安装/更新/卸载、托盘后台运行、实例控制入口与全局 CLI；不改变连接器协议、权限、取数或审计规则。
 
@@ -137,6 +137,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\install-connector-windows.
 ## 7. 验证与边界
 
 - Linux 自动化能验证：包结构、文件/运行时哈希、脚本与模板存在性及编码（ASCII/UTF-8 BOM + CRLF）、marker/占位符/命令转发、安装器参数/PATH/指针/冲突/卸载归属的静态契约；`verify-package` 的 Windows 检查与宿主 Node launcher 转发；**不能执行 Windows PowerShell、WinForms 托盘、`icacls`、`certutil` 或注册表/PATH 变更**。
-- Windows 实机必须按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 完成：包结构/编码、安装/首次 `setup`/`-SetupArgs`/`-Reconfigure`、全局 CLI 位置与 PATH/重开终端、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘启动/退出/重启、多实例归属、卸载确认/`-Yes`/`-PurgeData`、数据保留、全局 CLI/配套 ps1/PATH/指针/快捷方式/注册项清理与自删除失败提示、本地 `/mcp`、`mcp config` 与 `download`；未完成前不得宣称 Windows 已验证。
+- Windows 实机主链路（安装、CA 信任、接入与跨节点取数）已由 2026-12-30 三设备验收覆盖；其余项必须按 [windows-connector-acceptance.md](../windows-connector-acceptance.md) 逐项确认：包结构/编码、升级/`-SetupArgs`/`-Reconfigure`、全局 CLI 位置与 PATH/重开终端、`-CliDir`/`-ForceCli` 冲突、指针 ACL、`connector.cmd` 公共命令、托盘启动/退出/重启、多实例归属、卸载确认/`-Yes`/`-PurgeData`、数据保留、全局 CLI/配套 ps1/PATH/指针/快捷方式/注册项清理与自删除失败提示、本地 `/mcp`、`mcp config`、`ca` 与 `download`；全清单确认前不得宣称 Windows 全清单已验证。
 - 不包含：Windows Service、系统级安装、MSI/EXE 签名安装器、代码签名、自动更新服务、自动崩溃重启、日志轮转、自动续期、macOS。
 - 托盘应用需要用户会话运行；无人登录的服务器场景应使用 Windows Service 或其他托管方式，该形态不在当前交付范围。

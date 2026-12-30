@@ -1,6 +1,7 @@
 package instance
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,13 +183,7 @@ func TestInstanceResolutionOrderAndPointerSafety(t *testing.T) {
 
 	// Default dir.
 	defaultDir := filepath.Join(home, ".local", "share", "feedstock-connector")
-	defaultInst := newInstall(t, installSpec{sourceVersion: "1.0.0"})
-	if err := os.Rename(defaultInst.Dir, defaultDir); err != nil {
-		t.Fatalf("move default install: %v", err)
-	}
-	// Fix install.env INSTALL_DIR after the move by creating a fresh install at the default location instead.
-	_ = os.RemoveAll(defaultDir)
-	defaultInst = newInstallAt(t, defaultDir, installSpec{sourceVersion: "1.0.0"})
+	defaultInst := newInstallAt(t, defaultDir, installSpec{sourceVersion: "1.0.0"})
 
 	opts := Options{Env: env}
 	// Default install selected when no pointer/env/--home.
@@ -242,7 +237,12 @@ func TestInstanceResolutionOrderAndPointerSafety(t *testing.T) {
 		t.Errorf("--home= failed: %s", res.Out)
 	}
 	// Relative --home resolves against cwd.
-	res = runCLIWith(t, opts, "info", "--home", filepath.Base(alpha.Dir), "--json")
+	cwd, _ := os.Getwd()
+	relAlpha, relErr := filepath.Rel(cwd, alpha.Dir)
+	if relErr != nil {
+		t.Fatalf("rel: %v", relErr)
+	}
+	res = runCLIWith(t, opts, "info", "--home", relAlpha, "--json")
 	if res.Code != 0 || !strings.Contains(res.Out, alpha.Dir) {
 		t.Errorf("relative --home failed: code=%d err=%s", res.Code, res.Err)
 	}
@@ -307,23 +307,12 @@ func TestInstanceResolutionOrderAndPointerSafety(t *testing.T) {
 	}
 }
 
+// newInstallAt is a variant of newInstall that places the installation at root
+// so tests can target the default installation directory.
 func newInstallAt(t *testing.T, root string, spec installSpec) *installFixture {
 	t.Helper()
-	// Create in a temporary location then move is not safe because INSTALL_DIR is
-	// recorded; build directly under root instead.
 	base := filepath.Dir(root)
-	inst := newInstallAtPath(t, base, filepath.Base(root), spec)
-	return inst
-}
-
-// newInstallAtPath is a variant of newInstall that places the installation at
-// base/name so tests can target the default installation directory.
-func newInstallAtPath(t *testing.T, base, name string, spec installSpec) *installFixture {
-	t.Helper()
-	old := t.TempDir()
-	// Reuse newInstall by creating inside old, then copying with rewritten paths
-	// is error-prone; instead create the directory tree directly.
-	root := filepath.Join(base, name)
+	name := filepath.Base(root)
 	dataDir := filepath.Join(root, "data")
 	secretsDir := filepath.Join(dataDir, "secrets")
 	if err := os.MkdirAll(secretsDir, 0o700); err != nil {
@@ -366,8 +355,9 @@ func newInstallAtPath(t *testing.T, base, name string, spec installSpec) *instal
 	writeTestFile(t, filepath.Join(secretsDir, "pat.txt"), spec.pat+"\n", 0o600)
 	cfg := defaultConfigMap(spec.listenPort)
 	raw, _ := jsonMarshalIndent(cfg)
-	writeTestFile(t, filepath.Join(dataDir, "connector.json"), raw, 0o600)
-	_ = old
+	writeTestFile(t, filepath.Join(dataDir, "connector.json"), string(raw), 0o600)
+	_ = base
+	_ = name
 	return &installFixture{
 		Dir:        root,
 		DataDir:    dataDir,
@@ -533,16 +523,23 @@ func TestDelegationDownloadIngest(t *testing.T) {
 	if res.Code != 1 || !strings.Contains(res.Err, "feedstock-connector-ingest") {
 		t.Errorf("missing ingest tool: code=%d err=%q", res.Code, res.Err)
 	}
-	// Agent override hook receives args without --home.
+	// Agent override hook receives args after --home.
 	var gotArgs []string
+	var gotInst *Instance
 	res = runCLIWith(t, Options{
 		Env: baseTestEnv(t, home),
-		Download: func(_ interface{ Done() <-chan struct{} }, _ *Instance, args []string, _ IO, _ []string) int {
+		Download: func(_ context.Context, inst *Instance, args []string, _ IO, _ []string) int {
+			gotInst = inst
+			gotArgs = append([]string{}, args...)
 			return 0
 		},
-	}, "--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/x")
-	_ = gotArgs
-	_ = res
+	}, "--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/x", "--json")
+	if res.Code != 0 || gotInst == nil || gotInst.Dir != fixture.Dir {
+		t.Errorf("download hook: code=%d inst=%v", res.Code, gotInst)
+	}
+	if strings.Join(gotArgs, "|") != "--project-id|"+pid+"|--file-id|"+fid+"|--out|/tmp/x|--json" {
+		t.Errorf("download hook args = %v", gotArgs)
+	}
 }
 
 func TestUseWithHomeFlagDoesNotChangeTarget(t *testing.T) {
@@ -681,7 +678,7 @@ func TestMCPConfigOfflineAndPorts(t *testing.T) {
 		cfg := defaultConfigMap(19777)
 		mutate(cfg)
 		raw, _ := jsonMarshalIndent(cfg)
-		writeTestFile(t, fixture.ConfigPath, raw, 0o600)
+		writeTestFile(t, fixture.ConfigPath, string(raw), 0o600)
 	}
 	runPort := func() string {
 		out := runCLIWith(t, opts, "--home", fixture.Dir, "mcp", "config", "--json")

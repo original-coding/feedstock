@@ -67,7 +67,13 @@ func (c *runContext) runCommand(ctx context.Context, name string, args []string,
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, name, args...)
+	resolved := name
+	if !strings.ContainsAny(name, `/\`) {
+		if found, ok := c.lookPath(name); ok {
+			resolved = found
+		}
+	}
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	if env != nil {
 		cmd.Env = env
 	} else {
@@ -293,7 +299,13 @@ func (c *runContext) composeLogs(ctx context.Context, inst *Instance, lines int,
 		args = append(args, "-f")
 	}
 	args = append(args, "connector")
-	cmd := exec.CommandContext(ctx, c.dockerBinary(), args...)
+	dockerPath := c.dockerBinary()
+	if !strings.ContainsAny(dockerPath, `/\`) {
+		if found, ok := c.lookPath(dockerPath); ok {
+			dockerPath = found
+		}
+	}
+	cmd := exec.CommandContext(ctx, dockerPath, args...)
 	cmd.Env = c.dockerEnv()
 	cmd.Stdout = c.opts.Stdout
 	cmd.Stderr = c.opts.Stderr

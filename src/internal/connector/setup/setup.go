@@ -1928,6 +1928,9 @@ func executeSetup(o *runOptions, p *prompter, args *setupArgs) error {
 		return setupErrorf(2, "生成的配置未通过本地校验：%s", cfgErr.Error())
 	}
 
+	if o.ctx != nil && o.ctx.Err() != nil {
+		return ErrInterrupted
+	}
 	artifacts := make([]artifact, 0, 5)
 	if trusted.writeFile {
 		artifacts = append(artifacts, artifact{path: layout.caOutputFile, content: trusted.caPEM, label: "CA 文件"})
@@ -1947,6 +1950,9 @@ func executeSetup(o *runOptions, p *prompter, args *setupArgs) error {
 	removeLegacySkills(layout)
 
 	// --- system trust installation (best effort, reported honestly)
+	if o.ctx != nil && o.ctx.Err() != nil {
+		return ErrInterrupted
+	}
 	var trustSummary *systemTrustSummary
 	if trusted.writeFile && decision == "skip" {
 		trustSummary = &systemTrustSummary{

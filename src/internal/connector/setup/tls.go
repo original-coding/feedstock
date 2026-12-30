@@ -2,6 +2,7 @@ package setup
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -427,11 +428,11 @@ func loadPrivateKey(pemText string) (any, error) {
 }
 
 func publicKeySPKI(key any) ([]byte, error) {
-	type publicKeyer interface{ Public() any }
-	if signer, ok := key.(interface{ Public() any }); ok {
-		return x509.MarshalPKIXPublicKey(signer.Public())
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("unsupported key")
 	}
-	return nil, errors.New("unsupported key")
+	return x509.MarshalPKIXPublicKey(signer.Public())
 }
 
 func parseX509SANs(cert *x509.Certificate) (map[string]bool, []string) {

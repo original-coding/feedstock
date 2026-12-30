@@ -261,7 +261,13 @@ func (c *runContext) io() IO {
 // runStreamingCommand runs a command attached to the current streams so
 // interactive prompts and progress output are visible live.
 func (c *runContext) runStreamingCommand(ctx context.Context, name string, args []string, env []string, interactive bool) int {
-	cmd := exec.CommandContext(ctx, name, args...)
+	resolved := name
+	if !strings.ContainsAny(name, `/\`) {
+		if found, ok := c.lookPath(name); ok {
+			resolved = found
+		}
+	}
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Env = env
 	cmd.Stdout = c.opts.Stdout
 	cmd.Stderr = c.opts.Stderr

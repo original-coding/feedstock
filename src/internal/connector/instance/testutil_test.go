@@ -2,10 +2,17 @@ package instance
 
 import (
 	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -244,7 +251,7 @@ func runCLIWith(t *testing.T, opts Options, args ...string) runResult {
 		f := false
 		opts.StdoutIsTTY = &f
 	}
-	code := Run(t.Context(), args, opts)
+	code := Run(context.Background(), args, opts)
 	return runResult{Code: code, Out: out.String(), Err: errBuf.String()}
 }
 
@@ -264,7 +271,7 @@ func runControlWith(t *testing.T, installDir string, opts Options, args ...strin
 		f := false
 		opts.StdoutIsTTY = &f
 	}
-	code := RunControl(t.Context(), installDir, args, opts)
+	code := RunControl(context.Background(), installDir, args, opts)
 	return runResult{Code: code, Out: out.String(), Err: errBuf.String()}
 }
 
@@ -337,7 +344,6 @@ exit %d
 func writeFakeDocker(t *testing.T, dir string) (string, string) {
 	t.Helper()
 	state := filepath.Join(dir, "docker-state")
-	logPath := filepath.Join(dir, "docker.log")
 	if err := os.MkdirAll(state, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +357,9 @@ func writeFakeDocker(t *testing.T, dir string) (string, string) {
 STATE="${FAKE_DOCKER_STATE:?}"
 LOG="${FAKE_DOCKER_LOG:-$STATE/docker.log}"
 printf '%s\n' "$*" >>"$LOG"
+if [ "$1" != "info" ] && [ ! -f "$STATE/daemon.ok" ]; then
+  exit 1
+fi
 case "$1" in
   info)
     [ -f "$STATE/daemon.ok" ] || exit 1
@@ -430,3 +439,121 @@ var (
 	_ = io.Discard
 	_ = time.Second
 )
+
+func jsonUnmarshal(text string, v any) error { return json.Unmarshal([]byte(text), v) }
+
+func jsonMarshalIndent(v any) ([]byte, error) {
+	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+// jsonKeysInOrder returns the top-level object keys of text in document order.
+func jsonKeysInOrder(t *testing.T, text string) []string {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(text))
+	tok, err := dec.Token()
+	if err != nil {
+		t.Fatalf("json decode: %v", err)
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		t.Fatalf("expected JSON object, got %v", tok)
+	}
+	var keys []string
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("json key: %v", err)
+		}
+		key, _ := keyTok.(string)
+		keys = append(keys, key)
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			t.Fatalf("json value: %v", err)
+		}
+	}
+	return keys
+}
+
+// testCAPEM returns a self-signed CA certificate PEM for tests.
+func testCAPEM(t *testing.T) []byte {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "feedstock-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
+
+// startTestCenter starts an HTTPS test center whose certificate is signed by a
+// freshly generated test CA, returning the server and the CA PEM.
+func startTestCenter(t *testing.T, handler http.HandlerFunc) (*httptest.Server, []byte) {
+	t.Helper()
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(100),
+		Subject:               pkix.Name{CommonName: "feedstock-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	serverKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(101),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:     []string{"localhost"},
+	}
+	serverDER, err := x509.CreateCertificate(rand.Reader, serverTmpl, caCert, &serverKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: serverDER})
+	serverKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(serverKey)})
+	tlsCert, err := tls.X509KeyPair(serverCertPEM, serverKeyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{tlsCert}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server, caPEM
+}

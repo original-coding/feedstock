@@ -56,12 +56,12 @@ func (c *runContext) startWindows(ctx context.Context, inst *Instance, timeout t
 
 	if trayScript, hasTray := c.trayScript(inst); hasTray && strings.HasSuffix(strings.ToLower(trayScript), ".ps1") {
 		powershell := "powershell.exe"
-		if _, ok := c.lookPath(powershell); !ok {
-			if _, pwshOK := c.lookPath("pwsh"); pwshOK {
-				powershell = "pwsh"
-			} else {
-				return "", runtimeErr("缺少 PowerShell；无法启动 Windows 托盘应用。", "请确认系统自带 PowerShell 可用，或重新运行连接器安装器恢复安装。")
-			}
+		if found, ok := c.lookPath(powershell); ok {
+			powershell = found
+		} else if found, pwshOK := c.lookPath("pwsh"); pwshOK {
+			powershell = found
+		} else {
+			return "", runtimeErr("缺少 PowerShell；无法启动 Windows 托盘应用。", "请确认系统自带 PowerShell 可用，或重新运行连接器安装器恢复安装。")
 		}
 		args := []string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", trayScript, "-InstallDir", inst.Dir}
 		if _, err := startDetached(powershell, args, c.childEnv(), inst.Dir, inst.OutLog, inst.ErrLog); err != nil {

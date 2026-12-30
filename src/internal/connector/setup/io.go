@@ -285,7 +285,7 @@ func (o *runOptions) terminalIsTTY() bool {
 	if o.terminal != nil {
 		return o.terminal.IsTTY()
 	}
-	return o.platform != "windows" && isTTYFile(o.stdin)
+	return isTTYFile(o.stdin)
 }
 
 func (o *runOptions) isElevated() bool {
@@ -338,7 +338,7 @@ func newFileTerminal(stdin io.Reader, stdout io.Writer, ctx context.Context, pla
 		reader: bufio.NewReader(stdin),
 		out:    stdout,
 		ctx:    ctx,
-		tty:    file != nil && platform != "windows" && isTTYFile(file),
+		tty:    file != nil && isTTYFile(file),
 	}
 	return term
 }

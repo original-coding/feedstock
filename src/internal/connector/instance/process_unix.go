@@ -28,6 +28,11 @@ func probeProcess(pid int) (alive bool, known bool) {
 	err := syscall.Kill(pid, 0)
 	switch {
 	case err == nil:
+		// A zombie (exited but not yet reaped by its parent) still answers
+		// kill(pid, 0); treat it as dead so stop/restart do not wait forever.
+		if isZombie(pid) {
+			return false, true
+		}
 		return true, true
 	case errors.Is(err, syscall.EPERM):
 		return true, true
@@ -38,6 +43,21 @@ func probeProcess(pid int) (alive bool, known bool) {
 		return true, true
 	}
 	return false, false
+}
+
+// isZombie reports whether /proc/<pid>/stat shows a zombie or dead task.
+func isZombie(pid int) bool {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	text := string(raw)
+	idx := strings.LastIndex(text, ")")
+	if idx < 0 || idx+2 >= len(text) {
+		return false
+	}
+	state := text[idx+2]
+	return state == 'Z' || state == 'X' || state == 'x'
 }
 
 // processCommandLine returns the process command line (arguments joined by

@@ -399,14 +399,14 @@ build_center_package() {
     log "复用中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}（commit ${head_short}）"
     return 0
   fi
-  log "构建中心离线镜像安装/更新包（HEAD 已提交快照；含套件镜像构建）..."
-  if ! bash "$ROOT/scripts/package-center-offline.sh" --out-dir "$WORK_DIR/packages/center" >"$WORK_DIR/logs/package-center-offline.log" 2>&1; then
+  log "构建/复用中心离线镜像安装/更新包（HEAD 已提交快照 → tmp/center-package-offline/）..."
+  if ! bash "$ROOT/scripts/package-center-offline.sh" >"$WORK_DIR/logs/package-center-offline.log" 2>&1; then
     local tail_txt
     tail_txt="$(tail -n 20 "$WORK_DIR/logs/package-center-offline.log" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
     die "中心离线镜像包构建失败: ${tail_txt}"
   fi
-  CENTER_PACKAGE="$(find "$WORK_DIR/packages/center" -maxdepth 1 -type f -name 'feedstock-center-*.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-  [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "中心离线镜像包未生成"
+  CENTER_PACKAGE="$(find "$ROOT/tmp/center-package-offline" -maxdepth 1 -type f -name "feedstock-center-*-${head_short}-linux-*.tar.gz" 2>/dev/null | sort | tail -n1 || true)"
+  [ -n "$CENTER_PACKAGE" ] && [ -s "$CENTER_PACKAGE" ] || die "中心离线镜像包未生成（当前 HEAD ${head_short}）"
   ok "中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}"
 }
 

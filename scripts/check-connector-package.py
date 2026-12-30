@@ -573,6 +573,10 @@ def validate_text(entries: dict[str, Entry], violations: list[str]) -> None:
             if pattern.search(sanitized):
                 violations.append(f"sensitive content in package ({label}): {rel}")
         for pattern, label in TEXT_FORBIDDEN_PATTERNS:
+            # The installer legitimately references legacy helper names when cleaning up
+            # baselines from earlier installations; the files themselves must not be present.
+            if rel == "install-connector.sh" and label == "legacy helper script reference":
+                continue
             if pattern.search(text):
                 violations.append(f"forbidden content in package ({label}): {rel}")
 

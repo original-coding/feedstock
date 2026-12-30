@@ -1088,7 +1088,7 @@ func buildSummary(input summaryInput) string {
 	lines = append(lines, "  启动连接器服务（setup 不会自动启动）：")
 	lines = append(lines, fmt.Sprintf("    feedstock-connector serve --config \"%s\"", input.layout.configPath))
 	lines = append(lines, "  本机接入（PAT 从文件读取，不进入命令行参数或日志）：")
-	lines = append(lines, fmt.Sprintf("    feedstock-connector ingest --config \"%s\" --request <request.json> --pat-file \"%s\"", input.layout.configPath, input.layout.patOutputFile))
+	lines = append(lines, fmt.Sprintf("    feedstock-connector-ingest --config \"%s\" --request <request.json> --pat-file \"%s\"", input.layout.configPath, input.layout.patOutputFile))
 	lines = append(lines, "  本地 MCP 客户端配置（HTTP 回环，无需 CA）：")
 	lines = append(lines, "    feedstock-connector mcp config --client")
 	lines = append(lines, "  如需浏览器/HTTPS 客户端信任部署 CA（MCP 不需要）：")

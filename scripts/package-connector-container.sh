@@ -126,7 +126,7 @@ WORK="$(mktemp -d "$OUT_DIR/.work.XXXXXX")"
 BUILD_SRC="$WORK/build-src"
 mkdir -p "$BUILD_SRC"
 git -C "$ROOT" archive --format=tar "$COMMIT" -- \
-  VERSION go.mod go.sum src docker/connector.Dockerfile \
+  VERSION go.mod go.sum src docker/connector.Dockerfile docker/connector-compose.yaml \
   scripts/build-connector-binaries.sh scripts/install-connector.sh \
   scripts/connector-container-package-files.txt | tar -xf - -C "$BUILD_SRC" \
   || die "导出已提交快照失败: ${COMMIT_SHORT}"

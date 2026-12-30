@@ -1,0 +1,115 @@
+// Command feedstock-connector is the connector operator binary.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/original-coding/feedstock/src/internal/connector/app"
+	"github.com/original-coding/feedstock/src/internal/connector/config"
+)
+
+const usage = `feedstock-connector
+
+Usage:
+  feedstock-connector serve --config <path>   start the connector HTTPS and local MCP listeners
+  feedstock-connector --version              show the release version
+  feedstock-connector --help                 show this help
+
+The serve command reads connector.json and listens on the configured HTTPS port; the
+local MCP listener binds 127.0.0.1:<mcp_listen_port> and serves only POST /mcp.
+`
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "serve":
+		return runServe(args[1:])
+	case "--version", "-V", "version":
+		fmt.Fprintf(os.Stdout, "feedstock-connector %s\n", releaseVersion())
+		return 0
+	case "--help", "-h", "help":
+		fmt.Fprint(os.Stdout, usage)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command: %s\n\n%s", args[0], usage)
+		return 2
+	}
+}
+
+func runServe(args []string) int {
+	configPath := ""
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--help" || arg == "-h":
+			fmt.Fprint(os.Stdout, "Usage: feedstock-connector serve --config <path>\n")
+			return 0
+		case arg == "--version" || arg == "-V":
+			fmt.Fprintf(os.Stdout, "feedstock-connector %s\n", releaseVersion())
+			return 0
+		case arg == "--config":
+			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
+				fmt.Fprintln(os.Stderr, "error: --config requires a path")
+				return 2
+			}
+			configPath = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--config="):
+			configPath = strings.TrimPrefix(arg, "--config=")
+			if configPath == "" {
+				fmt.Fprintln(os.Stderr, "error: --config requires a path")
+				return 2
+			}
+		case strings.HasPrefix(arg, "-"):
+			fmt.Fprintf(os.Stderr, "error: unknown argument: %s\n", arg)
+			return 2
+		default:
+			fmt.Fprintf(os.Stderr, "error: unexpected argument: %s\n", arg)
+			return 2
+		}
+	}
+	if configPath == "" {
+		fmt.Fprintln(os.Stderr, "error: --config <path> is required")
+		return 2
+	}
+	cfg, configErr := config.Load(configPath)
+	if configErr != nil {
+		fmt.Fprintf(os.Stderr, "error: %s\n", configErr.Error())
+		return 2
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	handle, err := app.Start(ctx, cfg, app.Options{Logger: logger})
+	if err != nil {
+		logger.Error("failed to start connector", "error", err.Error())
+		return 1
+	}
+	logger.Info("connector started")
+	<-ctx.Done()
+	logger.Info("connector stopping", "reason", "signal")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := handle.Close(shutdownCtx); err != nil && !errors.Is(err, context.Canceled) {
+		logger.Error("connector shutdown failed", "error", err.Error())
+		return 1
+	}
+	logger.Info("connector stopped")
+	return 0
+}

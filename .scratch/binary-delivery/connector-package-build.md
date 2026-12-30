@@ -18,3 +18,9 @@
 - 命令：`bash scripts/package-connector.sh --platform windows --rebuild --out-dir tmp/connector-package-check-win`
 - 结果：**PASS**；`feedstock-connector-0.2.0-6eeab6a5e-windows-x64.zip`，8,459,424 bytes（约 8.1 MiB），sha256 `4eb3e76f68d59bafa4fe57361eaf0694c21dd9c08aacb80715bf8b873e6b7f44`
 - 包内容检查：20 files, 20,006,452 bytes；PE/编码/禁止项/SHA256SUMS/RELEASE-INFO 通过，无 Node/JS/源码/实现文档。
+
+## 容器离线包构建
+
+- 命令：`bash scripts/package-connector-container.sh --rebuild --out-dir tmp/connector-container-package-check`
+- 结果：**PASS**；`feedstock-connector-0.2.0-6eeab6a5e-linux-amd64.tar.gz`，约 54 MiB（含预构建 Go 连接器镜像），sha256 `a0b8649570dfb1969c7e5b3a7e6f4884352b3c22f6d4a999c5000b854ff16893`
+- 包内容检查：12 files, 145,344,331 bytes；包门禁通过；镜像内检查无 Node/npm、非 root、三二进制可执行、CA 证书存在、`--version` 可运行。

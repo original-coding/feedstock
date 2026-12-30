@@ -582,6 +582,9 @@ def main() -> int:
         expect_eq(center_info.get("release_version"), center_release_version, "中心离线包发布版本与当前 HEAD 匹配")
         expect_eq(connector_info.get("release_version"), connector_release_version, "连接器容器包发布版本与当前 HEAD 匹配")
         expect_eq(center_info.get("image_db"), center_images.get("IMAGE_DB_NAME"), "中心离线包 RELEASE-INFO 数据库镜像")
+        expect_eq(center_info.get("pattern"), "offline-images", "中心离线包 RELEASE-INFO pattern")
+        expect_eq(center_info.get("image_center"), center_images.get("IMAGE_CENTER_NAME"), "中心离线包 RELEASE-INFO 中心镜像")
+        expect_eq(center_info.get("image_embedding"), center_images.get("IMAGE_EMBEDDING_NAME"), "中心离线包 RELEASE-INFO embedding 镜像")
         project_images = [
             f"{center_project}-center:{center_release_version}",
             f"{center_project}-embedding:{center_release_version}",

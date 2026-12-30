@@ -286,7 +286,11 @@ func TestInfoJSONAndConfigErrors(t *testing.T) {
 	}
 	cfgRaw, _ := os.ReadFile(fixture.ConfigPath)
 	writeTestFile(t, fixture.ConfigPath, strings.ReplaceAll(string(cfgRaw), `"software_version": "0.2.0-cfg",`, ""), 0o600)
+	payload = nil
 	res = runCLIWith(t, opts, "--home", fixture.Dir, "info", "--json")
+	if res.Code != 0 {
+		t.Fatalf("info without software_version: code=%d err=%q", res.Code, res.Err)
+	}
 	_ = json.Unmarshal([]byte(res.Out), &payload)
 	if payload["source_version"] != "unknown" {
 		t.Errorf("source_version fallback to unknown = %v", payload["source_version"])
@@ -422,5 +426,36 @@ func TestContainerStatusOnlineUsesHostMappedCA(t *testing.T) {
 	}
 	if atomic.LoadInt32(&calls) != 1 {
 		t.Errorf("expected one center query, got %d", calls)
+	}
+}
+
+func TestInfoAndMCPConfigRejectInvalidNonPortConfig(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	opts := Options{Env: baseTestEnv(t, home)}
+
+	// Unknown field: invalid config.
+	cfg := defaultConfigMap(19443)
+	cfg["unknown_field"] = true
+	rawCfg, _ := json.MarshalIndent(cfg, "", "  ")
+	writeTestFile(t, fixture.ConfigPath, string(rawCfg), 0o600)
+	for _, cmd := range [][]string{{"info", "--json"}, {"mcp", "config", "--json"}} {
+		args := append([]string{"--home", fixture.Dir}, cmd...)
+		res := runCLIWith(t, opts, args...)
+		if res.Code != 2 || res.Out != "" || !strings.Contains(res.Err, "配置") {
+			t.Errorf("invalid config %v: code=%d out=%q err=%q", cmd, res.Code, res.Out, res.Err)
+		}
+	}
+	// Missing required field (credential): invalid config.
+	delete(cfg, "unknown_field")
+	delete(cfg, "credential")
+	rawCfg, _ = json.MarshalIndent(cfg, "", "  ")
+	writeTestFile(t, fixture.ConfigPath, string(rawCfg), 0o600)
+	for _, cmd := range [][]string{{"info", "--json"}, {"mcp", "config", "--json"}} {
+		args := append([]string{"--home", fixture.Dir}, cmd...)
+		res := runCLIWith(t, opts, args...)
+		if res.Code != 2 || res.Out != "" {
+			t.Errorf("missing credential %v: code=%d out=%q err=%q", cmd, res.Code, res.Out, res.Err)
+		}
 	}
 }

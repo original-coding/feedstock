@@ -809,3 +809,112 @@ func TestMCPConfigContainerMapping(t *testing.T) {
 		t.Errorf("container instructions = %q", instr)
 	}
 }
+
+func TestInstallValidityAndEnvTolerance(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	opts := Options{Env: baseTestEnv(t, home)}
+
+	// INSTALL_DIR mismatch is rejected.
+	envRaw, _ := os.ReadFile(fixture.EnvPath)
+	writeTestFile(t, fixture.EnvPath, strings.ReplaceAll(string(envRaw), "INSTALL_DIR="+fixture.Dir, "INSTALL_DIR=/somewhere/else"), 0o644)
+	res := runCLIWith(t, opts, "--home", fixture.Dir, "status", "--json")
+	if res.Code != 2 || res.Out != "" || !strings.Contains(res.Err, "INSTALL_DIR") {
+		t.Errorf("INSTALL_DIR mismatch: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	res = runCLIWith(t, opts, "--home", fixture.Dir, "start")
+	if res.Code != 2 || !strings.Contains(res.Err, "INSTALL_DIR") {
+		t.Errorf("start with INSTALL_DIR mismatch: code=%d err=%q", res.Code, res.Err)
+	}
+	if _, err := os.Lstat(fixture.PidFile); err == nil {
+		t.Errorf("rejected start wrote a pid file")
+	}
+	writeTestFile(t, fixture.EnvPath, string(envRaw), 0o644)
+
+	// BOM + CRLF + quoted values are tolerated.
+	bomEnv := "\ufeff# comment\r\nINSTALL_FORMAT=1\r\nINSTALL_KIND=\"standalone\"\r\nINSTALL_DIR=\"" + fixture.Dir + "\"\r\nCONNECTOR_DATA_DIR=\"" + fixture.DataDir + "\"\r\nCONNECTOR_PORT=\"19777\"\r\nSOURCE_VERSION='3.0.0'\r\n"
+	writeTestFile(t, fixture.EnvPath, bomEnv, 0o644)
+	res = runCLIWith(t, opts, "--home", fixture.Dir, "info", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, `"source_version": "3.0.0"`) {
+		t.Errorf("BOM/CRLF/quoted install.env: code=%d out=%s err=%s", res.Code, res.Out, res.Err)
+	}
+	writeTestFile(t, fixture.EnvPath, string(envRaw), 0o644)
+
+	// Missing install.env or bad format produce exit 2 with actionable messages.
+	writeTestFile(t, fixture.EnvPath, "INSTALL_FORMAT=2\nINSTALL_KIND=standalone\n", 0o644)
+	res = runCLIWith(t, opts, "--home", fixture.Dir, "status", "--json")
+	if res.Code != 2 || !strings.Contains(res.Err, "INSTALL_FORMAT") {
+		t.Errorf("bad INSTALL_FORMAT: code=%d err=%q", res.Code, res.Err)
+	}
+	writeTestFile(t, fixture.EnvPath, "INSTALL_FORMAT=1\nINSTALL_KIND=weird\n", 0o644)
+	res = runCLIWith(t, opts, "--home", fixture.Dir, "status", "--json")
+	if res.Code != 2 || !strings.Contains(res.Err, "INSTALL_KIND") {
+		t.Errorf("bad INSTALL_KIND: code=%d err=%q", res.Code, res.Err)
+	}
+	writeTestFile(t, fixture.EnvPath, string(envRaw), 0o644)
+
+	// HOME/XDG unset without --home errors with a --home hint.
+	noHomeEnv := []string{"PATH=" + os.Getenv("PATH")}
+	res = runCLIWith(t, Options{Env: noHomeEnv}, "status")
+	if res.Code != 2 || !strings.Contains(res.Err, "--home") {
+		t.Errorf("HOME unset: code=%d err=%q", res.Code, res.Err)
+	}
+	// --home works without HOME/XDG.
+	res = runCLIWith(t, Options{Env: noHomeEnv}, "--home", fixture.Dir, "info", "--json")
+	if res.Code != 0 {
+		t.Errorf("--home without HOME failed: code=%d err=%q", res.Code, res.Err)
+	}
+}
+
+func TestUseRejectsSymlinkPointerWrites(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	opts := Options{Env: baseTestEnv(t, home)}
+	ptrDir := filepath.Join(home, ".config", "feedstock-connector")
+	ptr := filepath.Join(ptrDir, "current")
+	target := filepath.Join(t.TempDir(), "target")
+	writeTestFile(t, target, "/original\n", 0o600)
+	if err := os.MkdirAll(ptrDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, ptr); err != nil {
+		t.Fatal(err)
+	}
+	res := runCLIWith(t, opts, "use", fixture.Dir)
+	if res.Code != 2 || !strings.Contains(res.Err, "符号链接") {
+		t.Errorf("use with symlink pointer: code=%d err=%q", res.Code, res.Err)
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "/original\n" {
+		t.Errorf("symlink target modified: %q", raw)
+	}
+	// Symlink pointer directory is also rejected.
+	os.Remove(ptr)
+	os.RemoveAll(ptrDir)
+	realDir := filepath.Join(t.TempDir(), "real")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, ptrDir); err != nil {
+		t.Fatal(err)
+	}
+	res = runCLIWith(t, opts, "use", fixture.Dir)
+	if res.Code != 2 || !strings.Contains(res.Err, "符号链接") {
+		t.Errorf("use with symlink pointer dir: code=%d err=%q", res.Code, res.Err)
+	}
+}
+
+func TestIngestStdinPassthrough(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	toolDir := filepath.Join(t.TempDir(), "cli")
+	writeAgentStub(t, toolDir, "feedstock-connector-ingest", 0)
+	opts := Options{
+		Env:          baseTestEnv(t, home, "AGENT_STDIN_ECHO=1"),
+		AgentToolDir: toolDir,
+		IO:           IO{Stdin: strings.NewReader("payload-from-stdin")},
+	}
+	res := runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--request", "-")
+	if res.Code != 0 || !strings.Contains(res.Out, "payload-from-stdin") {
+		t.Errorf("ingest stdin passthrough: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+}

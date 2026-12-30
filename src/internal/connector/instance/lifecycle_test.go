@@ -1,6 +1,7 @@
 package instance
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -281,5 +282,128 @@ func TestContainerLifecycle(t *testing.T) {
 	res = runCLIWith(t, opts, "--home", fixture.Dir, "logs")
 	if res.Code != 1 || !strings.Contains(res.Err, "Docker") {
 		t.Errorf("logs without Docker: code=%d err=%q", res.Code, res.Err)
+	}
+}
+
+func TestControlEntryWrapperLifecycle(t *testing.T) {
+	home := t.TempDir()
+	listenPort := freePort(t)
+	mcpPort := freePort(t)
+	for mcpPort == listenPort {
+		mcpPort = freePort(t)
+	}
+	fixture := newInstall(t, installSpec{listenPort: listenPort, mcpPort: mcpPort})
+	listenOn(t, listenPort)
+	listenOn(t, mcpPort)
+	script := writeFakeConnector(t, t.TempDir())
+	env := baseTestEnv(t, home,
+		"FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1",
+		"FEEDSTOCK_CONNECTOR_INSTALL_DIR="+fixture.Dir,
+	)
+	opts := Options{Env: env, ConnectorBinary: script}
+
+	res := runCLIWith(t, opts, "start")
+	if res.Code != 0 || !strings.Contains(res.Out, "已启动") {
+		t.Fatalf("control start: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	pid, ok := readPidFile(fixture.PidFile)
+	if !ok {
+		t.Fatalf("control start did not write pid")
+	}
+	res = runCLIWith(t, opts, "status", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, `"process_state": "running"`) {
+		t.Errorf("control status: code=%d out=%s", res.Code, res.Out)
+	}
+	res = runCLIWith(t, opts, "logs", "--lines", "5")
+	if res.Code != 0 || !strings.Contains(res.Out, "connector listening") {
+		t.Errorf("control logs: code=%d out=%q", res.Code, res.Out)
+	}
+	res = runCLIWith(t, opts, "stop")
+	if res.Code != 0 || !strings.Contains(res.Out, "已停止") {
+		t.Errorf("control stop: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	if alive, _ := probeProcess(pid); alive {
+		t.Errorf("control stop did not terminate process")
+	}
+	res = runCLIWith(t, opts, "uninstall", "--yes")
+	if res.Code != 0 || !strings.Contains(res.Out, "卸载完成") {
+		t.Errorf("control uninstall: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	if _, err := os.Stat(fixture.DataDir); err != nil {
+		t.Errorf("control uninstall removed data: %v", err)
+	}
+	if _, err := os.Stat(fixture.Control); err == nil {
+		t.Errorf("control uninstall left control entry")
+	}
+}
+
+func TestStopDoesNotKillOtherInstanceConnector(t *testing.T) {
+	home := t.TempDir()
+	a := newInstall(t, installSpec{})
+	b := newInstall(t, installSpec{})
+	script := writeFakeConnector(t, t.TempDir())
+	bPID := spawnScript(t, script, "serve", "--config", b.ConfigPath)
+	writePidFile(a.PidFile, bPID)
+	opts := Options{Env: baseTestEnv(t, home)}
+	res := runCLIWith(t, opts, "--home", a.Dir, "status", "--json")
+	if res.Code != 0 || !strings.Contains(res.Out, `"process_state": "stopped"`) {
+		t.Errorf("other-instance pid should report stopped: code=%d out=%s", res.Code, res.Out)
+	}
+	res = runCLIWith(t, opts, "--home", a.Dir, "stop")
+	if res.Code != 0 || !strings.Contains(res.Out, "未终止该进程") {
+		t.Errorf("stop other-instance pid: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if alive, _ := probeProcess(bPID); !alive {
+		t.Errorf("stop killed another instance's connector process")
+	}
+}
+
+func TestLogsFollow(t *testing.T) {
+	home := t.TempDir()
+	fixture := newInstall(t, installSpec{})
+	if err := os.MkdirAll(fixture.LogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, fixture.OutLog, "line1\n", 0o644)
+	var out, errBuf syncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(ctx, []string{"--home", fixture.Dir, "logs", "--lines", "1", "-f"}, Options{
+			Env:         baseTestEnv(t, home),
+			IO:          IO{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errBuf},
+			StdinIsTTY:  boolPtr(false),
+			StdoutIsTTY: boolPtr(false),
+		})
+	}()
+	waitFor := func(needle string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(out.String(), needle) {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+		t.Fatalf("logs follow did not output %q; got %q err=%q", needle, out.String(), errBuf.String())
+	}
+	waitFor("line1")
+	f, err := os.OpenFile(fixture.OutLog, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("line2\n")
+	_ = f.Close()
+	waitFor("line2")
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("logs follow exit = %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("logs follow did not stop on context cancellation")
 	}
 }

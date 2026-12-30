@@ -40,6 +40,36 @@ func loadStrictConfig(inst *Instance) (*config.Config, *CLIError) {
 	return cfg, nil
 }
 
+// portOnlyConfigError reports whether a config validation failure is limited to
+// listen_port / mcp_listen_port issues, which info and mcp config fall back on
+// (the documented port fallback to install.env / defaults). Any other invalid
+// configuration is still rejected with exit code 2.
+func portOnlyConfigError(err *config.Error) bool {
+	if err == nil || len(err.Issues) == 0 {
+		return false
+	}
+	for _, issue := range err.Issues {
+		switch issue.Field {
+		case "listen_port", "mcp_listen_port", "software_version":
+			// Documented fallbacks: listen_port -> install.env/default,
+			// mcp_listen_port -> derived, software_version -> unknown.
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// validateOfflineConfig rejects connector.json files that are invalid for
+// reasons other than the documented port fallback.
+func validateOfflineConfig(inst *Instance) *CLIError {
+	_, cfgErr := config.Load(inst.ConfigPath)
+	if cfgErr == nil || portOnlyConfigError(cfgErr) {
+		return nil
+	}
+	return configErr("连接器配置无效："+cfgErr.Error(), "请重新运行：feedstock-connector setup")
+}
+
 // rawConfig is a lenient view of connector.json used by info and mcp config,
 // which need to report/derive ports even when full config validation fails.
 type rawConfig struct {

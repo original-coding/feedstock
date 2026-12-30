@@ -17,6 +17,7 @@ type windowsProcess struct {
 const (
 	controlEntryEnv      = "FEEDSTOCK_CONNECTOR_CONTROL_ENTRY"
 	controlInstallDirEnv = "FEEDSTOCK_CONNECTOR_INSTALL_DIR"
+	bootstrapEnv         = "FEEDSTOCK_CONNECTOR_BOOTSTRAP"
 )
 
 // ttyReader reports whether r is an interactive terminal.

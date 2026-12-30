@@ -3,6 +3,7 @@ package instance
 import (
 	"context"
 	"crypto/tls"
+	"github.com/original-coding/feedstock/src/internal/connector/config"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -161,6 +162,10 @@ func CollectInfo(inst *Instance) (*InfoJSON, *CLIError) {
 	if rawErr != nil {
 		return nil, rawErr
 	}
+	strictCfg, strictErr := config.Load(inst.ConfigPath)
+	if strictErr != nil && !portOnlyConfigError(strictErr) {
+		return nil, configErr("连接器配置无效："+strictErr.Error(), "请重新运行：feedstock-connector setup")
+	}
 	info := &InfoJSON{
 		InstallFormat: 1,
 		InstallKind:   inst.Kind,
@@ -171,6 +176,9 @@ func CollectInfo(inst *Instance) (*InfoJSON, *CLIError) {
 		ControlEntry:  inst.ControlEntry,
 		SourceVersion: inst.SourceVersion,
 	}
+	if strictErr == nil && strictCfg != nil {
+		info.CenterURL = strictCfg.CenterURL
+	}
 	if info.SourceVersion == "" {
 		if value, ok := raw.rawString("software_version"); ok {
 			info.SourceVersion = strings.TrimSpace(value)
@@ -179,7 +187,10 @@ func CollectInfo(inst *Instance) (*InfoJSON, *CLIError) {
 	if info.SourceVersion == "" {
 		info.SourceVersion = "unknown"
 	}
-	if port, portErr := resolveMCPPort(inst, raw); portErr == nil {
+	if strictErr == nil && strictCfg != nil {
+		url := fmt.Sprintf("http://127.0.0.1:%d/mcp", strictCfg.MCPListenPort)
+		info.MCPURL = &url
+	} else if port, portErr := resolveMCPPort(inst, raw); portErr == nil {
 		url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
 		info.MCPURL = &url
 	}

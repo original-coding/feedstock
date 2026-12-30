@@ -44,6 +44,9 @@ func RunMCPConfig(inst *Instance, mode string) (string, *CLIError) {
 	if rawErr != nil {
 		return "", rawErr
 	}
+	if cfgErr := validateOfflineConfig(inst); cfgErr != nil {
+		return "", cfgErr
+	}
 	pat, patErr := readPATFile(inst.PATFile)
 	if patErr != nil {
 		return "", patErr

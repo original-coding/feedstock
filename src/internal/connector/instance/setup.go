@@ -14,8 +14,112 @@ import (
 const setupHintLine = "示例：feedstock-connector setup --non-interactive --username <用户> --password-file <文件> --ca-fingerprint <指纹>"
 
 // setupManagedFlags are managed by the instance layout/installer and rejected
-// before any setup work happens.
+// before any setup work happens. Bootstrap mode (installers and container
+// one-shot setup, FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 or the hidden __setup
+// subcommand) may pass them to the setup package.
 var setupManagedFlags = []string{"--install-dir", "--config", "--secrets-dir", "--storage-dir", "--listen-port"}
+
+// runBootstrapSetup runs setup for an installation that does not exist yet (or
+// inside a container where /data has no install.env). It forwards all setup
+// arguments (including layout flags) to the setup package and, when an
+// install.env can be located next to the target data directory, syncs MCP_PORT
+// after a successful setup. No service is started or stopped here: installers
+// own service lifecycle.
+func (c *runContext) runBootstrapSetup(args []string) int {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	for _, arg := range args {
+		if arg == "--help" || arg == "-h" {
+			if runner := c.setupRunner(); runner != nil {
+				return runner(c.ctx, SetupRequest{
+					Args:        []string{"--help"},
+					IO:          c.io(),
+					Env:         c.baseEnv(),
+					StdinIsTTY:  c.stdinIsTTY(),
+					StdoutIsTTY: c.stdoutIsTTY(),
+				})
+			}
+			fmt.Fprint(c.opts.Stdout, setupConciseHelp())
+			return 0
+		}
+	}
+	runner := c.setupRunner()
+	if runner == nil {
+		return printCLIError(c.opts.Stderr, runtimeErr("setup 命令不可用（未接入 setup 实现）", "请重新安装连接器，或联系运维检查主命令集成。"))
+	}
+	rc := runner(c.ctx, SetupRequest{
+		Args:        args,
+		IO:          c.io(),
+		Env:         c.baseEnv(),
+		StdinIsTTY:  c.stdinIsTTY(),
+		StdoutIsTTY: c.stdoutIsTTY(),
+	})
+	if rc == 0 {
+		c.syncMCPPortAfterBootstrap(args)
+	}
+	return rc
+}
+
+// parseBootstrapPaths extracts the data directory and config path from setup
+// arguments used by installers.
+func parseBootstrapPaths(args []string) (dataDir, configPath string) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		take := func(flag string) (string, bool) {
+			if arg == flag {
+				if i+1 < len(args) && args[i+1] != "" && !strings.HasPrefix(args[i+1], "--") {
+					return args[i+1], true
+				}
+				return "", false
+			}
+			if strings.HasPrefix(arg, flag+"=") {
+				value := strings.TrimPrefix(arg, flag+"=")
+				return value, value != ""
+			}
+			return "", false
+		}
+		if value, ok := take("--config"); ok {
+			configPath = value
+			continue
+		}
+		if value, ok := take("--install-dir"); ok {
+			dataDir = value
+		}
+	}
+	if configPath != "" && dataDir == "" {
+		dataDir = filepath.Dir(configPath)
+	}
+	if dataDir != "" && configPath == "" {
+		configPath = filepath.Join(dataDir, "connector.json")
+	}
+	return dataDir, configPath
+}
+
+func (c *runContext) syncMCPPortAfterBootstrap(args []string) {
+	dataDir, configPath := parseBootstrapPaths(args)
+	if dataDir == "" || configPath == "" {
+		return
+	}
+	// Host installers place install.env next to data/; inside a container the
+	// /data mount has no install.env and the sync is skipped.
+	installEnv := filepath.Join(filepath.Dir(dataDir), "install.env")
+	if !fileExistsRegular(installEnv) {
+		return
+	}
+	values, err := readEnvFile(installEnv)
+	if err != nil {
+		return
+	}
+	inst := &Instance{
+		DataDir:       dataDir,
+		ConfigPath:    configPath,
+		EnvPath:       installEnv,
+		Env:           values,
+		ConnectorPort: strings.TrimSpace(values["CONNECTOR_PORT"]),
+	}
+	c.syncMCPPort(inst)
+}
 
 // runSetup implements `setup [args...]` through the instance control entry:
 // reject managed layout flags, stop the service when needed, delegate the
@@ -130,11 +234,17 @@ func (c *runContext) runContainerSetup(ctx context.Context, inst *Instance, args
 			dockerArgs = append(dockerArgs, "-it")
 		}
 		dockerArgs = append(dockerArgs,
+			"-e", bootstrapEnv+"=1",
 			"--user", inst.ConnectorUID+":"+inst.HostGID,
 			"-v", inst.DataDir+":/data",
 			inst.ConnectorImage,
 			"setup", "--install-dir", "/data", "--listen-port", inst.ConnectorPort,
 		)
+		if !hasArgFlag(forwarded, "--mcp-port") {
+			if mcpPort, ok := parsePortString(inst.MCPPort); ok {
+				dockerArgs = append(dockerArgs, "--mcp-port", itoa(mcpPort))
+			}
+		}
 		dockerArgs = append(dockerArgs, forwarded...)
 		rc = c.runStreamingCommand(ctx, docker, dockerArgs, c.dockerEnv(), interactive)
 	}
@@ -286,6 +396,16 @@ func (c *runContext) runStreamingCommand(ctx context.Context, name string, args 
 	}
 	fmt.Fprintf(c.opts.Stderr, "错误：无法执行命令：%s\n", err.Error())
 	return 1
+}
+
+// hasArgFlag reports whether args contain flag (exact or flag=value form).
+func hasArgFlag(args []string, flag string) bool {
+	for _, arg := range args {
+		if arg == flag || strings.HasPrefix(arg, flag+"=") {
+			return true
+		}
+	}
+	return false
 }
 
 func setupConciseHelp() string {

@@ -41,6 +41,10 @@ func (c *runContext) fail(err *CLIError) int {
 	return printCLIError(c.opts.Stderr, err)
 }
 
+func (c *runContext) bootstrapMode() bool {
+	return envTruthy(c.env.Get(bootstrapEnv))
+}
+
 func (c *runContext) isKnownCommand(cmd string) bool {
 	switch cmd {
 	case "status", "info", "setup", "start", "stop", "restart", "ingest", "download", "mcp", "ca", "logs", "uninstall", "help":
@@ -171,7 +175,19 @@ func (c *runContext) runGlobal(ctx context.Context, args []string) int {
 	if scanErr != nil {
 		return c.fail(scanErr)
 	}
+	bootstrap := c.bootstrapMode()
 	if scanned.help {
+		if cmd == "setup" && bootstrap {
+			if runner := c.setupRunner(); runner != nil {
+				return runner(c.ctx, SetupRequest{
+					Args:        []string{"--help"},
+					IO:          c.io(),
+					Env:         c.baseEnv(),
+					StdinIsTTY:  c.stdinIsTTY(),
+					StdoutIsTTY: c.stdoutIsTTY(),
+				})
+			}
+		}
 		fmt.Fprint(c.opts.Stdout, commandHelp(cmd))
 		return 0
 	}
@@ -191,6 +207,13 @@ func (c *runContext) runGlobal(ctx context.Context, args []string) int {
 	}
 	if cmd == "use" {
 		return c.handleUse(scanned.args)
+	}
+	// Bootstrap mode: installers and container one-shot setup invoke the binary
+	// directly before an installation exists (no install.env). In this mode
+	// setup accepts layout flags (--install-dir/--listen-port/--mcp-port/...)
+	// and bypasses instance resolution; all other commands keep normal rules.
+	if cmd == "setup" && bootstrap {
+		return c.runBootstrapSetup(scanned.args)
 	}
 	// Validate command arguments before resolving the instance.
 	prepared, prepErr := c.prepareCommand(cmd, scanned.args, jsonFlag, false)
@@ -287,6 +310,17 @@ func runControl(ctx context.Context, installDir string, args []string, opts Opti
 		return c.fail(scanErr)
 	}
 	if scanned.help {
+		if cmd == "setup" {
+			if runner := c.setupRunner(); runner != nil {
+				return runner(c.ctx, SetupRequest{
+					Args:        []string{"--help"},
+					IO:          c.io(),
+					Env:         c.baseEnv(),
+					StdinIsTTY:  c.stdinIsTTY(),
+					StdoutIsTTY: c.stdoutIsTTY(),
+				})
+			}
+		}
 		fmt.Fprint(c.opts.Stdout, commandHelp(cmd))
 		return 0
 	}

@@ -15,11 +15,12 @@ func (c *runContext) setupRunner() SetupFunc {
 	return func(ctx context.Context, req SetupRequest) int {
 		opts := []setup.Option{
 			setup.WithIO(req.IO.Stdin, req.IO.Stdout, req.IO.Stderr),
-			setup.WithDataDir(req.Instance.DataDir),
-			setup.WithInstallEnvPath(req.Instance.EnvPath),
 			setup.WithEnv(req.Env),
 			setup.WithStdinTTY(req.StdinIsTTY),
 			setup.WithContext(ctx),
+		}
+		if req.Instance != nil {
+			opts = append(opts, setup.WithDataDir(req.Instance.DataDir), setup.WithInstallEnvPath(req.Instance.EnvPath))
 		}
 		if c.opts.Version != "" {
 			opts = append(opts, setup.WithReleaseVersion(c.opts.Version))
@@ -36,11 +37,12 @@ func (c *runContext) caRunner() CAFunc {
 	return func(ctx context.Context, req CARequest) int {
 		opts := []setup.Option{
 			setup.WithIO(req.IO.Stdin, req.IO.Stdout, req.IO.Stderr),
-			setup.WithDataDir(req.Instance.DataDir),
-			setup.WithInstallEnvPath(req.Instance.EnvPath),
 			setup.WithEnv(req.Env),
 			setup.WithStdinTTY(req.StdinIsTTY),
 			setup.WithContext(ctx),
+		}
+		if req.Instance != nil {
+			opts = append(opts, setup.WithDataDir(req.Instance.DataDir), setup.WithInstallEnvPath(req.Instance.EnvPath))
 		}
 		if c.opts.Version != "" {
 			opts = append(opts, setup.WithReleaseVersion(c.opts.Version))

@@ -159,6 +159,10 @@ func Run(ctx context.Context, args []string, opts Options) int {
 		installDir := env.Get(controlInstallDirEnv)
 		return runControl(ctx, installDir, args, opts)
 	}
+	if len(args) > 0 && args[0] == "__setup" {
+		c := newRunContext(ctx, opts, false)
+		return c.runBootstrapSetup(args[1:])
+	}
 	if len(args) > 0 && args[0] == "__control" {
 		installDir, rest, err := parseHiddenControlArgs(args[1:], env)
 		if err != nil {

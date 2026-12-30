@@ -2139,8 +2139,23 @@ def run(ctx: Ctx) -> int:
         gid = gd.get("grant_id")
         expect_eq(gd.get("state"), "pending", "申请后状态 pending")
         expect_eq(gd.get("action"), "fetch_raw", "grant action")
-        expect_eq(gd.get("subject"), {"type": "user", "id": bob_id}, "grant subject")
-        expect_eq(gd.get("resources"), [{"type": "file", "id": report_id}], "grant resources")
+        gsub = gd.get("subject") or {}
+        expect_eq(gsub.get("type"), "user", "grant subject.type")
+        expect_eq(gsub.get("id"), bob_id, "grant subject.id")
+        expect_eq(gsub.get("username"), "bob", "grant subject.username")
+        expect_eq(gsub.get("display_name"), ctx.users["bob"]["display_name"], "grant subject.display_name")
+        gres = gd.get("resources") or []
+        expect_eq(len(gres), 1, "grant resources count")
+        first_res = gres[0] if gres else {}
+        expect_eq(first_res.get("type"), "file", "grant resource.type")
+        expect_eq(first_res.get("id"), report_id, "grant resource.id")
+        expect_eq(first_res.get("project_id"), ctx.projects["weekly"]["project_id"], "grant resource.project_id")
+        expect_eq(first_res.get("project_name"), "运营周会", "grant resource.project_name")
+        expect_eq(first_res.get("file_path"), "收入/周报.md", "grant resource.file_path")
+        expect_eq(first_res.get("classification"), "L2", "grant resource.classification")
+        expect_eq((first_res.get("owner") or {}).get("user_id"), alice_id, "grant resource.owner")
+        expect_eq(gd.get("requested_days"), 90, "grant requested_days")
+        expect_eq((gd.get("created_by") or {}).get("user_id"), bob_id, "grant created_by")
         expect(bool(gd.get("purpose")), "grant purpose")
         # pending 过期时间约 7 天。
         pend_days = (parse_iso(gd["expires_at"]) - now_utc()).total_seconds() / 86400
@@ -2427,7 +2442,12 @@ def run(ctx: Ctx) -> int:
         gd = g.data or {}
         ggid = gd.get("grant_id")
         expect_eq(gd.get("state"), "pending", "组授权创建后 pending")
-        expect_eq(gd.get("subject"), {"type": "group", "id": gid}, "组授权 subject")
+        gsub2 = gd.get("subject") or {}
+        expect_eq(gsub2.get("type"), "group", "组授权 subject.type")
+        expect_eq(gsub2.get("id"), gid, "组授权 subject.id")
+        expect_eq(gsub2.get("display_name"), "运营组", "组授权 subject.display_name")
+        expect_eq(gd.get("requested_days"), 30, "组授权 requested_days")
+        expect_eq((gd.get("created_by") or {}).get("user_id"), alice_id, "组授权 created_by")
         expect_audit(ctx, ctx.c["alice"], "grant.create", action="grant.create", resource_id=ggid)
         ap = ctx.c["alice"].call("POST", "/grants/approve", query={"grant_id": ggid})
         expect_status(ap, 200, label="approve group grant")

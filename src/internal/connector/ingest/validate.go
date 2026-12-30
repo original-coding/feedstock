@@ -2,6 +2,7 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -119,6 +120,9 @@ func ParseRequest(raw []byte) (*Request, *apperr.Error) {
 	if !ok {
 		return nil, invalidSnapshot(apperr.FieldError{Field: "schema_version", Message: "is required"})
 	}
+	if bytes.Equal(bytes.TrimSpace(schemaRaw), []byte("null")) {
+		return nil, invalidSnapshot(apperr.FieldError{Field: "schema_version", Message: `must be the string "1"`})
+	}
 	var schemaVersion string
 	if err := json.Unmarshal(schemaRaw, &schemaVersion); err != nil {
 		return nil, invalidSnapshot(apperr.FieldError{Field: "schema_version", Message: `must be the string "1"`})
@@ -197,6 +201,8 @@ func ParseRequest(raw []byte) (*Request, *apperr.Error) {
 	}
 
 	if value, ok := projectFields["tags"]; !ok {
+		issues = append(issues, apperr.FieldError{Field: "project.tags", Message: "must be an array"})
+	} else if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 		issues = append(issues, apperr.FieldError{Field: "project.tags", Message: "must be an array"})
 	} else if err := json.Unmarshal(value, &project.Tags); err != nil {
 		issues = append(issues, apperr.FieldError{Field: "project.tags", Message: "must be an array"})

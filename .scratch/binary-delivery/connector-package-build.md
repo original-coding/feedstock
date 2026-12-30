@@ -12,3 +12,9 @@
 - 三二进制均为 `CGO_ENABLED=0`、静态链接；主二进制包含 serve/setup/CA/全局 CLI/实例控制/health。
 
 基线 Node 包对照：Linux 连接器包约 132 MB（Node 运行时约 120 MB），压缩包约 49 MB。本产物为同功能 Go 三二进制的最小包。
+
+## Windows 包构建
+
+- 命令：`bash scripts/package-connector.sh --platform windows --rebuild --out-dir tmp/connector-package-check-win`
+- 结果：**PASS**；`feedstock-connector-0.2.0-6eeab6a5e-windows-x64.zip`，8,459,424 bytes（约 8.1 MiB），sha256 `4eb3e76f68d59bafa4fe57361eaf0694c21dd9c08aacb80715bf8b873e6b7f44`
+- 包内容检查：20 files, 20,006,452 bytes；PE/编码/禁止项/SHA256SUMS/RELEASE-INFO 通过，无 Node/JS/源码/实现文档。

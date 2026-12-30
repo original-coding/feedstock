@@ -1863,7 +1863,8 @@ def main() -> int:
                                                  env_overrides={"CONNECTOR_CA_TRUST_ROOT": str(trusted_root)})
         assert_rc(reinstall_proc, 0, "从保留 data/ 重装")
         rout = (reinstall_proc.stdout or "") + "\n" + (reinstall_proc.stderr or "")
-        expect("系统信任" in rout and "已信任" in rout, "重装（fake root 已信任）应报告系统信任已信任")
+        expect("系统信任" in rout and ("已受系统信任" in rout or "已信任" in rout),
+               "重装（fake root 已信任）应报告系统信任已受信任")
         expect_eq(H.env_get(connector_install / "install.env", "CA_TRUST_STATE"), "trusted",
                   "重装（fake root 已信任）CA_TRUST_STATE 应为 trusted")
         expect_eq(H.env_get(connector_install / "install.env", "MCP_PORT"), str(args.mcp_port),

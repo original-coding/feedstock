@@ -24,7 +24,7 @@
 | 连接器三二进制构建 | `bash scripts/build-connector-binaries.sh` | Linux/Windows x64 `CGO_ENABLED=0` 构建、版本/commit 注入、失败不留半成品 |
 | 连接器包与内容门禁 | `bash scripts/package-connector.sh` + `bash tests/connector/test-package-content.sh` | Linux 独立包/Windows zip：三二进制、`RELEASE-INFO`、`SHA256SUMS`、`sha256sum -c`、禁止项（Node/源码/实现文档/旧 helper/`skills/`）、体积；`--smoke` 真实接入冒烟 |
 | 容器离线包 | `bash scripts/package-connector-container.sh` + `bash tests/connector/test-package-content.sh` | Go 多阶段镜像、入口/非 root/无 Node、离线镜像与包清单、`RELEASE-INFO`/`SHA256SUMS` |
-| 安装器与 Windows 静态 | `bash tests/connector/test-standalone-install.sh`、`bash tests/connector/test-container-install.sh`、`bash tests/connector/test-windows-files.sh` | 独立包/容器包安装/升级/卸载、全局 CLI 与指针、`.ingest-tmp`、`mcp config`/`download`、Windows 包结构/PE/编码/转发链/安装器与卸载器静态契约（stub Docker/fake 命令，不触碰真实栈与宿主信任） |
+| 安装器与 Windows 静态 | `bash tests/connector/test-standalone-install.sh`、`bash tests/connector/test-container-install.sh`、`bash tests/connector/test-windows-files.sh` | 独立包/容器包安装/升级/卸载、全局 CLI 与指针、`.ingest-tmp`、`mcp config`/`download`、Windows 包资产与安装器/卸载器静态契约（独立包用真实包+fake 中心；容器包用真实 Docker+fake 中心+隔离项目/目录/端口；系统信任 fake root/命令；不触碰开发栈、人工验收环境与宿主信任） |
 | 中心信任与 SKILL 包 | `bash tests/connector/test-center-ca-trust.sh`、`bash tests/connector/test-skill-package.sh` | 中心安装器信任分支（fake root/PATH）；SKILL 独立包结构、内容与校验 |
 | 中心 Go/集成测试 | `PG_PORT=55439 bash tests/center/run.sh -count=1 ./...`（或 `bash tests/center/run.sh`） | 中心 API、权限/审批/审计、人读名称增补（可见性/隐藏资源不泄露）、检索、迁移与集成 |
 | 契约与生成物 | `bash scripts/contract-check.sh` | OpenAPI/JSON Schema 校验、SDK 生成物无漂移、跨语言快照向量 |

@@ -510,11 +510,11 @@ bash scripts/build-connector-binaries.sh   # 三二进制 → tmp/connector-bina
 bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli/... ./src/cmd/feedstock-connector/... -count=1
 # 覆盖：配置/校验/存储与恢复/接入/取数/心跳/本地 MCP/超时与脱敏、setup/CA/信任、全局 CLI/实例控制、agent 实例与直跑模式
 
-# 安装器、包内容、Windows 静态、系统信任与 SKILL 包（仓库根；不访问网络、不触碰真实栈/人工验收环境）
+# 安装器、包内容、Windows 静态、系统信任与 SKILL 包（仓库根；独立包用真实包+fake 中心，容器测试用真实 Docker+fake 中心+隔离项目/目录/端口；系统信任 fake root/命令；不触碰开发栈/人工验收环境与宿主信任）
 bash tests/connector/test-center-ca-trust.sh   # 中心安装器信任分支（fake root/命令）
 bash tests/connector/test-skill-package.sh     # SKILL 独立包内容与校验
 bash tests/connector/test-standalone-install.sh # 独立包安装器 + fake 中心 + 全局 CLI/指针/升级/卸载
-bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI + .ingest-tmp（stub Docker）
+bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI + .ingest-tmp（真实 Docker + fake 中心；隔离项目/目录/端口）
 bash tests/connector/test-windows-files.sh      # Windows 包结构/PE/编码/模板/安装器与卸载器静态检查
 bash tests/connector/test-package-content.sh    # 已构建连接器包的三二进制/RELEASE-INFO/SHA256SUMS/禁止项/体积门禁
 
@@ -676,7 +676,7 @@ bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli
 bash tests/connector/test-center-ca-trust.sh # 中心安装器信任分支（fake root/PATH，不修改宿主信任）
 bash tests/connector/test-skill-package.sh   # SKILL 独立包内容与校验
 bash tests/connector/test-standalone-install.sh # 独立包安装器 + fake 中心 + 升级/卸载 + 全局 CLI/指针
-bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI + ingest/.ingest-tmp（stub Docker）
+bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI + ingest/.ingest-tmp（真实 Docker + fake 中心；隔离项目）
 bash tests/connector/test-windows-files.sh      # Windows 包结构/PE/编码/模板/安装器与卸载器静态检查
 bash tests/connector/test-package-content.sh    # 已构建连接器包的三二进制/RELEASE-INFO/SHA256SUMS/禁止项/体积门禁
 bash scripts/gen-certs.sh                  # 开发/验收证书：同步固定测试 CA + 签发/复用叶子（--force 仅重签叶子；--rotate-ca 仅维护者）

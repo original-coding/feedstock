@@ -41,7 +41,7 @@ bash scripts/e2e-offline-packages.sh --help
 | Linux + Docker 29+（`docker compose` 插件） | 当前用户可访问 Docker daemon；中心离线镜像包的构建来源与 `docs/deployment.md` 一致；目标机安装只加载离线镜像、不访问构建网络 |
 | `openssl`、`curl`、`tar`、`sha256sum`、`python3`、`git`、`awk`、`grep`、`find`、`sort`、`ss` | `git` 用于从 `HEAD` 已提交快照生成中心离线镜像包与连接器包；`ss` 用于断言 MCP 端口仅监听 `127.0.0.1`；Python 仅用标准库 |
 | Go 工具链 | 构建连接器三二进制/连接器包/包内镜像；由 `scripts/setup-env.sh` 准备 |
-| 连接器测试依赖 | `bash`/coreutils/python3/`openssl`/`tar`；`test-container-install.sh` 用 stub Docker/Compose；`test-standalone-install.sh` 用 fake 中心/命令；伪 TTY 交互用 util-linux `script`（缺失自动跳过）；不要求 Node |
+| 连接器测试依赖 | `bash`/coreutils/python3/`openssl`/`tar`、Go 工具链；`test-standalone-install.sh` 使用从已提交快照构建的真实独立包 + fake 中心；`test-container-install.sh` 需要可用的 Docker（真实容器离线包 + fake 中心，隔离项目/目录/端口；缺包时自动重建镜像/包）；伪 TTY 交互用 util-linux `script`（缺失自动跳过）；不要求 Node |
 | 空闲端口 | `e2e-installers.sh` 默认 `9143`（中心）、`9644`（连接器）与 `9645`（默认 MCP）；离线验证默认 `9153`/`9654`/`9665`；与开发栈/人工验收栈及其他临时栈隔离 |
 | 非 loopback IPv4（可选） | 用于验证 MCP 端口在非 loopback 地址不可连接；无则记录跳过，仍由 `ss` 监听地址与连接器 Go 测试覆盖 |
 | 磁盘/内存 | 与 `docs/deployment.md` 一致；一次只运行一套临时中心栈 |
@@ -132,7 +132,7 @@ bash scripts/e2e-offline-packages.sh --help
 - **CA 信任**：自动化用 fake root 验证已信任/未信任/`sudo -n` 失败/手工命令/真正跳过/状态字段，以及 `ca trust` 非 TTY/失败/已信任/未配置分支；中心安装器信任分支由 `test-center-ca-trust.sh` 单元测试覆盖；交互式 TTY 信任确认与 EOF 取消由 `tests/connector/test-*.sh` 伪 TTY 覆盖；真实主机 root 或免密 sudo 写入成功路径需人工补测。
 - 不覆盖交互式 TTY 安装/setup（`tests/connector/test-*.sh` 用伪 TTY 覆盖部分交互分支）、浏览器信任、systemd/HA/断点续传、CRL/OCSP、备份恢复；非交互 setup 使用 `--ca-fingerprint` 从中心下载 CA 的主路径。
 - 不覆盖组织 CA 无 CA 私钥时的预签中心证书路径（由中心安装器验证覆盖）；本脚本的组织 CA 场景为“组织 CA 证书 + 私钥 + 关闭签发”。
-- 验收栈将中心 `CONNECTOR_OFFLINE_AFTER` 覆盖为 `8s`、连接器心跳设为 `2000ms`，用于在合理时间内验证 `online=false` 与 `online=true`；产品默认离线阈值仍为 60s。`online` 三态在未连接中心/fake center 场景另由连接器 Go 测试与安装器 stub 测试覆盖。
+- 验收栈将中心 `CONNECTOR_OFFLINE_AFTER` 覆盖为 `8s`、连接器心跳设为 `2000ms`，用于在合理时间内验证 `online=false` 与 `online=true`；产品默认离线阈值仍为 60s。`online` 三态在未连接中心/fake center 场景另由连接器 Go 测试与安装器 fake 中心测试覆盖。
 - 容器 `ingest` 的 `.ingest-tmp` 复制/改写/清理由实栈通过目录状态、请求不变性与挂载列表验证；`download` 不创建任务目录，由宿主 agent 工具直接写目标并校验字节/哈希。
 - 不修改产品实现；验证发现缺陷时在 issue 记录复现与证据，由实现修复并补充回归测试，不用脚本绕过或放宽断言。
 - 首次运行耗时取决于 Docker 镜像构建缓存与 Go 工具链/模块缓存；重复运行复用本地镜像与连接器包。

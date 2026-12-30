@@ -25,8 +25,9 @@ bash tests/connector/test-skill-package.sh
 ```
 
 - Go 测试不依赖真实中心、数据库、Docker 或外部网络；使用临时目录、`openssl`/测试证书与 fake HTTPS 中心/连接器，存储与数据均在测试临时目录，结束清理。
-- 安装器/静态测试默认使用隔离 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`PATH` 与 stub/fake 命令（stub Docker/Compose、fake `openssl`/`sudo`/`install`/`update-*`/`certutil`）；不写真实 `~/.local/bin`、`~/.config/feedstock-connector/current`、`/usr/local/bin`、`/etc` 或系统证书存储，不触碰开发栈或人工验收环境。
-- `test-package-content.sh` 针对已构建归档（`tmp/connector-package/`、`tmp/connector-container-package/`）运行 `scripts/check-connector-package.py`、`sha256sum -c` 与版本/禁止项断言；未构建时按其输出提示先执行打包脚本。
+- 安装器/静态测试使用隔离 `HOME`/`XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`PATH` 与 fake 中心/命令：`test-standalone-install.sh` 使用从已提交快照构建的真实 Linux 独立包 + 本地 fake 中心 + 隔离安装目录/端口；`test-container-install.sh` 使用真实 Docker（Compose）与本地 fake 中心、独立 Compose 项目/安装目录/端口（缺包或与 HEAD 不一致时自动重建连接器包/镜像，需要 Docker 与 Go 工具链）；`test-windows-files.sh` 为静态检查；系统信任使用 fake root 与 fake `openssl`/`sudo`/`install`/`update-*`/`certutil`。所有脚本不写真实 `~/.local/bin`、`~/.config/feedstock-connector/current`、`/usr/local/bin`、`/etc` 或系统证书存储，不触碰开发栈或人工验收环境。
+- 连接器包缺失或与当前 HEAD 不一致时，`test-standalone-install.sh`/`test-container-install.sh` 会按各自输出提示并调用 `scripts/package-connector.sh`/`scripts/package-connector-container.sh` 重建（从已提交快照）；容器测试需要可用的 Docker daemon 与构建缓存/网络（首次构建镜像），不访问外部中心。
+- `test-package-content.sh` 针对已构建归档（`tmp/connector-package/`、`tmp/connector-container-package/`）运行 `scripts/check-connector-package.py`、`sha256sum -c` 与版本/禁止项断言；无已构建包时按其输出提示先执行打包脚本（至少一个包存在，缺失类型跳过）。
 - 伪 TTY 交互用例需要 util-linux `script`，缺失时自动跳过并在输出中标注；Windows 原生执行不在 Linux 自动化范围。
 - `scripts/e2e-installers.sh` 在启动临时中心栈前先运行其列出的连接器分项测试，失败即退出且不启动临时栈；完整部署验证见 [tests/deploy/README.md](../deploy/README.md)。
 
@@ -51,13 +52,13 @@ bash tests/connector/test-skill-package.sh
 | 脚本 | 重点覆盖 |
 | --- | --- |
 | `test-standalone-install.sh` | 使用从已提交快照构建的真实 Linux 独立包 + 本地 fake 中心（`tests/connector/fake_center.py`）与隔离 `HOME`/`XDG`/安装目录/端口：参数与包完整性预检、首次安装布局/权限/全局 CLI/指针、`status`/`info`/`mcp config`/`logs`、`--mcp-port`/`MCP_PORT` 与升级保留、`--reconfigure` 换端口与未 `--reconfigure` 变更端口拒绝、升级保留 `data/` 与身份/PAT/证书/CA、CLI 冲突/旧 marker/`--force-cli`/`--cli-dir`、旧 Node 布局同目录升级与旧进程停止、宿主系统信任（真正跳过/已信任/安装/失败继续/`install.env` 状态，fake root/命令）、`download`、卸载（默认保留数据/多实例保护/`--purge-data`）、无旧 helper/Node/`skills/` 残留 |
-| `test-container-install.sh` | Linux 容器离线包安装/升级/卸载（stub Docker/Compose，不触碰真实栈）：包内容/镜像加载与项目隔离、`--mcp-port`/`MCP_PORT`、`install.env`/`connector.env`/Compose 变量、`connector.sh` 薄包装、全局 CLI/指针/PATH、`status`/`info`、启停日志、容器 `setup` 一次性容器与宿主信任（fake root/命令）、`ingest` 的 `.ingest-tmp` 复制/改写/清理、`download` 由宿主 agent 工具直接写目标（不创建 `.download-tmp`）、`mcp config` 离线与 `/data` 映射、升级保留数据/端口、卸载（不删卷/镜像、CLI/指针保护） |
+| `test-container-install.sh` | 使用已构建容器离线包（缺省或与 HEAD 不一致时自动重建）+ 真实 Docker + 本地 fake 中心，隔离 Compose 项目/`HOME`/`XDG`/安装目录/端口：首次安装（一次性容器 bootstrap setup、`app/bin`、Compose、`connector.env` 0600、`data` 挂载到 `/data`、非 root、host 网络、`install.env`/`install-info.txt`、Go 全局 CLI/指针、`status`/`info`/`mcp config`/`logs`）、升级保留 `data/`（复用镜像）、`--reconfigure` 换端口重建容器、未 `--reconfigure` 变更端口拒绝、`stop`/`start`、卸载（`compose down`/不删卷/不删镜像/保留 `data/`/CLI 归属清理）、无旧 helper/Node/`skills/` 残留 |
 | `test-windows-files.sh` | Windows 包资产静态检查（Linux 上执行，不运行 Windows 原生）：`src/connector/windows` 薄转发入口/控制入口/安装器/卸载器/托盘脚本/README/config 必需文件；`.cmd`（ASCII + CRLF）与含中文 `.ps1`（UTF-8 BOM + CRLF）编码、C0 控制字符与括号平衡；marker/转发链（`connector.cmd/.ps1`→`app\bin\feedstock-connector.exe` + 控制入口 env、包根入口→`bin\feedstock-connector.exe`、CLI `.cmd/.ps1`→`feedstock-connector-cli.exe`、托盘/安装/卸载入口）；安装器（bootstrap setup、宿主 `ca trust`、CLI helper exe/agent 工具/PATH/指针 ACL/快捷方式/注册项、`-ListenPort`/`-McpPort`、旧 Node 进程匹配与卸载入口）；卸载器（确认/`-Yes`/`-PurgeData`/临时副本/helper 清理）；托盘（WinForms 菜单、Go 二进制 serve、`connector.pid`、`mcp config --client`、单实例）；去 Node 运行期/源码/实现文档/旧 helper/`skills/`/秘密/构建机路径；若已有构建好的 Windows zip，额外校验归档条目与禁止项 |
 | `test-package-content.sh` | 对已构建 `tmp/connector-package/`（Linux 独立包、Windows zip）与 `tmp/connector-container-package/` 归档调用 `scripts/check-connector-package.py --require-binaries --require-sha256sums`；解压后 `sha256sum -c SHA256SUMS`；校验三二进制（ELF/PE）、`RELEASE-INFO`（版本/commit/模式/平台一致）、`SHA256SUMS` 覆盖完整、包内容精确（独立包 9 文件/容器包 12 文件）与禁止项（Node、JS/TS、`dist/`、`docs/`、旧 helper、`skills/`、秘密、构建机路径）、体积上限；可用 `CONNECTOR_PKG_TAR`/`CONNECTOR_PKG_ZIP`/`CONNECTOR_CONTAINER_TAR` 覆盖归档；至少一个包存在，缺失类型提示并跳过 |
 | `test-center-ca-trust.sh` | 中心安装器信任分支（从 `install-center.sh` 的显式测试接缝提取信任函数 + fake root/PATH）：`--trust-system-ca` 非 root `sudo -n` 成功/失败/无权限、root 直装、交互默认回车/拒绝/EOF、`--no-trust-system-ca` 真正跳过（不调用 openssl/sudo、不误报已信任）、CA 缺失、`CA_TRUST_STATE`/`CA_TRUST_STORE` 映射；不触碰宿主信任 |
 | `test-skill-package.sh` | `scripts/package-skills.sh` 与 SKILL 独立包：只生成 `feedstock-data-governance-<release-version>.zip`（`--format tar.gz` 时对应归档）、清理残留旧产物、包内文件清单、无检索技能/无连接器程序/配置/安装路径/凭据、CLI-only 内容与停止/未 setup 停止提示、必需词收敛校验、frontmatter/行数/schema 一致性与包内校验脚本 |
 
-- 这些测试都在仓库 `tmp/` 下创建隔离安装目录、`HOME`/`XDG_*` 与 stub，不触碰真实 `~/.local/bin`、`~/.config/feedstock-connector`、`/usr/local/bin`、开发栈或人工验收环境；系统信任相关用例使用 fake root 与 fake 命令，不读写真实 `/etc`、`/usr` 或系统证书存储。
+- 这些测试都在仓库 `tmp/` 下创建隔离安装目录、`HOME`/`XDG_*`、fake 中心与（容器测试的）独立 Compose 项目/端口，不触碰真实 `~/.local/bin`、`~/.config/feedstock-connector`、`/usr/local/bin`、开发栈或人工验收环境；系统信任相关用例使用 fake root 与 fake 命令，不读写真实 `/etc`、`/usr` 或系统证书存储。
 - 用例数量随实现演进；以各脚本输出为准。运行安装器测试时不要与 `scripts/e2e-installers.sh`、`scripts/e2e-offline-packages.sh` 的临时栈并行占用同一端口。
 
 ## 手动验证与打包

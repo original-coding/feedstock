@@ -50,10 +50,10 @@ bash scripts/contract-check.sh    # 契约测试、生成物无漂移与跨语�
 PG_PORT=55439 bash tests/center/run.sh -count=1 ./...   # Go 中心/集成测试（自管临时库）
 bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli/... ./src/cmd/feedstock-connector/... -count=1  # 连接器/agent Go 测试（含本地 MCP/下载、setup、全局 CLI/实例控制、直跑模式）
 bash scripts/build-connector-binaries.sh        # 构建连接器三二进制 → tmp/connector-binaries/（CGO_ENABLED=0）
-bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI（stub Docker；不触碰真实栈）
-bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载 + 包内容
-bash tests/connector/test-windows-files.sh      # Windows 包结构/PE/编码/模板/安装器与卸载器静态检查
-bash tests/connector/test-package-content.sh    # 已构建连接器包的三二进制/RELEASE-INFO/SHA256SUMS/禁止项/体积门禁
+bash tests/connector/test-container-install.sh  # 容器离线包安装器 + 全局 CLI（真实 Docker + fake 中心；隔离项目/目录/端口，不触碰开发栈/人工验收环境）
+bash tests/connector/test-standalone-install.sh # 独立包安装器/升级/卸载（真实包 + fake 中心；缺包自动重建）
+bash tests/connector/test-windows-files.sh      # Windows 包资产/入口/安装器与卸载器静态检查
+bash tests/connector/test-package-content.sh    # 已构建连接器包的三二进制/ELF/PE/RELEASE-INFO/SHA256SUMS/禁止项/体积门禁
 bash tests/connector/test-center-ca-trust.sh    # 中心安装器信任分支（fake root/命令，不改宿主信任）
 bash tests/connector/test-skill-package.sh      # SKILL 独立包内容与校验
 bash scripts/e2e-installers.sh    # 中心离线镜像包 + 连接器独立包端到端验证（9143/9644，自清理）

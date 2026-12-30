@@ -186,9 +186,9 @@ def https_get(url: str, ca_path: Path, *, method: str = "GET",
     req = urllib.request.Request(url, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req, context=ctx, timeout=15) as resp:
-            return resp.status, dict(resp.headers), resp.read()
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
     except urllib.error.HTTPError as e:
-        return e.code, dict(e.headers), e.read()
+        return e.code, {k.lower(): v for k, v in e.headers.items()}, e.read()
 
 
 def host_arch() -> str:
@@ -646,10 +646,10 @@ def main() -> int:
         web_html = web_html_raw.decode("utf-8", "replace")
         web_m = re.search(r"/assets/index-[A-Za-z0-9_-]+\.js", web_html)
         expect(web_m is not None, "中心首页未引用 /assets/index-*.js（Web 未内嵌）")
-        expect("no-cache" in (web_hdrs.get("Cache-Control") or "").lower(), "中心首页 Cache-Control 应含 no-cache")
+        expect("no-cache" in (web_hdrs.get("cache-control") or "").lower(), "中心首页 Cache-Control 应含 no-cache")
         js_status, js_hdrs, js_raw = https_get(center_url + web_m.group(0), ca_path)
         expect_eq(js_status, 200, f"中心嵌入 JS {web_m.group(0)}")
-        expect("javascript" in (js_hdrs.get("Content-Type") or "").lower(), "中心嵌入 JS Content-Type 非 javascript")
+        expect("javascript" in (js_hdrs.get("content-type") or "").lower(), "中心嵌入 JS Content-Type 非 javascript")
         expect(bool(js_raw), "中心嵌入 JS 为空")
         spa_status, _, spa_raw = https_get(center_url + "/discover/projects/00000000-0000-0000-0000-000000000000", ca_path,
                                            headers={"Accept": "text/html"})

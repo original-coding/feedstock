@@ -15,11 +15,15 @@ const groups: Group[] = [
 ];
 const members: Record<string, User[]> = { 'g-ops': [lina, chen], 'g-rd': [lina] };
 
-function fakeApi(): ApiClient {
+function fakeApi(overrides: Record<string, unknown> = {}): ApiClient {
   return {
     listGroups: async () => groups,
     listUsers: async () => [me, lina, chen, wang],
     listGroupMembers: async (groupId: string) => members[groupId] ?? [],
+    listGrantSubjectCandidates: async () => {
+      throw new Error('forbidden');
+    },
+    ...overrides,
   } as unknown as ApiClient;
 }
 
@@ -29,7 +33,17 @@ test('管理员可解析全部用户', async () => {
   assert.equal(d.groups.length, 2);
 });
 
-test('非管理员组 owner 可解析自己与所拥有组的成员，不包含其他组/无关用户', async () => {
+test('非管理员授权管理者可通过授权候选人接口解析全部候选用户', async () => {
+  const d = await loadDirectoryData(
+    fakeApi({ listGrantSubjectCandidates: async () => [lina, chen, wang] }),
+    me,
+    false,
+  );
+  const ids = d.users.map((u) => u.user_id).sort();
+  assert.deepEqual(ids, ['u-chen', 'u-lina', 'u-wang', 'u-zhang'].sort());
+});
+
+test('无授权候选权限的组 owner 回退为自己与所拥有组的成员，不包含其他组/无关用户', async () => {
   const d = await loadDirectoryData(fakeApi(), me, false);
   const ids = d.users.map((u) => u.user_id).sort();
   assert.deepEqual(ids, ['u-chen', 'u-lina', 'u-zhang'].sort());

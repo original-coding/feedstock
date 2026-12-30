@@ -102,8 +102,8 @@ def test_user_requires_is_admin_and_is_exposed_by_all_user_responses() -> None:
     # /auth/me, /users/detail, /users/update
     for path in ("/auth/me", "/users/detail", "/users/update"):
         assert response_json_schema(spec, path)["$ref"] == "#/components/schemas/User"
-    # /users/list and /groups/members/list return arrays of User
-    for path in ("/users/list", "/groups/members/list"):
+    # /users/list, /groups/members/list and /grants/subject-candidates return arrays of User
+    for path in ("/users/list", "/groups/members/list", "/grants/subject-candidates"):
         assert response_json_schema(spec, path)["items"]["$ref"] == "#/components/schemas/User"
     # /auth/login -> LoginResponse.user, /users/create -> UserCreateResponse.user
     assert response_json_schema(spec, "/auth/login")["$ref"] == "#/components/schemas/LoginResponse"

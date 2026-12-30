@@ -28,8 +28,8 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/oauth/callback` | OAuth 回调 | 校验 `state` 与 PKCE verifier、换 access token、调用 `/auth/me`、清理 URL 后进入 `/discover`；失败展示错误并清理一次性状态 | `POST /oauth/token`、`/auth/me` |
 | `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片（连接器、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
 | `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
-| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
-| `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
+| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/grants/subject-candidates`（候选人/姓名解析）、`/users/list`（仅 admin） |
+| `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；个人受益人使用可搜索用户选择器（按姓名/用户名/用户 ID 匹配，展示显示名（@用户名）与 UUID），组授权选择用户组；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/grants/subject-candidates`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；未过期令牌原地延期（token 不变，1–3650 天）；撤销；已过期令牌不能延期 | `POST /pats/list|create|extend|revoke` |
 | `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
 | `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
@@ -276,10 +276,10 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 1. **`Grant` 响应缺创建者、项目 ID 与申请期限字段**：只有 `grant_id/resources/subject/action/state/purpose/created_at/expires_at/decided_*`。
    - 待办/授权页无法区分「我发起的申请」与「他人发起、我作为组受益人/管理者参与的授权」；也无法精确展示“申请期限（requested days）”，仅能展示待批截止/授权到期时间。
-   - `subject.id` 只有用户 ID/组 ID：非管理员无法调用 `/users/list`，因此用户主体在待办/授权中可能显示为「用户 `<uuid>`」而非姓名；组主体可通过 `groups/list` 显示组名。管理员视图可解析全部姓名；**非管理员若为某个组的 owner，会通过 `/groups/members/list` 解析自己与该组成员**（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。**审计页不受此限制**：审计查询响应由服务端对可见事件补充 `actor.username` 与 `resource.group_name`（按当前用户/组记录解析，不存名称快照），因此普通用户/owner 也能看到可见事件中的操作者用户名与组名；待办/授权页的用户主体解析仍按上述规则。
+   - `subject.id` 只有用户 ID/组 ID：管理员通过 `/users/list`，资源所有者、管理员或有效 `manage_grants` 持有者通过 `/grants/subject-candidates` 解析全部启用用户姓名；组主体可通过 `groups/list` 显示组名。**普通用户（无授权管理能力）无法枚举全部用户**，只能通过 `/groups/members/list` 解析自己以及自己作为 owner 的组成员（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。**审计页不受此限制**：审计查询响应由服务端对可见事件补充 `actor.username` 与 `resource.group_name`（按当前用户/组记录解析，不存名称快照），因此普通用户/owner 也能看到可见事件中的操作者用户名与组名；待办/授权页的用户主体解析仍按上述规则。
    - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
 2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
-3. **`/users/list` 仅管理员**：与上条相关，非管理员 owner 无法枚举全部用户（主动授权给个人时：自己及自己作为 owner 的组成员可从下拉选择，其余需填写对方 UUID；组授权可通过 `groups/list` 选择）。组 owner **添加成员**时改由 `POST /groups/members/candidates` 获取本组可添加候选（启用、非系统管理员且未在组内），可在输入框按姓名/用户名/用户 ID 搜索；该接口仅管理员或该组 owner 可调用（其他用户 403），不能用于枚举全部用户。主动授权给个人仍受此限制。
+3. **目录枚举边界**：`/users/list` 仅管理员。**主动授权**的个人受益人候选人通过 `POST /grants/subject-candidates` 获取（启用、不含本人，含系统管理员），仅资源所有者、管理员或有效 `manage_grants` 持有者可调用（其他用户 403），输入框按姓名/用户名/用户 ID 搜索并显示显示名（@用户名）与 UUID；组授权通过 `groups/list` 选择。组 owner **添加成员**仍通过 `POST /groups/members/candidates` 获取本组可添加候选（启用、非系统管理员且未在组内，仅管理员或该组 owner），不能用于枚举全部用户。普通用户与无授权管理能力的用户仍不能枚举全部用户。
 4. **`access_status`/`is_admin`**：Web 按当前契约字段展示，并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
 5. **审计事件 `project.update`/`file.update`**：Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
 
@@ -287,7 +287,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 ## 9. 安全与验收要点
 
-- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询候选用户或添加组成员 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
+- 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询组成员候选或添加组成员 → 403；无授权管理能力的用户查询授权候选人 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
 - 删除边界同第 1 节：项目删除仅 owner/admin 可在管理页执行，二次确认并提示不删除连接器原始数据；不提供文件、用户、组、连接器与连接器原始数据删除入口。所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。

@@ -86,7 +86,7 @@ test('申请-审批-下载-校验-撤销：L2 授权闭环、L1 直接下载、�
   const todoText = await todoCard.innerText();
   expect(todoText).toContain(p1.name);
   expect(todoText).toContain(weeklyReport.path);
-  expect(todoText).toContain(bob.user_id); // 非管理员 owner 无法解析用户显示名，展示用户 ID
+  expect(todoText).toContain(`${bob.display_name}（${bob.username}）`); // 资源所有者可解析申请人显示名
   expect(todoText).toContain(purpose);
   expect(todoText).toContain('待审批截止');
   await ui.shot(alicePage, 'grant-03-todo-incoming');

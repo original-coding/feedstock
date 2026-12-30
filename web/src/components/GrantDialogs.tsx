@@ -15,6 +15,7 @@ import {
 } from '../lib/validation';
 import { grantActionLabel, grantStateLabel } from '../lib/format';
 import { loadDirectoryData } from '../lib/directory';
+import { userOptionLabel } from '../lib/userPicker';
 import type {
   Classification,
   Grant,
@@ -27,6 +28,7 @@ import type {
   User,
 } from '../types';
 import { Field, InlineAlert, Loading, Modal } from './ui';
+import { UserCombobox } from './UserCombobox';
 import { useToast } from './Toast';
 
 export interface ApplyTarget {
@@ -225,6 +227,7 @@ export function CreateGrantDialog({
 
   const [subjectType, setSubjectType] = useState<'user' | 'group'>('user');
   const [subjectUserId, setSubjectUserId] = useState('');
+  const [subjectUserInput, setSubjectUserInput] = useState('');
   const [subjectGroupId, setSubjectGroupId] = useState('');
   const [action, setAction] = useState<GrantAction>('fetch_raw');
   const [purpose, setPurpose] = useState('');
@@ -235,7 +238,12 @@ export function CreateGrantDialog({
   const [daysError, setDaysError] = useState<string | undefined>();
   const [subjectError, setSubjectError] = useState<string | undefined>();
 
-  // 加载依赖：项目列表、授权（判断管理权）、组、用户（管理员全部；非管理员仅自己 + 自己作为 owner 的组成员）
+  const selectableUsers = useMemo(
+    () => users.filter((u) => u.enabled && u.user_id !== me.user_id),
+    [users, me.user_id],
+  );
+
+  // 加载依赖：项目列表、授权（判断管理权）、组、用户（管理员全部；资源所有者/管理者可获取授权候选人；其余回退自己与所拥有组成员）
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -389,8 +397,8 @@ export function CreateGrantDialog({
     if (subjectType === 'user') {
       const id = subjectUserId.trim();
       if (!id) {
-        setSubjectError('请选择或填写被授权用户');
-        problems.push('请选择或填写被授权用户');
+        setSubjectError('请选择被授权用户');
+        problems.push('请选择被授权用户');
       } else if (id === me.user_id) {
         setSubjectError('不能给自己授权');
         problems.push('不能给自己授权；如需访问请申请访问或由资源所有者发起');
@@ -677,41 +685,38 @@ export function CreateGrantDialog({
               </label>
             </div>
             {subjectType === 'user' ? (
-              isAdmin ? (
-                <Field label="用户" htmlFor="grant-subject-user" required error={subjectError}>
-                  <select
-                    id="grant-subject-user"
-                    className="input"
-                    value={subjectUserId}
-                    onChange={(e) => setSubjectUserId(e.target.value)}
-                    data-testid="grant-subject-user"
-                  >
-                    <option value="">请选择用户…</option>
-                    {users.map((u) => (
-                      <option key={u.user_id} value={u.user_id} disabled={!u.enabled}>
-                        {u.display_name}（{u.username}）{u.enabled ? '' : '（已停用）'}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              ) : (
-                <Field
-                  label="用户 ID（UUID）"
-                  htmlFor="grant-subject-user-id"
-                  required
-                  error={subjectError}
-                  hint="非管理员不会列出全部用户；已列出你自己以及你作为组 owner 的组成员。其他用户可填写用户 ID（UUID），或改为授权给用户组。"
-                >
-                  <input
-                    id="grant-subject-user-id"
-                    className="input"
-                    placeholder="例如：11111111-2222-3333-4444-555555555555"
-                    value={subjectUserId}
-                    onChange={(e) => setSubjectUserId(e.target.value)}
-                    data-testid="grant-subject-user-id"
-                  />
-                </Field>
-              )
+              <Field
+                label="被授权用户"
+                htmlFor="grant-subject-user-id"
+                required
+                error={subjectError}
+                hint="支持按姓名、用户名或用户 ID 搜索；输入无匹配时显示全部可选用户。不能给自己授权。"
+              >
+                <UserCombobox
+                  id="grant-subject-user-id"
+                  users={selectableUsers}
+                  value={subjectUserId}
+                  inputValue={subjectUserInput}
+                  onInputChange={(text) => {
+                    setSubjectUserInput(text);
+                    setSubjectUserId('');
+                    setSubjectError(undefined);
+                  }}
+                  onSelect={(u) => {
+                    setSubjectUserId(u.user_id);
+                    setSubjectUserInput(userOptionLabel(u));
+                    setSubjectError(undefined);
+                  }}
+                  placeholder="输入姓名、用户名或用户 ID 搜索"
+                  ariaLabel="搜索被授权用户"
+                  emptyText="暂无可授权用户"
+                  inputTestId="grant-subject-user-id"
+                  dropdownTestId="grant-subject-user-dropdown"
+                  optionTestId="grant-subject-user-option"
+                  noMatchTestId="grant-subject-user-no-match"
+                  emptyTestId="grant-subject-user-empty"
+                />
+              </Field>
             ) : (
               <Field
                 label="用户组"

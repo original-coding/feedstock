@@ -95,6 +95,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 MVP 实现期在 v1 草案上确认了以下增量；不新增业务错误码：
 
 - `User` 增加必填 `is_admin: boolean`，用于界面判断管理入口；角色仍由服务端裁决。`UserRef` 不变。
+- 授权受益人候选人 `POST /api/v1/grants/subject-candidates`：任意登录用户可调用，仅资源所有者、系统管理员或有效 `manage_grants` 持有者获得结果（其他 403 `access.denied`）；返回启用、非本人的用户，按 username/user_id 升序，只读不写审计。
 - `FileDetail` 增加必填 `access_status` 枚举（`owner`/`direct`/`granted`/`pending`/`requestable`），不新增其他字段。
 - 审计动作增加 `project.update`、`file.update`（成功 allow、失败 deny）：`audit-actions.md`、`audit-event.json` 与 `/audit/query` 的 action 枚举同批更新。
 - 中心健康检查 `GET /api/v1/health` 与 embedding 内部契约（`openapi/embedding-v1.yaml`）纳入契约与测试。

@@ -716,6 +716,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/grants/subject-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 查询授权受益人候选用户（资源所有者、管理员或有效 manage_grants 持有者）
+         * @description 返回启用且非调用者本人的用户，按 username 升序、user_id 升序；其他登录用户 403 access.denied。只读，不写审计。
+         */
+        post: operations["listGrantSubjectCandidates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/grants/create": {
         parameters: {
             query?: never;
@@ -2417,6 +2437,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Grant"][];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listGrantSubjectCandidates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 候选用户 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"][];
                 };
             };
             default: components["responses"]["Problem"];

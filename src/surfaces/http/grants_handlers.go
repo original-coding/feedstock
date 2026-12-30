@@ -69,6 +69,21 @@ func (s *Server) handleGrantsList(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, http.StatusOK, list)
 }
 
+// handleGrantSubjectCandidates 实现 POST /grants/subject-candidates：任意登录用户可调用，
+// 但仅资源所有者、管理员或有效 manage_grants 持有者可获得候选（其他返回 403 access.denied）。
+func (s *Server) handleGrantSubjectCandidates(w http.ResponseWriter, r *http.Request) {
+	actor := s.requireUser(r)
+	if actor == nil {
+		return
+	}
+	list, aerr := s.grantsService().SubjectCandidates(r.Context(), actor)
+	if aerr != nil {
+		s.writeProblem(w, r, aerr)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, list)
+}
+
 // handleGrantCreate 实现 POST /grants/create：严格 JSON 校验；成功 201 + Grant。
 func (s *Server) handleGrantCreate(w http.ResponseWriter, r *http.Request) {
 	actor := s.requireUser(r)

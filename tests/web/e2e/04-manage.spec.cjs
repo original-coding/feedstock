@@ -133,8 +133,14 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   await alicePage.getByTestId('project-detail').waitFor({ timeout: 15000 });
   await alicePage.getByTestId('grant-project-btn').click();
   await alicePage.getByTestId('grant-dialog').waitFor({ timeout: 15000 });
-  // alice 非管理员：被授权用户需填写 UUID
-  await alicePage.getByTestId('grant-subject-user-id').fill(bob.user_id);
+  // alice 非管理员：用可搜索用户选择器按姓名搜索并选择 bob（展示显示名、用户名与 UUID）
+  const subjectInput = alicePage.getByTestId('grant-subject-user-id');
+  await subjectInput.fill(bob.display_name);
+  const subjectOption = alicePage.getByTestId('grant-subject-user-option').filter({ hasText: bob.username });
+  await subjectOption.waitFor({ timeout: 15000 });
+  await expect(subjectOption).toContainText(bob.user_id);
+  await subjectOption.click();
+  await expect(subjectInput).toHaveValue(`${bob.display_name}（@${bob.username}）`);
   await alicePage.getByTestId('grant-action').selectOption('manage_grants');
   await alicePage.getByTestId('grant-purpose').fill(`WebE2E 委托管理验证 ${setup.runId}`);
   await alicePage.getByTestId('grant-days').fill('30');
@@ -147,8 +153,8 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   const activeGrant = alicePage.locator('[data-testid="resource-grants"] [data-grant-state="active"]').filter({ hasText: '管理授权' }).first();
   await activeGrant.waitFor({ timeout: 15000 });
   await expect(activeGrant).toContainText('生效中');
-  // 非管理员 owner 无法列出全部用户，申请人/受益人显示为用户 ID（契约限制）
-  await expect(activeGrant).toContainText(bob.user_id);
+  // 资源所有者可通过授权候选人接口解析受益人显示名
+  await expect(activeGrant).toContainText(`${bob.display_name}（${bob.username}）`);
   await ui.shot(alicePage, 'manage-06-manage-grant-active');
 
   // ---- bob（管理者）：可编辑 P4 摘要/标签；弹窗无 discoverability ----

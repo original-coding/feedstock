@@ -12,6 +12,7 @@ interface UserComboboxProps {
   onSelect: (user: User) => void;
   disabled?: boolean;
   loading?: boolean;
+  id?: string;
   placeholder?: string;
   ariaLabel?: string;
   emptyText?: string;
@@ -30,6 +31,7 @@ export function UserCombobox({
   onSelect,
   disabled = false,
   loading = false,
+  id,
   placeholder = '输入姓名、用户名或用户 ID 搜索',
   ariaLabel = '搜索要添加的用户',
   emptyText = '暂无可添加用户',
@@ -122,6 +124,7 @@ export function UserCombobox({
   return (
     <div className="user-combobox" ref={rootRef}>
       <input
+        id={id}
         className="input"
         type="text"
         role="combobox"
@@ -157,7 +160,7 @@ export function UserCombobox({
             <>
               {fallback ? (
                 <div className="user-combobox-hint" data-testid={noMatchTestId}>
-                  未找到匹配「{inputValue.trim()}」的用户，已显示全部可添加用户；可继续输入或下滑选择。
+                  未找到匹配「{inputValue.trim()}」的用户，已显示全部候选用户；可继续输入或下滑选择。
                 </div>
               ) : null}
               {displayed.map((u, idx) => {

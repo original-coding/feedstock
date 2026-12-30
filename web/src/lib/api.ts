@@ -398,6 +398,9 @@ export class ApiClient {
   async listUsers(): Promise<User[]> {
     return this.post<User[]>('/users/list');
   }
+  async listGrantSubjectCandidates(): Promise<User[]> {
+    return this.post<User[]>('/grants/subject-candidates');
+  }
   async createUser(username: string, displayName: string): Promise<UserCreateResponse> {
     return this.post<UserCreateResponse>('/users/create', { body: { username, display_name: displayName } });
   }

@@ -1105,6 +1105,26 @@ paths:
                   $ref: '#/components/schemas/Grant'
         default:
           $ref: '#/components/responses/Problem'
+  /grants/subject-candidates:
+    post:
+      tags:
+      - Grants
+      operationId: listGrantSubjectCandidates
+      security:
+      - bearerAuth: []
+      summary: 查询授权受益人候选用户（资源所有者、管理员或有效 manage_grants 持有者）
+      description: 返回启用且非调用者本人的用户，按 username 升序、user_id 升序；其他登录用户 403 access.denied。只读，不写审计。
+      responses:
+        '200':
+          description: 候选用户
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        default:
+          $ref: '#/components/responses/Problem'
   /grants/create:
     post:
       tags:

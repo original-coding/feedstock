@@ -1,5 +1,6 @@
 // 连接器管理：列表（普通用户自己的 / 管理员全部）、创建与重置凭据（明文只显示一次）、撤销、在线状态与元数据。
-import { useCallback, useEffect, useState } from 'react';
+// 主区域以连接器名称+所有者展示；连接器 ID 收进技术详情与配置示例；创建时可填可选名称（预填默认名）。
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
 import {
@@ -7,18 +8,34 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Field,
   InlineAlert,
   Loading,
   Modal,
   OneTimeSecret,
   PageHeader,
+  TechDetails,
+  TechField,
 } from '../components/ui';
-import { formatBytes, formatDateTime, formatPercent, shortId } from '../lib/format';
+import {
+  connectorDisplayName,
+  connectorLabel,
+  formatBytes,
+  formatDateTime,
+  formatPercent,
+} from '../lib/format';
 import { describeError } from '../lib/problem';
-import type { Connector } from '../types';
+import { validateConnectorName } from '../lib/validation';
+import type { Connector, UserRef } from '../types';
 
 type SecretState =
-  | { kind: 'created' | 'reset'; connectorId: string; credential: string }
+  | {
+      kind: 'created' | 'reset';
+      connectorId: string;
+      credential: string;
+      name?: string;
+      owner?: UserRef;
+    }
   | null;
 
 type PendingAction =
@@ -33,6 +50,9 @@ export function ConnectorsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createName, setCreateName] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [secret, setSecret] = useState<SecretState>(null);
   const [revokedIds, setRevokedIds] = useState<Set<string>>(new Set());
@@ -56,16 +76,36 @@ export function ConnectorsPage() {
     void load();
   }, [load]);
 
-  const createConnector = async () => {
-    setActionError(null);
+  const openCreate = () => {
+    setCreateName(user ? `${user.display_name} 的连接器` : '我的连接器');
+    setCreateError(null);
+    setCreateOpen(true);
+  };
+
+  const submitCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    setCreateError(null);
+    const name = createName.trim();
+    const nameErr = validateConnectorName(name);
+    if (nameErr) {
+      setCreateError(nameErr);
+      return;
+    }
     setCreating(true);
     try {
-      const created = await api.createConnector();
-      setSecret({ kind: 'created', connectorId: created.connector.connector_id, credential: created.credential });
+      const created = await api.createConnector(name || undefined);
+      setSecret({
+        kind: 'created',
+        connectorId: created.connector.connector_id,
+        credential: created.credential,
+        name: created.connector.name ?? name,
+        owner: created.connector.owner,
+      });
+      setCreateOpen(false);
       notify('连接器已创建；凭据明文只显示一次，请立即保存', 'success');
       await load();
     } catch (err) {
-      setActionError(describeError(err));
+      setCreateError(describeError(err));
     } finally {
       setCreating(false);
     }
@@ -83,7 +123,13 @@ export function ConnectorsPage() {
           next.delete(pending.connector.connector_id);
           return next;
         });
-        setSecret({ kind: 'reset', connectorId: res.connector_id, credential: res.credential });
+        setSecret({
+          kind: 'reset',
+          connectorId: res.connector_id,
+          credential: res.credential,
+          name: pending.connector.name,
+          owner: pending.connector.owner,
+        });
         notify('凭据已重置；新凭据明文只显示一次，请立即保存并更新连接器配置', 'success');
         setPending(null);
         await load();
@@ -102,6 +148,12 @@ export function ConnectorsPage() {
   };
 
   const secretConnector = secret ? connectors.find((c) => c.connector_id === secret.connectorId) : undefined;
+  const secretName = secret?.name ?? secretConnector?.name;
+  const secretOwner = secret?.owner ?? secretConnector?.owner;
+  const secretLabel = connectorLabel(secretName, secretOwner);
+  const pendingName = pending ? connectorDisplayName(pending.connector.name) : '';
+  const pendingOwner = pending?.connector.owner.display_name ?? '—';
+  const pendingCreatedAt = pending ? formatDateTime(pending.connector.created_at) : '—';
 
   return (
     <div className="page" data-testid="connectors-page">
@@ -117,11 +169,10 @@ export function ConnectorsPage() {
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              onClick={() => void createConnector()}
-              disabled={creating}
+              onClick={openCreate}
               data-testid="connector-create-btn"
             >
-              {creating ? '创建中…' : '+ 创建连接器'}
+              + 创建连接器
             </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()} data-testid="connectors-refresh">
               刷新
@@ -148,13 +199,12 @@ export function ConnectorsPage() {
         <EmptyState
           testId="connectors-empty"
           title="还没有连接器"
-          description="创建连接器后，中心会返回 connector_id 与一次性凭据；把凭据写入连接器配置并启动后，连接器会开始上报心跳。凭据明文只显示一次。"
+          description="创建连接器并获取只显示一次的一次性凭据；把凭据写入连接器配置并启动后，连接器会开始上报心跳。连接器名称用于在界面中辨识，连接器 ID 会在配置示例中给出。"
           action={
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => void createConnector()}
-              disabled={creating}
+              onClick={openCreate}
               data-testid="connectors-empty-create"
             >
               创建连接器
@@ -170,21 +220,20 @@ export function ConnectorsPage() {
             const canManage = isAdmin || isOwn;
             const revoked = revokedIds.has(c.connector_id);
             const diskPct = formatPercent(c.disk_used_bytes, c.disk_capacity_bytes);
+            const displayName = connectorDisplayName(c.name);
             return (
               <article
                 key={c.connector_id}
                 className={`card connector-card ${c.online ? '' : 'connector-card-offline'}`}
                 data-testid="connector-card"
                 data-connector-id={c.connector_id}
+                data-connector-name={displayName}
                 data-online={String(c.online)}
               >
                 <div className="connector-head">
                   <div className="connector-title-wrap">
-                    <h2 className="connector-title">
-                      <span className="mono" title={c.connector_id}>
-                        {shortId(c.connector_id, 12)}…
-                      </span>
-                      <span className="muted small mono"> {c.connector_id}</span>
+                    <h2 className="connector-title" data-testid="connector-name">
+                      {displayName}
                     </h2>
                     <div className="connector-badges">
                       <Badge tone={c.online ? 'green' : 'red'} testId="connector-online-badge">
@@ -196,7 +245,7 @@ export function ConnectorsPage() {
                         </Badge>
                       ) : null}
                       {isOwn ? <Badge tone="blue">我的连接器</Badge> : null}
-                      <Badge tone="gray" title={c.owner.user_id}>
+                      <Badge tone="gray">
                         所有者 {c.owner.display_name}
                         {isOwn ? '（我）' : ''}
                       </Badge>
@@ -241,7 +290,7 @@ export function ConnectorsPage() {
                     </span>
                   </div>
                   <div>
-                    <span className="meta-label">取数地址（fetch_url）</span>
+                    <span className="meta-label">取数地址</span>
                     <span className="meta-value mono small" data-testid="connector-fetch-url">
                       {c.fetch_url ?? '尚未上报（启动连接器后由心跳写入）'}
                     </span>
@@ -269,6 +318,14 @@ export function ConnectorsPage() {
                     <span className="meta-value">{formatDateTime(c.created_at)}</span>
                   </div>
                 </div>
+                <TechDetails testId="connector-technical-details" summary="技术详情（连接器 ID）">
+                  <TechField
+                    label="连接器 ID"
+                    value={c.connector_id}
+                    copyValue={c.connector_id}
+                    testId={`connector-tech-id-${c.connector_id}`}
+                  />
+                </TechDetails>
                 {!c.online ? (
                   <div className="offline-note" data-testid="connector-offline-note">
                     {revoked
@@ -282,10 +339,80 @@ export function ConnectorsPage() {
         </div>
       ) : null}
 
+      {createOpen ? (
+        <Modal
+          title="创建连接器"
+          subtitle="可以给连接器起一个便于识别的名称；留空则显示为“未命名连接器”。创建成功后凭据明文只显示一次。"
+          onClose={() => {
+            if (!creating) {
+              setCreateOpen(false);
+              setCreateError(null);
+            }
+          }}
+          size="md"
+          busy={creating}
+          testId="connector-create-modal"
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setCreateOpen(false);
+                  setCreateError(null);
+                }}
+                disabled={creating}
+                data-testid="connector-create-cancel"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                form="connector-create-form"
+                className="btn btn-primary"
+                disabled={creating}
+                data-testid="connector-create-submit"
+              >
+                {creating ? '创建中…' : '创建连接器'}
+              </button>
+            </>
+          }
+        >
+          <form id="connector-create-form" className="form" onSubmit={(e) => void submitCreate(e)} noValidate>
+            {createError ? (
+              <InlineAlert kind="error" testId="connector-create-error">
+                {createError}
+              </InlineAlert>
+            ) : null}
+            <Field
+              label="连接器名称（可选）"
+              htmlFor="connector-name"
+              hint="1–128 个字符，用于管理页、发现页与项目详情中辨识连接器；默认填入“<显示名> 的连接器”，可修改或留空。"
+            >
+              <input
+                id="connector-name"
+                className="input"
+                type="text"
+                maxLength={128}
+                autoComplete="off"
+                placeholder="例如：财务连接器"
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                disabled={creating}
+                data-testid="connector-create-name"
+              />
+            </Field>
+            <div className="form-note">
+              创建成功后中心会返回一次性凭据（只显示一次）与连接器配置示例；连接器 ID 由中心生成并写入配置示例，无需手工输入。
+            </div>
+          </form>
+        </Modal>
+      ) : null}
+
       {secret ? (
         <Modal
           title={secret.kind === 'created' ? '连接器已创建' : '连接器凭据已重置'}
-          subtitle={secretConnector ? `所有者：${secretConnector.owner.display_name} · 连接器 ID：${secret.connectorId}` : `连接器 ID：${secret.connectorId}`}
+          subtitle={`所有者：${secretOwner?.display_name ?? '—'} · 连接器：${secretLabel}`}
           onClose={() => setSecret(null)}
           size="lg"
           testId="connector-credential-modal"
@@ -310,7 +437,7 @@ export function ConnectorsPage() {
             hideActions
           />
           <div className="form-note">
-            连接器配置示例（详见 docs/connector.md 与 docs/web.md）：
+            连接器配置示例（技术配置，包含连接器 ID 与凭据占位，可整体复制；详见 docs/connector.md 与 docs/web.md）：
             <pre className="code-block">{`{
   "connector_id": "${secret.connectorId}",
   "credential": "<本次显示的凭据>",
@@ -333,16 +460,22 @@ export function ConnectorsPage() {
             pending.kind === 'reset' ? (
               <>
                 <p>
-                  重置连接器 <code>{pending.connector.connector_id}</code> 的凭据后，旧凭据立即失效；连接器需使用新凭据重启或更新配置后才能继续心跳、接入与核销取数凭证。新凭据明文只显示一次。
+                  重置连接器「{pendingName}」的凭据后，旧凭据立即失效；连接器需使用新凭据重启或更新配置后才能继续心跳、接入与核销取数凭证。新凭据明文只显示一次。
                 </p>
-                <p className="muted small">重置操作会写入审计，管理员也不能查看凭据明文。</p>
+                <p className="muted small">
+                  所有者：{pendingOwner} · 创建于 {pendingCreatedAt} · 连接器 ID：<code>{pending.connector.connector_id}</code>。
+                  重置操作会写入审计，管理员也不能查看凭据明文。
+                </p>
               </>
             ) : (
               <>
                 <p>
-                  撤销连接器 <code>{pending.connector.connector_id}</code> 的凭据后，连接器不能再上报心跳、提交接入或核销取数凭证；该连接器将显示为离线，取数失败。
+                  撤销连接器「{pendingName}」的凭据后，连接器不能再上报心跳、提交接入或核销取数凭证；该连接器将显示为离线，取数失败。
                 </p>
-                <p className="muted small">撤销后不可恢复；如需继续使用，可重置凭据生成新凭据。撤销操作会写入审计。</p>
+                <p className="muted small">
+                  所有者：{pendingOwner} · 创建于 {pendingCreatedAt} · 连接器 ID：<code>{pending.connector.connector_id}</code>。
+                  撤销后不可恢复；如需继续使用，可重置凭据生成新凭据。撤销操作会写入审计。
+                </p>
               </>
             )
           }

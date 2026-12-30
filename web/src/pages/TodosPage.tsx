@@ -1,4 +1,5 @@
 // 待办：待我审批的 pending 授权（owner） + 我发起的待审批申请 + 其他与我相关的待审批记录。
+// 主体与资源名称优先使用服务端按可见性补充的字段；缺失时显示占位，不显示 UUID；原始 ID 在卡片技术详情。
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -11,19 +12,11 @@ import {
   Loading,
   PageHeader,
 } from '../components/ui';
-import { subjectDisplay } from '../lib/format';
-import { loadDirectoryData } from '../lib/directory';
+import { grantActionLabel, subjectDisplay } from '../lib/format';
+import { grantProjectIdLookup, isGrantResourceOwner, resolveGrantResources } from '../lib/grantResources';
 import { canApproveGrant, canRevokeGrant, type GrantView } from '../lib/permissions';
 import { describeError } from '../lib/problem';
-import { loadResourceIndex, type ResourceIndex } from '../lib/resourceIndex';
-import type { Grant, Group, User } from '../types';
-
-interface TodosData {
-  grants: Grant[];
-  index: ResourceIndex;
-  groups: Group[];
-  users: User[];
-}
+import type { Grant } from '../types';
 
 interface PendingDecision {
   grant: Grant;
@@ -33,7 +26,7 @@ interface PendingDecision {
 export function TodosPage() {
   const { api, user, isAdmin } = useAuth();
   const { notify } = useToast();
-  const [data, setData] = useState<TodosData | null>(null);
+  const [grants, setGrants] = useState<Grant[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [decision, setDecision] = useState<PendingDecision | null>(null);
@@ -48,16 +41,13 @@ export function TodosPage() {
     setLoading(true);
     setError(null);
     try {
-      const grants = await api.listGrants({ state: 'pending' });
-      const index = await loadResourceIndex(api, grants, user ?? undefined);
-      const { users, groups } = await loadDirectoryData(api, user, isAdmin);
-      setData({ grants, index, groups, users });
+      setGrants(await api.listGrants({ state: 'pending' }));
     } catch (err) {
       setError(describeError(err));
     } finally {
       setLoading(false);
     }
-  }, [api, isAdmin, user]);
+  }, [api]);
 
   useEffect(() => {
     void load();
@@ -65,55 +55,48 @@ export function TodosPage() {
 
   const now = Date.now();
 
-  const groupsMap = useMemo(() => new Map((data?.groups ?? []).map((g) => [g.group_id, g])), [data]);
-  const usersMap = useMemo(() => new Map((data?.users ?? []).map((u) => [u.user_id, u])), [data]);
-
   const sections = useMemo(() => {
     const incoming: Grant[] = [];
     const mine: Grant[] = [];
     const others: Grant[] = [];
-    if (!data || !user) return { incoming, mine, others };
-    for (const grant of data.grants) {
-      const resolved = grant.resources.map((r) => data.index.resolve(r));
-      const isResourceOwner =
-        resolved.length > 0 && resolved.every((r) => r.resolved && r.ownerId === user.user_id);
+    if (!user) return { incoming, mine, others };
+    for (const grant of grants) {
+      const isResourceOwner = isGrantResourceOwner(grant, user.user_id);
       const subjectIsMe = grant.subject.type === 'user' && grant.subject.id === user.user_id;
+      const createdByMe = grant.created_by?.user_id === user.user_id;
       if (canApproveGrant(grant, { isResourceOwner, subjectIsMe, subjectGroupIncludesMe: false })) {
         incoming.push(grant);
         continue;
       }
-      if (subjectIsMe) {
+      if (subjectIsMe || createdByMe) {
         mine.push(grant);
         continue;
       }
       others.push(grant);
     }
     return { incoming, mine, others };
-  }, [data, user]);
+  }, [grants, user]);
 
   const canRevoke = useCallback(
     (grant: Grant): boolean => {
-      if (!data || !user) return false;
-      const resolved = grant.resources.map((r) => data.index.resolve(r));
-      const isResourceOwner =
-        resolved.length > 0 && resolved.every((r) => r.resolved && r.ownerId === user.user_id);
+      if (!user) return false;
+      const isResourceOwner = isGrantResourceOwner(grant, user.user_id);
       const subjectIsMe = grant.subject.type === 'user' && grant.subject.id === user.user_id;
-      return canRevokeGrant(data.grants as GrantView[], grant, {
+      return canRevokeGrant(grants as GrantView[], grant, {
         me: user,
         isAdmin,
         isResourceOwner,
         subjectIsMe,
-        projectIdOf: data.index.projectIdOf,
+        projectIdOf: grantProjectIdLookup(grant),
         now,
       });
     },
-    [data, user, isAdmin, now],
+    [grants, user, isAdmin, now],
   );
 
   const renderCard = (grant: Grant, actions: ReactNode, hint?: ReactNode) => {
-    if (!data) return null;
-    const resolved = grant.resources.map((r) => data.index.resolve(r));
-    const subject = subjectDisplay(grant.subject, usersMap, groupsMap);
+    const resolved = resolveGrantResources(grant);
+    const subject = subjectDisplay(grant.subject);
     return (
       <GrantCard
         key={grant.grant_id}
@@ -183,7 +166,7 @@ export function TodosPage() {
       {loading ? <Loading label="正在加载待办…" /> : null}
       {error && !loading ? <ErrorState title="加载待办失败" message={error} onRetry={() => void load()} testId="todos-error" /> : null}
 
-      {!loading && !error && data ? (
+      {!loading && !error ? (
         total === 0 ? (
           <EmptyState
             testId="todos-empty"
@@ -280,7 +263,7 @@ export function TodosPage() {
                   <h2>
                     其他与我相关的待审批 <span className="count-pill">{sections.others.length}</span>
                   </h2>
-                  <span className="muted small">你可能作为发起人或组受益人参与；如为组受益人，请联系资源所有者处理。</span>
+                  <span className="muted small">你可能作为组受益人参与；如为组受益人，请联系资源所有者处理。</span>
                 </div>
                 <div className="grant-list">
                   {sections.others.map((g) =>
@@ -308,7 +291,7 @@ export function TodosPage() {
             ) : null}
 
             <div className="muted small">
-              说明：授权列表响应不包含“创建者”字段，非所有人/管理者的发起记录可能无法完全归类到“我发起的”；组受益人不显示在个人待办中。
+              说明：组受益人不显示在个人待办中，可在“授权”页查看；原始 ID 与协议字段请在卡片“技术详情”中查看。
             </div>
           </div>
         )
@@ -325,9 +308,9 @@ export function TodosPage() {
                   : '拒绝后该申请结束，受益人需重新发起申请；拒绝操作会写入审计。'}
               </p>
               <p className="muted small">
-                资源：{decision.grant.resources.map((r) => data?.index.resolve(r).label ?? r.id).join('、')}
+                资源：{resolveGrantResources(decision.grant).map((r) => r.label).join('、')}
                 <br />
-                动作：{decision.grant.action} · 用途：{decision.grant.purpose}
+                动作：{grantActionLabel(decision.grant.action)} · 用途：{decision.grant.purpose}
               </p>
             </>
           }
@@ -371,7 +354,7 @@ export function TodosPage() {
           message={
             <>
               <p>撤回后该待审批申请结束，如需访问请重新发起申请。撤回操作会写入审计。</p>
-              <p className="muted small">资源：{revokeTarget.resources.map((r) => data?.index.resolve(r).label ?? r.id).join('、')}</p>
+              <p className="muted small">资源：{resolveGrantResources(revokeTarget).map((r) => r.label).join('、')}</p>
             </>
           }
           confirmLabel="确认撤回"
@@ -389,7 +372,7 @@ export function TodosPage() {
         />
       ) : null}
 
-      {data && !loading ? (
+      {!loading && !error ? (
         <InlineAlert kind="info" testId="todos-note">
           审批队列只展示项目/文件摘要、申请人、用途与期限；审批人不会因此获得原文访问权（管理员也不因管理员身份获得 L2 原文）。如需查看原文，请另行获得授权。
         </InlineAlert>

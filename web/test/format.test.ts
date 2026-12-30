@@ -4,7 +4,11 @@ import {
   accessStatusLabel,
   accessSummaryLabel,
   auditActionLabel,
+  auditActorDisplay,
+  auditResourceDisplay,
   classificationTitle,
+  connectorDisplayName,
+  connectorLabel,
   decisionLabel,
   discoverabilityLabel,
   effectiveAccessStatus,
@@ -19,7 +23,6 @@ import {
   matchedByLabel,
   resolveGroupLabel,
   resolveUserLabel,
-  shortId,
   subjectDisplay,
   truncate,
 } from '../src/lib/format';
@@ -106,10 +109,7 @@ test('审计动作有中文标签，未知动作原样显示', () => {
   assert.equal(auditActionLabel('unknown.action'), 'unknown.action');
 });
 
-test('shortId / truncate', () => {
-  assert.equal(shortId('1234567890abcdef', 8), '12345678');
-  assert.equal(shortId('abc', 8), 'abc');
-  assert.equal(shortId(''), '—');
+test('truncate', () => {
   assert.equal(truncate('abcdef', 4), 'abcd…');
   assert.equal(truncate('abc', 4), 'abc');
 });
@@ -135,23 +135,119 @@ test('effectiveAccessStatus 优先使用服务端字段，缺失时按 owner/L1 
   );
 });
 
-test('用户/组/主体显示：已知用户显示姓名+用户名，未知回退缩写 ID', () => {
+test('用户/组/主体显示：名称优先，缺失回退未解析占位而非 UUID', () => {
   const users = new Map([
     ['u1', { user_id: 'u1', username: 'alice', display_name: 'Alice 运营' }],
   ]);
   const groups = new Map([['g1', { group_id: 'g1', name: '运营组' }]]);
   assert.equal(resolveUserLabel(users, 'u1'), 'Alice 运营（alice）');
-  assert.equal(resolveUserLabel(users, 'u2'), '用户 u2');
+  assert.equal(resolveUserLabel(users, 'u2'), '用户（未解析）');
   assert.equal(resolveGroupLabel(groups, 'g1'), '运营组');
-  assert.equal(resolveGroupLabel(groups, 'g2'), '用户组 g2');
+  assert.equal(resolveGroupLabel(groups, 'g2'), '用户组（未解析）');
   assert.deepEqual(subjectDisplay({ type: 'user', id: 'u1' }, users, groups), {
     kind: 'user',
     name: 'Alice 运营（alice）',
     raw: '用户 u1',
+    unresolved: false,
+  });
+  assert.deepEqual(subjectDisplay({ type: 'user', id: 'u2' }, users, groups), {
+    kind: 'user',
+    name: '用户（未解析）',
+    raw: '用户 u2',
+    unresolved: true,
   });
   assert.deepEqual(subjectDisplay({ type: 'group', id: 'g1' }, users, groups), {
     kind: 'group',
     name: '运营组',
     raw: '用户组 g1',
+    unresolved: false,
   });
+  assert.deepEqual(subjectDisplay({ type: 'group', id: 'g2' }), {
+    kind: 'group',
+    name: '用户组（未解析）',
+    raw: '用户组 g2',
+    unresolved: true,
+  });
+});
+
+test('subjectDisplay 优先服务端补充字段，并兼容仅显示名/仅用户名/同名', () => {
+  const users = new Map([['u1', { user_id: 'u1', username: 'alice', display_name: '旧名字' }]]);
+  // 服务端按当前记录解析的字段优先于本地目录。
+  assert.deepEqual(subjectDisplay({ type: 'user', id: 'u1', display_name: '李娜', username: 'lina' }, users), {
+    kind: 'user',
+    name: '李娜（lina）',
+    raw: '用户 u1',
+    unresolved: false,
+  });
+  assert.equal(subjectDisplay({ type: 'user', id: 'u1', display_name: '李娜' }, users).name, '李娜');
+  assert.equal(subjectDisplay({ type: 'user', id: 'u1', username: 'lina' }, users).name, '@lina');
+  assert.equal(subjectDisplay({ type: 'group', id: 'g1', display_name: '运营分析组' }).name, '运营分析组');
+  assert.equal(subjectDisplay({ type: 'user', id: 'u1', display_name: 'lina', username: 'lina' }).name, 'lina');
+});
+
+test('连接器名称展示：名称+所有者，缺失回退未命名连接器', () => {
+  assert.equal(connectorDisplayName('财务连接器'), '财务连接器');
+  assert.equal(connectorDisplayName('   '), '未命名连接器');
+  assert.equal(connectorDisplayName(undefined), '未命名连接器');
+  assert.equal(connectorLabel('财务连接器', { display_name: 'Alice 运营' }), '财务连接器（Alice 运营）');
+  assert.equal(connectorLabel(undefined, { display_name: 'Alice 运营' }), '未命名连接器（Alice 运营）');
+  assert.equal(connectorLabel(undefined, undefined), '未命名连接器');
+});
+
+test('auditActorDisplay：名称优先，缺失显示未解析占位，不回退 UUID', () => {
+  const uid = '11111111-1111-1111-1111-111111111111';
+  assert.deepEqual(auditActorDisplay({ type: 'user', id: uid, display_name: 'Alice 运营', username: 'alice' }), {
+    kindLabel: '用户',
+    name: 'Alice 运营',
+    username: 'alice',
+    raw: uid,
+    unresolved: false,
+  });
+  assert.deepEqual(auditActorDisplay({ type: 'user', id: uid, username: 'alice' }), {
+    kindLabel: '用户',
+    name: 'alice',
+    username: 'alice',
+    raw: uid,
+    unresolved: false,
+  });
+  assert.deepEqual(auditActorDisplay({ type: 'user', id: uid }), {
+    kindLabel: '用户',
+    name: '用户（未解析）',
+    username: undefined,
+    raw: uid,
+    unresolved: true,
+  });
+  assert.equal(auditActorDisplay({ type: 'user', id: uid, display_name: '李娜' }).name, '李娜');
+  assert.equal(auditActorDisplay({ type: 'connector', id: 'c1', connector_name: '财务连接器' }).name, '财务连接器');
+  assert.equal(auditActorDisplay({ type: 'connector', id: 'c1' }).name, '连接器（未解析）');
+  assert.equal(auditActorDisplay({ type: 'system', id: 'system' }).name, '系统');
+  assert.equal(auditActorDisplay({ type: 'weird', id: 'x' }).name, 'weird（未解析）');
+});
+
+test('auditResourceDisplay：项目/文件/组/连接器/用户名称优先，缺失不回退 UUID', () => {
+  const id = '22222222-2222-2222-2222-222222222222';
+  assert.equal(auditResourceDisplay({ type: 'group', id, group_name: '运营组' }).label, '组名：运营组');
+  assert.equal(auditResourceDisplay({ type: 'group', id }).label, '用户组（未解析）');
+  assert.equal(auditResourceDisplay({ type: 'project', id, project_name: '2026 经营分析' }).label, '项目：2026 经营分析');
+  assert.equal(auditResourceDisplay({ type: 'project', id }).label, '项目（当前不可见）');
+  assert.equal(
+    auditResourceDisplay({ type: 'file', id, project_name: '2026 经营分析', path: '收入/周报.md' }).label,
+    '2026 经营分析 / 收入/周报.md',
+  );
+  assert.equal(auditResourceDisplay({ type: 'file', id, path: '收入/周报.md' }).label, '收入/周报.md');
+  assert.equal(auditResourceDisplay({ type: 'file', id, display_name: '周报.md' }).label, '周报.md');
+  assert.equal(auditResourceDisplay({ type: 'file', id }).label, '文件（当前不可见）');
+  assert.equal(auditResourceDisplay({ type: 'connector', id, connector_name: '财务连接器' }).label, '连接器：财务连接器');
+  assert.equal(auditResourceDisplay({ type: 'connector', id }).label, '连接器（未解析）');
+  assert.equal(auditResourceDisplay({ type: 'user', id, display_name: '李娜' }).label, '用户：李娜');
+  assert.equal(auditResourceDisplay({ type: 'user', id }).label, '用户（未解析）');
+  assert.equal(auditResourceDisplay({ type: 'pat', id, display_name: 'cli-token' }).label, 'PAT：cli-token');
+  assert.equal(auditResourceDisplay({ type: 'grant', id, display_name: '授权记录' }).label, '授权记录');
+  assert.equal(auditResourceDisplay({ type: 'grant', id }).label, '授权（未解析）');
+  // 原始 ID 只保留在 rawId 供技术详情，不进入主列 label。
+  for (const r of [{ type: 'project', id }, { type: 'file', id }, { type: 'group', id }]) {
+    const d = auditResourceDisplay(r);
+    assert.equal(d.label.includes(id), false);
+    assert.equal(d.rawId, id);
+  }
 });

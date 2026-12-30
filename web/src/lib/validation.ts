@@ -106,6 +106,15 @@ export function validateDisplayName(name: string): string | null {
   return null;
 }
 
+/** 连接器名称：可选（留空=未命名）；1–128 个字符，禁止控制字符。 */
+export function validateConnectorName(name: string): string | null {
+  const value = name.trim();
+  if (!value) return null;
+  if (value.length > 128) return '连接器名称不能超过 128 个字符';
+  if (/[\u0000-\u001f\u007f]/.test(value)) return '连接器名称不能包含控制字符';
+  return null;
+}
+
 /** datetime-local 值（本地时间）→ UTC RFC3339；空值/非法返回 undefined。 */
 export function toIsoFromLocalInput(value: string | undefined | null): string | undefined {
   if (!value) return undefined;

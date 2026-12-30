@@ -37,6 +37,13 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await page.getByTestId('manage-page').waitFor();
   await page.getByTestId('manage-tree').waitFor({ timeout: 15000 });
 
+  // 管理树连接器节点以名称（所有者）展示，不显示 shortId/UUID 主文本
+  const treeConnector = page.getByTestId(`tree-connector-${setup.connector.connector_id}`);
+  await treeConnector.waitFor({ timeout: 15000 });
+  await expect(treeConnector).toContainText(setup.connector.name);
+  await expect(treeConnector).toContainText(alice.display_name);
+  expect(await treeConnector.innerText()).not.toContain(setup.connector.connector_id);
+
   // 连接器 → 项目 → 文件树
   await page.getByTestId(`tree-project-${p1.project_id}`).click();
   await page.getByTestId('project-detail').waitFor({ timeout: 15000 });
@@ -44,6 +51,15 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await expect(page.getByTestId('project-discoverability')).toContainText('公开');
   await expect(page.getByTestId('project-connector-online')).toContainText('在线');
   await expect(page.getByTestId('project-access-summary')).toContainText('可直接获取');
+  // 项目详情连接器显示名称+所有者；项目/连接器 ID 收进技术详情，主区域不出现 UUID
+  await expect(page.getByTestId('project-connector-label')).toContainText(setup.connector.name);
+  await expect(page.getByTestId('project-connector-label')).toContainText(alice.display_name);
+  const projectMainText = await page.getByTestId('project-detail').innerText();
+  expect(projectMainText).not.toContain(p1.project_id);
+  expect(projectMainText).not.toContain(setup.connector.connector_id);
+  await page.getByTestId('project-technical-details-toggle').click();
+  await expect(page.getByTestId('project-technical-details')).toContainText(p1.project_id);
+  await expect(page.getByTestId('project-technical-details')).toContainText(setup.connector.connector_id);
   await expect(page.getByTestId('delete-project-btn')).toBeVisible();
   await page.getByTestId('delete-project-btn').click();
   await page.getByTestId('delete-project-dialog').waitFor();
@@ -62,12 +78,18 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await dirIncome.click();
   await expect(page.locator(`[data-testid="tree-file-${weeklyReport.file_id}"]`)).toBeVisible();
 
-  // 文件详情
+  // 文件详情：主区域不显示文件 ID/完整 SHA-256；展开技术详情后可查看与复制
   await page.locator(`[data-testid="tree-file-${weeklyReport.file_id}"]`).click();
   await page.getByTestId('file-detail').waitFor({ timeout: 15000 });
-  await expect(page.getByTestId('file-detail')).toContainText(weeklyReport.path);
+  const fileDetail = page.getByTestId('file-detail');
+  await expect(fileDetail).toContainText(weeklyReport.path);
   await expect(page.getByTestId('file-access-status')).toContainText('所有者');
-  await expect(page.getByTestId('file-detail')).toContainText(weeklyReport.content_hash);
+  const fileMainText = await fileDetail.innerText();
+  expect(fileMainText).not.toContain(weeklyReport.file_id);
+  expect(fileMainText).not.toContain(weeklyReport.content_hash);
+  await fileDetail.getByTestId('file-technical-details-toggle').click();
+  await expect(fileDetail.getByTestId('file-technical-details')).toContainText(weeklyReport.content_hash);
+  await expect(fileDetail.getByTestId('file-technical-details')).toContainText(weeklyReport.file_id);
   await expect(page.getByTestId(`download-${weeklyReport.file_id}`)).toBeVisible();
   // 文件不支持单独删除（无按钮，仅有说明）
   expect(await page.getByRole('button', { name: /删除/ }).count()).toBe(0);
@@ -133,12 +155,14 @@ test('委托管理边界：owner 授予 manage_grants（L1 自动生效）；管
   await alicePage.getByTestId('project-detail').waitFor({ timeout: 15000 });
   await alicePage.getByTestId('grant-project-btn').click();
   await alicePage.getByTestId('grant-dialog').waitFor({ timeout: 15000 });
-  // alice 非管理员：用可搜索用户选择器按姓名搜索并选择 bob（展示显示名、用户名与 UUID）
+  // alice 非管理员：用可搜索用户选择器按姓名搜索并选择 bob；主标签显示“显示名（@用户名）”，UUID 仅在 tooltip/按 ID 搜索时出现
   const subjectInput = alicePage.getByTestId('grant-subject-user-id');
   await subjectInput.fill(bob.display_name);
   const subjectOption = alicePage.getByTestId('grant-subject-user-option').filter({ hasText: bob.username });
   await subjectOption.waitFor({ timeout: 15000 });
-  await expect(subjectOption).toContainText(bob.user_id);
+  await expect(subjectOption).toContainText(`${bob.display_name}（@${bob.username}）`);
+  expect(await subjectOption.innerText()).not.toContain(bob.user_id);
+  await expect(subjectOption).toHaveAttribute('title', new RegExp(bob.user_id));
   await subjectOption.click();
   await expect(subjectInput).toHaveValue(`${bob.display_name}（@${bob.username}）`);
   await alicePage.getByTestId('grant-action').selectOption('manage_grants');

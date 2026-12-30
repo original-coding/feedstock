@@ -71,10 +71,18 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await newRow.waitFor({ timeout: 12000 });
   await expect(newRow).toContainText('WebE2E 界面用户');
   await expect(newRow.getByTestId('user-enabled-badge')).toContainText('启用');
+  const newUserId = await newRow.getAttribute('data-user-id');
+  expect(newUserId).toBeTruthy();
+  // 用户列表主行不展示 UUID
+  expect(await newRow.innerText()).not.toContain(newUserId);
 
-  // 改显示名
+  // 改显示名：弹窗副标题不再显示用户 UUID，技术详情折叠后可见
   await newRow.getByTestId('user-edit-btn').click();
   await adminPage.getByTestId('edit-user-modal').waitFor();
+  const editUserModal = adminPage.getByTestId('edit-user-modal');
+  expect(await editUserModal.innerText()).not.toContain(newUserId);
+  await editUserModal.getByTestId('edit-user-technical-details-toggle').click();
+  await expect(editUserModal.getByTestId('edit-user-technical-details')).toContainText(newUserId);
   await adminPage.getByTestId('edit-display-name').fill('WebE2E 界面用户改');
   await adminPage.getByTestId('edit-user-submit').click();
   await adminPage.getByTestId('edit-user-modal').waitFor({ state: 'detached', timeout: 15000 });
@@ -99,6 +107,22 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await expect(groupCard.getByTestId('group-owner-badge')).toContainText(charlie.display_name);
   // 管理员不是该组负责人：不显示“我是负责人”
   await expect(groupCard).not.toContainText('我是负责人');
+  // 组卡片主区域不展示组 UUID；技术详情折叠后可查看与复制
+  const groupId = await groupCard.getAttribute('data-group-id');
+  expect(groupId).toBeTruthy();
+  expect(await groupCard.innerText()).not.toContain(groupId);
+  await groupCard.getByTestId('group-technical-details-toggle').click();
+  await expect(groupCard.getByTestId('group-technical-details')).toContainText(groupId);
+  await groupCard.getByTestId('group-technical-details-toggle').click();
+  // 编辑用户组弹窗副标题不再显示组 UUID；技术详情折叠后可见
+  await groupCard.getByTestId('group-edit-btn').click();
+  await adminPage.getByTestId('edit-group-modal').waitFor();
+  const editGroupModal = adminPage.getByTestId('edit-group-modal');
+  expect(await editGroupModal.innerText()).not.toContain(groupId);
+  await editGroupModal.getByTestId('edit-group-technical-details-toggle').click();
+  await expect(editGroupModal.getByTestId('edit-group-technical-details')).toContainText(groupId);
+  await adminPage.getByTestId('edit-group-cancel').click();
+  await adminPage.getByTestId('edit-group-modal').waitFor({ state: 'detached' });
 
   // 展开成员（创建后默认已展开）
   if ((await groupCard.getByTestId('group-members').count()) === 0) {
@@ -109,7 +133,11 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   // 1) 无匹配：回退展示全部可添加用户（可滚动下拉），仍可从候选中选择 bob。
   await adminAddInput.fill('不存在的候选人-xyz');
   await groupCard.getByTestId('group-add-no-match').waitFor({ timeout: 12000 });
-  await expect(groupCard.getByTestId('group-add-option').filter({ hasText: bob.username })).toBeVisible();
+  const bobFallbackOption = groupCard.getByTestId('group-add-option').filter({ hasText: bob.username });
+  await expect(bobFallbackOption).toBeVisible();
+  // 默认候选不展示 UUID，仅保留 title 与 data-user-id 供排障/定位
+  expect(await bobFallbackOption.innerText()).not.toContain(bob.user_id);
+  await expect(bobFallbackOption).toHaveAttribute('title', new RegExp(bob.user_id));
   // 系统管理员不得出现在候选中（输入 admin 搜索或回退全部候选都不出现）。
   const adminCandidateOption = groupCard.locator(`[data-testid="group-add-option"][data-user-id="${adminUserId}"]`);
   await expect(adminCandidateOption).toHaveCount(0);
@@ -127,6 +155,9 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await ui.waitToast(adminPage, '已添加组成员');
   const bobMemberRow = groupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username });
   await bobMemberRow.waitFor({ timeout: 12000 });
+  // 成员行主文本不展示 user UUID；保留 data-user-id 与 title 供定位/排障
+  expect(await bobMemberRow.innerText()).not.toContain(bob.user_id);
+  await expect(bobMemberRow).toHaveAttribute('title', new RegExp(bob.user_id));
   await ui.shot(adminPage, 'users-04-group-members');
 
   // ---- 非 owner（bob）查看成员受限、API 403 ----
@@ -146,7 +177,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   expect(bobAddApi.status).toBe(403);
   expect(bobAddApi.body?.code).toBe('access.denied');
 
-  // ---- 组 owner charlie 管理成员：查看、移除 bob、用 UUID 再添加 bob；不能编辑组名/owner（admin only）----
+  // ---- 组 owner charlie 管理成员：查看、移除 bob、粘贴用户 ID 搜索（高级匹配）再添加 bob；不能编辑组名/owner（admin only）----
   await charliePage.getByTestId('nav-groups').click();
   await charliePage.getByTestId('groups-page').waitFor();
   const charlieGroupCard = charliePage.locator('[data-testid="group-card"]').filter({ hasText: groupName });
@@ -168,12 +199,18 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
     })
     .toBe(0);
 
-  // 组 owner 同样通过候选下拉按用户 ID 匹配并重新添加 bob（候选来自 /groups/members/candidates）
+  // 组 owner 同样通过候选下拉粘贴用户 ID 匹配并重新添加 bob（候选来自 /groups/members/candidates）；
+  // 仅当输入命中 ID 时显示“按用户 ID 匹配”次要提示，选中后输入框回显名称而非 UUID。
   const charlieAddInput = charlieGroupCard.getByTestId('group-add-input');
   await charlieAddInput.waitFor({ timeout: 12000 });
   await charlieAddInput.fill(bob.user_id);
-  await charlieGroupCard.getByTestId('group-add-option').filter({ hasText: bob.username }).click();
+  const charlieIdOption = charlieGroupCard.getByTestId('group-add-option').filter({ hasText: bob.username });
+  await charlieIdOption.waitFor({ timeout: 12000 });
+  await expect(charlieIdOption.getByTestId('user-combobox-option-id-hint')).toContainText(bob.user_id);
+  await expect(charlieIdOption.getByTestId('user-combobox-option-id-hint')).toContainText('按用户 ID 匹配');
+  await charlieIdOption.click();
   await expect(charlieAddInput).toHaveValue(`${bob.display_name}（@${bob.username}）`);
+  expect(await charlieAddInput.inputValue()).not.toContain(bob.user_id);
   await charlieGroupCard.getByTestId('group-add-member-btn').click();
   await ui.waitToast(charliePage, '已添加组成员');
   await charlieGroupCard.locator('[data-testid="group-member-row"]').filter({ hasText: bob.username }).waitFor({ timeout: 12000 });
@@ -216,44 +253,104 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
     await page.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
     await page.waitForTimeout(200);
   }
+  const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
   async function auditRows(page) {
     return page.locator('[data-testid="audit-row"]').evaluateAll((els) =>
       els.map((e) => ({
+        eventId: e.getAttribute('data-event-id'),
         action: e.getAttribute('data-action'),
         decision: e.getAttribute('data-decision'),
-        text: e.textContent || '',
+        text: e.innerText || '',
         actorUsername: (e.querySelector('[data-testid="audit-actor-username"]')?.textContent || '').trim(),
-        cells: [...e.querySelectorAll('td')].map((td) => td.textContent || ''),
+        resourceLabel: (e.querySelector('[data-testid="audit-resource-label"]')?.textContent || '').trim(),
+        cells: [...e.querySelectorAll('td')].map((td) => td.innerText || ''),
       })),
     );
+  }
+  async function openTechRow(page, eventId) {
+    const row = page.locator(`[data-testid="audit-row"][data-event-id="${eventId}"]`);
+    await row.getByTestId('audit-tech-toggle').click();
+    const tech = page.locator(`[data-testid="audit-tech-row"][data-event-id="${eventId}"]`);
+    await tech.waitFor({ timeout: 12000 });
+    return tech;
+  }
+  async function techValue(tech, testId) {
+    return (await tech.locator(`[data-testid="${testId}"] .tech-value`).innerText()).trim();
   }
 
   // ---- admin：全部范围 ----
   await openAudit(adminPage);
   await expect(adminPage.getByTestId('audit-table')).toBeVisible({ timeout: 15000 });
   const headers = await adminPage.locator('[data-testid="audit-table"] thead th').allInnerTexts();
-  for (const h of ['发生时间', '动作', '操作者', '来源网络', '资源', '决策', '原因', '请求 ID', '事件 ID']) {
+  for (const h of ['发生时间', '动作', '操作者', '来源网络', '资源', '决策', '原因', '技术详情']) {
     expect(headers).toContain(h);
   }
+  expect(headers.length).toBe(8);
   // 过滤 user.create：应包含 admin 创建测试用户（含本 spec 界面创建）
   await queryAudit(adminPage, { action: 'user.create', pageSize: 50 });
   let rows = await auditRows(adminPage);
   expect(rows.length).toBeGreaterThanOrEqual(2);
   expect(rows.every((r) => r.action === 'user.create')).toBe(true);
   expect(rows.every((r) => r.decision === 'recorded')).toBe(true);
-  expect(rows.every((r) => r.text.includes(adminUserId))).toBe(true);
-  // 操作者列同时显示用户名（不只是 ID）。
+  // 主列名称优先：操作者显示用户名/显示名，主行不出现任何原始 UUID。
   expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
-  // 全部约定字段：9 列且请求 ID / 事件 ID 非空；发生时间精确到秒；来源网络仅展示 TCP 对端 IP（不含端口）。
+  expect(rows.every((r) => r.text.includes(admin.username))).toBe(true);
   for (const r of rows) {
-    expect(r.cells.length).toBe(9);
+    expect(r.text).not.toContain(adminUserId);
+    expect(UUID_RE.test(r.text), `审计主行不应出现原始 UUID：${r.text.slice(0, 120)}`).toBe(false);
+  }
+  // 主列 8 列；发生时间精确到秒；来源网络仅展示 TCP 对端 IP；原因列非空（空为 —）；技术详情为展开入口。
+  for (const r of rows) {
+    expect(r.cells.length).toBe(8);
     expect(r.cells[0].trim()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
     expect(r.cells[3].trim()).toMatch(/^(\d{1,3}(\.\d{1,3}){3}|[0-9a-fA-F:]+)$/);
-    expect(r.cells[7].trim().length).toBeGreaterThan(0);
-    expect(r.cells[8].trim().length).toBeGreaterThan(0);
     expect(r.cells[6].trim().length).toBeGreaterThan(0);
+    expect(r.cells[7]).toContain('展开');
   }
+  // 行内技术详情：事件 ID、请求 ID、操作者/资源原始 ID 完整可查看与复制（字段完整性保留）
+  const firstUserCreate = rows[0];
+  let tech = await openTechRow(adminPage, firstUserCreate.eventId);
+  expect(await techValue(tech, 'audit-tech-event-id')).toBe(firstUserCreate.eventId);
+  expect((await techValue(tech, 'audit-tech-request-id')).length).toBeGreaterThan(0);
+  expect(await techValue(tech, 'audit-actor-id-cell')).toBe(adminUserId);
+  const createdResourceId = await techValue(tech, 'audit-tech-resource-id');
+  expect(UUID_RE.test(createdResourceId)).toBe(true);
+  // 收起
+  await adminPage.locator(`[data-testid="audit-row"][data-event-id="${firstUserCreate.eventId}"]`).getByTestId('audit-tech-toggle').click();
+  await adminPage.locator(`[data-testid="audit-tech-row"][data-event-id="${firstUserCreate.eventId}"]`).waitFor({ state: 'detached' });
   await ui.shot(adminPage, 'audit-01-admin-user-create');
+
+  // 主筛选：操作者用户名（精确）；高级筛选：actor_id / resource_id 折叠仍可用
+  await adminPage.getByTestId('audit-filter-actor-username').fill(admin.username);
+  await queryAudit(adminPage, {});
+  rows = await auditRows(adminPage);
+  expect(rows.length).toBeGreaterThanOrEqual(2);
+  expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
+  await adminPage.getByTestId('audit-filter-actor-username').fill('');
+  // 高级折叠：展开后按 actor_id 过滤
+  await expect(adminPage.getByTestId('audit-advanced-filters')).toHaveCount(0);
+  await adminPage.getByTestId('audit-advanced-toggle').click();
+  await expect(adminPage.getByTestId('audit-advanced-filters')).toBeVisible();
+  await adminPage.getByTestId('audit-actor-id').fill(adminUserId);
+  await queryAudit(adminPage, {});
+  await expect(adminPage.getByTestId('audit-advanced-note')).toBeVisible();
+  rows = await auditRows(adminPage);
+  expect(rows.length).toBeGreaterThanOrEqual(2);
+  expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
+  // 按 resource_id 过滤（高级 ID）：返回事件的技术详情含同一资源 ID
+  await adminPage.getByTestId('audit-actor-id').fill('');
+  await adminPage.getByTestId('audit-resource-id').fill(createdResourceId);
+  await queryAudit(adminPage, {});
+  rows = await auditRows(adminPage);
+  expect(rows.length).toBeGreaterThanOrEqual(1);
+  tech = await openTechRow(adminPage, rows[0].eventId);
+  expect(await techValue(tech, 'audit-tech-resource-id')).toBe(createdResourceId);
+  // 清除高级条件后回到主筛选
+  await adminPage.getByTestId('audit-clear-advanced').click();
+  await adminPage.waitForTimeout(300);
+  await adminPage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  await expect(adminPage.getByTestId('audit-advanced-note')).toHaveCount(0);
+  await expect(adminPage.getByTestId('audit-advanced-filters')).toHaveCount(0);
 
   // 过滤 search.execute：不得记录 q（runId）
   await queryAudit(adminPage, { action: 'search.execute', pageSize: 50 });
@@ -266,7 +363,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
     expect(nonActorCells.join(' ')).not.toContain(setup.runId);
     expect(r.cells[3].trim()).not.toBe('—');
   }
-  // 用户组操作：操作者显示用户名，资源列显示组名（不是只有组 ID）。
+  // 用户组操作：操作者显示用户名，资源列显示组名（不是只有组 ID）；主行无原始 UUID。
   const groupName = `WebE2E组-${setup.runId}`;
   await queryAudit(adminPage, { action: 'group.member_add', pageSize: 50 });
   rows = await auditRows(adminPage);
@@ -275,6 +372,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   for (const r of groupRows) {
     expect([admin.username, charlie.username]).toContain(r.actorUsername);
     expect(r.cells[4]).toContain(`组名：${groupName}`);
+    expect(UUID_RE.test(r.text), `用户组审计主行不应出现原始 UUID：${r.text.slice(0, 120)}`).toBe(false);
   }
 
   // 分页控件：至少展示页码；若有多页则翻页
@@ -317,16 +415,19 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   rows = await auditRows(alicePage);
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.every((r) => r.action === 'project.update')).toBe(true);
-  expect(rows.some((r) => r.text.includes(alice.user_id))).toBe(true);
+  // 操作者以用户名/显示名展示，不以原始 UUID 作为主文本
+  expect(rows.some((r) => r.actorUsername === alice.username || r.text.includes(alice.display_name))).toBe(true);
+  expect(rows.every((r) => !r.text.includes(alice.user_id))).toBe(true);
 
   // 资源所有者可见自己资源上的取数签发（bob 下载 P1 文件 → ticket.issue）
   await queryAudit(alicePage, { action: 'ticket.issue' });
   rows = await auditRows(alicePage);
   expect(rows.length).toBeGreaterThan(0);
-  const bobTicketRow = rows.find((r) => r.text.includes(bob.user_id) && r.text.includes('收入/周报.md'));
+  const bobTicketRow = rows.find((r) => r.actorUsername === bob.username && r.resourceLabel.includes('收入/周报.md'));
   expect(bobTicketRow).toBeTruthy();
-  // 非管理员 owner 也能看到可见事件中操作者的用户名（无需 /users/list）。
-  expect(bobTicketRow.actorUsername).toBe(bob.username);
+  // 非管理员 owner 也能看到可见事件中操作者的用户名（无需 /users/list）；主行不回退 UUID。
+  expect(bobTicketRow.text).not.toContain(bob.user_id);
+  expect(UUID_RE.test(bobTicketRow.text), `取数审计主行不应出现原始 UUID：${bobTicketRow.text.slice(0, 120)}`).toBe(false);
 
   // ---- bob（普通用户/受益人）：看不到 admin 的用户管理；可见自己的申请/操作与参与授权的审批 ----
   await openAudit(bobPage);
@@ -337,13 +438,14 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   rows = await auditRows(bobPage);
   expect(rows.length).toBeGreaterThan(0);
   expect(rows.every((r) => r.action === 'grant.request')).toBe(true);
-  expect(rows.some((r) => r.text.includes(bob.user_id))).toBe(true);
+  expect(rows.some((r) => r.actorUsername === bob.username)).toBe(true);
+  expect(rows.every((r) => !r.text.includes(bob.user_id))).toBe(true);
 
   await queryAudit(bobPage, { action: 'grant.approve' });
   rows = await auditRows(bobPage);
   expect(rows.length).toBeGreaterThan(0);
-  expect(rows.some((r) => r.text.includes(alice.user_id))).toBe(true);
   expect(rows.some((r) => r.actorUsername === alice.username)).toBe(true);
+  expect(rows.every((r) => !r.text.includes(alice.user_id))).toBe(true);
   await ui.shot(bobPage, 'audit-04-bob-scope');
 
   // 普通用户全量视图也不含敏感信息

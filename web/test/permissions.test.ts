@@ -199,3 +199,48 @@ test('validateGrantSelection：批量同密级、fetch_raw 仅 L2、空选择', 
   // 单文件 L2
   assert.equal(validateGrantSelection([{ classification: 'L2' }], 'view'), null);
 });
+
+test('canRevokeGrant：created_by 发起人可撤回自己发起的授权（含 manage_grants）；缺失时保守回退', () => {
+  const base = {
+    me: bob,
+    isAdmin: false,
+    isResourceOwner: false,
+    subjectIsMe: false,
+    projectIdOf: () => PROJECT_ID,
+    now: NOW,
+  };
+  // bob 发起、受益人为他人（例如资源管理者发起普通授权）：创建者可撤回。
+  const createdByBob = grant({
+    action: 'fetch_raw',
+    state: 'pending',
+    subject: { type: 'user', id: 'u-charlie' },
+    created_by: { user_id: bob.user_id, display_name: 'Bob' },
+  });
+  assert.equal(canRevokeGrant([], createdByBob, base), true);
+  // 其他普通用户（非创建者/非受益人/非管理者）不可撤回。
+  assert.equal(
+    canRevokeGrant([], createdByBob, { ...base, me: { user_id: 'u-dave', username: 'dave', is_admin: false } }),
+    false,
+  );
+  // 自己发起的 manage_grants 可撤回；其他管理者不能撤销他人的 manage_grants。
+  const ownManage = grant({
+    action: 'manage_grants',
+    state: 'active',
+    subject: { type: 'user', id: 'u-charlie' },
+    created_by: { user_id: bob.user_id, display_name: 'Bob' },
+  });
+  assert.equal(canRevokeGrant([], ownManage, base), true);
+  const otherManage = grant({
+    action: 'manage_grants',
+    state: 'active',
+    subject: { type: 'user', id: 'u-charlie' },
+    created_by: { user_id: alice.user_id, display_name: 'Alice' },
+  });
+  const manager = [grant({ subject: { type: 'user', id: bob.user_id } })];
+  assert.equal(canRevokeGrant(manager, otherManage, base), false);
+  // 发起人本人（alice）仍可撤回自己发起的 manage_grants。
+  assert.equal(canRevokeGrant(manager, otherManage, { ...base, me: alice }), true);
+  // created_by 缺失时维持原有行为：无关用户不可撤回。
+  const noCreator = grant({ action: 'fetch_raw', state: 'pending', subject: { type: 'user', id: 'u-charlie' } });
+  assert.equal(canRevokeGrant([], noCreator, base), false);
+});

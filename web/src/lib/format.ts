@@ -2,7 +2,9 @@
 import type {
   AccessStatus,
   AccessSummary,
+  AuditActor,
   AuditDecision,
+  AuditResource,
   Classification,
   Discoverability,
   GrantAction,
@@ -65,11 +67,6 @@ export function formatPercent(used: number | undefined | null, capacity: number 
   }
   const pct = Math.max(0, Math.min(100, Math.round((used / capacity) * 100)));
   return `${pct}%`;
-}
-
-export function shortId(id: string | undefined | null, length = 8): string {
-  if (!id) return '—';
-  return id.length > length ? id.slice(0, length) : id;
 }
 
 export function truncate(text: string, max: number): string {
@@ -292,13 +289,26 @@ export function isAdminUser(user: Pick<User, 'is_admin' | 'username'> | null | u
   return user.username === 'admin';
 }
 
+export const UNRESOLVED_USER_LABEL = '用户（未解析）';
+export const UNRESOLVED_GROUP_LABEL = '用户组（未解析）';
+export const UNNAMED_CONNECTOR_LABEL = '未命名连接器';
+
+/** 已知用户显示“显示名（用户名）”；缺失显示“@用户名”或未解析占位，不显示 UUID。 */
+export function userIdentityLabel(user: Pick<User, 'display_name' | 'username'> | undefined | null): string {
+  if (!user) return UNRESOLVED_USER_LABEL;
+  const display = user.display_name?.trim();
+  const username = user.username?.trim();
+  if (display && username && display !== username) return `${display}（${username}）`;
+  if (display) return display;
+  if (username) return `@${username}`;
+  return UNRESOLVED_USER_LABEL;
+}
+
 export function resolveUserLabel(
   users: Map<string, Pick<User, 'user_id' | 'username' | 'display_name'>>,
   userId: string,
 ): string {
-  const found = users.get(userId);
-  if (found) return `${found.display_name}（${found.username}）`;
-  return `用户 ${userId}`;
+  return userIdentityLabel(users.get(userId));
 }
 
 export function resolveGroupLabel(
@@ -306,28 +316,138 @@ export function resolveGroupLabel(
   groupId: string,
 ): string {
   const found = groups.get(groupId);
-  if (found) return found.name;
-  return `用户组 ${groupId}`;
+  return found?.name?.trim() || UNRESOLVED_GROUP_LABEL;
 }
 
 export interface SubjectDisplay {
   kind: 'user' | 'group';
   name: string;
+  /** 技术详情/tooltip 用的原始引用（含 UUID）；不作为主区域文本展示。 */
   raw: string;
+  /** 未能解析到名称时为 true（主文本为“用户（未解析）/用户组（未解析）”）。 */
+  unresolved: boolean;
 }
 
+export type SubjectDisplayInput = SubjectRef & { display_name?: string; username?: string };
+
+/**
+ * 主体显示：优先服务端按可见性补充的 display_name/username，其次本地目录，最后未解析占位。
+ * 主区域绝不回退为完整 UUID；原始 ID 仅放在 raw 供 title/技术详情使用。
+ */
 export function subjectDisplay(
-  subject: SubjectRef,
-  users: Map<string, Pick<User, 'user_id' | 'username' | 'display_name'>>,
-  groups: Map<string, { group_id: string; name: string }>,
+  subject: SubjectDisplayInput,
+  users?: Map<string, Pick<User, 'user_id' | 'username' | 'display_name'>>,
+  groups?: Map<string, { group_id: string; name: string }>,
 ): SubjectDisplay {
   if (subject.type === 'group') {
-    return { kind: 'group', name: resolveGroupLabel(groups, subject.id), raw: `用户组 ${subject.id}` };
+    const display = subject.display_name?.trim();
+    const known = groups?.get(subject.id)?.name?.trim();
+    const name = display || known || UNRESOLVED_GROUP_LABEL;
+    return { kind: 'group', name, raw: `用户组 ${subject.id}`, unresolved: !display && !known };
   }
-  return { kind: 'user', name: resolveUserLabel(users, subject.id), raw: `用户 ${subject.id}` };
+  const display = subject.display_name?.trim();
+  const username = subject.username?.trim();
+  if (display || username) {
+    const name =
+      display && username && display !== username
+        ? `${display}（${username}）`
+        : display || `@${username}`;
+    return { kind: 'user', name, raw: `用户 ${subject.id}`, unresolved: false };
+  }
+  const known = users?.get(subject.id);
+  const name = userIdentityLabel(known);
+  return { kind: 'user', name, raw: `用户 ${subject.id}`, unresolved: !known };
 }
 
-export function ownerDisplay(owner: UserRef | undefined | null): string {
-  if (!owner) return '—';
-  return `${owner.display_name}（${shortId(owner.user_id, 8)}）`;
+/** 连接器人读名称：无名称时回退“未命名连接器”。 */
+export function connectorDisplayName(name: string | undefined | null): string {
+  const value = name?.trim();
+  return value || UNNAMED_CONNECTOR_LABEL;
+}
+
+/** 连接器主标签：名称 +（所有者显示名）；无名称时仍显示所有者以便辨识。 */
+export function connectorLabel(
+  name: string | undefined | null,
+  owner?: Pick<UserRef, 'display_name'> | null,
+): string {
+  const base = connectorDisplayName(name);
+  const ownerName = owner?.display_name?.trim();
+  return ownerName ? `${base}（${ownerName}）` : base;
+}
+
+export interface AuditActorDisplay {
+  kindLabel: string;
+  name: string;
+  /** user actor 的用户名；已知时供主列次要信息与测试定位。 */
+  username?: string;
+  raw: string;
+  unresolved: boolean;
+}
+
+/** 审计操作者主列名称：优先 display_name/connector_name，缺失不显示 UUID。 */
+export function auditActorDisplay(actor: AuditActor): AuditActorDisplay {
+  const kindLabel = actorTypeLabel(actor.type);
+  if (actor.type === 'system') {
+    return { kindLabel, name: '系统', raw: actor.id, unresolved: false };
+  }
+  if (actor.type === 'connector') {
+    const name = actor.connector_name?.trim();
+    return { kindLabel, name: name || '连接器（未解析）', raw: actor.id, unresolved: !name };
+  }
+  if (actor.type === 'user') {
+    const display = actor.display_name?.trim();
+    const username = actor.username?.trim();
+    return {
+      kindLabel,
+      name: display || username || UNRESOLVED_USER_LABEL,
+      username: username || undefined,
+      raw: actor.id,
+      unresolved: !display && !username,
+    };
+  }
+  return { kindLabel, name: `${kindLabel}（未解析）`, raw: actor.id, unresolved: true };
+}
+
+export interface AuditResourceDisplay {
+  typeLabel: string;
+  label: string;
+  rawId?: string;
+  unresolved: boolean;
+}
+
+/** 审计资源主列名称：优先服务端显示名/项目名/路径/组名/连接器名，缺失不显示 UUID。 */
+export function auditResourceDisplay(resource: AuditResource): AuditResourceDisplay {
+  const typeLabel = resourceTypeLabel(resource.type);
+  const display = resource.display_name?.trim();
+  const rawId = resource.id?.trim() || resource.project_id?.trim() || resource.connector_id?.trim() || undefined;
+  switch (resource.type) {
+    case 'group': {
+      const name = resource.group_name?.trim() || display;
+      return { typeLabel, label: name ? `组名：${name}` : UNRESOLVED_GROUP_LABEL, rawId, unresolved: !name };
+    }
+    case 'project': {
+      const name = resource.project_name?.trim() || display;
+      return { typeLabel, label: name ? `项目：${name}` : '项目（当前不可见）', rawId, unresolved: !name };
+    }
+    case 'file': {
+      const path = resource.path?.trim();
+      const projectName = resource.project_name?.trim();
+      if (path) {
+        return { typeLabel, label: projectName ? `${projectName} / ${path}` : path, rawId, unresolved: false };
+      }
+      if (display) return { typeLabel, label: display, rawId, unresolved: false };
+      return { typeLabel, label: '文件（当前不可见）', rawId, unresolved: true };
+    }
+    case 'connector': {
+      const name = resource.connector_name?.trim() || display;
+      return { typeLabel, label: name ? `连接器：${name}` : '连接器（未解析）', rawId, unresolved: !name };
+    }
+    case 'user':
+      return { typeLabel, label: display ? `用户：${display}` : UNRESOLVED_USER_LABEL, rawId, unresolved: !display };
+    case 'pat':
+      return { typeLabel, label: display ? `PAT：${display}` : 'PAT（未解析）', rawId, unresolved: !display };
+    default:
+      if (display) return { typeLabel, label: display, rawId, unresolved: false };
+      return { typeLabel, label: `${typeLabel}（未解析）`, rawId, unresolved: true };
+  }
 }

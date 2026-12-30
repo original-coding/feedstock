@@ -4,6 +4,7 @@ import {
   PASSWORD_HINT,
   parseTags,
   toIsoFromLocalInput,
+  validateConnectorName,
   validateCreateUser,
   validateDays,
   validateGrantPurpose,
@@ -85,6 +86,16 @@ test('期限/用途/组名/PAT 名校验', () => {
   assert.equal(validatePatName('cli-token'), null);
   assert.match(validatePatName('') ?? '', /名称/);
   assert.match(validatePatName('x'.repeat(65)) ?? '', /64/);
+});
+
+test('连接器名称校验：可选（留空=未命名），1–128 字符，禁止控制字符', () => {
+  assert.equal(validateConnectorName(''), null);
+  assert.equal(validateConnectorName('   '), null);
+  assert.equal(validateConnectorName('财务连接器'), null);
+  assert.equal(validateConnectorName('x'.repeat(128)), null);
+  assert.match(validateConnectorName('x'.repeat(129)) ?? '', /128/);
+  assert.match(validateConnectorName('bad\nname') ?? '', /控制字符/);
+  assert.match(validateConnectorName('bad\u0000name') ?? '', /控制字符/);
 });
 
 test('datetime-local 输入转换为 UTC RFC3339，空值/非法值返回 undefined', () => {

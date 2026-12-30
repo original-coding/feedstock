@@ -1,4 +1,5 @@
 // 授权列表/过滤、主动授权、撤销与状态展示。范围由服务端控制（admin 全部；其他人按参与关系）。
+// 主筛选使用业务条件与资源选择器；原始资源/主体 ID 收进可折叠的“高级筛选（按 ID）”。
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -12,21 +13,20 @@ import {
   Loading,
   PageHeader,
 } from '../components/ui';
-import { subjectDisplay } from '../lib/format';
-import { loadDirectoryData } from '../lib/directory';
+import { grantActionLabel, subjectDisplay } from '../lib/format';
+import { grantProjectIdLookup, isGrantResourceOwner, resolveGrantResources } from '../lib/grantResources';
 import { canApproveGrant, canRevokeGrant, type GrantView } from '../lib/permissions';
 import { describeError } from '../lib/problem';
-import { loadResourceIndex, type ResourceIndex } from '../lib/resourceIndex';
 import { Link } from '../router/router';
 import type {
+  FileDetail,
   Grant,
   GrantAction,
   GrantFilters,
   GrantState,
-  Group,
+  ProjectCard,
   ResourceType,
   SubjectType,
-  User,
 } from '../types';
 
 interface FilterState {
@@ -35,6 +35,7 @@ interface FilterState {
   resource_type: '' | ResourceType;
   resource_id: string;
   subject_type: '' | SubjectType;
+  subject_id: string;
 }
 
 const EMPTY_FILTERS: FilterState = {
@@ -43,6 +44,7 @@ const EMPTY_FILTERS: FilterState = {
   resource_type: '',
   resource_id: '',
   subject_type: '',
+  subject_id: '',
 };
 
 const STATE_OPTIONS: GrantState[] = ['pending', 'active', 'rejected', 'revoked', 'expired'];
@@ -57,6 +59,7 @@ function toApiFilters(f: FilterState): GrantFilters {
   if (f.resource_type) out.resource_type = f.resource_type;
   if (f.resource_id.trim()) out.resource_id = f.resource_id.trim();
   if (f.subject_type) out.subject_type = f.subject_type;
+  if (f.subject_id.trim()) out.subject_id = f.subject_id.trim();
   return out;
 }
 
@@ -66,11 +69,22 @@ export function GrantsPage() {
   const [filters, setFilters] = useState<FilterState>({ ...EMPTY_FILTERS });
   const [applied, setApplied] = useState<FilterState>({ ...EMPTY_FILTERS });
   const [grants, setGrants] = useState<Grant[]>([]);
-  const [index, setIndex] = useState<ResourceIndex | null>(null);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // 区分“高级 ID 条件”与“选择器条件”（两者都写入 resource_id）：只有高级条件才自动展开并提示。
+  const [advancedIdDraft, setAdvancedIdDraft] = useState(false);
+  const [advancedApplied, setAdvancedApplied] = useState(false);
+
+  // 资源选择器：仅加载可见项目；文件在选中项目后按需加载详情。
+  const [pickerProjects, setPickerProjects] = useState<ProjectCard[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(true);
+  const [pickerError, setPickerError] = useState<string | null>(null);
+  const [pickerProjectId, setPickerProjectId] = useState('');
+  const [pickerFiles, setPickerFiles] = useState<FileDetail[]>([]);
+  const [pickerFilesLoading, setPickerFilesLoading] = useState(false);
+  const [pickerFilesError, setPickerFilesError] = useState<string | null>(null);
+
   const [createOpen, setCreateOpen] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<Grant | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
@@ -81,15 +95,7 @@ export function GrantsPage() {
       setLoading(true);
       setError(null);
       try {
-        const list = await api.listGrants(toApiFilters(f));
-        const [idx, directory] = await Promise.all([
-          loadResourceIndex(api, list, user ?? undefined),
-          loadDirectoryData(api, user, isAdmin),
-        ]);
-        setGrants(list);
-        setIndex(idx);
-        setGroups(directory.groups);
-        setUsers(directory.users);
+        setGrants(await api.listGrants(toApiFilters(f)));
       } catch (err) {
         setError(describeError(err));
         setGrants([]);
@@ -97,32 +103,148 @@ export function GrantsPage() {
         setLoading(false);
       }
     },
-    [api, isAdmin, user],
+    [api],
   );
 
   useEffect(() => {
     void load(applied);
   }, [load, applied]);
 
-  const groupsMap = useMemo(() => new Map(groups.map((g) => [g.group_id, g])), [groups]);
-  const usersMap = useMemo(() => new Map(users.map((u) => [u.user_id, u])), [users]);
+  // 资源选择器的可见项目列表（用于按项目/文件筛选；不用于解析授权名称）。
+  useEffect(() => {
+    let cancelled = false;
+    setPickerLoading(true);
+    setPickerError(null);
+    api
+      .search({ page: 1, page_size: 200 })
+      .then((page) => {
+        if (!cancelled) setPickerProjects(page.items);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPickerProjects([]);
+          setPickerError('无法加载可见项目列表；可使用高级筛选（按 ID）');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPickerLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
+
+  const loadPickerFiles = useCallback(
+    async (projectId: string) => {
+      if (!projectId) {
+        setPickerFiles([]);
+        setPickerFilesError(null);
+        return;
+      }
+      setPickerFilesLoading(true);
+      setPickerFilesError(null);
+      try {
+        const detail = await api.getProject(projectId);
+        setPickerFiles(detail.files);
+      } catch (err) {
+        setPickerFiles([]);
+        setPickerFilesError(describeError(err));
+      } finally {
+        setPickerFilesLoading(false);
+      }
+    },
+    [api],
+  );
+
+  const selectedProjectId = useMemo(() => {
+    if (filters.resource_type === 'project' && filters.resource_id) {
+      return pickerProjects.some((p) => p.project_id === filters.resource_id) ? filters.resource_id : '';
+    }
+    return pickerProjectId;
+  }, [filters.resource_type, filters.resource_id, pickerProjectId, pickerProjects]);
+
+  const selectedFileId = useMemo(
+    () => (pickerFiles.some((f) => f.file_id === filters.resource_id) ? filters.resource_id : ''),
+    [pickerFiles, filters.resource_id],
+  );
+
+  const onProjectChange = (projectId: string) => {
+    setPickerProjectId(projectId);
+    setPickerFiles([]);
+    setPickerFilesError(null);
+    setAdvancedIdDraft(false);
+    if (!projectId) {
+      setFilters((f) => ({ ...f, resource_id: '' }));
+      return;
+    }
+    if (filters.resource_type === 'file') {
+      setFilters((f) => ({ ...f, resource_id: '' }));
+      void loadPickerFiles(projectId);
+    } else {
+      setFilters((f) => ({ ...f, resource_type: 'project', resource_id: projectId }));
+    }
+  };
+
+  const onResourceTypeChange = (type: '' | ResourceType) => {
+    setAdvancedIdDraft(false);
+    if (type === 'file') {
+      setPickerFiles([]);
+      setPickerFilesError(null);
+      setFilters((f) => ({ ...f, resource_type: 'file', resource_id: '' }));
+      if (pickerProjectId) void loadPickerFiles(pickerProjectId);
+      return;
+    }
+    if (type === 'project') {
+      setFilters((f) => ({ ...f, resource_type: 'project', resource_id: pickerProjectId }));
+      return;
+    }
+    setPickerProjectId('');
+    setPickerFiles([]);
+    setPickerFilesError(null);
+    setFilters((f) => ({ ...f, resource_type: '', resource_id: '' }));
+  };
+
+  const onFileChange = (fileId: string) => {
+    setAdvancedIdDraft(false);
+    setFilters((f) => ({ ...f, resource_type: 'file', resource_id: fileId }));
+  };
 
   const submitFilters = (event: FormEvent) => {
     event.preventDefault();
+    const useAdvanced = advancedIdDraft || !!filters.subject_id.trim();
+    setAdvancedApplied(useAdvanced);
+    if (useAdvanced) setAdvancedOpen(true);
     setApplied({ ...filters });
   };
 
   const resetFilters = () => {
     setFilters({ ...EMPTY_FILTERS });
     setApplied({ ...EMPTY_FILTERS });
+    setPickerProjectId('');
+    setPickerFiles([]);
+    setPickerFilesError(null);
+    setAdvancedOpen(false);
+    setAdvancedIdDraft(false);
+    setAdvancedApplied(false);
+  };
+
+  const clearIdFilters = () => {
+    setFilters((f) => ({ ...f, resource_id: '', subject_id: '' }));
+    setApplied((f) => ({ ...f, resource_id: '', subject_id: '' }));
+    setPickerProjectId('');
+    setPickerFiles([]);
+    setPickerFilesError(null);
+    setAdvancedOpen(false);
+    setAdvancedIdDraft(false);
+    setAdvancedApplied(false);
   };
 
   const now = Date.now();
+  const appliedHasIdFilter = advancedApplied;
 
   const revokeInfo = (grant: Grant): { allowed: boolean; approver: boolean; label: string } => {
-    if (!user || !index) return { allowed: false, approver: false, label: '撤销' };
-    const resolved = grant.resources.map((r) => index.resolve(r));
-    const isResourceOwner = resolved.length > 0 && resolved.every((r) => r.resolved && r.ownerId === user.user_id);
+    if (!user) return { allowed: false, approver: false, label: '撤销' };
+    const isResourceOwner = isGrantResourceOwner(grant, user.user_id);
     const subjectIsMe = grant.subject.type === 'user' && grant.subject.id === user.user_id;
     const approver = canApproveGrant(grant, { isResourceOwner, subjectIsMe, subjectGroupIncludesMe: false });
     const allowed = canRevokeGrant(grants as GrantView[], grant, {
@@ -130,10 +252,11 @@ export function GrantsPage() {
       isAdmin,
       isResourceOwner,
       subjectIsMe,
-      projectIdOf: index.projectIdOf,
+      projectIdOf: grantProjectIdLookup(grant),
       now,
     });
-    const isWithdraw = grant.state === 'pending' && subjectIsMe;
+    const isWithdraw =
+      grant.state === 'pending' && (subjectIsMe || grant.created_by?.user_id === user.user_id);
     return { allowed, approver, label: isWithdraw ? '撤回申请' : '撤销授权' };
   };
 
@@ -154,7 +277,12 @@ export function GrantsPage() {
   };
 
   const hasFilters =
-    !!applied.state || !!applied.action || !!applied.resource_type || !!applied.resource_id || !!applied.subject_type;
+    !!applied.state ||
+    !!applied.action ||
+    !!applied.resource_type ||
+    !!applied.resource_id ||
+    !!applied.subject_type ||
+    !!applied.subject_id;
 
   return (
     <div className="page" data-testid="grants-page">
@@ -179,7 +307,7 @@ export function GrantsPage() {
       />
 
       <form className="card filter-card" onSubmit={submitFilters} data-testid="grants-filter-form">
-        <div className="filter-grid filter-grid-5">
+        <div className="filter-grid filter-grid-6">
           <label className="filter-field">
             <span>状态</span>
             <select
@@ -207,7 +335,7 @@ export function GrantsPage() {
               <option value="">全部动作</option>
               {ACTION_OPTIONS.map((a) => (
                 <option key={a} value={a}>
-                  {a === 'view' ? '查看描述符' : a === 'fetch_raw' ? '获取原文' : '管理授权'}
+                  {grantActionLabel(a)}
                 </option>
               ))}
             </select>
@@ -217,7 +345,7 @@ export function GrantsPage() {
             <select
               className="input"
               value={filters.resource_type}
-              onChange={(e) => setFilters({ ...filters, resource_type: e.target.value as '' | ResourceType })}
+              onChange={(e) => onResourceTypeChange(e.target.value as '' | ResourceType)}
               data-testid="grant-filter-resource-type"
             >
               <option value="">全部类型</option>
@@ -228,17 +356,51 @@ export function GrantsPage() {
               ))}
             </select>
           </label>
-          <label className="filter-field">
-            <span>资源 ID（可选）</span>
-            <input
-              className="input"
-              type="text"
-              placeholder="项目或文件 UUID"
-              value={filters.resource_id}
-              onChange={(e) => setFilters({ ...filters, resource_id: e.target.value })}
-              data-testid="grant-filter-resource-id"
-            />
-          </label>
+          <div className="filter-field filter-field-span-2">
+            <span>资源（按可见项目/文件选择）</span>
+            <div className="resource-picker">
+              <select
+                className="input"
+                value={selectedProjectId}
+                onChange={(e) => onProjectChange(e.target.value)}
+                aria-label="按项目选择资源"
+                data-testid="grant-filter-project"
+              >
+                <option value="">{pickerLoading ? '正在加载可见项目…' : '全部项目'}</option>
+                {pickerProjects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>
+                    {p.project_name}（所有者 {p.owner.display_name}）
+                  </option>
+                ))}
+              </select>
+              {filters.resource_type === 'file' ? (
+                <select
+                  className="input"
+                  value={selectedFileId}
+                  onChange={(e) => onFileChange(e.target.value)}
+                  aria-label="按文件选择资源"
+                  data-testid="grant-filter-file"
+                  disabled={!selectedProjectId || pickerFilesLoading}
+                >
+                  <option value="">
+                    {!selectedProjectId ? '先选择项目' : pickerFilesLoading ? '正在加载文件…' : '全部文件'}
+                  </option>
+                  {pickerFiles.map((f) => (
+                    <option key={f.file_id} value={f.file_id}>
+                      {f.path}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+            </div>
+            {pickerError ? (
+              <span className="field-hint" data-testid="grant-picker-error">{pickerError}</span>
+            ) : pickerFilesError ? (
+              <span className="field-hint" data-testid="grant-picker-file-error">无法加载文件列表：{pickerFilesError}</span>
+            ) : !pickerLoading && pickerProjects.length === 0 ? (
+              <span className="field-hint">当前没有可见项目；可使用高级筛选（按 ID）。</span>
+            ) : null}
+          </div>
           <label className="filter-field">
             <span>主体类型</span>
             <select
@@ -256,6 +418,64 @@ export function GrantsPage() {
             </select>
           </label>
         </div>
+
+        <div className="filter-advanced-bar">
+          <button
+            type="button"
+            className="advanced-toggle"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((v) => !v)}
+            data-testid="grants-advanced-toggle"
+          >
+            {advancedOpen ? '收起高级筛选（按 ID）' : '高级筛选（按 ID）'}
+          </button>
+          {appliedHasIdFilter ? (
+            <span className="advanced-active-note" data-testid="grants-id-filter-note">
+              正在按 ID 筛选（资源 / 主体）。
+              <button type="button" className="link-btn" onClick={clearIdFilters} data-testid="grants-clear-id-filters">
+                清除 ID 条件
+              </button>
+            </span>
+          ) : null}
+          <span className="muted small">主流程请优先使用项目/文件选择器（最多展示 200 个可见项目）；只有不可见或已删除资源才需要按 ID 筛选。</span>
+        </div>
+
+        {advancedOpen ? (
+          <div className="advanced-filters" data-testid="grants-advanced-filters">
+            <div className="filter-grid filter-grid-3">
+              <label className="filter-field">
+                <span>资源 ID（resource_id，高级）</span>
+                <input
+                  className="input"
+                  type="text"
+                  placeholder="粘贴项目或文件 UUID（高级筛选）"
+                  value={filters.resource_id}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setAdvancedIdDraft(value.trim().length > 0);
+                    setFilters({ ...filters, resource_id: value });
+                  }}
+                  data-testid="grant-filter-resource-id"
+                />
+              </label>
+              <label className="filter-field">
+                <span>主体 ID（subject_id，高级）</span>
+                <input
+                  className="input"
+                  type="text"
+                  placeholder="粘贴用户或用户组 UUID（高级筛选）"
+                  value={filters.subject_id}
+                  onChange={(e) => setFilters({ ...filters, subject_id: e.target.value })}
+                  data-testid="grant-filter-subject-id"
+                />
+              </label>
+            </div>
+            <div className="field-hint">
+              选择器与资源 ID 都写入 resource_id；修改选择器会覆盖高级输入，反之亦然。主体 ID 可单独使用，或与主体类型组合。
+            </div>
+          </div>
+        ) : null}
+
         <div className="filter-actions">
           <button type="submit" className="btn btn-primary btn-sm" data-testid="grants-filter-submit">
             筛选
@@ -310,11 +530,11 @@ export function GrantsPage() {
         />
       ) : null}
 
-      {!loading && !error && grants.length > 0 && index ? (
+      {!loading && !error && grants.length > 0 ? (
         <div className="grant-list" data-testid="grants-list">
           {grants.map((grant) => {
-            const resolved = grant.resources.map((r) => index.resolve(r));
-            const subject = subjectDisplay(grant.subject, usersMap, groupsMap);
+            const resolved = resolveGrantResources(grant);
+            const subject = subjectDisplay(grant.subject);
             const info = revokeInfo(grant);
             const canAct = grant.state === 'pending' || grant.state === 'active';
             const actions: ReactNode[] = [];
@@ -362,7 +582,8 @@ export function GrantsPage() {
 
       <InlineAlert kind="info" testId="grants-note">
         说明：授权列表按服务端范围返回（管理员全部；其他人包含创建者、资源所有者、拥有授权管理权限的人、受益人及审批人）。
-        非管理员无法列出全部用户，用户主体可能显示为用户 ID；组主体显示组名。组授权对成员动态生效，离组立即失效。
+        主体与资源名称由服务端按当前可见记录解析；未解析时显示“未解析/当前不可见”占位，不显示 UUID；原始 ID 与协议字段可在卡片“技术详情”中查看和复制。
+        组授权对成员动态生效，离组立即失效。
       </InlineAlert>
 
       {createOpen && user ? (
@@ -385,9 +606,9 @@ export function GrantsPage() {
                 {revokeInfo(revokeTarget).label}：{revokeInfo(revokeTarget).label === '撤回申请' ? '撤回后该待审批申请结束。' : '撤销后立即生效，受益人或组成员将立即失去对应访问权。'}
               </p>
               <p className="muted small">
-                资源：{revokeTarget.resources.map((r) => index?.resolve(r).label ?? r.id).join('、')}
+                资源：{resolveGrantResources(revokeTarget).map((r) => r.label).join('、')}
                 <br />
-                动作：{revokeTarget.action} · 用途：{revokeTarget.purpose}
+                动作：{grantActionLabel(revokeTarget.action)} · 用途：{revokeTarget.purpose}
               </p>
             </>
           }

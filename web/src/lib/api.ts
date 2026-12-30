@@ -442,8 +442,10 @@ export class ApiClient {
   async listConnectors(): Promise<Connector[]> {
     return this.post<Connector[]>('/connectors/list');
   }
-  async createConnector(): Promise<ConnectorCreateResponse> {
-    return this.post<ConnectorCreateResponse>('/connectors/create');
+  /** 创建连接器；可选名称（空/未提供时不发送名称，由中心保存为未命名连接器）。 */
+  async createConnector(name?: string): Promise<ConnectorCreateResponse> {
+    const trimmed = name?.trim();
+    return this.post<ConnectorCreateResponse>('/connectors/create', trimmed ? { body: { name: trimmed } } : {});
   }
   async getConnector(connectorId: string): Promise<Connector> {
     return this.post<Connector>('/connectors/detail', { query: { connector_id: connectorId } });

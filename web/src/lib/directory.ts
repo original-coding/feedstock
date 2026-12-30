@@ -1,10 +1,9 @@
-// 演示/体验优化：非管理员在待办与授权页解析用户显示名。
-// 管理员通过 /users/list 获取全部用户。
-// 资源所有者、系统管理员和有效 manage_grants 持有者可通过 /grants/subject-candidates
-// 获取全部启用用户；其他普通用户（无授权管理能力）回退为：
+// 发起授权弹窗的候选目录加载：仅用于选择被授权用户/用户组，不用于待办/授权列表展示。
+// 待办/授权/管理页的主体与资源名称优先使用服务端按可见性补充的字段，缺失时显示占位。
+// 管理员通过 /users/list 获取全部用户；资源所有者、系统管理员和有效 manage_grants 持有者
+// 可通过 /grants/subject-candidates 获取全部启用用户；其他普通用户回退为：
 //   - 自己；
 //   - 自己作为 owner 的用户组的成员（/groups/members/list 允许管理员或组 owner）。
-// 其他用户仍在待办/授权中回退为 UUID（已知契约缺口，见 docs/web.md 8.2）。
 import type { ApiClient } from './api';
 import type { Group, User } from '../types';
 

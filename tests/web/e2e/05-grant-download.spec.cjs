@@ -89,6 +89,16 @@ test('申请-审批-下载-校验-撤销：L2 授权闭环、L1 直接下载、�
   expect(todoText).toContain(`${bob.display_name}（${bob.username}）`); // 资源所有者可解析申请人显示名
   expect(todoText).toContain(purpose);
   expect(todoText).toContain('待审批截止');
+  await expect(todoCard.getByTestId('grant-requested-days')).toContainText('90 天');
+  // 主卡片不显示授权 ID / 文件 UUID；展开技术详情后可查看与复制
+  const todoGrantId = await todoCard.getAttribute('data-grant-id');
+  expect(todoGrantId).toBeTruthy();
+  expect(todoText).not.toContain(todoGrantId);
+  expect(todoText).not.toContain(weeklyReport.file_id);
+  await todoCard.getByTestId('grant-technical-details-toggle').click();
+  await expect(todoCard.getByTestId('grant-technical-details')).toContainText(todoGrantId);
+  await expect(todoCard.getByTestId('grant-technical-details')).toContainText(weeklyReport.file_id);
+  await todoCard.getByTestId('grant-technical-details-toggle').click();
   await ui.shot(alicePage, 'grant-03-todo-incoming');
   await todoCard.getByTestId('approve-btn').click();
   await alicePage.getByTestId('decision-dialog').waitFor();
@@ -143,8 +153,72 @@ test('申请-审批-下载-校验-撤销：L2 授权闭环、L1 直接下载、�
   await expect(grantCard).toHaveAttribute('data-grant-state', 'active');
   await expect(grantCard.getByTestId('grant-state')).toContainText('生效中');
   await expect(grantCard.getByTestId('grant-action')).toContainText('获取原文');
+  // 主卡片不显示授权 ID / 文件 UUID，资源以名称/路径展示；技术详情展开后可查看原始 ID
+  const grantId = await grantCard.getAttribute('data-grant-id');
+  expect(grantId).toBeTruthy();
+  const grantCardText = await grantCard.innerText();
+  expect(grantCardText).toContain(p1.name);
+  expect(grantCardText).toContain(weeklyReport.path);
+  expect(grantCardText).not.toContain(grantId);
+  expect(grantCardText).not.toContain(weeklyReport.file_id);
+  await grantCard.getByTestId('grant-technical-details-toggle').click();
+  await expect(grantCard.getByTestId('grant-technical-details')).toContainText(grantId);
+  await expect(grantCard.getByTestId('grant-technical-details')).toContainText(weeklyReport.file_id);
+  await grantCard.getByTestId('grant-technical-details-toggle').click();
   await ui.shot(alicePage, 'grant-06-grants-active');
-  await grantCard.getByTestId('grant-revoke-btn').click();
+
+  // 授权资源筛选：选择器按可见项目/文件筛选（不输入 UUID）；高级按 ID 筛选折叠
+  await expect(alicePage.getByTestId('grants-advanced-filters')).toHaveCount(0);
+  await expect(alicePage.locator(`[data-testid="grant-filter-project"] option[value="${p1.project_id}"]`)).toHaveCount(1, { timeout: 15000 });
+  // 1) 选择项目 -> 提交后请求带 resource_type=project&resource_id=<p1>
+  await alicePage.getByTestId('grant-filter-project').selectOption(p1.project_id);
+  let reqP = alicePage.waitForRequest((r) => r.url().includes('/api/v1/grants/list') && r.method() === 'POST');
+  await alicePage.getByTestId('grants-filter-submit').click();
+  let req = await reqP;
+  let params = new URL(req.url()).searchParams;
+  expect(params.get('resource_type')).toBe('project');
+  expect(params.get('resource_id')).toBe(p1.project_id);
+  await alicePage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  await expect(alicePage.locator('[data-testid="grant-card"]').filter({ hasText: purpose }).first()).toBeVisible();
+  // 选择器筛选不应自动展开“高级筛选（按 ID）”
+  await expect(alicePage.getByTestId('grants-advanced-filters')).toHaveCount(0);
+  // 2) 切换资源类型=文件，选择 p1 下 收入/周报.md -> resource_type=file&resource_id=<file>
+  await alicePage.getByTestId('grant-filter-resource-type').selectOption('file');
+  await expect(alicePage.locator(`[data-testid="grant-filter-file"] option[value="${weeklyReport.file_id}"]`)).toHaveCount(1, { timeout: 15000 });
+  await alicePage.getByTestId('grant-filter-file').selectOption(weeklyReport.file_id);
+  reqP = alicePage.waitForRequest((r) => r.url().includes('/api/v1/grants/list') && r.method() === 'POST');
+  await alicePage.getByTestId('grants-filter-submit').click();
+  req = await reqP;
+  params = new URL(req.url()).searchParams;
+  expect(params.get('resource_type')).toBe('file');
+  expect(params.get('resource_id')).toBe(weeklyReport.file_id);
+  await alicePage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  await expect(alicePage.locator('[data-testid="grant-card"]').filter({ hasText: purpose }).first()).toBeVisible();
+  await expect(alicePage.getByTestId('grants-advanced-filters')).toHaveCount(0);
+  // 3) 重置后使用折叠的“高级筛选（按 ID）”；提交后自动展开且提示当前按 ID 筛选
+  await alicePage.getByTestId('grants-filter-reset').click();
+  await expect(alicePage.getByTestId('grants-advanced-filters')).toHaveCount(0);
+  await alicePage.waitForTimeout(300);
+  await alicePage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  await alicePage.getByTestId('grants-advanced-toggle').click();
+  await expect(alicePage.getByTestId('grants-advanced-filters')).toBeVisible();
+  await alicePage.getByTestId('grant-filter-resource-id').fill(p1.project_id);
+  reqP = alicePage.waitForRequest((r) => r.url().includes('/api/v1/grants/list') && r.method() === 'POST');
+  await alicePage.getByTestId('grants-filter-submit').click();
+  req = await reqP;
+  params = new URL(req.url()).searchParams;
+  expect(params.get('resource_id')).toBe(p1.project_id);
+  await alicePage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  await expect(alicePage.getByTestId('grants-id-filter-note')).toBeVisible();
+  await expect(alicePage.locator('[data-testid="grant-card"]').filter({ hasText: purpose }).first()).toBeVisible();
+  await ui.shot(alicePage, 'grant-06b-grants-advanced-filter');
+  // 清除 ID 条件并按默认列表继续撤销
+  await alicePage.getByTestId('grants-clear-id-filters').click();
+  await alicePage.waitForTimeout(300);
+  await alicePage.waitForFunction(() => !document.querySelector('[data-testid="loading"]'), null, { timeout: 20000 });
+  const grantCardAgain = alicePage.locator('[data-testid="grant-card"]').filter({ hasText: purpose }).first();
+  await grantCardAgain.waitFor({ timeout: 15000 });
+  await grantCardAgain.getByTestId('grant-revoke-btn').click();
   await alicePage.getByTestId('grant-revoke-dialog').waitFor();
   await alicePage.getByTestId('confirm-btn').click();
   await alicePage.getByTestId('grant-revoke-dialog').waitFor({ state: 'detached', timeout: 15_000 });

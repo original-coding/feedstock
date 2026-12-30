@@ -62,6 +62,8 @@ export interface Group {
 
 export interface Connector {
   connector_id: string;
+  /** 可选人读名称；旧连接器可能没有名称，界面回退“未命名连接器”。 */
+  name?: string;
   owner: UserRef;
   online: boolean;
   fetch_url?: string;
@@ -99,6 +101,9 @@ export interface MatchedFile {
 export interface ProjectCard {
   project_id: string;
   connector_id: string;
+  /** 仅返回调用方可见项目所属连接器信息；无名称时省略。 */
+  connector_name?: string;
+  connector_owner?: UserRef;
   connector_online: boolean;
   project_name: string;
   project_summary: string;
@@ -133,6 +138,9 @@ export interface FileDetail {
 export interface ProjectDetail {
   project_id: string;
   connector_id: string;
+  /** 仅返回调用方可见项目所属连接器信息；无名称时省略。 */
+  connector_name?: string;
+  connector_owner?: UserRef;
   project_name: string;
   project_summary: string;
   tags: string[];
@@ -154,10 +162,27 @@ export interface SubjectRef {
   id: string;
 }
 
+/** 授权响应中的资源视图：在请求引用之上按可见性补充名称/所属项目/密级/所有者。 */
+export interface GrantResource extends ResourceRef {
+  /** file 的所属项目；project 等于 id。资源可见时返回。 */
+  project_id?: string;
+  project_name?: string;
+  file_path?: string;
+  classification?: Classification;
+  owner?: UserRef;
+}
+
+/** 授权响应中的主体视图：在请求引用之上按可见性补充显示名与用户名。 */
+export interface GrantSubject extends SubjectRef {
+  display_name?: string;
+  /** 仅 user 主体。 */
+  username?: string;
+}
+
 export interface Grant {
   grant_id: string;
-  resources: ResourceRef[];
-  subject: SubjectRef;
+  resources: GrantResource[];
+  subject: GrantSubject;
   action: GrantAction;
   state: GrantState;
   purpose: string;
@@ -165,6 +190,10 @@ export interface Grant {
   expires_at?: string;
   decided_at?: string;
   decided_by?: UserRef;
+  /** 发起人；用于区分“我发起的”与审批/受益关系。 */
+  created_by?: UserRef;
+  /** 申请有效期（天）。 */
+  requested_days?: number;
 }
 
 export interface GrantCreateRequest {
@@ -189,6 +218,10 @@ export interface AuditActor {
   id: string;
   /** 服务端按当前用户记录补充的操作者用户名（仅 user actor）。 */
   username?: string;
+  /** 服务端按当前用户记录补充的操作者显示名（仅 user actor）。 */
+  display_name?: string;
+  /** 服务端按当前连接器记录补充的连接器名称（仅 connector actor，未命名时省略）。 */
+  connector_name?: string;
 }
 
 export interface AuditNetwork {
@@ -204,6 +237,12 @@ export interface AuditResource {
   path?: string;
   /** 服务端按当前组记录补充的组名（仅 group 资源）。 */
   group_name?: string;
+  /** 通用可读标签（项目名/文件名/组名/连接器名/PAT 名等）；资源不可见时省略。 */
+  display_name?: string;
+  /** project/file 资源可见时的项目名。 */
+  project_name?: string;
+  /** connector/project/file 资源可见时的连接器名。 */
+  connector_name?: string;
 }
 
 export interface AuditEvent {
@@ -265,6 +304,9 @@ export interface SearchFilters {
 /** 审计查询过滤条件（/audit/query）。 */
 export interface AuditFilters {
   action?: string;
+  /** 主筛选：按操作者用户名精确过滤（人类可读）。 */
+  actor_username?: string;
+  /** 高级筛选：原始操作者 ID。 */
   actor_id?: string;
   resource_type?: string;
   resource_id?: string;

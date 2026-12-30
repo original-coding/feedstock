@@ -5,13 +5,14 @@ import {
   accessStatusLabel,
   accessSummaryLabel,
   classificationTitle,
+  connectorLabel,
   discoverabilityLabel,
   effectiveAccessStatus,
   formatDateTime,
 } from '../lib/format';
 import { describeError } from '../lib/problem';
 import type { AccessStatus, ProjectDetail } from '../types';
-import { Badge, ErrorState, InlineAlert, Loading, Modal } from './ui';
+import { Badge, ErrorState, InlineAlert, Loading, Modal, TechDetails, TechField } from './ui';
 import { FileAccessActions } from './FileAccessActions';
 import type { ApplyTarget } from './GrantDialogs';
 import { Link } from '../router/router';
@@ -66,11 +67,16 @@ export function ProjectDetailModal({
   const isOwner = !!detail && !!meId && detail.owner.user_id === meId;
   const canApplyProject =
     !!detail && !isOwner && detail.project_max_classification === 'L2';
+  const connectorName = detail ? connectorLabel(detail.connector_name, detail.connector_owner) : '';
 
   return (
     <Modal
       title={detail ? detail.project_name : '项目详情'}
-      subtitle={detail ? `项目 ID：${detail.project_id}` : undefined}
+      subtitle={
+        detail
+          ? `所有者：${detail.owner.display_name} · 连接器：${connectorName} · 更新于 ${formatDateTime(detail.updated_at)}`
+          : undefined
+      }
       onClose={onClose}
       size="xl"
       testId="project-detail-modal"
@@ -97,8 +103,8 @@ export function ProjectDetailModal({
           <div className="detail-meta-grid">
             <div>
               <span className="meta-label">连接器</span>
-              <span className="meta-value" title={detail.connector_id}>
-                {detail.connector_id.slice(0, 8)}…
+              <span className="meta-value" title={`连接器 ID：${detail.connector_id}`} data-testid="detail-connector-label">
+                {connectorName}
                 <Badge tone={detail.connector_online ? 'green' : 'red'} testId="detail-connector-status">
                   {detail.connector_online ? '在线' : '离线'}
                 </Badge>
@@ -133,6 +139,27 @@ export function ProjectDetailModal({
               <span className="meta-value">{detail.files.length}</span>
             </div>
           </div>
+
+          <TechDetails testId="detail-technical-details" summary="技术详情（项目/文件/连接器 ID 与 SHA-256）">
+            <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="detail-tech-project-id" />
+            <TechField label="连接器 ID" value={detail.connector_id} copyValue={detail.connector_id} testId="detail-tech-connector-id" />
+            {detail.files.map((file) => (
+              <div key={file.file_id} className="tech-group" data-testid={`detail-tech-file-${file.file_id}`}>
+                <TechField
+                  label={`文件 ID（${file.path}）`}
+                  value={file.file_id}
+                  copyValue={file.file_id}
+                  testId={`detail-tech-file-id-${file.file_id}`}
+                />
+                <TechField
+                  label="SHA-256"
+                  value={file.content_hash}
+                  copyValue={file.content_hash}
+                  testId={`detail-tech-file-sha-${file.file_id}`}
+                />
+              </div>
+            ))}
+          </TechDetails>
 
           <section className="detail-section">
             <h4>项目摘要</h4>

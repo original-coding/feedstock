@@ -13,6 +13,8 @@ import {
   Modal,
   OneTimeSecret,
   PageHeader,
+  TechDetails,
+  TechField,
 } from '../components/ui';
 import { formatDateTime, isAdminUser } from '../lib/format';
 import { describeError, fieldMessage } from '../lib/problem';
@@ -234,7 +236,13 @@ export function UsersPage() {
                   const isSelf = me?.user_id === u.user_id;
                   const protectedAdmin = protectedUser(u);
                   return (
-                    <tr key={u.user_id} data-testid="user-row" data-username={u.username} data-enabled={String(u.enabled)}>
+                    <tr
+                      key={u.user_id}
+                      data-testid="user-row"
+                      data-username={u.username}
+                      data-user-id={u.user_id}
+                      data-enabled={String(u.enabled)}
+                    >
                       <td className="cell-strong">
                         {u.username}
                         {isSelf ? <span className="muted small">（我）</span> : null}
@@ -374,7 +382,7 @@ export function UsersPage() {
       {editTarget ? (
         <Modal
           title="修改显示名"
-          subtitle={`${editTarget.username} · 用户 ID：${editTarget.user_id}`}
+          subtitle={`${editTarget.display_name}（@${editTarget.username}）`}
           onClose={() => {
             if (!editBusy) setEditTarget(null);
           }}
@@ -409,6 +417,9 @@ export function UsersPage() {
                 data-testid="edit-display-name"
               />
             </Field>
+            <TechDetails testId="edit-user-technical-details" summary="技术详情（用户 ID）">
+              <TechField label="用户 ID" value={editTarget.user_id} copyValue={editTarget.user_id} testId="edit-user-tech-id" />
+            </TechDetails>
           </form>
         </Modal>
       ) : null}

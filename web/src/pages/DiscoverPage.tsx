@@ -15,9 +15,9 @@ import {
   accessStatusLabel,
   accessSummaryLabel,
   classificationTitle,
+  connectorLabel,
   formatDateTime,
   matchedByLabel,
-  shortId,
 } from '../lib/format';
 import { describeError } from '../lib/problem';
 import { parseTags, toIsoFromLocalInput, isoToLocalInput } from '../lib/validation';
@@ -32,6 +32,7 @@ import type {
   SearchFilters,
   SearchMode,
   SearchPage,
+  UserRef,
 } from '../types';
 
 interface DiscoverState {
@@ -169,8 +170,9 @@ export function DiscoverPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [connectors, setConnectors] = useState<Connector[]>([]);
-  // 记录检索结果中出现过的连接器 ID，便于普通用户按“他人连接器”过滤（/connectors/list 只返回自己的连接器）。
-  const [knownConnectorIds, setKnownConnectorIds] = useState<string[]>([]);
+  // 记录检索结果中出现过的连接器（名称/所有者来自结果卡片），便于普通用户按“他人连接器”过滤
+  // （/connectors/list 只返回自己的连接器；不要求普通用户枚举全部连接器）。
+  const [knownConnectors, setKnownConnectors] = useState<Record<string, { name?: string; owner?: UserRef }>>({});
   const [detailProjectId, setDetailProjectId] = useState<string | null>(null);
   const [applyTarget, setApplyTarget] = useState<ApplyTarget | null>(null);
   const requestSeq = useRef(0);
@@ -185,10 +187,26 @@ export function DiscoverPage() {
         if (seq !== requestSeq.current) return;
         setResult(page);
         if (page.items.length > 0) {
-          setKnownConnectorIds((prev) => {
-            const next = new Set(prev);
-            for (const item of page.items) next.add(item.connector_id);
-            return next.size === prev.length ? prev : [...next];
+          setKnownConnectors((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const item of page.items) {
+              if (!item.connector_name && !item.connector_owner) continue;
+              const cur = next[item.connector_id];
+              if (
+                cur?.name === item.connector_name &&
+                cur?.owner?.user_id === item.connector_owner?.user_id &&
+                cur?.owner?.display_name === item.connector_owner?.display_name
+              ) {
+                continue;
+              }
+              next[item.connector_id] = {
+                name: item.connector_name ?? cur?.name,
+                owner: item.connector_owner ?? cur?.owner,
+              };
+              changed = true;
+            }
+            return changed ? next : prev;
           });
         }
       } catch (err) {
@@ -247,17 +265,23 @@ export function DiscoverPage() {
   const connectorOptions = useMemo(() => {
     const ids = new Set<string>();
     for (const c of connectors) ids.add(c.connector_id);
-    for (const id of knownConnectorIds) ids.add(id);
+    for (const id of Object.keys(knownConnectors)) ids.add(id);
     if (applied.connector_id) ids.add(applied.connector_id);
     for (const item of result?.items ?? []) ids.add(item.connector_id);
-    return [...ids].map((id) => {
-      const c = connectorMap.get(id);
-      return {
-        id,
-        label: `连接器 ${shortId(id, 8)}${c ? ` · ${c.owner.display_name}` : applied.connector_id === id ? '（筛选值）' : ''}`,
-      };
-    });
-  }, [connectors, connectorMap, knownConnectorIds, result, applied.connector_id]);
+    return [...ids]
+      .map((id) => {
+        const own = connectorMap.get(id);
+        const known = knownConnectors[id];
+        const name = own?.name ?? known?.name;
+        const owner = own?.owner ?? known?.owner;
+        let label: string;
+        if (name || owner) label = connectorLabel(name, owner);
+        else if (applied.connector_id === id) label = '未命名连接器（当前筛选）';
+        else label = '未命名连接器';
+        return { id, label };
+      })
+      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN') || a.id.localeCompare(b.id));
+  }, [connectors, connectorMap, knownConnectors, result, applied.connector_id]);
 
   const hasActiveFilter =
     !!applied.q.trim() ||
@@ -579,12 +603,13 @@ export function DiscoverPage() {
                   </p>
 
                   <div className="project-meta" data-testid="project-meta">
-                    <span className="meta-item" title={project.connector_id}>
+                    <span className="meta-item" title={`连接器 ID：${project.connector_id}`}>
                       <span className="meta-label">连接器</span>
-                      <span className="meta-value">
-                        {connectorMap.get(project.connector_id)?.owner.display_name
-                          ? `${shortId(project.connector_id, 8)} · ${connectorMap.get(project.connector_id)?.owner.display_name}`
-                          : shortId(project.connector_id, 8)}
+                      <span className="meta-value" data-testid="project-connector-label">
+                        {(() => {
+                          const own = connectorMap.get(project.connector_id);
+                          return connectorLabel(project.connector_name ?? own?.name, project.connector_owner ?? own?.owner);
+                        })()}
                       </span>
                     </span>
                     <span className="meta-item">

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { candidateUsers, matchesUserQuery, userOptionLabel } from '../src/lib/userPicker';
+import { candidateUsers, matchesUserQuery, matchesUserIdOnly, userOptionLabel } from '../src/lib/userPicker';
 import type { User } from '../src/types';
 
 function u(user_id: string, username: string, display_name: string): User {
@@ -34,4 +34,16 @@ test('输入为空返回全部候选；有匹配只返回匹配项；无匹配�
 
 test('候选标签同时展示显示名与用户名', () => {
   assert.equal(userOptionLabel(users[2]), '张三（@zhangsan）');
+});
+
+test('matchesUserIdOnly：仅在输入命中用户 ID 且未命中姓名/用户名时为 true（决定是否显示 ID 提示）', () => {
+  const bob = users[0];
+  assert.equal(matchesUserIdOnly(bob, ''), false);
+  assert.equal(matchesUserIdOnly(bob, '鲍'), false);
+  assert.equal(matchesUserIdOnly(bob, 'bob'), false);
+  assert.equal(matchesUserIdOnly(bob, '1111-1111'), true);
+  assert.equal(matchesUserIdOnly(bob, '11111111-1111-1111-1111-111111111111'), true);
+  assert.equal(matchesUserIdOnly(bob, '22222222'), false);
+  // 同时命中用户名与 ID 时不以 ID 为主提示（例如用户名恰为 ID 片段）。
+  assert.equal(matchesUserIdOnly(u('u-zhang', 'zhang', '张'), 'zhang'), false);
 });

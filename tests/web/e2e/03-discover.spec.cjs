@@ -60,6 +60,17 @@ test('发现：关键词命中与命中来源、过滤组合、分页、空态�
   const plan = p1.files.find((f) => f.key === 'plan');
   await expect(p1Card.getByTestId(`matched-file-${plan.file_id}`)).toContainText('可直接获取');
   await expect(p1Card.getByTestId('project-connector-status')).toContainText('在线');
+  // 连接器筛选与卡片以“名称（所有者）”展示，不显示 shortId/UUID 主文本
+  const connectorOption = page.locator(`[data-testid="filter-connector"] option[value="${setup.connector.connector_id}"]`);
+  await expect(connectorOption).toHaveCount(1);
+  const connectorOptionText = await connectorOption.evaluate((el) => el.textContent || '');
+  expect(connectorOptionText).toContain(setup.connector.name);
+  expect(connectorOptionText).toContain(alice.display_name);
+  expect(connectorOptionText).not.toContain(setup.connector.connector_id);
+  const p1Meta = await p1Card.getByTestId('project-meta').innerText();
+  expect(p1Meta).toContain(setup.connector.name);
+  expect(p1Meta).toContain(alice.display_name);
+  expect(p1Meta).not.toContain(setup.connector.connector_id);
   await ui.shot(page, 'discover-01-keyword-bob');
 
   // 2) 过滤组合（AND）
@@ -142,12 +153,35 @@ test('发现：关键词命中与命中来源、过滤组合、分页、空态�
   await expect(modal.getByTestId(`detail-file-${weeklyReport.file_id}`)).toContainText('需申请');
   await expect(modal.getByTestId(`detail-file-${plan.file_id}`)).toContainText('可直接获取');
   await expect(modal).toContainText('收入/周报.md');
+  await expect(modal.getByTestId('detail-connector-label')).toContainText(setup.connector.name);
+  await expect(modal.getByTestId('detail-connector-label')).toContainText(alice.display_name);
+  // 主区域不展示项目/连接器 UUID 与完整 SHA-256；技术详情折叠展开后可查看/复制
+  const modalMainText = await modal.innerText();
+  expect(modalMainText).not.toContain(p1.project_id);
+  expect(modalMainText).not.toContain(setup.connector.connector_id);
+  expect(modalMainText).not.toContain(weeklyReport.content_hash);
+  await modal.getByTestId('detail-technical-details-toggle').click();
+  await expect(modal.getByTestId('detail-technical-details')).toContainText(p1.project_id);
+  await expect(modal.getByTestId('detail-technical-details')).toContainText(setup.connector.connector_id);
+  await expect(modal.getByTestId(`detail-tech-file-${weeklyReport.file_id}`)).toContainText(weeklyReport.content_hash);
   await ui.shot(page, 'discover-05-project-detail');
   // L2 文件有“申请访问”，L1 文件有“下载”（bob 对 L1 可直接取数）——不实际下载
   await expect(modal.getByTestId(`apply-${weeklyReport.file_id}`)).toBeVisible();
   await expect(modal.getByTestId(`download-${plan.file_id}`)).toBeVisible();
   await modal.getByTestId('detail-close').click();
   await modal.waitFor({ state: 'detached' });
+
+  // 6) 未知筛选值回退：未命名连接器（当前筛选），不显示原始 UUID
+  const unknownConnectorId = '00000000-0000-4000-8000-000000000000';
+  await ui.goto(page, `/discover?connector_id=${unknownConnectorId}`, { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('discover-page').waitFor({ timeout: 20_000 });
+  await ui.waitSearch(page);
+  const unknownOption = page.locator(`[data-testid="filter-connector"] option[value="${unknownConnectorId}"]`);
+  await expect(unknownOption).toHaveCount(1);
+  const unknownOptionText = (await unknownOption.evaluate((el) => el.textContent || '')).trim();
+  expect(unknownOptionText).toBe('未命名连接器（当前筛选）');
+  expect(unknownOptionText).not.toContain(unknownConnectorId);
+  await ui.resetSearch(page);
 
   // 5) 无结果空态
   await ui.resetSearch(page);

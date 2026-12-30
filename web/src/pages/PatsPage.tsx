@@ -308,7 +308,7 @@ export function PatsPage() {
           <OneTimeSecret
             title="请立即保存个人令牌明文"
             value={secret.token}
-            hint={`个人令牌「${secret.pat.name}」的明文只显示这一次；关闭后无法再次查看。到期时间：${formatDateTime(secret.pat.expires_at)}（${secret.pat.expires_at}）。`}
+            hint={`个人令牌「${secret.pat.name}」的明文只显示这一次；关闭后无法再次查看。到期时间：${formatDateTime(secret.pat.expires_at)}。`}
             onDismiss={dismissSecret}
             testId="pat-secret"
             hideActions

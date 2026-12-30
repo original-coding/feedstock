@@ -319,6 +319,80 @@ export function ConfirmDialog({
   );
 }
 
+/** 折叠的技术详情：原始 ID / 协议字段 / SHA-256 等默认收起，不占据主流程视觉。 */
+export function TechDetails({
+  summary = '技术详情',
+  children,
+  testId,
+  toggleTestId,
+  defaultOpen = false,
+}: {
+  summary?: ReactNode;
+  children: ReactNode;
+  testId?: string;
+  toggleTestId?: string;
+  defaultOpen?: boolean;
+}) {
+  return (
+    <details className="tech-details" data-testid={testId} open={defaultOpen || undefined}>
+      <summary
+        className="tech-details-summary"
+        data-testid={toggleTestId ?? (testId ? `${testId}-toggle` : undefined)}
+      >
+        {summary}
+      </summary>
+      <div className="tech-details-body">{children}</div>
+    </details>
+  );
+}
+
+export function CopyButton({
+  value,
+  label = '复制',
+  testId,
+}: {
+  value: string;
+  label?: string;
+  testId?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <button type="button" className="copy-btn" onClick={copy} data-testid={testId}>
+      {copied ? '已复制' : label}
+    </button>
+  );
+}
+
+/** 技术字段行：标签 + 等宽值 + 可选复制按钮（用于技术详情内）。 */
+export function TechField({
+  label,
+  value,
+  testId,
+  copyValue,
+}: {
+  label: ReactNode;
+  value: ReactNode;
+  testId?: string;
+  copyValue?: string;
+}) {
+  return (
+    <div className="tech-field" data-testid={testId}>
+      <span className="tech-label">{label}</span>
+      <code className="tech-value mono">{value}</code>
+      {copyValue ? <CopyButton value={copyValue} testId={testId ? `${testId}-copy` : undefined} /> : null}
+    </div>
+  );
+}
+
 /** 一次性明文展示（PAT / 连接器凭据 / 初始密码 / 重置密码）；关闭后不再保留。 */
 export function OneTimeSecret({
   title,

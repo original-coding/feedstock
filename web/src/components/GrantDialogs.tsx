@@ -511,7 +511,9 @@ export function CreateGrantDialog({
                 <ul className="selected-resource-list" data-testid="grant-fixed-resources">
                   {fixedSelected.map((r) => (
                     <li key={resourceKey(r.ref)}>
-                      <span className="resource-name">{r.label ?? `${r.ref.type} ${r.ref.id}`}</span>
+                      <span className="resource-name">
+                        {r.label ?? (r.ref.type === 'project' ? '项目（未解析）' : '文件（未解析）')}
+                      </span>
                       <span className="badge badge-blue">{r.classification}</span>
                       {r.detail ? <span className="muted small"> {r.detail}</span> : null}
                     </li>
@@ -644,7 +646,7 @@ export function CreateGrantDialog({
                     已选择 {selected.length} 个资源：
                     {selected.map((r) => (
                       <span key={resourceKey(r.ref)} className="chip">
-                        {r.label ?? `${r.ref.type} ${r.ref.id}`}
+                        {r.label ?? (r.ref.type === 'project' ? '项目（未解析）' : '文件（未解析）')}
                         <span className="chip-meta"> {r.classification}</span>
                       </span>
                     ))}
@@ -690,7 +692,7 @@ export function CreateGrantDialog({
                 htmlFor="grant-subject-user-id"
                 required
                 error={subjectError}
-                hint="支持按姓名、用户名或用户 ID 搜索；输入无匹配时显示全部可选用户。不能给自己授权。"
+                hint="按姓名或用户名搜索（也可粘贴用户 ID）；输入无匹配时显示全部可选用户。不能给自己授权。"
               >
                 <UserCombobox
                   id="grant-subject-user-id"
@@ -707,7 +709,7 @@ export function CreateGrantDialog({
                     setSubjectUserInput(userOptionLabel(u));
                     setSubjectError(undefined);
                   }}
-                  placeholder="输入姓名、用户名或用户 ID 搜索"
+                  placeholder="输入姓名或用户名搜索（支持粘贴用户 ID）"
                   ariaLabel="搜索被授权用户"
                   emptyText="暂无可授权用户"
                   inputTestId="grant-subject-user-id"

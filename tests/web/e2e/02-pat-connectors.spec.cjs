@@ -133,21 +133,36 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   await alicePage.getByTestId('connectors-page').waitFor();
   await alicePage.getByTestId('connector-list').waitFor({ timeout: 12_000 });
 
-  // 测试连接器（owner alice）显示为在线
+  // 测试连接器（owner alice）显示为在线；主卡片以名称+所有者展示，连接器 ID 收进技术详情
   const testCard = alicePage.locator(`[data-testid="connector-card"][data-connector-id="${testConnectorId}"]`);
   await testCard.waitFor({ timeout: 12_000 });
   await expect(testCard.getByTestId('connector-online-badge')).toContainText('在线');
+  await expect(testCard.getByTestId('connector-name')).toHaveText(setup.connector.name);
+  await expect(testCard).toContainText(alice.display_name);
+  expect(await testCard.innerText()).not.toContain(testConnectorId);
   await expect(testCard.getByTestId('connector-fetch-url')).toContainText(`https://127.0.0.1:${setup.connector.port}/v1/files/content`);
   await expect(testCard.getByTestId('connector-version')).not.toContainText('—');
+  // 技术详情折叠：展开后才显示连接器原始 ID 与复制入口
+  await testCard.getByTestId('connector-technical-details-toggle').click();
+  await expect(testCard.getByTestId('connector-technical-details')).toContainText(testConnectorId);
   // 不能看到 bob 的连接器
   if (stateBobConnector) {
     await expect(alicePage.locator(`[data-testid="connector-card"][data-connector-id="${stateBobConnector}"]`)).toHaveCount(0);
   }
 
-  // 创建一次性连接器（凭据只显示一次）
+  // 创建一次性连接器（可选名称；预填默认名可改；凭据只显示一次）
   const beforeIds = await alicePage.locator('[data-testid="connector-card"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-connector-id')));
   await alicePage.getByTestId('connector-create-btn').click();
+  await alicePage.getByTestId('connector-create-modal').waitFor({ timeout: 12_000 });
+  const defaultName = await alicePage.getByTestId('connector-create-name').inputValue();
+  expect(defaultName.trim().length).toBeGreaterThan(0);
+  expect(defaultName).toContain(alice.display_name);
+  const newConnectorName = `WebE2E 新连接器 ${setup.runId}`;
+  await alicePage.getByTestId('connector-create-name').fill(newConnectorName);
+  await ui.shot(alicePage, 'connector-00-create-name');
+  await alicePage.getByTestId('connector-create-submit').click();
   await alicePage.getByTestId('connector-credential-modal').waitFor({ timeout: 12_000 });
+  await expect(alicePage.getByTestId('connector-credential-modal')).toContainText(newConnectorName);
   const credential1 = (await alicePage.getByTestId('secret-value').first().innerText()).trim();
   expect(credential1.startsWith('fsc_')).toBe(true);
   await ui.shot(alicePage, 'connector-01-secret-once');
@@ -162,10 +177,16 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   await newCard.waitFor();
   await expect(newCard.getByTestId('connector-online-badge')).toContainText('离线');
   await expect(newCard.getByTestId('connector-fetch-url')).toContainText('尚未上报');
+  // 新卡片以名称展示，不把 UUID 铺在主区域；展开技术详情才显示连接器 ID
+  await expect(newCard.getByTestId('connector-name')).toHaveText(newConnectorName);
+  expect(await newCard.innerText()).not.toContain(newId);
+  await newCard.getByTestId('connector-technical-details-toggle').click();
+  await expect(newCard.getByTestId('connector-technical-details')).toContainText(newId);
 
-  // 重置凭据：新明文只显示一次且与旧值不同
+  // 重置凭据：确认弹窗以名称指代连接器；新明文只显示一次且与旧值不同
   await newCard.getByTestId('connector-reset-btn').click();
   await alicePage.getByTestId('connector-confirm-dialog').waitFor();
+  await expect(alicePage.getByTestId('connector-confirm-dialog')).toContainText(newConnectorName);
   await alicePage.getByTestId('confirm-btn').click();
   await alicePage.getByTestId('connector-credential-modal').waitFor({ timeout: 12_000 });
   const credential2 = (await alicePage.getByTestId('secret-value').first().innerText()).trim();

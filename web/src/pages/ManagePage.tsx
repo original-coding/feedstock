@@ -8,7 +8,6 @@ import { ApplyAccessDialog, CreateGrantDialog, type ApplyTarget, type FixedGrant
 import { EditFileModal, EditProjectModal } from '../components/EditModals';
 import { FileAccessActions } from '../components/FileAccessActions';
 import { actionTone, grantStateTone } from '../components/GrantCard';
-import { loadDirectoryData } from '../lib/directory';
 import {
   Badge,
   ConfirmDialog,
@@ -17,20 +16,23 @@ import {
   InlineAlert,
   Loading,
   PageHeader,
+  TechDetails,
+  TechField,
 } from '../components/ui';
 import {
   accessStatusLabel,
   accessSummaryLabel,
   classificationTitle,
+  connectorLabel,
   discoverabilityLabel,
   effectiveAccessStatus,
   formatDateTime,
   grantActionLabel,
   grantStateLabel,
-  shortId,
   subjectDisplay,
   truncate,
 } from '../lib/format';
+import { grantProjectIdLookup } from '../lib/grantResources';
 import {
   canEditFile,
   canEditProject,
@@ -45,10 +47,9 @@ import type {
   Connector,
   FileDetail,
   Grant,
-  Group,
   ProjectCard,
   ProjectDetail,
-  User,
+  UserRef,
 } from '../types';
 
 type Selection = { type: 'project'; projectId: string } | { type: 'file'; projectId: string; fileId: string };
@@ -158,8 +159,6 @@ export function ManagePage() {
   const [connectors, setConnectors] = useState<Connector[]>([]);
   const [projects, setProjects] = useState<ProjectCard[]>([]);
   const [grants, setGrants] = useState<Grant[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
-  const [users, setUsers] = useState<User[]>([]);
   const [treeLoading, setTreeLoading] = useState(true);
   const [treeError, setTreeError] = useState<string | null>(null);
 
@@ -243,13 +242,7 @@ export function ManagePage() {
 
   useEffect(() => {
     void loadTree();
-    void loadDirectoryData(api, user, isAdmin)
-      .then((directory) => {
-        setGroups(directory.groups);
-        setUsers(directory.users);
-      })
-      .catch(() => undefined);
-  }, [api, isAdmin, user, loadTree]);
+  }, [loadTree]);
 
   const expandProject = useCallback(
     (projectId: string, expand = true) => {
@@ -332,9 +325,6 @@ export function ManagePage() {
     })();
   }, [search, treeLoading, projects, openFromLink, api]);
 
-  const usersMap = useMemo(() => new Map(users.map((u) => [u.user_id, u])), [users]);
-  const groupsMap = useMemo(() => new Map(groups.map((g) => [g.group_id, g])), [groups]);
-
   const fileToProject = useMemo(() => {
     const map = new Map<string, string>();
     for (const d of Object.values(details)) {
@@ -388,7 +378,7 @@ export function ManagePage() {
         isAdmin,
         isResourceOwner: detail.owner.user_id === user.user_id,
         subjectIsMe: grant.subject.type === 'user' && grant.subject.id === user.user_id,
-        projectIdOf: (ref) => (ref.type === 'project' ? ref.id : fileToProject.get(ref.id)),
+        projectIdOf: (ref) => grantProjectIdLookup(grant)(ref) ?? (ref.type === 'file' ? fileToProject.get(ref.id) : undefined),
         now,
       });
     },
@@ -513,7 +503,17 @@ export function ManagePage() {
     }
   };
 
-  // 连接器 → 项目 分组
+  const connectorById = useMemo(() => new Map(connectors.map((c) => [c.connector_id, c])), [connectors]);
+
+  const resolveConnectorLabel = useCallback(
+    (id: string, name?: string, owner?: UserRef): string => {
+      const own = connectorById.get(id);
+      return connectorLabel(name ?? own?.name, owner ?? own?.owner);
+    },
+    [connectorById],
+  );
+
+  // 连接器 → 项目 分组：优先连接器名称+所有者（来自 /connectors/list 或 /search 补充字段），无名称时回退“未命名连接器”。
   const connectorGroups = useMemo(() => {
     const connectorIds = new Set<string>();
     for (const c of connectors) connectorIds.add(c.connector_id);
@@ -524,9 +524,14 @@ export function ManagePage() {
         const conn = connectorMap.get(id);
         const items = projects.filter((p) => p.connector_id === id).sort((a, b) => (a.project_name < b.project_name ? -1 : 1));
         const online = items.length > 0 ? items[0].connector_online : conn?.online ?? false;
-        return { id, conn, items, online };
+        const projectName = items.find((p) => p.connector_name)?.connector_name;
+        const projectOwner = items.find((p) => p.connector_owner)?.connector_owner;
+        const name = conn?.name ?? projectName;
+        const owner = conn?.owner ?? projectOwner;
+        const label = connectorLabel(name, owner);
+        return { id, conn, items, online, label };
       })
-      .sort((a, b) => (a.id < b.id ? -1 : 1));
+      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN') || a.id.localeCompare(b.id));
   }, [connectors, projects]);
 
   const renderGrantsList = () => {
@@ -536,7 +541,7 @@ export function ManagePage() {
           <div className="muted small">该资源暂无授权记录。</div>
         ) : (
           resourceGrants.map((g) => {
-            const subj = subjectDisplay(g.subject, usersMap, groupsMap);
+            const subj = subjectDisplay(g.subject);
             const revocable = canRevokeInManage(g);
             const canAct = g.state === 'pending' || g.state === 'active';
             return (
@@ -550,8 +555,7 @@ export function ManagePage() {
                   <Badge tone={grantStateTone(g.state)}>{grantStateLabel(g.state)}</Badge>
                   <Badge tone={actionTone(g.action)}>{grantActionLabel(g.action)}</Badge>
                   <span className="mini-grant-subject" title={subj.raw}>
-                    {subj.kind === 'group' ? '组：' : '用户：'}
-                    {subj.name}
+                    {subj.unresolved ? subj.name : `${subj.kind === 'group' ? '组' : '用户'}：${subj.name}`}
                   </span>
                   <span className="mini-grant-purpose" title={g.purpose}>
                     {truncate(g.purpose, 80)}
@@ -635,7 +639,7 @@ export function ManagePage() {
               />
             ) : (
               <div className="tree-root">
-                {connectorGroups.map(({ id, conn, items, online }) => {
+                {connectorGroups.map(({ id, items, online, label }) => {
                   const expanded = expandedConnectors.has(id);
                   return (
                     <div className="tree-group" key={id}>
@@ -645,10 +649,10 @@ export function ManagePage() {
                         onClick={() => toggleConnector(id)}
                         aria-expanded={expanded}
                         data-testid={`tree-connector-${id}`}
+                        title={`连接器 ID：${id}`}
                       >
                         <span className="tree-caret">{expanded ? '▾' : '▸'}</span>
-                        <span className="tree-connector-name">连接器 {shortId(id, 8)}</span>
-                        {conn?.owner ? <span className="tree-connector-owner">{conn.owner.display_name}</span> : null}
+                        <span className="tree-connector-name" data-testid="tree-connector-name">{label}</span>
                         <Badge tone={online ? 'green' : 'red'}>{online ? '在线' : '离线'}</Badge>
                         <span className="tree-count">{items.length}</span>
                       </button>
@@ -823,15 +827,19 @@ export function ManagePage() {
                     <span className="meta-label">更新时间</span>
                     <span className="meta-value">{formatDateTime(selectedFile.updated_at)}</span>
                   </div>
-                  <div>
-                    <span className="meta-label">文件 ID</span>
-                    <span className="meta-value mono small">{selectedFile.file_id}</span>
-                  </div>
-                  <div className="meta-span">
-                    <span className="meta-label">内容 SHA-256</span>
-                    <span className="meta-value mono small">{selectedFile.content_hash}</span>
-                  </div>
                 </div>
+
+                <TechDetails testId="file-technical-details" summary="技术详情（项目/文件/连接器 ID 与内容 SHA-256）">
+                  <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="file-tech-project-id" />
+                  <TechField label="文件 ID" value={selectedFile.file_id} copyValue={selectedFile.file_id} testId="file-tech-id" />
+                  <TechField
+                    label="内容 SHA-256"
+                    value={selectedFile.content_hash}
+                    copyValue={selectedFile.content_hash}
+                    testId="file-tech-sha"
+                  />
+                  <TechField label="连接器 ID" value={detail.connector_id} copyValue={detail.connector_id} testId="file-tech-connector-id" />
+                </TechDetails>
 
                 <section className="detail-section">
                   <h4>文件摘要</h4>
@@ -957,17 +965,13 @@ export function ManagePage() {
                   </div>
                   <div>
                     <span className="meta-label">连接器</span>
-                    <span className="meta-value mono small" title={detail.connector_id}>
-                      {detail.connector_id}
+                    <span className="meta-value" title={`连接器 ID：${detail.connector_id}`} data-testid="project-connector-label">
+                      {resolveConnectorLabel(detail.connector_id, detail.connector_name, detail.connector_owner)}
                     </span>
                   </div>
                   <div>
                     <span className="meta-label">更新时间</span>
                     <span className="meta-value">{formatDateTime(detail.updated_at)}</span>
-                  </div>
-                  <div>
-                    <span className="meta-label">项目 ID</span>
-                    <span className="meta-value mono small">{detail.project_id}</span>
                   </div>
                   <div>
                     <span className="meta-label">发现性</span>
@@ -978,6 +982,11 @@ export function ManagePage() {
                     <span className="meta-value">{detail.files.length}</span>
                   </div>
                 </div>
+
+                <TechDetails testId="project-technical-details" summary="技术详情（项目/连接器 ID）">
+                  <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="project-tech-id" />
+                  <TechField label="连接器 ID" value={detail.connector_id} copyValue={detail.connector_id} testId="project-tech-connector-id" />
+                </TechDetails>
 
                 <section className="detail-section">
                   <h4>项目摘要</h4>

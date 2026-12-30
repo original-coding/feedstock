@@ -12,6 +12,8 @@ export interface GrantView {
   resources: ResourceRef[];
   subject: SubjectRef;
   expires_at?: string;
+  /** 发起人（Grant 响应可选补充字段）；用于识别“我发起的”与创建者撤回。 */
+  created_by?: { user_id: string; display_name?: string };
 }
 
 export interface UserLike {
@@ -145,12 +147,14 @@ export interface RevokeContext {
  * - admin 任意；
  * - 资源 owner 任意；
  * - 受益人本人（personal 授权；manage_grants 可放弃）；
+ * - 发起人本人（`created_by`；用于撤回自己发起的待审批/已生效申请）；
  * - 普通授权：当前有效 manage_grants 持有者；
- * - manage_grants 授权：仅 admin/owner/受益人本人（管理者不能撤销他人管理权）。
- * 注：Grant 响应不含创建者字段，无法在前端识别“非管理者的创建者”；待审批时受益人/owner/管理者已覆盖主要路径。
+ * - manage_grants 授权：仅 admin/owner/受益人本人/发起人本人（其他管理者不能撤销他人管理权）。
+ * 注：`created_by` 为可选补充字段；缺失时保守退回原有判断（不影响服务端最终裁决）。
  */
 export function canRevokeGrant(grants: GrantView[], grant: GrantView, ctx: RevokeContext): boolean {
   if (ctx.isAdmin || ctx.isResourceOwner || ctx.subjectIsMe) return true;
+  if (grant.created_by && grant.created_by.user_id === ctx.me.user_id) return true;
   if (grant.action === 'manage_grants') return false;
   const now = ctx.now ?? Date.now();
   return grant.resources.every((ref) => {

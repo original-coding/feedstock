@@ -13,6 +13,8 @@ import {
   Loading,
   Modal,
   PageHeader,
+  TechDetails,
+  TechField,
 } from '../components/ui';
 import { formatDateTime } from '../lib/format';
 import { describeError } from '../lib/problem';
@@ -309,9 +311,6 @@ export function GroupsPage() {
                       </Badge>
                       {isOwner ? <Badge tone="green">我是负责人</Badge> : null}
                       <span className="muted small">创建于 {formatDateTime(group.created_at)}</span>
-                      <span className="muted small mono" title={group.group_id}>
-                        ID {group.group_id}
-                      </span>
                     </div>
                   </div>
                   <div className="group-actions">
@@ -337,6 +336,10 @@ export function GroupsPage() {
                   </div>
                 </div>
 
+                <TechDetails testId="group-technical-details" summary="技术详情（组 ID）">
+                  <TechField label="组 ID" value={group.group_id} copyValue={group.group_id} testId="group-tech-id" />
+                </TechDetails>
+
                 {open ? (
                   <div className="group-members" data-testid="group-members">
                     {cardErr ? (
@@ -354,18 +357,23 @@ export function GroupsPage() {
                       <>
                         {(groupMembers ?? []).length === 0 ? (
                           <div className="empty-inline" data-testid="group-members-empty">
-                            该组暂无成员。从下方输入姓名、用户名或用户 ID 搜索并添加成员。
+                            该组暂无成员。从下方输入姓名或用户名搜索并添加成员（也可粘贴用户 ID）。
                           </div>
                         ) : (
                           <div className="member-list" data-testid="group-member-list">
                             {(groupMembers ?? []).map((member) => (
-                              <div className="member-row" key={member.user_id} data-testid="group-member-row" data-user-id={member.user_id}>
+                              <div
+                                className="member-row"
+                                key={member.user_id}
+                                data-testid="group-member-row"
+                                data-user-id={member.user_id}
+                                title={`用户 ID：${member.user_id}`}
+                              >
                                 <span className="member-name">
                                   {member.display_name} <span className="muted small">@{member.username}</span>
                                 </span>
                                 {group.owner.user_id === member.user_id ? <Badge tone="blue">负责人</Badge> : null}
                                 {!member.enabled ? <Badge tone="red">已停用</Badge> : null}
-                                <span className="muted small mono">{member.user_id}</span>
                                 <button
                                   type="button"
                                   className="btn btn-danger-outline btn-sm"
@@ -397,7 +405,7 @@ export function GroupsPage() {
                             }}
                             loading={loadingCandidates}
                             disabled={!groupCandidates || groupCandidates.length === 0}
-                            placeholder={groupCandidates && groupCandidates.length === 0 ? '暂无可添加用户' : '输入姓名、用户名或用户 ID 搜索'}
+                            placeholder={groupCandidates && groupCandidates.length === 0 ? '暂无可添加用户' : '输入姓名或用户名搜索（支持粘贴用户 ID）'}
                             ariaLabel="搜索要添加的组成员"
                             inputTestId="group-add-input"
                             dropdownTestId="group-add-dropdown"
@@ -421,7 +429,7 @@ export function GroupsPage() {
                             </span>
                           ) : null}
                           {!loadingCandidates && groupCandidates && groupCandidates.length > 0 ? (
-                            <span className="muted small">支持按姓名、用户名或用户 ID 搜索；输入无匹配时显示全部可添加用户。</span>
+                            <span className="muted small">支持按姓名或用户名搜索（也可粘贴用户 ID）；输入无匹配时显示全部可添加用户。</span>
                           ) : null}
                         </div>
                       </>
@@ -501,7 +509,7 @@ export function GroupsPage() {
       {editTarget ? (
         <Modal
           title="编辑用户组"
-          subtitle={`${editTarget.name} · 组 ID：${editTarget.group_id}`}
+          subtitle={`${editTarget.name} · 负责人：${editTarget.owner.display_name}`}
           onClose={() => {
             if (!editBusy) setEditTarget(null);
           }}
@@ -552,6 +560,9 @@ export function GroupsPage() {
                 ))}
               </select>
             </Field>
+            <TechDetails testId="edit-group-technical-details" summary="技术详情（组 ID）">
+              <TechField label="组 ID" value={editTarget.group_id} copyValue={editTarget.group_id} testId="edit-group-tech-id" />
+            </TechDetails>
           </form>
         </Modal>
       ) : null}

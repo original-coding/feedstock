@@ -157,13 +157,21 @@ module.exports = async () => {
     const admin = await api.loginAs(state, 'admin');
     const alice = await api.loginAs(state, 'alice');
 
-    // 1) 测试专用连接器（alice 所有）
-    const createdConn = await api.apiPost(baseUrl, alice.accessToken, '/connectors/create');
+    // 1) 测试专用连接器（alice 所有；带名称，供名称展示/连接器筛选/管理树验证）
+    const testConnectorName = `WebE2E 测试连接器 ${runId}`;
+    const createdConn = await api.apiPost(baseUrl, alice.accessToken, '/connectors/create', {
+      body: { name: testConnectorName },
+    });
     if (createdConn.status !== 201 || !createdConn.body?.connector?.connector_id || !createdConn.body?.credential) {
       throw new Error(`创建测试连接器失败：HTTP ${createdConn.status} ${createdConn.body?.code || ''} ${createdConn.body?.detail || ''}`);
     }
     const testConnectorId = createdConn.body.connector.connector_id;
     const testCredential = createdConn.body.credential;
+    if (createdConn.body.connector.name !== testConnectorName) {
+      throw new Error(
+        `创建测试连接器未回显名称：期望 ${testConnectorName}，实际 ${createdConn.body.connector.name ?? '<未返回>'}（后端需支持 Connector.name）`,
+      );
+    }
 
     // 2) 生成第二个连接器配置（克隆 e2e state 的 connector_config，改 ID/端口/存储）
     if (!state.connector_config || !fs.existsSync(state.connector_config)) {
@@ -347,6 +355,7 @@ module.exports = async () => {
       createdAt: new Date().toISOString(),
       connector: {
         connector_id: testConnectorId,
+        name: testConnectorName,
         port,
         config: configPath,
         pid: connectorPid,

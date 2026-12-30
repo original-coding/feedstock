@@ -32,3 +32,17 @@ export function candidateUsers(users: User[], query: string): CandidateResult {
   if (matched.length > 0) return { users: matched, fallback: false };
   return { users, fallback: true };
 }
+
+/**
+ * 输入是否仅命中用户 ID（未命中显示名/用户名）：
+ * 用户选择器默认不展示 UUID，只有用户主动粘贴/输入 ID 时才显示“按 ID 匹配”的次要提示。
+ */
+export function matchesUserIdOnly(
+  user: Pick<User, 'user_id' | 'username' | 'display_name'>,
+  query: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return false;
+  if (!user.user_id.toLowerCase().includes(q)) return false;
+  return !user.display_name.toLowerCase().includes(q) && !user.username.toLowerCase().includes(q);
+}

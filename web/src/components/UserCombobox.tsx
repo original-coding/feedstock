@@ -1,6 +1,7 @@
 // 可搜索用户选择器：按显示名/用户名/用户 ID 过滤候选；无匹配时回退展示全部候选并可滚动选择。
+// 主标签始终为“显示名（@用户名）”；UUID 不默认展示，仅当用户主动按 ID 搜索命中时给出次要提示，并保留 title/data-user-id。
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { candidateUsers, userOptionLabel } from '../lib/userPicker';
+import { candidateUsers, matchesUserIdOnly, userOptionLabel } from '../lib/userPicker';
 import type { User } from '../types';
 
 interface UserComboboxProps {
@@ -32,7 +33,7 @@ export function UserCombobox({
   disabled = false,
   loading = false,
   id,
-  placeholder = '输入姓名、用户名或用户 ID 搜索',
+  placeholder = '输入姓名或用户名搜索（支持粘贴用户 ID）',
   ariaLabel = '搜索要添加的用户',
   emptyText = '暂无可添加用户',
   inputTestId,
@@ -166,6 +167,7 @@ export function UserCombobox({
               {displayed.map((u, idx) => {
                 const isActive = idx === activeSafe;
                 const isSelected = u.user_id === value;
+                const showIdHint = matchesUserIdOnly(u, inputValue);
                 return (
                   <button
                     key={u.user_id}
@@ -174,6 +176,7 @@ export function UserCombobox({
                     role="option"
                     aria-selected={isSelected}
                     className={`user-combobox-option${isActive ? ' is-active' : ''}${isSelected ? ' is-selected' : ''}`}
+                    title={`用户 ID：${u.user_id}`}
                     data-testid={optionTestId}
                     data-user-id={u.user_id}
                     data-index={idx}
@@ -182,7 +185,11 @@ export function UserCombobox({
                     onClick={() => choose(u)}
                   >
                     <span className="user-combobox-option-name">{userOptionLabel(u)}</span>
-                    <span className="user-combobox-option-id mono">{u.user_id}</span>
+                    {showIdHint ? (
+                      <span className="user-combobox-option-id mono" data-testid="user-combobox-option-id-hint">
+                        按用户 ID 匹配 · {u.user_id}
+                      </span>
+                    ) : null}
                   </button>
                 );
               })}

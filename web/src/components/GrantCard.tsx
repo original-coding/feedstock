@@ -1,14 +1,10 @@
 // 授权/待办卡片：展示资源、对象、动作、状态、用途、期限与操作入口。
+// 主区域只展示名称/路径等业务信息；授权 ID、资源/主体原始 ID 收进“技术详情”。
 import type { ReactNode } from 'react';
-import {
-  formatDateTime,
-  grantActionLabel,
-  grantStateLabel,
-  truncate,
-} from '../lib/format';
-import type { ResolvedResource } from '../lib/resourceIndex';
+import { formatDateTime, grantActionLabel, grantStateLabel } from '../lib/format';
+import type { ResolvedResource } from '../lib/grantResources';
 import type { Grant, GrantState } from '../types';
-import { Badge, type BadgeTone } from './ui';
+import { Badge, TechDetails, TechField, type BadgeTone } from './ui';
 
 export function grantStateTone(state: GrantState): BadgeTone {
   switch (state) {
@@ -40,6 +36,7 @@ export interface GrantSubjectView {
   kind: 'user' | 'group';
   name: string;
   raw: string;
+  unresolved?: boolean;
 }
 
 export function GrantCard({
@@ -75,9 +72,6 @@ export function GrantCard({
           </Badge>
           <Badge tone="gray">{grant.resources.length} 个资源</Badge>
         </div>
-        <span className="grant-id" title={grant.grant_id}>
-          授权 ID：<code>{grant.grant_id}</code>
-        </span>
       </div>
 
       <div className="grant-resources">
@@ -91,7 +85,6 @@ export function GrantCard({
               {!r.resolved ? <Badge tone="gray">不可见</Badge> : null}
             </div>
             {r.detail ? <div className="grant-resource-detail">{r.detail}</div> : null}
-            {r.summary ? <div className="grant-resource-summary">摘要：{truncate(r.summary.replace(/\s+/g, ' '), 140)}</div> : null}
           </div>
         ))}
       </div>
@@ -115,6 +108,12 @@ export function GrantCard({
           <dt>{expiresLabel}</dt>
           <dd data-testid="grant-expires">{formatDateTime(grant.expires_at)}</dd>
         </div>
+        {grant.requested_days ? (
+          <div>
+            <dt>申请期限</dt>
+            <dd data-testid="grant-requested-days">{grant.requested_days} 天</dd>
+          </div>
+        ) : null}
         {grant.decided_at || grant.decided_by ? (
           <div>
             <dt>审批信息</dt>
@@ -128,6 +127,29 @@ export function GrantCard({
 
       {approveHint ? <div className="grant-hint">{approveHint}</div> : null}
       {actions ? <div className="grant-actions">{actions}</div> : null}
+
+      <TechDetails testId="grant-technical-details" summary="技术详情（授权 ID / 原始引用）">
+        <TechField label="授权 ID" value={grant.grant_id} copyValue={grant.grant_id} testId="grant-tech-id" />
+        {grant.resources.map((r, i) => (
+          <div key={`${r.type}-${r.id}-${i}`} className="tech-group">
+            <TechField
+              label={r.type === 'file' ? `文件 ID（资源 ${i + 1}）` : `项目 ID（资源 ${i + 1}）`}
+              value={r.id}
+              copyValue={r.id}
+              testId={`grant-tech-resource-${i}`}
+            />
+            {r.type === 'file' && r.project_id && r.project_id !== r.id ? (
+              <TechField
+                label="所属项目 ID"
+                value={r.project_id}
+                copyValue={r.project_id}
+                testId={`grant-tech-resource-project-${i}`}
+              />
+            ) : null}
+          </div>
+        ))}
+        <TechField label="主体 ID" value={grant.subject.id} copyValue={grant.subject.id} testId="grant-tech-subject" />
+      </TechDetails>
     </article>
   );
 }

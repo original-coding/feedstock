@@ -459,3 +459,41 @@ test('api 不把 token 写入 URL 或响应以外的持久化位置', async () =
   assert.equal((globalThis as Record<string, unknown>).localStorage, undefined);
   assert.equal((globalThis as Record<string, unknown>).sessionStorage, undefined);
 });
+
+test('createConnector 可选名称：有名称时发送 {name}，空/缺省时不发送 body', async () => {
+  const { fetchImpl, calls } = makeFetch([
+    () => json(201, { connector: { connector_id: 'c1', name: '财务连接器' }, credential: 'fsc_x' }),
+    () => json(201, { connector: { connector_id: 'c2' }, credential: 'fsc_y' }),
+  ]);
+  const api = new ApiClient({ fetchImpl });
+  api.setSession('tok', 1800);
+  const named = await api.createConnector('  财务连接器  ');
+  assert.equal(named.connector.name, '财务连接器');
+  assert.equal(calls[0].url, '/api/v1/connectors/create');
+  assert.deepEqual(JSON.parse(String(calls[0].body)), { name: '财务连接器' });
+  const unnamed = await api.createConnector('   ');
+  assert.equal(unnamed.connector.name, undefined);
+  assert.equal(calls[1].url, '/api/v1/connectors/create');
+  assert.equal(calls[1].body, undefined);
+});
+
+test('queryAudit 透传 actor_username 与高级 actor_id/resource_type/resource_id 过滤', async () => {
+  const { fetchImpl, calls } = makeFetch([() => json(200, { items: [], page: 1, page_size: 50, total: 0 })]);
+  const api = new ApiClient({ fetchImpl });
+  api.setSession('tok', 1800);
+  await api.queryAudit({
+    actor_username: 'alice',
+    actor_id: 'u-1',
+    resource_type: 'file',
+    resource_id: 'f-1',
+    page: 2,
+    page_size: 50,
+  });
+  const url = new URL(calls[0].url, 'http://x');
+  assert.equal(url.pathname, '/api/v1/audit/query');
+  assert.equal(url.searchParams.get('actor_username'), 'alice');
+  assert.equal(url.searchParams.get('actor_id'), 'u-1');
+  assert.equal(url.searchParams.get('resource_type'), 'file');
+  assert.equal(url.searchParams.get('resource_id'), 'f-1');
+  assert.equal(url.searchParams.get('page'), '2');
+});

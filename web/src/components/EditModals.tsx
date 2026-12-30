@@ -7,7 +7,7 @@ import { discoverabilityLabel, formatDateTime } from '../lib/format';
 import type { EditPermissions } from '../lib/permissions';
 import { parseTags, validateTags } from '../lib/validation';
 import type { Discoverability, FileDetail, ProjectDetail } from '../types';
-import { Field, InlineAlert, Modal } from './ui';
+import { Field, InlineAlert, Modal, TechDetails, TechField } from './ui';
 
 const DISCOVERABILITY_OPTIONS: Discoverability[] = ['public', 'restricted', 'hidden'];
 
@@ -263,8 +263,11 @@ export function EditFileModal({
         <div className="readonly-meta">
           <span>密级：{file.classification}（创建后不可修改）</span>
           <span>路径：{file.path}（文件身份，不可修改）</span>
-          <span title={file.content_hash}>SHA-256：{file.content_hash}</span>
         </div>
+        <TechDetails testId="edit-file-technical-details" summary="技术详情（文件 ID / SHA-256）">
+          <TechField label="文件 ID" value={file.file_id} copyValue={file.file_id} testId="edit-file-tech-id" />
+          <TechField label="内容 SHA-256" value={file.content_hash} copyValue={file.content_hash} testId="edit-file-tech-sha" />
+        </TechDetails>
         <Field
           label="文件摘要"
           htmlFor="edit-file-summary"

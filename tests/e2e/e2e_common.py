@@ -14,7 +14,6 @@ import json
 import os
 import re
 import secrets
-import shutil
 import signal
 import ssl
 import subprocess
@@ -33,6 +32,16 @@ CERT_DIR = os.path.join(TMP, "certs")
 ENV_FILE = os.path.join(TMP, "compose.env")
 COMPOSE_FILE = os.path.join(ROOT, "docker", "compose.yaml")
 CA_CERT = os.path.join(CERT_DIR, "ca.crt")
+
+# 连接器 Go 三二进制（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
+# 相对路径按仓库根解析，与 scripts/lib.sh 和 Web E2E 的定位规则一致。
+_CONNECTOR_BIN_DIR_RAW = os.environ.get("FEEDSTOCK_CONNECTOR_BIN_DIR") or os.path.join(TMP, "connector-binaries")
+CONNECTOR_BIN_DIR = (
+    _CONNECTOR_BIN_DIR_RAW if os.path.isabs(_CONNECTOR_BIN_DIR_RAW) else os.path.join(ROOT, _CONNECTOR_BIN_DIR_RAW)
+)
+CONNECTOR_SERVE_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector")
+CONNECTOR_DOWNLOAD_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector-download")
+CONNECTOR_INGEST_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector-ingest")
 
 # ---------------------------------------------------------------------------
 # 秘密登记与脱敏（只用于防止诊断输出泄露；绝不打印秘密值）
@@ -519,6 +528,40 @@ class Stack:
 # ---------------------------------------------------------------------------
 # 连接器进程
 # ---------------------------------------------------------------------------
+def _pid_is_connector(pid: int, config_path: str) -> bool:
+    """确认 pid 确为以 --config <config_path> 运行的本连接器 Go 进程，避免误杀复用 pid。"""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return False
+    if len(argv) < 2 or os.path.basename(argv[0]) not in ("feedstock-connector", "feedstock-connector.exe"):
+        return False
+    # E2E 以 `serve --config <path>` 启动；要求 argv[1] 就是 serve，避免把其他参数值误认成命令。
+    if argv[1] != "serve":
+        return False
+    cfg = ""
+    prev = ""
+    for arg in argv[2:]:
+        if prev == "--config":
+            cfg = arg
+        if arg.startswith("--config="):
+            cfg = arg[len("--config=") :]
+        prev = arg
+    if not cfg:
+        return False
+    if not os.path.isabs(cfg):
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            return False
+        cfg = os.path.join(cwd, cfg)
+    try:
+        return os.path.realpath(cfg) == os.path.realpath(config_path)
+    except OSError:
+        return False
+
+
 class ConnectorProc:
     def __init__(self, config_path: str, log_path: str, pid_path: str | None = None):
         self.config_path = config_path
@@ -535,7 +578,9 @@ class ConnectorProc:
                 pid = int(f.read().strip())
             if pid > 0:
                 os.kill(pid, 0)
-                return pid
+                # pid 文件可能来自残留运行；只有确认仍是本连接器进程才返回。
+                if _pid_is_connector(pid, self.config_path):
+                    return pid
         except Exception:  # noqa: BLE001
             return None
         return None
@@ -552,6 +597,8 @@ class ConnectorProc:
                     pass
             deadline = time.time() + 8
             while time.time() < deadline:
+                if self.proc is not None and self.proc.poll() is not None:
+                    break
                 try:
                     os.kill(pid, 0)
                 except OSError:
@@ -585,16 +632,15 @@ class ConnectorProc:
 
     def start(self, timeout: float = 20) -> None:
         self.stop()
-        node = shutil.which("node")
-        if not node:
-            raise FatalError("未找到 node 可执行文件（请先运行 bash scripts/setup-env.sh）")
-        server = os.path.join(ROOT, "src", "connector", "dist", "server.js")
-        if not os.path.isfile(server):
-            raise FatalError("未找到 src/connector/dist/server.js；请先构建连接器（scripts/e2e-backend.sh 会自动构建）")
+        server = CONNECTOR_SERVE_BIN
+        if not os.path.isfile(server) or not os.access(server, os.X_OK):
+            raise FatalError(
+                f"未找到连接器 Go 主二进制 {server}；请先运行 bash scripts/build-connector-binaries.sh（scripts/e2e-backend.sh 会自动构建）"
+            )
         os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
         self._logf = open(self.log_path, "a", encoding="utf-8")
         self.proc = subprocess.Popen(
-            [node, server, "--config", self.config_path],
+            [server, "serve", "--config", self.config_path],
             cwd=ROOT,
             stdout=self._logf,
             stderr=subprocess.STDOUT,
@@ -607,6 +653,7 @@ class ConnectorProc:
         ctx = ssl.create_default_context(cafile=CA_CERT)
         while time.time() < deadline:
             if self.proc.poll() is not None:
+                self.stop()
                 raise FatalError("连接器进程提前退出（详见 tmp/e2e/connector.log）")
             try:
                 conn = http.client.HTTPSConnection("localhost", 9443, context=ctx, timeout=1)
@@ -616,6 +663,7 @@ class ConnectorProc:
                 return
             except Exception:  # noqa: BLE001
                 time.sleep(0.3)
+        self.stop()
         raise FatalError("连接器未在 20s 内开始监听 9443")
 
 

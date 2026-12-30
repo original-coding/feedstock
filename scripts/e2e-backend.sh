@@ -8,10 +8,14 @@
 #   （默认）    要求栈已启动或可启动、且为干净验收状态（无 tmp/e2e/e2e-state.json）；
 #               若栈未健康会自动调用 scripts/dev-up.sh。
 #   --fresh     先 `dev-down.sh --volumes --purge` 重置数据卷与 tmp/e2e，再 dev-up 后运行（会丢数据）。
-#   --no-build  不重新构建镜像（使用已有镜像；首次仍需先构建）。
+#   --no-build  不重新构建镜像（使用已有镜像；首次仍需先构建）；连接器 Go 二进制仍按需构建。
 #   --skip-dev-up  不调用 dev-up（由 e2e.sh 等外层保证栈已启动）。
 #   --fail-fast 遇首个失败用例即停止。
 #   --keep-connector 结束后保留连接器进程（默认停止）。
+#
+# 连接器使用 Go 三二进制：构建 scripts/build-connector-binaries.sh → tmp/connector-binaries/；
+# backend.py 以 `feedstock-connector serve --config <connector.json>` 启动连接器，
+# 以 `feedstock-connector-ingest --config ... --request ...`（FEEDSTOCK_PAT）执行接入。
 #
 # 退出码：0 全绿；1 存在失败用例；2 结构性失败/前置不满足。
 # 产物：tmp/e2e/{e2e-state.json,connector.json,connector.log,scan-secrets.json,report.json,logscan.json}。
@@ -47,30 +51,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-require_cmd docker node npm python3 curl openssl
+require_cmd docker git python3 curl openssl
 ensure_docker_config
 docker info >/dev/null 2>&1 || die "无法连接 Docker daemon"
 
-# 连接器构建产物缺失时自动构建（npm 优先 npmjs，失败回退 npmmirror）。
+# 让 backend.py 使用与 scripts/lib.sh 相同的连接器二进制定位。
+export FEEDSTOCK_CONNECTOR_BIN_DIR="$CONNECTOR_BIN_DIR"
+
+# 连接器 Go 三二进制缺失或落后于源码时自动构建（scripts/build-connector-binaries.sh）。
 ensure_connector_built() {
-  if connector_built; then return 0; fi
-  local reg fb
-  reg="$(env_get NPM_REGISTRY)"
-  fb="$(env_get NPM_REGISTRY_FALLBACK)"
-  reg="${reg:-https://registry.npmjs.org}"
-  fb="${fb:-https://registry.npmmirror.com}"
-  log "未找到连接器构建产物；构建 src/connector（npm 源 ${reg}，回退 ${fb}）..."
-  (
-    cd "$ROOT/src/connector"
-    if [ -f package-lock.json ]; then
-      npm ci --no-audit --no-fund --registry="$reg" || npm ci --no-audit --no-fund --registry="$fb"
-    else
-      npm install --no-audit --no-fund --registry="$reg" || npm install --no-audit --no-fund --registry="$fb"
-    fi
-    npm run build
-  ) || die "连接器构建失败"
-  connector_built || die "连接器构建后仍缺少 dist/server.js 或 dist/cli.js"
-  ok "连接器已构建: src/connector/dist"
+  if connector_binaries_up_to_date; then
+    ok "复用连接器 Go 二进制: $CONNECTOR_BIN_DIR"
+    return 0
+  fi
+  log "构建连接器 Go 二进制（scripts/build-connector-binaries.sh → $CONNECTOR_BIN_DIR）..."
+  build_connector_binaries || die "连接器 Go 二进制构建失败"
+  connector_built || die "连接器构建后仍缺少 feedstock-connector / feedstock-connector-download / feedstock-connector-ingest"
+  ok "连接器 Go 二进制已构建: $CONNECTOR_BIN_DIR"
 }
 
 if [ "$FRESH" -eq 1 ]; then

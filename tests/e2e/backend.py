@@ -10,7 +10,9 @@
 
 前置：
   - 已执行 `scripts/dev-up.sh` 启动栈（推荐 `scripts/e2e.sh` 或 `scripts/e2e-backend.sh --fresh` 保证干净状态）；
-  - 已运行 `bash scripts/setup-env.sh`（node 可用）；连接器构建产物在 `src/connector/dist/`，缺失时自动构建。
+  - 连接器 Go 三二进制已构建在 `tmp/connector-binaries/`（`scripts/e2e-backend.sh` 会自动运行
+    `scripts/build-connector-binaries.sh`；也可手工构建）。连接器以 `feedstock-connector serve --config` 启动，
+  CLI 接入使用 `feedstock-connector-ingest --config ... --request ...`。
 
 约束：
   - 不打印密码、PAT、连接器凭据、ticket、access/refresh token、原文内容；失败诊断只打印状态码/code/request_id。
@@ -40,6 +42,9 @@ from e2e_common import (  # noqa: E402
     CA_CERT,
     CERT_DIR,
     COMPOSE_FILE,
+    CONNECTOR_DOWNLOAD_BIN,
+    CONNECTOR_INGEST_BIN,
+    CONNECTOR_SERVE_BIN,
     E2E_DIR,
     ENV_FILE,
     ROOT,
@@ -398,16 +403,18 @@ def decode_jwt_payload(token: str) -> dict:
 def cli_ingest(ctx: Ctx, name: str, body: dict, pat: str, timeout: float = 180):
     req_path = os.path.join(ctx.req_dir, name + ".json")
     write_json(req_path, body, 0o600)
-    cli = os.path.join(ROOT, "src", "connector", "dist", "cli.js")
-    if not os.path.isfile(cli):
-        raise FatalError("未找到 src/connector/dist/cli.js；请先构建连接器")
+    ingest = CONNECTOR_INGEST_BIN
+    if not os.path.isfile(ingest) or not os.access(ingest, os.X_OK):
+        raise FatalError(
+            f"未找到连接器接入工具 {ingest}；请先运行 bash scripts/build-connector-binaries.sh（scripts/e2e-backend.sh 会自动构建）"
+        )
     env = os.environ.copy()
     env["FEEDSTOCK_PAT"] = pat
-    node = shutil.which("node")
-    if not node:
-        raise FatalError("未找到 node（请先运行 bash scripts/setup-env.sh）")
+    # 直跑模式凭证优先级：--pat > --pat-file > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE；
+    # 清掉可能继承的 FEEDSTOCK_PAT_FILE，避免误用环境中的其他文件。
+    env.pop("FEEDSTOCK_PAT_FILE", None)
     proc = subprocess.run(
-        [node, cli, "ingest", "--config", ctx.connector_config, "--request", req_path],
+        [ingest, "--config", ctx.connector_config, "--request", req_path],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -565,9 +572,16 @@ def run(ctx: Ctx) -> int:
         ctx.admin_initial_pw = pw
         register_secret("passwords", pw)
 
-        # 连接器构建产物（缺失时由 e2e-backend.sh 构建；这里只检查）。
-        expect(os.path.isfile(os.path.join(ROOT, "src", "connector", "dist", "server.js")), "缺少 src/connector/dist/server.js（e2e-backend.sh 会尝试构建）")
-        expect(os.path.isfile(os.path.join(ROOT, "src", "connector", "dist", "cli.js")), "缺少 src/connector/dist/cli.js")
+        # 连接器 Go 三二进制（缺失或过期时由 e2e-backend.sh 运行 scripts/build-connector-binaries.sh；这里只检查）。
+        for label, path in (
+            ("feedstock-connector", CONNECTOR_SERVE_BIN),
+            ("feedstock-connector-download", CONNECTOR_DOWNLOAD_BIN),
+            ("feedstock-connector-ingest", CONNECTOR_INGEST_BIN),
+        ):
+            expect(
+                os.path.isfile(path) and os.access(path, os.X_OK),
+                f"缺少连接器 Go 二进制 {label}（{path}）；请先运行 bash scripts/build-connector-binaries.sh（e2e-backend.sh 会自动构建）",
+            )
         # 连接器端口未被占用（残留进程）。
         import socket
 

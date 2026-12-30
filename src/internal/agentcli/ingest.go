@@ -22,29 +22,45 @@ const (
 
 const ingestHelp = `用法:
   feedstock-connector-ingest --request <文件|-> [--home <安装目录>]
+  feedstock-connector-ingest --config <connector.json> --request <文件|-> [--pat <令牌> | --pat-file <文件>]
 
-读取当前实例的部署配置与数据源账户 PAT，把接入请求提交给本机连接器。请求文件为 ingest-request JSON；
+读取连接器部署配置与数据源账户 PAT，把接入请求提交给本机连接器。请求文件为 ingest-request JSON；
 --request - 从标准输入读取。成功时 stdout 输出接入结果 JSON，失败时 stderr 输出连接器错误。
 
 选项:
   --request <文件|->   接入请求 JSON（必填）
-  --home <安装目录>    临时选择实例（默认使用当前实例指针或默认安装目录）
+  --home <安装目录>    临时选择已安装实例（默认使用当前实例指针或默认安装目录；PAT 取自实例数据目录）
+  --config <路径>      未安装直跑：直接使用 connector.json，不读取实例状态
+  --pat <令牌>         未安装直跑：直接提供 PAT（优先于 --pat-file 与环境变量）
+  --pat-file <路径>    未安装直跑：从文件读取 PAT（须为可读普通文件，内容为单个令牌）
   --help, -h           显示本帮助
   --version            显示版本
 
 说明:
+  - 已安装实例模式（--home 或默认实例）只读实例的 connector.json 与 secrets/pat.txt，不接受 --pat/--pat-file，
+    也不读取 FEEDSTOCK_PAT/FEEDSTOCK_PAT_FILE；--config 与 --home 不能同时使用。
+  - 未安装直跑模式（--config）按优先级读取 PAT：--pat > --pat-file > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE；
+    四者均缺失时退出 2，且不会读取配置文件目录下的 secrets/pat.txt。
+  - 直跑模式的相对 ca_cert_file 按配置文件所在目录解析；未配置 local_api_url 时使用 https://127.0.0.1:<listen_port>。
   - 只读取部署配置、PAT 与请求源文件；不读取或修改其他连接器数据。
-  - 容器安装形态允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入是接入流程的正常步骤，需要该目录写权限。
-  - 不提供 PAT/配置覆盖参数；不包含任何运维命令。
+  - 已安装容器实例下接入允许把源文件复制到 <data>/.ingest-tmp/<任务>/ 后提交；该写入是接入流程的正常步骤，需要该目录写权限。
+    未安装直跑模式不做容器路径映射或复制。
+  - 不提供跳过 TLS 校验、重试或并发参数；不包含任何运维命令。
   - 需要连接器正在运行；不可用时请交由运维处理。
 `
 
 type ingestOptions struct {
-	home    string
-	homeSet bool
-	request string
-	help    bool
-	version bool
+	home       string
+	homeSet    bool
+	config     string
+	configSet  bool
+	pat        string
+	patSet     bool
+	patFile    string
+	patFileSet bool
+	request    string
+	help       bool
+	version    bool
 }
 
 func parseIngestArgs(args []string) (*ingestOptions, *Failure) {
@@ -80,6 +96,39 @@ func parseIngestArgs(args []string) (*ingestOptions, *Failure) {
 				return nil, usageFailure("--home 不能为空", "运行 feedstock-connector-ingest --help 查看用法。")
 			}
 			opts.homeSet = true
+		case arg == "--config" || strings.HasPrefix(arg, "--config="):
+			if literal {
+				return nil, usageFailure("ingest 未知参数："+arg, "运行 feedstock-connector-ingest --help 查看用法。")
+			}
+			value, next, fail := takeIngestValue(args, i, "config")
+			if fail != nil {
+				return nil, fail
+			}
+			opts.config = value
+			opts.configSet = true
+			i = next
+		case arg == "--pat" || strings.HasPrefix(arg, "--pat="):
+			if literal {
+				return nil, usageFailure("ingest 未知参数："+arg, "运行 feedstock-connector-ingest --help 查看用法。")
+			}
+			value, next, fail := takeIngestValue(args, i, "pat")
+			if fail != nil {
+				return nil, fail
+			}
+			opts.pat = value
+			opts.patSet = true
+			i = next
+		case arg == "--pat-file" || strings.HasPrefix(arg, "--pat-file="):
+			if literal {
+				return nil, usageFailure("ingest 未知参数："+arg, "运行 feedstock-connector-ingest --help 查看用法。")
+			}
+			value, next, fail := takeIngestValue(args, i, "pat-file")
+			if fail != nil {
+				return nil, fail
+			}
+			opts.patFile = value
+			opts.patFileSet = true
+			i = next
 		case arg == "--request" || strings.HasPrefix(arg, "--request="):
 			value, next, fail := takeIngestValue(args, i, "request")
 			if fail != nil {
@@ -92,6 +141,9 @@ func parseIngestArgs(args []string) (*ingestOptions, *Failure) {
 		default:
 			return nil, usageFailure("ingest 不接受位置参数："+arg, "运行 feedstock-connector-ingest --help 查看用法。")
 		}
+	}
+	if fail := validateModeFlags("ingest", opts.configSet, opts.homeSet, opts.patSet, opts.patFileSet); fail != nil {
+		return nil, fail
 	}
 	return opts, nil
 }
@@ -128,13 +180,30 @@ func RunIngest(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return printFailure(stderr, usageFailure("ingest 需要 --request <文件|->", "运行 feedstock-connector-ingest --help 查看用法。"))
 	}
 
-	inst, err := ResolveInstance(opts.home, opts.homeSet)
-	if err != nil {
-		return printFailure(stderr, err)
-	}
-	loaded, err := loadConnectorConfig(inst)
-	if err != nil {
-		return printFailure(stderr, err)
+	var (
+		loaded *LoadedConfig
+		inst   *Instance
+		err    error
+	)
+	if opts.configSet {
+		loaded, err = loadDirectConnectorConfig(opts.config)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
+		pat, fail := resolveDirectPAT(directPATOptions{pat: opts.pat, patSet: opts.patSet, patFile: opts.patFile, patFileSet: opts.patFileSet}, "ingest")
+		if fail != nil {
+			return printFailure(stderr, fail)
+		}
+		loaded.PAT = pat
+	} else {
+		inst, err = ResolveInstance(opts.home, opts.homeSet)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
+		loaded, err = loadConnectorConfig(inst)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
 	}
 
 	var requestBody []byte
@@ -162,7 +231,7 @@ func RunIngest(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	toSend := requestBody
 	cleanup := func() {}
-	if inst.Kind == "container" {
+	if inst != nil && inst.Kind == "container" {
 		prepared, taskCleanup, fail := prepareContainerIngest(inst, requestBody)
 		if fail != nil {
 			return printFailure(stderr, fail)

@@ -10,7 +10,7 @@
 #   --skip-web   跳过后端之后的 Web Playwright（tests/web/run.sh）。
 #   --skip-package 跳过连接器打包与冒烟验证。
 #   --skip-log-scan 跳过最终日志敏感扫描（默认执行）。
-#   --no-build   Compose 不重新构建镜像（使用已有镜像）；连接器 npm 构建仍按需执行。
+#   --no-build   Compose 不重新构建镜像（使用已有镜像）；连接器 Go 二进制仍按需构建。
 #   --keep-data 不重置数据卷（要求当前为干净验收状态；已有 E2E 产物时后端会报错）。
 #   --fail-fast 后端首个失败即停止；Web 失败后仍执行日志检查。
 #   --with-gates 追加代码与文档门禁：docs check（README/AGENTS 预算与相对链接）→
@@ -301,9 +301,9 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$SKIP_PACKAGE" -eq 1 ]; then
   record_step "connector-package" "SKIP" "0" "--skip-package"
-elif [ ! -f "$ROOT/src/connector/package.json" ]; then
-  record_step "connector-package" "SKIP" "0" "src/connector 未就绪"
-  warn "未找到 src/connector/package.json；跳过连接器打包验证"
+elif ! connector_sources_ready; then
+  record_step "connector-package" "SKIP" "0" "连接器 Go 源码/构建脚本未就绪"
+  warn "未找到连接器 Go 源码或构建脚本（src/cmd/feedstock-connector、src/internal/connector、scripts/build-connector-binaries.sh）；跳过连接器打包验证"
 else
   if run_step "连接器打包 + 解压验证 + 启动/接入冒烟" "$RUN_DIR/package.log" -- bash "$SCRIPT_DIR/package-connector.sh" --smoke; then
     record_step "connector-package" "OK" "$(cat "$RUN_DIR/.last_secs")" "$(grep -E '^(tar|smoke):' "$ROOT/tmp/connector-package/package-info.txt" 2>/dev/null | tr '\n' ' ')"

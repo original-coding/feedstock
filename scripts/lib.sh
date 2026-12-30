@@ -20,6 +20,12 @@ COMPOSE_FILE="$ROOT/docker/compose.yaml"
 ENV_FILE="${FEEDSTOCK_ENV_FILE:-$ROOT/tmp/compose.env}"
 CERT_DIR="${FEEDSTOCK_CERT_DIR:-$ROOT/tmp/certs}"
 E2E_DIR="$ROOT/tmp/e2e"
+# 连接器 Go 三二进制目录（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
+CONNECTOR_BIN_DIR="${FEEDSTOCK_CONNECTOR_BIN_DIR:-$ROOT/tmp/connector-binaries}"
+case "$CONNECTOR_BIN_DIR" in
+  /*) ;;
+  *) CONNECTOR_BIN_DIR="$ROOT/$CONNECTOR_BIN_DIR" ;;
+esac
 mkdir -p "$ROOT/tmp"
 
 log()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >&2; }
@@ -154,24 +160,71 @@ read_admin_initial_password() {
   return 1
 }
 
-# 本地文件是否有可用的连接器构建产物。
+# 本地是否已有可用的连接器 Go 三二进制（feedstock-connector / -download / -ingest）。
 connector_built() {
-  [ -f "$ROOT/src/connector/dist/server.js" ] && [ -f "$ROOT/src/connector/dist/cli.js" ]
+  local name
+  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+    [ -x "$CONNECTOR_BIN_DIR/$name" ] || return 1
+  done
+  return 0
 }
 
-# 判断 pid 是否确为本仓库 E2E 连接器进程：argv 含 server.js 且 --config 指向
-# $E2E_DIR/connector.json（相对路径按该进程 cwd 解析）。避免误杀编辑器、tail 等仅命令行
+# 连接器 Go 源码与构建脚本是否就绪（打包/门禁前的结构性判断）。
+connector_sources_ready() {
+  [ -f "$ROOT/scripts/build-connector-binaries.sh" ] &&
+    [ -d "$ROOT/src/cmd/feedstock-connector" ] &&
+    [ -d "$ROOT/src/cmd/feedstock-connector-download" ] &&
+    [ -d "$ROOT/src/cmd/feedstock-connector-ingest" ] &&
+    [ -d "$ROOT/src/internal/connector" ] &&
+    [ -d "$ROOT/src/internal/agentcli" ]
+}
+
+# 构建连接器 Go 三二进制到 CONNECTOR_BIN_DIR；其余参数原样传给构建脚本。
+build_connector_binaries() {
+  bash "$ROOT/scripts/build-connector-binaries.sh" --out-dir "$CONNECTOR_BIN_DIR" "$@"
+}
+
+# 三二进制是否比连接器相关源码/构建输入更新（供 E2E 决定复用还是重建）。
+connector_binaries_up_to_date() {
+  connector_built || return 1
+  # 与 Web E2E 的构建输入保持一致：cmd、internal 与连接器依赖的 core 包变化都会触发重建。
+  local -a inputs=(
+    "$ROOT/src/cmd/feedstock-connector"
+    "$ROOT/src/cmd/feedstock-connector-download"
+    "$ROOT/src/cmd/feedstock-connector-ingest"
+    "$ROOT/src/internal"
+    "$ROOT/src/core"
+    "$ROOT/go.mod"
+    "$ROOT/go.sum"
+    "$ROOT/scripts/build-connector-binaries.sh"
+    "$ROOT/src/cmd/feedstock-connector/VERSION"
+  )
+  local name
+  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+    if [ -n "$(find "${inputs[@]}" -type f -newer "$CONNECTOR_BIN_DIR/$name" -print -quit 2>/dev/null || true)" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# 判断 pid 是否确为本仓库 E2E 连接器进程：argv 为 `feedstock-connector serve ... --config
+# $E2E_DIR/connector.json`（相对路径按该进程 cwd 解析）。避免误杀编辑器、tail 等仅命令行
 # 文本包含 connector.json 的进程，也避免 pid 复用误杀。
 is_e2e_connector_pid() {
-  local pid="$1" arg prev="" has_server=0 cfg="" cwd="" want
+  local pid="$1" arg prev="" exe="" cfg="" cwd="" want
   local -a argv=()
   [ -r "/proc/$pid/cmdline" ] || return 1
   mapfile -d '' -t argv < "/proc/$pid/cmdline" 2>/dev/null || return 1
-  [ "${#argv[@]}" -gt 0 ] || return 1
-  for arg in "${argv[@]}"; do
-    case "$arg" in
-      server.js|*/server.js) has_server=1 ;;
-    esac
+  [ "${#argv[@]}" -ge 2 ] || return 1
+  exe="${argv[0]##*/}"
+  case "$exe" in
+    feedstock-connector|feedstock-connector.exe) ;;
+    *) return 1 ;;
+  esac
+  # E2E 以 `serve --config <path>` 启动；要求 argv[1] 就是 serve，避免把其他参数值误认成命令。
+  [ "${argv[1]}" = "serve" ] || return 1
+  for arg in "${argv[@]:2}"; do
     if [ "$prev" = "--config" ]; then
       cfg="$arg"
     fi
@@ -180,7 +233,7 @@ is_e2e_connector_pid() {
     esac
     prev="$arg"
   done
-  [ "$has_server" -eq 1 ] && [ -n "$cfg" ] || return 1
+  [ -n "$cfg" ] || return 1
   want="$E2E_DIR/connector.json"
   if [ "${cfg#/}" = "$cfg" ]; then
     cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
@@ -200,24 +253,40 @@ stop_e2e_connector() {
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       if is_e2e_connector_pid "$pid"; then
         kill "$pid" 2>/dev/null || true
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-          kill -0 "$pid" 2>/dev/null || break
+        # Go 连接器收到 TERM 后优雅关闭（含心跳与监听器）；给足时间再强制结束。
+        for _ in $(seq 1 30); do
+          if ! kill -0 "$pid" 2>/dev/null || ! is_e2e_connector_pid "$pid"; then break; fi
           sleep 0.3
         done
-        kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null || true
+        # 结束前重新核对命令行，避免 pid 在等待期间被复用后误杀其他进程。
+        if kill -0 "$pid" 2>/dev/null && is_e2e_connector_pid "$pid"; then
+          kill -9 "$pid" 2>/dev/null || true
+        fi
       else
         warn "connector.pid ($pid) 不是本仓库连接器进程，跳过（避免误杀）"
       fi
     fi
     rm -f "$E2E_DIR/connector.pid"
   fi
-  # 兜底：只匹配 argv 含 server.js 且 --config 指向本仓库 connector.json 的进程。
+  # 兜底：只匹配 argv 为 feedstock-connector serve 且 --config 指向本仓库 connector.json 的进程。
   local p
+  local -a leftovers=()
   for p in /proc/[0-9]*; do
     p="${p#/proc/}"
     [ "$p" = "$$" ] && continue
     if is_e2e_connector_pid "$p"; then
       kill "$p" 2>/dev/null || true
+      leftovers+=("$p")
+    fi
+  done
+  # 等待兜底命中的 Go 连接器优雅退出；超时再强制结束，避免残留占用 9443。
+  for p in "${leftovers[@]}"; do
+    for _ in $(seq 1 30); do
+      if ! kill -0 "$p" 2>/dev/null || ! is_e2e_connector_pid "$p"; then break; fi
+      sleep 0.3
+    done
+    if kill -0 "$p" 2>/dev/null && is_e2e_connector_pid "$p"; then
+      kill -9 "$p" 2>/dev/null || true
     fi
   done
   sleep 0.3

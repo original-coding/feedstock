@@ -4,11 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+)
+
+var (
+	errPATEmpty   = errors.New("PAT 为空")
+	errPATInvalid = errors.New("PAT 内容无效")
+	errPATTooLong = errors.New("PAT 内容过长")
 )
 
 type ConnectorConfig struct {
@@ -35,26 +42,51 @@ type LoadedConfig struct {
 	CAPEM  []byte
 }
 
+// loadConnectorConfig loads connector.json and the PAT from an installed instance's data
+// directory. Instance mode never accepts credential overrides.
 func loadConnectorConfig(inst *Instance) (*LoadedConfig, error) {
 	configPath := filepath.Join(inst.DataDir, "connector.json")
+	loaded, err := loadConnectorConfigFromPath(configPath, inst.Kind == "container", inst.DataDir, false)
+	if err != nil {
+		return nil, err
+	}
+	pat, patErr := readConnectorPAT(filepath.Join(filepath.Dir(configPath), "secrets", "pat.txt"))
+	if patErr != nil {
+		return nil, usageFailure(patErr.Error(), "请交由运维处理。")
+	}
+	loaded.PAT = pat
+	return loaded, nil
+}
+
+// loadDirectConnectorConfig loads connector.json for uninstalled direct-run mode (--config).
+// It does not consult install.env, the instance pointer, or <config dir>/secrets/pat.txt.
+func loadDirectConnectorConfig(configPath string) (*LoadedConfig, error) {
+	abs, err := filepath.Abs(configPath)
+	if err != nil {
+		return nil, usageFailure("无法解析 --config 路径："+configPath, "请检查 --config 路径后重试。")
+	}
+	return loadConnectorConfigFromPath(abs, false, "", true)
+}
+
+func loadConnectorConfigFromPath(configPath string, container bool, dataDir string, direct bool) (*LoadedConfig, error) {
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
-		return nil, usageFailure("连接器部署配置不可用或未完成配置："+configPath, "请交由运维处理。")
+		return nil, configUsageFailure("连接器部署配置不可用或未完成配置："+configPath, direct)
 	}
 	var cfg ConnectorConfig
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, usageFailure("连接器部署配置格式无效："+configPath, "请交由运维处理。")
+		return nil, configUsageFailure("连接器部署配置格式无效："+configPath, direct)
 	}
 	if cfg.ConnectorID == "" || cfg.Credential == "" || cfg.CenterURL == "" || cfg.ListenPort < 1 || cfg.ListenPort > 65535 ||
 		cfg.PublicFetchOrigin == "" || cfg.StorageDir == "" || cfg.SoftwareVersion == "" {
-		return nil, usageFailure("连接器部署配置缺少必需字段："+configPath, "请交由运维处理。")
+		return nil, configUsageFailure("连接器部署配置缺少必需字段："+configPath, direct)
 	}
 	configDir := filepath.Dir(configPath)
 	// 容器形态的 connector.json 在容器内生成，路径是 /data 视图；agent 工具在宿主机执行，
 	// 必须把 /data 下的部署路径映射回 install.env 记录的宿主数据目录，不能直接读 /data。
-	if inst.Kind == "container" {
+	if container {
 		for _, field := range []*string{&cfg.CACertFile, &cfg.TLSCertFile, &cfg.TLSKeyFile, &cfg.StorageDir} {
-			mapped, mapErr := mapContainerDataPath(inst.DataDir, *field)
+			mapped, mapErr := mapContainerDataPath(dataDir, *field)
 			if mapErr != nil {
 				return nil, usageFailure(mapErr.Error(), "请交由运维处理。")
 			}
@@ -67,18 +99,39 @@ func loadConnectorConfig(inst *Instance) (*LoadedConfig, error) {
 	if cfg.LocalAPIURL == "" {
 		cfg.LocalAPIURL = fmt.Sprintf("https://127.0.0.1:%d", cfg.ListenPort)
 	}
-	pat, err := readConnectorPAT(filepath.Join(configDir, "secrets", "pat.txt"))
-	if err != nil {
-		return nil, usageFailure(err.Error(), "请交由运维处理。")
+	// PAT 只允许经 HTTPS 发送；拒绝非 https、带 userinfo 或缺少主机的配置，避免直跑时误发凭据。
+	if !isHTTPSURL(cfg.CenterURL) {
+		return nil, configUsageFailure("连接器部署配置中的 center_url 无效（必须是 https URL）", direct)
+	}
+	if !isHTTPSURL(cfg.LocalAPIURL) {
+		return nil, configUsageFailure("连接器部署配置中的 local_api_url 无效（必须是 https URL）", direct)
 	}
 	var caPEM []byte
 	if cfg.CACertFile != "" {
 		caPEM, err = os.ReadFile(cfg.CACertFile)
 		if err != nil {
+			if direct {
+				return nil, usageFailure("无法读取连接器 CA 证书："+cfg.CACertFile, "请检查 --config 中的 ca_cert_file 路径后重试。")
+			}
 			return nil, usageFailure("无法读取连接器 CA 证书："+cfg.CACertFile, "请交由运维处理。")
 		}
 	}
-	return &LoadedConfig{Config: cfg, PAT: pat, CAPEM: caPEM}, nil
+	return &LoadedConfig{Config: cfg, CAPEM: caPEM}, nil
+}
+
+func configUsageFailure(message string, direct bool) *Failure {
+	if direct {
+		return usageFailure(message, "请检查 --config 路径与配置文件内容后重试。")
+	}
+	return usageFailure(message, "请交由运维处理。")
+}
+
+func isHTTPSURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return false
+	}
+	return true
 }
 
 // mapContainerDataPath 把容器内 /data 视图的路径映射为宿主机数据目录路径。
@@ -113,17 +166,37 @@ func readConnectorPAT(path string) (string, error) {
 	if !utf8.Valid(raw) {
 		return "", errors.New("连接器 PAT 文件不是有效 UTF-8：" + path)
 	}
-	pat := strings.TrimSpace(string(raw))
-	if pat == "" {
-		return "", errors.New("连接器 PAT 文件为空：" + path)
-	}
-	for _, r := range pat {
-		if unicode.IsSpace(r) || r <= 0x1f || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+	pat, err := normalizePATToken(string(raw))
+	if err != nil {
+		switch {
+		case errors.Is(err, errPATEmpty):
+			return "", errors.New("连接器 PAT 文件为空：" + path)
+		case errors.Is(err, errPATTooLong):
+			return "", errors.New("连接器 PAT 文件内容过长：" + path)
+		default:
 			return "", errors.New("连接器 PAT 文件内容无效：" + path)
 		}
 	}
+	return pat, nil
+}
+
+// normalizePATToken trims surrounding whitespace and validates a single PAT token. The
+// returned error never contains the token value.
+func normalizePATToken(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", errPATInvalid
+	}
+	pat := strings.TrimSpace(raw)
+	if pat == "" {
+		return "", errPATEmpty
+	}
+	for _, r := range pat {
+		if unicode.IsSpace(r) || r <= 0x1f || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return "", errPATInvalid
+		}
+	}
 	if len(pat) > 4096 {
-		return "", errors.New("连接器 PAT 文件内容过长：" + path)
+		return "", errPATTooLong
 	}
 	return pat, nil
 }

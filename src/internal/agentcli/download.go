@@ -20,8 +20,9 @@ const maxDownloadBytes int64 = 1024 * 1024 * 1024
 
 const downloadHelp = `用法:
   feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--home <安装目录>]
+  feedstock-connector-download --config <connector.json> --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--pat <令牌> | --pat-file <文件>]
 
-下载已获授权的文件到本机指定路径。读取当前实例的部署配置与数据源账户 PAT，经中心校验并申请一次性 ticket，
+下载已获授权的文件到本机指定路径。读取连接器部署配置与数据源账户 PAT，经中心校验并申请一次性 ticket，
 直连连接器取数，校验 SHA-256 后原子写入目标。目标已存在且未加 --force、目标是目录或不是普通文件时失败；
 失败不清理旧目标。
 
@@ -31,26 +32,40 @@ const downloadHelp = `用法:
   --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
   --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
   --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
-  --home <安装目录>    临时选择实例（默认使用当前实例指针或默认安装目录）
+  --home <安装目录>    临时选择已安装实例（默认使用当前实例指针或默认安装目录；PAT 取自实例数据目录）
+  --config <路径>      未安装直跑：直接使用 connector.json，不读取实例状态
+  --pat <令牌>         未安装直跑：直接提供 PAT（优先于 --pat-file 与环境变量）
+  --pat-file <路径>    未安装直跑：从文件读取 PAT（须为可读普通文件，内容为单个令牌）
   --help, -h           显示本帮助
   --version            显示版本
 
 说明:
+  - 已安装实例模式（--home 或默认实例）只读实例的 connector.json 与 secrets/pat.txt，不接受 --pat/--pat-file，
+    也不读取 FEEDSTOCK_PAT/FEEDSTOCK_PAT_FILE；--config 与 --home 不能同时使用。
+  - 未安装直跑模式（--config）按优先级读取 PAT：--pat > --pat-file > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE；
+    四者均缺失时退出 2，且不会读取配置文件目录下的 secrets/pat.txt。
+  - 直跑模式的相对 ca_cert_file 按配置文件所在目录解析；未配置 local_api_url 时使用 https://127.0.0.1:<listen_port>。
   - 只写 --out；不写连接器安装目录、data/、配置或日志。
-  - 只读当前实例部署配置与 PAT；不输出 PAT、连接器凭据或 ticket。
+  - 只读部署配置与 PAT；不输出 PAT、连接器凭据或 ticket。
   - 需要连接器正在运行；不可用时请交由运维处理。
 `
 
 type downloadOptions struct {
-	home      string
-	homeSet   bool
-	projectID string
-	fileID    string
-	out       string
-	force     bool
-	json      bool
-	help      bool
-	version   bool
+	home       string
+	homeSet    bool
+	config     string
+	configSet  bool
+	pat        string
+	patSet     bool
+	patFile    string
+	patFileSet bool
+	projectID  string
+	fileID     string
+	out        string
+	force      bool
+	json       bool
+	help       bool
+	version    bool
 }
 
 func parseDownloadArgs(args []string) (*downloadOptions, *Failure) {
@@ -79,6 +94,30 @@ func parseDownloadArgs(args []string) (*downloadOptions, *Failure) {
 				return nil, usageFailure("--home 不能为空", "运行 feedstock-connector-download --help 查看用法。")
 			}
 			opts.homeSet = true
+		case arg == "--config" || strings.HasPrefix(arg, "--config="):
+			value, next, err := takeValue(args, i, "config")
+			if err != nil {
+				return nil, err
+			}
+			opts.config = value
+			opts.configSet = true
+			i = next
+		case arg == "--pat" || strings.HasPrefix(arg, "--pat="):
+			value, next, err := takeValue(args, i, "pat")
+			if err != nil {
+				return nil, err
+			}
+			opts.pat = value
+			opts.patSet = true
+			i = next
+		case arg == "--pat-file" || strings.HasPrefix(arg, "--pat-file="):
+			value, next, err := takeValue(args, i, "pat-file")
+			if err != nil {
+				return nil, err
+			}
+			opts.patFile = value
+			opts.patFileSet = true
+			i = next
 		case arg == "--project-id" || strings.HasPrefix(arg, "--project-id="):
 			value, next, err := takeValue(args, i, "project-id")
 			if err != nil {
@@ -105,6 +144,9 @@ func parseDownloadArgs(args []string) (*downloadOptions, *Failure) {
 		default:
 			return nil, usageFailure("download 不接受位置参数："+arg, "运行 feedstock-connector-download --help 查看用法。")
 		}
+	}
+	if fail := validateModeFlags("download", opts.configSet, opts.homeSet, opts.patSet, opts.patFileSet); fail != nil {
+		return nil, fail
 	}
 	return opts, nil
 }
@@ -330,13 +372,29 @@ func RunDownload(args []string, stdout, stderr io.Writer) int {
 		return printFailure(stderr, fail)
 	}
 
-	inst, err := ResolveInstance(opts.home, opts.homeSet)
-	if err != nil {
-		return printFailure(stderr, err)
-	}
-	loaded, err := loadConnectorConfig(inst)
-	if err != nil {
-		return printFailure(stderr, err)
+	var (
+		loaded *LoadedConfig
+		err    error
+	)
+	if opts.configSet {
+		loaded, err = loadDirectConnectorConfig(opts.config)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
+		pat, fail := resolveDirectPAT(directPATOptions{pat: opts.pat, patSet: opts.patSet, patFile: opts.patFile, patFileSet: opts.patFileSet}, "download")
+		if fail != nil {
+			return printFailure(stderr, fail)
+		}
+		loaded.PAT = pat
+	} else {
+		inst, err := ResolveInstance(opts.home, opts.homeSet)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
+		loaded, err = loadConnectorConfig(inst)
+		if err != nil {
+			return printFailure(stderr, err)
+		}
 	}
 	jsonClient, err := newHTTPClient(loaded.CAPEM, centerTimeoutMS, centerTimeoutMS)
 	if err != nil {

@@ -1,5 +1,6 @@
 @echo off
 setlocal EnableExtensions
+rem feedstock-connector-managed: v1
 rem Start the feedstock connector tray app without keeping a console window open.
 set "TRAY=%~dp0feedstock-connector-tray.ps1"
 if not exist "%TRAY%" (

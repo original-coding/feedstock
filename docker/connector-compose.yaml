@@ -2,9 +2,9 @@
 #
 # 由 scripts/install-connector.sh 与安装目录下的 connector.sh 使用；数据目录通过
 # CONNECTOR_DATA_DIR 绑定到宿主机安装目录的 data/，镜像通过安装包内离线镜像加载。
-# 容器内配置路径固定为 /data/connector.json、/data/secrets/、/data/storage/。
-# 使用 host 网络：连接器单端口 HTTPS 直接监听宿主端口（默认 9443），并可在同机通过
-# 127.0.0.1 访问中心；不发布 Compose 端口映射。
+# 容器内配置路径固定为 /data/connector.json、/data/secrets/、/data/storage/；容器不含源码与 Node。
+# 使用 host 网络：连接器单端口 HTTPS 直接监听宿主端口（默认 9044），本地 MCP 回环端口仅绑定
+# 127.0.0.1；不发布 Compose 端口映射。健康探测使用镜像内 Go 二进制的 health 子命令。
 name: ${COMPOSE_PROJECT_NAME:-feedstock-connector}
 
 services:
@@ -18,10 +18,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          node -e "const s=require('net').connect(${CONNECTOR_PORT:-9443},'127.0.0.1',()=>{s.end();process.exit(0)});s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),2000)"
+      test: ["CMD", "/app/bin/feedstock-connector", "health", "--config", "/data/connector.json"]
       interval: 10s
       timeout: 3s
       start_period: 10s

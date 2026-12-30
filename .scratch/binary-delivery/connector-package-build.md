@@ -24,3 +24,10 @@
 - 命令：`bash scripts/package-connector-container.sh --rebuild --out-dir tmp/connector-container-package-check`
 - 结果：**PASS**；`feedstock-connector-0.2.0-6eeab6a5e-linux-amd64.tar.gz`，约 54 MiB（含预构建 Go 连接器镜像），sha256 `a0b8649570dfb1969c7e5b3a7e6f4884352b3c22f6d4a999c5000b854ff16893`
 - 包内容检查：12 files, 145,344,331 bytes；包门禁通过；镜像内检查无 Node/npm、非 root、三二进制可执行、CA 证书存在、`--version` 可运行。
+
+## 独立包安装/升级/卸载验证
+
+- 命令（项目 Python 3.12 工具链）：`bash scripts/package-connector.sh --platform linux --rebuild --out-dir tmp/connector-package-check2`，随后 `CONNECTOR_PKG_TAR=<新包> bash tests/connector/test-standalone-install.sh`
+- 包版本：`0.2.0-1deb21460`（HEAD 含 Go TTY 修复后的已提交快照）
+- 结果：**通过 173 / 失败 0**
+- 覆盖：包完整性/受管参数门禁；首次安装与权限；全局 CLI/指针；status/info/mcp config/logs；同目录升级保留 data/、身份、PAT；`--reconfigure` 换端口；CLI 冲突与旧 marker；**旧 Node 同目录布局升级（安全停止旧进程、清理 dist/runtime/旧 helper/skills/.download-tmp、保留 data）**；fake root 系统信任安装/失败继续；卸载保留数据、多实例、`--purge-data`、CLI/指针清理。

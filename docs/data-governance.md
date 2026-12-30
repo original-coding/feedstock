@@ -376,7 +376,7 @@
 - 每次接入提交的是项目的**完整当前快照**，不是增量补丁：不在本次 `files` 列表中的既有文件会在中心被隐藏（`present=false`），不会删除历史版本、授权或本地 blob。
 - 文件列表为空是无效接入（`ingest.empty_files`），上一版快照与授权保持不变；因此无法用空快照“清空”项目。项目至少保留一个文件；全部内容不再对外时，由所有者/管理员将项目设为 `hidden`，或删除项目在中心的目录与检索索引（不删除连接器原始数据）。
 - **任意文件处理失败都会使整次接入失败**，中心保留上一版快照，连接器不切换本地 `current`；不会出现“部分文件更新成功”。具体失败包括：本地源文件缺失/不可读、`content_hash` 不匹配、已有文件密级变更、出现 L3/L4、新文件密级高于项目最高密级、字段/结构非法、中心提交或嵌入失败。
-- 同一项目接入串行执行；并发提交返回 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目可并行。项目接入使用常驻 serve 进程内项目锁（不写入 `storage/locks`）：容器 `ingest` 经一次性容器调用常驻 serve 的本地 API，不直接写存储；不要并发启动多个常驻连接器共享同一 `storage_dir`。
+- 同一项目接入串行执行；并发提交返回 `409 connector.conflict`（带 `Retry-After: 1`，可重试）；不同项目可并行。项目接入使用常驻 serve 进程内项目锁（不写入 `storage/locks`）：容器 `ingest` 由宿主机 agent 接入工具复制/改写任务临时目录并经常驻 serve 的本地 API 提交，不直接写存储；不要并发启动多个常驻连接器共享同一 `storage_dir`。
 - 本地源文件在接入时被复制到连接器内容寻址存储（`blobs/sha256/<hash>`）：先写入 `tmp/` 临时文件、校验 hash 后再原子重命名；本地 `storages` 不自动清理。原文仍留在源端/连接器本地。
 
 **常见变更**
@@ -713,7 +713,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 
 只读、不联网，仅使用 Python 3 标准库。校验字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式与本地文件 SHA-256 一致性。它不能替代连接器/中心校验：不检查项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线与 discoverability。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源。
 
-保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由控制入口按当前工作目录解析相对路径并复制到任务临时目录）；自检脚本按当前工作目录解析相对路径，最终以连接器/中心校验为准。
+保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由宿主机 agent 接入工具按当前工作目录解析相对路径并复制到 `.ingest-tmp` 任务临时目录）；自检脚本按当前工作目录解析相对路径，最终以连接器/中心校验为准。
 
 ```python
 #!/usr/bin/env python3

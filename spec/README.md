@@ -75,7 +75,7 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 ## 6. 范围边界
 
 - 当前契约覆盖中心/连接器/embedding HTTP API 与连接器内嵌本地 MCP（`spec/mcp/`）；本地 MCP 只复用既有中心 API，下载由宿主机 CLI `feedstock-connector-download` 按既有 ticket 流程完成；不新增中心业务字段、权限或审计动作，也不提供远端 MCP/远端下载交付。
-- 当前不定义：数据检索 CLI、数据治理 MCP、备份恢复、登录失败锁定、CRL/OCSP、systemd/Windows Service。连接器包内的本机接入 CLI 与 `setup` 是 `connector-v1.yaml` 与中心 API 的客户端封装，不是检索表面；数据治理通过 `setup`/`ingest` 与 SKILL 完成。
+- 当前不定义：数据检索 CLI、数据治理 MCP、备份恢复、登录失败锁定、CRL/OCSP、systemd/Windows Service。连接器的本机接入工具与 `setup` 是 `connector-v1.yaml` 与中心 API 的客户端封装，不是检索表面；数据治理通过 `setup`/agent 接入工具与 SKILL 完成。
 - 部署 CA 与连接器证书签发已进入 v1 契约：`GET /api/v1/ca`、`POST /api/v1/connectors/certificate/issue`、`connector.certificate_unavailable`、`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与对应 schema（详见 [ADR-0011](../docs/adr/0011-deployment-ca-and-connector-enrollment.md)）。
 
 已知缺口：当前业务规则提到系统配置，但未定义配置项和操作；v1 不提供系统配置 API，待规则明确后补契约。
@@ -85,9 +85,9 @@ OAuth 登录端点、会话 cookie、refresh token 和密码规则见 [auth.md](
 - JSON Schema 文件按 JSON Schema 2020-12 校验，正/负例位于 `tests/contract/fixtures/`。
 - OpenAPI 文件用 OpenAPI 3.1 工具（`openapi-spec-validator`）校验，外部 `$ref` 与内部引用必须全部可解析；`spec` 变更必须同批更新 fixtures、契约测试与 `src/sdk/` 生成物。
 - 生成物由 `src/sdk/` 的脚本可重复生成（TypeScript 用 `openapi-typescript`；Go 用 `oapi-codegen`，生成前做 3.1 → 3.0 兼容打包以处理外部 `$ref`/`$defs`），并在 `scripts/contract-check.sh` 中检查无漂移与编译。
-- 快照 hash 使用 [fixtures/snapshot-hash-v1.json](fixtures/snapshot-hash-v1.json) 固定向量，在所有实现语言上运行；Python 契约测试独立重算规范化和 hash。
-- 统一入口：`bash scripts/contract-check.sh` 依次运行 Python 契约测试、生成物无漂移检查与跨语言向量（Go 中心 `go test ./src/core/canonical/`、连接器 `npm test`）。依赖实现尚未合入时可设 `CONTRACT_SKIP_IMPL=1` 仅运行契约测试与生成物检查；依赖合入后不得跳过。
-- 本地 MCP 契约（`spec/mcp/`）由连接器测试校验：`src/connector/test/mcp-contract.test.ts`、`mcp-protocol.test.ts`、`mcp-auth-local.test.ts`、`mcp-tools.test.ts` 读取 `tools.json`、`server.json`、`errors.json`、schema 与示例，核对连接器 HTTP 回环 `/mcp` 的 `initialize`/`tools/list`、本地限制、Host 白名单、PAT 认证与三工具行为；`mcp config` 与 CLI `download` 由 `download.test.ts`、`tests/connector/test-*.sh` 与部署实栈门禁覆盖（见 [tests/deploy/README.md](../tests/deploy/README.md)）。
+- 快照 hash 使用 [fixtures/snapshot-hash-v1.json](fixtures/snapshot-hash-v1.json) 固定向量，在所有实现语言上运行；Python 契约测试独立重算规范化和 hash；Go 中心与 Go 连接器各自运行同一组向量。
+- 统一入口：`bash scripts/contract-check.sh` 依次运行 Python 契约测试、生成物无漂移检查与跨语言向量（Go 中心 `go test ./src/core/canonical/`、Go 连接器测试）。依赖实现尚未合入时可设 `CONTRACT_SKIP_IMPL=1` 仅运行契约测试与生成物检查；依赖合入后不得跳过。
+- 本地 MCP 契约（`spec/mcp/`）由连接器 Go 测试校验：`src/internal/connector/mcp` 读取 `tools.json`、`server.json`、`errors.json`、schema 与示例，核对连接器 HTTP 回环 `/mcp` 的 `initialize`/`tools/list`、本地限制、Host 白名单、PAT 认证与三工具行为；`mcp config` 与 CLI `download` 由 `src/internal/connector/instance`、`src/internal/agentcli` 的 Go 测试、`tests/connector/test-*.sh` 与部署实栈门禁覆盖（见 [tests/deploy/README.md](../tests/deploy/README.md)）。
 - 生成命令、工具版本与无漂移说明见 `src/sdk/README.md`。
 
 ## 8. 实现期补充

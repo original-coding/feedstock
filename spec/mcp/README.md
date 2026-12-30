@@ -63,7 +63,7 @@
 - **端点**：`http://127.0.0.1:<mcp_listen_port>/mcp`，`POST`；明文 HTTP、无 TLS/CA。MCP 监听器只绑定 IPv4 回环 `127.0.0.1`，不随 `listen_host` 改变，也不绑定 `0.0.0.0`；容器/独立包/Windows 形态一致。`mcp_listen_port` 来自 `connector.json`（可选字段，1..65535），未配置时默认 `listen_port + 1`（Linux 默认 9044→9045，Windows 默认 9045→9046），且不得等于 `listen_port`。
 - **单端点**：路径必须精确为 `/mcp`（`/mcp/`、`/mcp/extra` 等其他路径为 `404 resource.not_found`）；查询字符串不使用。MCP 端口不提供 `/v1/*`、`/health` 或 CORS；连接器 HTTPS 端口不提供 `/mcp`（`404 resource.not_found`）。
 - **仅 loopback**：仅当直接 TCP 对端地址为 `127.0.0.1`、`::1` 或 IPv4-mapped `::ffff:127.0.0.1` 时接受；其他对端返回 `403 access.denied`。不信任 `X-Forwarded-For`、`Forwarded` 等代理头。
-- **Host 白名单**：`Host` 必须存在且恰为 `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>` 之一（大小写不敏感；端口必须精确等于当前 `mcp_listen_port`，不接受缺端口、前导零、其他端口、其他主机或重复/缺失 `Host`）；否则返回 `403 access.denied`。`[::1]` 仅为客户端兼容列入白名单，实际监听仍为 `127.0.0.1`。
+- **Host 白名单**：`Host` 必须存在且恰为 `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>` 之一（大小写不敏感；端口必须精确等于当前 `mcp_listen_port`，不接受缺端口、前导零、其他端口、其他主机或重复 `Host`）；`Host` 存在但为空、非法或不在白名单时由 MCP handler 返回 `403 access.denied`。**协议层例外**：`Host` 缺失或重复等 HTTP/1.1 畸形请求由 Go `net/http` 服务器在进入 handler 前直接以 `400` 拒绝（可能无 problem body）；这属于 Go HTTP 标准库行为，请求仍被拒绝，安全边界不变（只有白名单 `Host` 可达）。`[::1]` 仅为客户端兼容列入白名单，实际监听仍为 `127.0.0.1`。
 - **仅 POST**：`GET`、`DELETE`、`OPTIONS`、`PUT`、`HEAD` 等非 `POST` 方法返回 `405 mcp.method_not_allowed` + `Allow: POST`。
 - **拒绝 Origin**：任何携带 `Origin` 请求头的请求（含 `Origin: null`、重复 Origin 或空值）返回 `403 access.denied`；不实现 CORS、不返回 `Access-Control-*` 响应头。
 - **无状态、无会话**：不签发 `Mcp-Session-Id`；请求中的 `Mcp-Session-Id`、`Last-Event-ID` 忽略。不维护连接级或会话级状态；每个 POST 独立认证与处理。重复 `initialize` 或未先 `initialize` 就调用 `tools/list`/`tools/call` 均可处理（客户端仍应先 `initialize` 并发送协商后的 `MCP-Protocol-Version`）。
@@ -116,13 +116,13 @@
 | `Accept` | 必须 | 必须使 `application/json` 可接受（通常为 `application/json, text/event-stream`）；否则 `406` |
 | `Authorization` | 每个请求必须 | `Bearer <connector PAT>`；缺失或格式非法 → `401` |
 | `MCP-Protocol-Version` | 非 `initialize` 请求必须；`initialize` 可选 | 值必须是受支持修订；见 4.4 |
-| `Host` | 必须 | `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>`；其他/缺失/非法 → `403 access.denied` |
+| `Host` | 必须 | `127.0.0.1:<mcp_port>`、`localhost:<mcp_port>` 或 `[::1]:<mcp_port>`；存在但为空/非法/不在白名单 → `403 access.denied`；缺失/重复等协议层畸形请求由 Go HTTP 服务器直接 `400` |
 | `Origin` | 禁止 | 存在即 `403 access.denied` |
 | `Mcp-Session-Id` / `Last-Event-ID` | 不使用 | 忽略；不签发、不回显 |
 | `Mcp-Method` / `Mcp-Name` | 不使用 | 不是本修订要求；忽略 |
 
 - 请求 ID 沿用连接器 `X-Request-Id` 规则：客户端可发送匹配 `^[A-Za-z0-9_.-]{1,128}$` 的 `X-Request-Id`，否则由连接器生成 `req_<32 位十六进制>`；服务端在响应头 `X-Request-Id` 返回传输请求 ID（见第 5 节）。
-- 处理顺序固定为：路径 `/mcp`（否则 `404`）→ 直接对端 loopback 校验（否则 `403 access.denied`）→ `Host` 白名单（否则 `403 access.denied`）→ 方法 `POST`（否则 `405 mcp.method_not_allowed` + `Allow: POST`）→ `Origin`（存在即 `403 access.denied`）→ `Content-Type`/`Accept`/`Content-Encoding`（`415`/`406`/`415`）→ `Content-Length` 超限检查（`413`）→ `Authorization` 头存在与格式（`401`）→ PAT 文件可用性（`503`）→ PAT 比较（`401`）→ 读取请求体（分块读取超限 `413`）与 JSON 解析/JSON-RPC 信封（`400`）→ `MCP-Protocol-Version`（`400`）→ 方法分发。
+- 处理顺序固定为（`Host` 缺失/重复等 HTTP/1.1 畸形请求在进入 handler 前即由 Go HTTP 服务器以 `400` 拒绝）：路径 `/mcp`（否则 `404`）→ 直接对端 loopback 校验（否则 `403 access.denied`）→ `Host` 白名单（`Host` 存在但为空/非法/不在白名单 → `403 access.denied`）→ 方法 `POST`（否则 `405 mcp.method_not_allowed` + `Allow: POST`）→ `Origin`（存在即 `403 access.denied`）→ `Content-Type`/`Accept`/`Content-Encoding`（`415`/`406`/`415`）→ `Content-Length` 超限检查（`413`）→ `Authorization` 头存在与格式（`401`）→ PAT 文件可用性（`503`）→ PAT 比较（`401`）→ 读取请求体（分块读取超限 `413`）与 JSON 解析/JSON-RPC 信封（`400`）→ `MCP-Protocol-Version`（`400`）→ 方法分发。
 - 所有 HTTP 响应（含 problem、`202` 与 JSON-RPC 响应）带 `X-Request-Id` 与 `Cache-Control: no-store`；传输 problem 还带 `request_id`。
 - problem 的 `type` 为 `urn:feedstock:error:<code>`，`instance` 等于 `request_id`；不返回原始异常、堆栈或上游响应体。
 - 不支持 CORS：不返回 CORS 响应头，`OPTIONS` 返回 `405`。
@@ -137,7 +137,8 @@
 | 非法 JSON / 非法 UTF-8 | `400` | JSON-RPC 错误 `-32700`，`id: null` |
 | 非法 JSON-RPC 信封、批处理、非法 `id` | `400` | JSON-RPC 错误 `-32600`；可确定时回显 `id`，否则 `null` |
 | 非 `initialize` 请求缺少/使用不支持的 `MCP-Protocol-Version`；`initialize` 携带不支持的该头 | `400` | JSON-RPC 错误 `-32602`，`data: {"supported":[...],"requested":...}`；`id` 为请求 `id` 或 `null` |
-| 非 loopback 对端；`Host` 缺失/不在白名单；任何带 `Origin` 的请求 | `403` | problem `access.denied` |
+| 非 loopback 对端；`Host` 存在但为空/非法/不在白名单；任何带 `Origin` 的请求 | `403` | problem `access.denied` |
+| `Host` 缺失/重复等 HTTP/1.1 畸形请求（Go HTTP 服务器协议层） | `400` | 可能无 problem body（标准库直接拒绝） |
 | 缺少/非法 `Authorization`；PAT 不匹配 | `401` | problem `auth.login_required` / `auth.token_invalid` + `WWW-Authenticate` |
 | PAT 文件缺失/不可读/为空/格式非法 | `503` | problem `service.unavailable` |
 | `Accept` 不可接受 | `406` | problem `mcp.not_acceptable` |
@@ -377,10 +378,15 @@ MCP-Protocol-Version: 2025-11-25
 MCP 不提供任何下载/取数工具，也不接受目标路径。需要原文时，调用方使用检索（`feedstock_search_projects`）或详情（`feedstock_get_project`）结果中的 `project_id`、`file_id` 与 `access_status`，在连接器主机执行：
 
 ```text
+# 已安装实例（默认实例模式；--home/环境变量/指针选择实例）
 feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
+
+# 未安装直跑模式（排障/E2E；显式配置与 PAT）
+feedstock-connector-download --config <connector.json> [--pat <PAT>|--pat-file <path>] \
+  --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
 ```
 
-- 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
+- 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。给 `--config` 即直跑模式，用显式 PAT（优先级 `--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`，显式来源非法即退出 2），不读取 `FEEDSTOCK_CONNECTOR_HOME`/当前指针/`<config 目录>/secrets/pat.txt`；未给 `--config` 为实例模式，只读实例配置与 `secrets/pat.txt`，不接受 `--pat`/`--pat-file` 并忽略 `FEEDSTOCK_PAT*`。`--config` 与显式 `--home` 同用退出 2。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
 - `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（URL 为 `http://127.0.0.1:<mcp_port>/mcp`，无 `type`、无 CA 字段）；`--json` 输出 `download_command` 与同构 `mcpServers` 片段及诊断字段（`ca_file`/`ca_fingerprint` 保留供 CLI HTTPS 与手动 CA 信任），供本地客户端与调用方配置。
 
 ## 7. 溯源字段
@@ -413,9 +419,9 @@ feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path> [
 2. 将实时 `tools/list` 的 `result.tools` 与 `tools.json` 的 `tools` 做 JSON 深度相等比较（含名称、顺序、标题、描述、输入/输出 schema、annotations），且只含三个工具、无下载工具。
 3. `initialize` 结果按 [server.json](server.json) 的 `initialize_result` 校验 `protocolVersion`、`capabilities`、`serverInfo`、`instructions`；`serverInfo.version` 与连接器版本一致；协商逻辑按 4.4 节覆盖 `2025-11-25`、`2025-06-18` 与不支持版本。
 4. 对每个工具：用 `examples/<tool>.request.json` 的 `params.arguments` 校验 `inputSchema`；用 `examples/<tool>.result.json` 的 `structuredContent` 校验 `outputSchema` 并确认 `content[0].text` 解析后等于 `structuredContent`；错误示例的文本校验 `schemas/tool-error.json`，且错误结果无 `structuredContent`。
-5. 端点：`http://127.0.0.1:<mcp_port>/mcp` loopback 允许；非 loopback 对端 `403 access.denied`；`Host` 白名单（大小写不敏感、端口精确）允许 `127.0.0.1:<mcp_port>`/`localhost:<mcp_port>`/`[::1]:<mcp_port>`，缺失/其他/非法 `403 access.denied`；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` 与 MCP 端口上其他路径 `404`；连接器 HTTPS 端口 `/mcp` 为 `404`；MCP 端口不提供 `/v1/*`、`/health` 与 CORS；`mcp_listen_port` 默认 `listen_port + 1`、不得与 `listen_port` 相同、端口不可绑定时启动失败。
+5. 端点：`http://127.0.0.1:<mcp_port>/mcp` loopback 允许；非 loopback 对端 `403 access.denied`；`Host` 白名单（大小写不敏感、端口精确）允许 `127.0.0.1:<mcp_port>`/`localhost:<mcp_port>`/`[::1]:<mcp_port>`，`Host` 存在但为空/其他/非法 `403 access.denied`；`Host` 缺失/重复等 HTTP/1.1 畸形请求由 Go HTTP 服务器协议层直接 `400`（仍被拒绝，安全边界不变）；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` 与 MCP 端口上其他路径 `404`；连接器 HTTPS 端口 `/mcp` 为 `404`；MCP 端口不提供 `/v1/*`、`/health` 与 CORS；`mcp_listen_port` 默认 `listen_port + 1`、不得与 `listen_port` 相同、端口不可绑定时启动失败。
 6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读（含悬空/目录符号链接）、为空或格式非法 `503 service.unavailable`；指向可读普通文件的符号链接可用；自定义 `storage_dir` 时仍按 `connector.json` 目录读取 `<data>/secrets/pat.txt`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
 7. 协议：`Accept`/`Content-Type`/`Content-Encoding` 与大小/媒体类型顺序；不支持或缺失 `MCP-Protocol-Version` → `400` + `-32602` + `data.supported`；通知 → `202`；工具错误为 HTTP `200` + `isError:true`；所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`、无 SSE、无 CORS 头。
 8. 工具：三工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
 9. 敏感信息扫描：日志与错误文本中不出现 PAT、`Authorization`、`q`、`purpose`、`tags`、请求/响应体、原文标记与 `connector_url`。
-10. 连接器既有 `/v1/projects/ingest`、`/v1/files/content` 行为不回归；连接器 MCP 测试位于 `src/connector/test/mcp*.test.ts`（`cd src/connector && npm test`）。
+10. 连接器既有 `/v1/projects/ingest`、`/v1/files/content` 行为不回归；连接器 MCP 测试位于 `src/internal/connector/mcp`（`bash scripts/run.sh go test ./src/internal/connector/mcp/... -count=1`，或作为连接器 Go 测试套件的一部分运行）。

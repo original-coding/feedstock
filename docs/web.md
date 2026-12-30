@@ -1,7 +1,7 @@
 # Web 管理与发现界面
 
-> 状态：已实现并通过真实栈 Web E2E 验收（2026-12-17：**15 passed/0 failed/0 skipped**；真实中心 + 真实连接器 + 真实 embedding；详见第 6.6 节）
-> 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS + 轻量图标库，无重型 UI 组件库）；测试：`tests/web/`（Playwright + 系统 Chrome）
+> 状态：已实现；主流程以人读名称展示（授权/待办/审计/连接器/项目详情/用户组不再要求或主展示 UUID），原始 ID 与协议字段收进技术详情或高级筛选。自动化检查为 `cd web && npm run check` 与 `tests/web/` Playwright；真实栈验收结果见 [acceptance-record.md](acceptance-record.md)。
+> 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS + 轻量图标库，无重型 UI 组件库）；测试：`web/test/`、`tests/web/`（Playwright + 系统 Chrome）
 > 相关规则：`docs/current.md` 第 2、7、8、9、10、11 节；`docs/design/systems/web.md`；`docs/design/acceptance.md` 4.1；`spec/openapi/center-v1.yaml`、`spec/auth.md`、`spec/errors.md`、`spec/audit-actions.md`
 
 ## 1. 职责与边界
@@ -20,21 +20,23 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 所有页面为 history 路由（中心 SPA fallback 把非 `/api/` 的 GET 返回 `index.html`）。
 
 > 界面术语：`owner` 在资源上显示为“所有者”、在用户组上显示为“负责人”；`PAT` 显示为“个人令牌”；`ticket` 显示为“取数凭证”；`hidden` 显示为“隐藏”；组合条件以“同时生效”表述。
+>
+> **名称与 ID 展示规则**：主区域展示服务端返回的人读名称/路径/用户名（授权主体与资源、连接器、项目/文件所属连接器、审计操作者与资源）；名称缺失时显示明确占位（如“未命名连接器”“用户（未解析）”“项目（当前不可见）”“未解析”），不把完整 UUID 当作主文本。原始 UUID、SHA-256、事件 ID、请求 ID 与协议字段收进可展开的“技术详情”或“高级筛选（按 ID）”，仍可查看与复制。仅对调用方可见的资源返回名称；名称只用于展示，不参与权限判断。
 
 | 路由 | 页面 | 主要能力 | 数据来源（中心 API，均为 POST） |
 | --- | --- | --- | --- |
 | `/login` | 登录 | 账号密码登录；错误提示（凭据错误、停用、校验）；登录成功后按需进入强制改密或 PKCE 授权 | `POST /auth/login`、`/oauth/authorize` |
 | `/change-password` | 改密（强制/主动） | 首次登录或管理员重置后强制改密；密码策略前端预校验 + 服务端 422 字段错误；改密后撤销全部会话，用新密码重新登录并重新走 PKCE；可退出登录 | `POST /auth/password`、`POST /auth/login`、`/oauth/authorize` |
 | `/oauth/callback` | OAuth 回调 | 校验 `state` 与 PKCE verifier、换 access token、调用 `/auth/me`、清理 URL 后进入 `/discover`；失败展示错误并清理一次性状态 | `POST /oauth/token`、`/auth/me` |
-| `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片（连接器、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
-| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开）；项目/文件详情；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链 | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
-| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源摘要、申请人/组、用途、期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/grants/subject-candidates`（候选人/姓名解析）、`/users/list`（仅 admin） |
-| `/grants` | 授权 | 授权列表与过滤（state/action/resource_type/resource_id/subject_type）；状态/动作/期限/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；个人受益人使用可搜索用户选择器（按姓名/用户名/用户 ID 匹配，展示显示名（@用户名）与 UUID），组授权选择用户组；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示 | `POST /grants/list|create|revoke`、`/grants/subject-candidates`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
+| `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片以连接器名称+所有者、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary 展示；连接器筛选项使用连接器名称（无名称回退“未命名连接器”，未知 ID 回退保留选项）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
+| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开；连接器分组以名称+所有者为首，回退“未命名连接器”）；项目/文件详情；技术详情（项目/文件/连接器 ID 与内容 SHA-256）；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链（技术入口） | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
+| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源名称/路径、申请人/组、用途、申请期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批；卡片技术详情展示授权 ID、原始资源/主体 ID 等 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/grants/subject-candidates`（候选人/姓名解析）、`/users/list`（仅 admin） |
+| `/grants` | 授权 | 授权列表与主筛选（state/action/resource_type/subject_type + 资源选择器：按可见项目/文件选择；按项目筛选包含该项目下的文件级授权，按文件筛选仅匹配该文件）；高级筛选（按 ID）可折叠，提供 `resource_id`/`subject_id`；状态/动作/期限/申请期限/创建者/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；个人受益人使用可搜索用户选择器（按姓名/用户名，可选按用户 ID 匹配，主显示显示名（@用户名），UUID 在次要提示/选项 ID 提示），组授权选择用户组；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示；资源/主体名称由服务端按可见记录解析，缺失显示“未解析/当前不可见”占位 | `POST /grants/list|create|revoke`、`/grants/subject-candidates`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；未过期令牌原地延期（token 不变，1–3650 天）；撤销；已过期令牌不能延期 | `POST /pats/list|create|extend|revoke` |
-| `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部）；在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen；创建（凭据只显示一次）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
-| `/users` | 用户管理（仅 admin） | 列表（角色/启用状态/时间）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
-| `/groups` | 用户组 | 列表（所有登录用户可见）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名/用户 ID 匹配候选（候选不含系统管理员），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
-| `/audit` | 审计 | 过滤（action/actor_id/resource_type/resource_id/decision/from/to）+ 分页表格；展示全部约定字段（**时间精确到秒**、动作、**操作者用户名 + ID**、**来源网络 IP**、资源含**组名**/connector/project/path、决策、原因、请求 ID、事件 ID）；范围完全由服务端控制，只读 | `POST /audit/query` |
+| `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部），以名称+所有者为主、在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen，连接器 ID 收进技术详情；创建弹窗可填可选名称（默认预填“<显示名> 的连接器”，可修改或留空；成功后名称显示在凭据一次性弹窗与卡片）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
+| `/users` | 用户管理（仅 admin） | 列表（姓名/用户名、角色/启用状态/时间；用户 ID 收进技术详情）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
+| `/groups` | 用户组 | 列表（所有登录用户可见；组名为主，组 ID 收进技术详情）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名，可选按用户 ID 匹配候选（候选不含系统管理员；按 ID 匹配时选项显示 ID 提示），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
+| `/audit` | 审计 | 主筛选（action/操作者用户名 `actor_username` 精确匹配/decision/时间范围）+ 分页表格；高级筛选（按 ID/协议字段）可折叠，提供 `actor_id`/`resource_type`/`resource_id` 等原始 ID 条件；主行展示**时间精确到秒**、动作、操作者显示名/用户名、来源网络 IP、资源显示名（项目名/文件路径/组名/连接器名/PAT 名等）、决策、原因；行内“技术详情”可展开查看并复制操作者/资源原始 ID、事件 ID、请求 ID 与协议字段；范围完全由服务端控制，只读 | `POST /audit/query` |
 
 状态与体验：
 
@@ -170,7 +172,7 @@ tests/web/
 
 ### 6.2 前置条件
 
-- 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器构建产物 `src/connector/dist/server.js`），并已完成后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
+- 平台栈已启动（真实中心 + PostgreSQL + embedding + 连接器 Go 二进制 `tmp/connector-binaries/feedstock-connector`，缺失或过期时由 `run.sh` 调用 `scripts/build-connector-binaries.sh` 构建），并已完成后端 E2E，生成 `tmp/e2e/e2e-state.json`（字段：`base_url`、`ca_cert`、`admin`、`users`（alice/bob/charlie，含当前有效密码）、`groups`、`connectors`、`projects`、`connector_config`、`storage_dir`）。
 - 中心同源提供 Web 静态资源：默认镜像在构建期把 `web/dist` 嵌入二进制（见 5.2）；本地开发可用 `WEB_DIST_DIR` 指向 `web/dist` 覆盖。
 - Playwright：`bash scripts/setup-env.sh` 安装到仓库 `tmp/playwright/node_modules`（`@playwright/test` 1.64；缺失时回退 `/opt/dsh-e2e/node_modules`）；系统 Chrome：`/opt/google/chrome/chrome`。
 - WSL 环境：`HOME` 不可写 → `run.sh` 将 `HOME` 指向 `.browser-tmp/home`；Chrome 以 `--no-sandbox --disable-dev-shm-usage` 启动；`NODE_EXTRA_CA_CERTS` 指向 state 的 `ca_cert` 供 Node API 辅助信任组织 CA；浏览器上下文 `ignoreHTTPSErrors: true`。Docker 等网络接口变化会让 Chrome 以 `ERR_NETWORK_CHANGED` 中止导航；`ui.goto`/`ui.login`/`ui.changePasswordAndWait` 只对该类暂态错误重试，其他失败直接抛出。所有临时产物在 `.browser-tmp/`（不提交）。
@@ -193,7 +195,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 1. 读取 state（优先 `E2E_STATE`；其次当前仓库 `tmp/e2e/e2e-state.json`）；缺 state → 退出码 2。
 2. 设置 `NODE_EXTRA_CA_CERTS`、`NODE_PATH`、可写 `HOME`、`E2E_*` 环境变量与产物目录 `.browser-tmp/out`。
 3. 校验中心可访问；本地存在 `web/dist` 时校验中心返回的 Web 入口与其一致（防止测到旧界面），本地无 `web/dist` 时跳过该对比。
-4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `node src/connector/dist/server.js --config "$connector_config"`（可用 `FEEDSTOCK_CONNECTOR_SERVER` 覆盖路径），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
+4. 若 state 对应的状态连接器未在线：按 state 的 `connector_config` 启动 `feedstock-connector serve --config "$connector_config"`（优先使用 `FEEDSTOCK_CONNECTOR_SERVER`；否则解析/构建 `tmp/connector-binaries/feedstock-connector`），轮询等在线（最长 40 秒）；`run.sh` 结束时停止自己启动的状态连接器。
 5. 运行 Playwright（`global-setup` 创建唯一 runId 测试数据；`global-teardown` 清理测试连接器与 setup PAT）。
 6. 输出结果摘要（通过/失败/跳过数、耗时）与报告/截图路径；退出码即 Playwright 结果。
 
@@ -229,23 +231,21 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | 未登录跳转、首次登录强制改密、密码策略错误、PKCE S256、刷新保持、登出、无 token 泄漏（localStorage/sessionStorage/URL/console/cookie） | `01-auth` |
 | 管理员重置密码后强制改密；停用用户立即失效（已登录页面后续 API/刷新回登录 + PAT/access 失效）；重新启用；预置 admin 不可停用 | `01-auth` |
 | PAT 创建（只显示一次）、多命名/期限、列表不显示明文、未过期原地延期、撤销后 API 立即失效 | `02-pat-connectors` |
-| 连接器创建/重置/撤销（凭据只显示一次与状态）、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
-| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取 | `03-discover` |
-| 管理：连接器→项目→文件树折叠、项目/文件详情、编辑摘要/标签/discoverability（owner）、删除项目（owner/admin，仅中心侧，二次确认）、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
-| 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回 | `05-grant-download` |
+| 连接器创建/重置/撤销（凭据只显示一次与状态）、创建可填名称并校验默认名/名称展示/技术详情含 ID、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
+| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取；卡片/详情展示连接器名称与所有者，项目/连接器 ID 与内容 SHA-256 收进技术详情 | `03-discover` |
+| 管理：连接器→项目→文件树折叠、项目/文件详情、技术详情（项目/文件/连接器 ID、SHA-256）、编辑摘要/标签/discoverability（owner）、删除项目（owner/admin，仅中心侧，二次确认）、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
+| 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回；待办/授权卡片主区域无原始 UUID、显示资源/主体名称与申请期限、技术详情含授权 ID 与原始引用；授权筛选使用项目/文件选择器，高级 ID 筛选可折叠 | `05-grant-download` |
 | 连接器离线：发现离线标记、下载失败展示 problem（`connector.offline`）且不触发保存、API 409 | `05-grant-download` |
-| 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按 UUID 添加）；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
-| 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤；8 字段完整；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
+| 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按姓名/用户名添加，可选按 ID 匹配并显示 ID 提示）；组卡/用户卡无 UUID 主文本、ID 收进技术详情；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
+| 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤与操作者用户名主筛选；主行不出现原始 UUID、展示名称/路径/用户名，行内技术详情保留 8 字段/原始 ID/事件 ID/请求 ID；高级 ID 筛选可折叠；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
 | 错误/无权限/离线：普通用户 `/users` 无权限页、检索网络失败错误态与重试、启动刷新时网络失败离线态与恢复 | `06-users-groups-audit` |
 
-### 6.6 当前证据与判定（2026-12-17）
+### 6.6 验证入口与证据
 
-- **运行命令**：`bash tests/web/run.sh`（不设 `E2E_STATE` 时使用当前仓库 `tmp/e2e/e2e-state.json`）。
-- **环境**：真实中心/数据库/Embedding 与真实连接器；`https://localhost:8443`；`CLOCK_OFFSET=0s`。
-- **结果**：**15 passed/0 failed/0 skipped/0 flaky**；`web-e2e-report.json` 的 `stats = {expected: 15, skipped: 0, unexpected: 0, flaky: 0}`。
-- **产物路径**（`.browser-tmp/` 不提交）：`.browser-tmp/out/web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`、`screenshots/*.png`、`downloads/`、`playwright-artifacts/`。
-- **通过标准**：`run.sh` 退出码 0，JSON 报告 `stats.unexpected=0`；完整验收结果见 [acceptance-record.md](acceptance-record.md)。
-- 若栈暂时不可用：`run.sh` 退出码 2 并明确提示，不产生通过结论；可独立验证的部分为 `npm run check`（typecheck + 单元测试 + 构建）。
+- **Web 单测/类型/构建**：`cd web && npm run check`（`web/test/` 含格式化、授权资源解析、用户选择器、校验与权限逻辑）。
+- **真实栈 E2E**：`bash tests/web/run.sh`（不设 `E2E_STATE` 时使用当前仓库 `tmp/e2e/e2e-state.json`）；环境为真实中心/数据库/Embedding 与真实连接器，`https://localhost:8443`，`CLOCK_OFFSET=0s`；前置状态由后端 E2E 产生。
+- **通过标准**：`run.sh` 退出码 0，`web-e2e-report.json` 的 `stats.unexpected=0`；产物在 `.browser-tmp/out/`（`web-e2e-report.json`、`web-e2e-html/index.html`、`web-e2e-summary.txt`、`screenshots/*.png`、`downloads/`、`playwright-artifacts/`、`state-connector.log`、`test-connector.log` 等，不提交）。
+- 全量验收的实际运行环境、命令与结果见 [acceptance-record.md](acceptance-record.md)；若栈暂时不可用，`run.sh` 退出码 2 并明确提示，不产生通过结论；可独立验证的部分为 `npm run check`。
 - 本地 UI 冒烟（开发期替代，不替代验收）：真实栈就绪前，用临时假中心 + 真实 Chrome 跑通界面断言，产物在 `.browser-tmp/out/smoke-*.png`（不提交）；该冒烟不纳入验收证据。
 
 ## 7. Chrome / Edge 说明
@@ -259,41 +259,49 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 - 自动化测试忽略证书错误不能替代真实环境 CA 信任验证：部署/人工验收需在信任 CA 的浏览器中确认 HTTPS 下载可用。
 - Windows/macOS 浏览器不在本轮开发验收范围（见 ADR-0007）；移动端不支持。
 
-## 8. 已知限制与契约缺口
+## 8. 已知限制与已确认增补
 
 ### 8.1 界面/实现限制
 
 - **移动端不支持**：布局以桌面为主（≥1024px），窄屏仅基本降级；不保证触屏/小屏体验。
 - **管理树/搜索结果规模**：`/search` 单页最多 200 个项目；管理树与授权资源解析按该上限加载可见项目。项目很多时需分页/懒加载优化（MVP 未做）。
 - **授权列表无分页**：`/grants/list` 契约返回数组，页面一次展示全部（按创建时间倒序）；数据量大时需后端分页扩展。
-- **待办/授权资源解析**：`/grants/list` 只返回资源 ID；文件 ID 需通过可见项目详情解析。已做优化（仅取授权引用与本人项目；仍有未解析文件时再按可见项目补取一次；无授权时不取详情），但作为受益人/管理员仍可能触发对多个可见项目的 `project.view` 审计。
+- **名称可见性**：服务端只对调用方可见的主体/资源补充名称；不可见、hidden、已删除或已移出快照的资源只保留原始 `type`/`id`，页面显示“未解析/当前不可见”占位，不显示 UUID 主文本。名称在查询时按当前记录解析、不存快照，改名后新查询生效；名称不用于授权裁决，缺失时前端保守降级。
+- **授权资源筛选的数据来源**：项目/文件选择器加载调用方可见项目/文件（与 `/search` 同一边界）；没有可见项目或资源不在可见列表时，使用折叠的“高级筛选（按 ID）”输入原始 ID。选择器条件与高级 `resource_id` 写入同一筛选字段，二者互斥覆盖。筛选语义：`resource_type=project`（或仅传 `resource_id`）时匹配项目级授权与该项目下的文件级授权（`grant_resources.project_id`）；`resource_type=file` 时只匹配该文件。筛选仅与调用方可见范围取交集，不扩大可见授权。
 - **下载为单文件、无断点续传/Range/ZIP**（与服务端范围一致）；大文件需整块读入内存做 SHA-256 校验后再保存。
 - **自动刷新**：token 过期/401 时刷新；无后台定时刷新（页面空闲超过 access TTL 后的首个请求会触发 refresh）。
 - **下载结果不回传**：成功/失败仅前端 Toast 展示；不写回审计（中心只记录 ticket 签发/核销）。
 - **错误提示**：`describeError` 对已知 code 映射中文；未知 code 回退服务端 `detail`，可能为英文；`validation.failed` 会拼接字段消息（如混合密级项目级授权由服务端返回字段 `resources` 的英文消息，弹窗直接展示）。
 - **审计来源网络**：审计事件记录操作请求的 TCP 对端 IP（`network.ip`；不记录端口），不读取/不信任 `X-Forwarded-For`、`Forwarded`、`X-Real-IP` 等转发头；后台/系统事件无来源网络，页面显示 `—`。当前部署无内置反向代理；若生产前置反代，需按 [backlog.md](backlog.md) 的可信代理策略扩展后才能记录真实客户端 IP。
 
-### 8.2 契约缺口（不擅自扩接口）
+### 8.2 已确认增补与仍有限制
 
-1. **`Grant` 响应缺创建者、项目 ID 与申请期限字段**：只有 `grant_id/resources/subject/action/state/purpose/created_at/expires_at/decided_*`。
-   - 待办/授权页无法区分「我发起的申请」与「他人发起、我作为组受益人/管理者参与的授权」；也无法精确展示“申请期限（requested days）”，仅能展示待批截止/授权到期时间。
-   - `subject.id` 只有用户 ID/组 ID：管理员通过 `/users/list`，资源所有者、管理员或有效 `manage_grants` 持有者通过 `/grants/subject-candidates` 解析全部启用用户姓名；组主体可通过 `groups/list` 显示组名。**普通用户（无授权管理能力）无法枚举全部用户**，只能通过 `/groups/members/list` 解析自己以及自己作为 owner 的组成员（`web/src/lib/directory.ts`），其余用户仍回退 UUID（悬停标题保留原始 ID）。**审计页不受此限制**：审计查询响应由服务端对可见事件补充 `actor.username` 与 `resource.group_name`（按当前用户/组记录解析，不存名称快照），因此普通用户/owner 也能看到可见事件中的操作者用户名与组名；待办/授权页的用户主体解析仍按上述规则。
-   - 前端按 `resources` 是否归属自己/有效 `manage_grants` 归类审批与撤销入口；`manage_grants` 的受益人无法通过接口判断“创建者”，故“我发起的待审批”未覆盖所有管理者发起的场景（可在授权页看到并撤销）。
-2. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
-3. **目录枚举边界**：`/users/list` 仅管理员。**主动授权**的个人受益人候选人通过 `POST /grants/subject-candidates` 获取（启用、不含本人，含系统管理员），仅资源所有者、管理员或有效 `manage_grants` 持有者可调用（其他用户 403），输入框按姓名/用户名/用户 ID 搜索并显示显示名（@用户名）与 UUID；组授权通过 `groups/list` 选择。组 owner **添加成员**仍通过 `POST /groups/members/candidates` 获取本组可添加候选（启用、非系统管理员且未在组内，仅管理员或该组 owner），不能用于枚举全部用户。普通用户与无授权管理能力的用户仍不能枚举全部用户。
-4. **`access_status`/`is_admin`**：Web 按当前契约字段展示，并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
-5. **审计事件 `project.update`/`file.update`**：Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
+**已落地的人读名称增补**（仅向后兼容的可选响应字段；不改变权限、范围或枚举边界；契约见 [spec/README.md](../spec/README.md) 第 8 节）：
 
-以上均不阻塞主流程，并已在真实栈 Web E2E 的 15 个场景中验证可通过（前端已做降级/说明）；如后续发现后端行为与契约不一致，按契约缺口记录并修复。
+1. **`Grant` 响应**：`resources[]` 为 `GrantResource`（`type`/`id` 必填；可见资源补充 `project_id`、`project_name`、`file_path`、`classification`、`owner`），`subject` 为 `GrantSubject`（补充 `display_name`、user 的 `username`），顶层补充 `created_by` 与 `requested_days`。待办/授权卡据此展示资源/主体名称、申请期限与创建者，区分「我发起的」与「我参与的」；不可见资源只保留 `type`/`id`。
+2. **`Connector` 名称**：`Connector` 增加可选 `name`（1..128 字符，不要求唯一，未命名时省略）；`POST /connectors/create` 接受可选 `{name}` 请求体；`/search` 的项目卡片与 `/projects/detail` 补充 `connector_name` 与 `connector_owner`（仅对可见项目）。未命名连接器显示“未命名连接器（所有者）”；现有连接器不做名称回填。
+3. **审计显示名与操作者用户名筛选**：`AuditEvent` 按当前记录补充 `actor.display_name`/`actor.connector_name`、`resource.display_name`/`resource.project_name`/`resource.connector_name`；`POST /audit/query` 增加可选 `actor_username` 精确过滤（去首尾空白、区分大小写、仅匹配 user actor）。主行使用名称，原始 ID/事件 ID/请求 ID 在行内“技术详情”保留。
+4. **连接器创建入口**：连接器页新增创建弹窗可填名称（默认预填“<显示名> 的连接器”，可修改或留空）；凭据仍只显示一次。
+5. **目录枚举边界不变**：`/users/list` 仅管理员；主动授权的个人受益人候选人通过 `POST /grants/subject-candidates`（仅资源所有者、管理员或有效 `manage_grants` 持有者）；组 owner 添加成员通过 `POST /groups/members/candidates`。普通用户与无授权管理能力的用户仍不能枚举全部用户；但可在可见的待办/授权中看到参与者名称、在可见审计事件中看到操作者/资源名称。不新增按名称枚举用户/连接器/隐藏资源的接口。
+
+**仍有限制**：
+
+1. **`Connector` 响应无凭据状态字段**：撤销凭据后只能依据 `online=false` 推断；页面在本次会话内用本地标记显示「凭据已撤销」，刷新后仅显示离线。重置/撤销按钮仍保留（管理员/所有者可重新重置）。
+2. **`access_status`/`is_admin`**：Web 按当前契约字段展示，并在缺失时做安全降级（`is_admin` 缺失仅对预置 `admin` 用户名降级；`access_status` 缺失按 owner/L1 推断）；若后端未返回这些字段，界面仍可运行但部分状态展示可能不精确。
+3. **审计事件 `project.update`/`file.update`**：Web 审计动作筛选包含这两个动作；若后端未写入，筛选结果为空（不报错）。
+4. **未新增的增补**：`POST /connectors/update`（重命名旧连接器）、`POST /audit/actors`（操作者候选下拉）与 Grant 分页未纳入本轮；`/grants/list` 仍返回数组，旧连接器保持未命名回退。
+
+以上不阻塞主流程；名称增补与筛选行为由中心 Go 集成测试、契约测试与 Web 单测/Playwright 覆盖。如后续发现后端行为与契约不一致，按已知限制记录并修复。
 
 ## 9. 安全与验收要点
 
 - 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询组成员候选或添加组成员 → 403；无授权管理能力的用户查询授权候选人 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
-- 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留。
+- 名称增补不扩大枚举：名称只对调用方本来可见的授权/事件/项目/资源补充；不可见资源不返回名称/父项目/所有者；不新增按名称枚举用户或连接器的接口；客户端不因名称存在/缺失改变权限判断。
+- 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留；主流程页面文本不出现原始 UUID（由 Playwright 断言主行/主卡文本），技术详情按需展开。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
 - 删除边界同第 1 节：项目删除仅 owner/admin 可在管理页执行，二次确认并提示不删除连接器原始数据；不提供文件、用户、组、连接器与连接器原始数据删除入口。所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
 
 ## 10. 遗留
 
 - Edge 人工验收与真实 CA 信任环境验收由人工按第 7 节执行（记录进验收记录）。
-- 上述契约缺口是否在后续版本扩展接口，由 lead/产品决定（当前按已知限制处理）。
+- 第 8.2 节“仍有限制”中的连接器凭据状态字段、旧连接器重命名、审计操作者候选与授权分页是否在后续版本扩展接口，由 lead/产品决定（当前按已知限制处理）。

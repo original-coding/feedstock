@@ -24,7 +24,7 @@
 - 连接器凭据动作：状态上报、接入提交、ticket 核销；不能用于搜索、授权、审批或单独读取原文。
 - 实现期补充（已落定）：`User.is_admin`、`FileDetail.access_status`、审计动作 `project.update`/`file.update`、中心 `GET /api/v1/health`、embedding 内部契约（`spec/openapi/embedding-v1.yaml`，仅内部网络、无认证）以及 `X-Request-Id` 约定；明细见 `spec/README.md` 第 8 节。
 - 部署 CA 与连接器证书签发：公开 `GET /api/v1/ca`、受认证 `POST /api/v1/connectors/certificate/issue`、错误码 `connector.certificate_unavailable`/`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与证书请求/响应 schema（[ADR-0011](../../adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/README.md](../../../spec/README.md) 第 8 节）。
-- 本地 MCP：连接器内嵌 HTTP 回环 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、Host 白名单、连接器 PAT、无需 CA）的协议契约位于 `spec/mcp/`；三工具（检索/项目详情/访问申请）、`mcp.*` 错误与安全边界；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成，不属于 MCP 工具。只复用中心现有 API，不新增中心业务字段、权限或审计动作（[ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)）。
+- 本地 MCP：连接器内嵌 HTTP 回环 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、Host 白名单、连接器 PAT、无需 CA）的协议契约位于 `spec/mcp/`；三工具（检索/项目详情/访问申请）、`mcp.*` 错误与安全边界；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成，不属于 MCP 工具。MCP 只复用中心现有 API，不新增中心端点、权限或审计动作（[ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)）；面向 Web 的人读名称增补（`GrantResource`/`GrantSubject`、`Connector.name`、检索/详情 `connector_name`/`connector_owner`、审计显示名与 `actor_username` 过滤）是向后兼容的可选响应字段与查询参数，见 [spec/README.md](../../../spec/README.md) 第 8 节。
 
 详见 [ADR-0006](../../adr/0006-contract-and-descriptor-scope.md) 和 [ADR-0005](../../adr/0005-fetch-audit-and-connector-credentials.md)。
 
@@ -50,8 +50,9 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 - 版本字段的存在和命名；MVP 不实现跨版本兼容行为（`spec/versioning.md`）。
 - Embedding 内部契约（`spec/openapi/embedding-v1.yaml`）：仅内部网络、无认证；默认模型 `BAAI/bge-small-zh-v1.5`；批量 1..64、每项文本 1..4096 字符、向量 L2 归一化；错误使用 `application/problem+json`。
 - 部署 CA 与证书签发契约：`GET /api/v1/ca` 返回公开 CA/信任链 PEM 与 `X-Feedstock-CA-SHA256`；`POST /api/v1/connectors/certificate/issue?connector_id=<uuid>` 仅所有者/管理员可调用，请求 SPKI 公钥与受限 SAN，响应叶子证书、CA 链、指纹与有效期；SAN 按 loopback、请求来源 IP、部署允许域名/CIDR 放行并排除中心自身身份与保留名；未启用签发返回 503，不持久化证书、不提供吊销（`spec/openapi/center-v1.yaml`、`spec/schemas/connector-certificate-*.json`、`spec/errors.md`）。
+- 人读名称增补：`Grant` 响应资源/主体补充可见名称、`created_by` 与 `requested_days`；`Connector` 可选 `name` 与创建请求体；检索卡片/项目详情补充 `connector_name`/`connector_owner`；审计响应补充 `actor`/`resource` 显示名并支持 `actor_username` 过滤。仅对调用方可见对象补充、不存名称快照、不用于授权裁决、不扩大枚举范围（`spec/README.md` 第 8 节、`spec/openapi/center-v1.yaml`、`spec/schemas/audit-event.json`、`spec/schemas/search-result.json`）。
 
-跨语言输入包括 Go 中心、TypeScript 连接器和 Web、Python embedding 服务；任何共享语义（尤其是快照规范化）都要有语言无关的测试向量。
+跨语言输入包括 Go 中心与连接器、TypeScript Web、Python embedding 服务与契约测试；任何共享语义（尤其是快照规范化）都要有语言无关的测试向量。
 
 ## 5. 功能验收方式
 
@@ -59,7 +60,7 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 | --- | --- | --- |
 | schema/OpenAPI 有效性 | `scripts/contract-check.sh`（`openapi-spec-validator` + `jsonschema` 2020-12） | 无错误；引用可解析；正/负例符合预期 |
 | 生成客户端 | `src/sdk/` 生成命令 + `scripts/contract-check.sh` 无漂移与编译检查 | Go `go build ./...`、TypeScript `tsc --noEmit` 通过；重新生成不产生 diff |
-| 跨语言 hash | 在中心（`go test ./src/core/canonical/`）、连接器（`npm test`）和 Python 契约测试中运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
+| 跨语言 hash | 在中心（`go test ./src/core/canonical/`）、连接器（`go test ./src/internal/connector/...`）和 Python 契约测试中运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
 | 正向/反向请求 | 契约测试（`tests/contract/`） | 合法示例通过；空文件列表、L3/L4、错误字段、错误 hash 等被拒绝 |
 | 错误语义 | 契约测试 | 状态码和错误码稳定；错误体不泄露敏感信息；`X-Request-Id` 回显并用于 problem |
 | 连接器凭据动作 | 三类主体（网页用户、PAT、连接器凭据）的动作矩阵测试 | 连接器凭据不能搜索/授权/审批或单独取原文；未授权动作被拒绝 |
@@ -71,7 +72,7 @@ MVP 不做跨版本兼容验收；只验证当前 v1 契约本身。
 ## 6. 当前待验证与遗留
 
 - 真实业务语料（L5）上的检索质量验收与默认参数重标定；当前结论基于合成演示/挑战/留出集与 EcomRetrieval 公开集。
-- 部署 CA/证书运维：跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收覆盖；系统信任自动写入成功路径、CRL/OCSP、部署 CA 轮换、反向代理/TLS 终止与 NAT/复杂网络验收仍待完成。
+- 部署 CA/证书运维：跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收覆盖（当时为 Node 内置运行时包；Go 三二进制 Windows 包待实机复验）；系统信任自动写入成功路径、CRL/OCSP、部署 CA 轮换、反向代理/TLS 终止与 NAT/复杂网络验收仍待完成。
 - 描述符长期字段扩展和稳定版之后的兼容策略以后另行设计。
 - 系统配置 API 待业务规则明确后补契约。
 - 连接器内嵌本地 MCP 契约位于 `spec/mcp/`（独立 HTTP 回环端口，HTTPS 端口不提供 `/mcp`）；不支持 `2026-07-28` 无握手修订，不提供 stdio、远端 MCP 或远端下载交付；数据治理 MCP/检索 CLI 不在当前契约范围。

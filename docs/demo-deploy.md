@@ -38,7 +38,7 @@ cd tmp/acceptance/feedstock-demo
 
 | 命令 | 说明 | 常用选项 |
 | --- | --- | --- |
-| `deploy --dir <目录>` | 部署/更新独立演示环境（在开发仓库执行） | `--ref`、`--center-port`、`--connector-ports`、`--project-name`、`--no-build`、`--force` |
+| `deploy --dir <目录>` | 部署/更新独立演示环境（在开发仓库执行；用快照构建中心/embedding 镜像与 Go 连接器镜像，不要求宿主机 Go/Node） | `--ref`、`--center-port`、`--connector-ports`、`--connector-mcp-ports`、`--project-name`、`--no-build`、`--force` |
 | `info` | **单独输出访问地址与演示账号**（不含健康检查/日志；脚本或演示时随时查看） | `--dir <目录>` |
 | `eval` | 语义检索召回率评测（纯 live API：Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例 + 参数扫描） | `--dir <目录>`、`--queries`、`--search-mode`、`--min-recall`、`--max-negative-hits`、`--sweep`、`--no-sweep`、`--param`、`--bootstrap`、`--json-out` |
 | `status` | 访问地址、账号、版本、健康检查、容器状态 | `--dir <目录>` |
@@ -62,7 +62,7 @@ cd tmp/acceptance/feedstock-demo
 | `--connector-ports <a,b>` | `9543,9544` | 两个连接器 HTTPS 端口（**禁止开发默认 9443/9444**，脚本拒绝） |
 | `--connector-mcp-ports <a,b>` | `9545,9546` | 两个连接器本地 MCP HTTP 回环端口；须互不相同且不同于中心/HTTPS 端口（**禁止开发默认 9445/9446**，脚本拒绝）；两个连接器显式分配，避免默认 `listen_port + 1` 与第二个连接器 HTTPS 端口冲突 |
 | `--project-name <name>` | `feedstock-demo` | Compose 项目/网络/连接器前缀/镜像前缀；**禁止开发保留的 `feedstock`** |
-| `--no-build` | 关 | 复用已有镜像（同一提交已构建过时更快） |
+| `--no-build` | 关 | 复用已有中心/embedding 镜像（同一提交已构建过时更快）；连接器镜像缺失时仍会按需从快照 `docker/connector.Dockerfile` 构建 |
 | `--force` | 关 | 允许写入非空且非既有演示部署的目录（谨慎） |
 
 蓝绿/零中断切换示例：
@@ -82,11 +82,13 @@ tmp/acceptance/feedstock-demo/demo.sh down --volumes --purge
 | 代码来源 | 开发工作区（可随时改动） | 开发工作区 | `<target>/app` 提交快照（默认 `main`） |
 | Compose 项目 / 网络 | `feedstock` / `feedstock` | `feedstock` / `feedstock` | `feedstock-demo` / `feedstock-demo`（可用 `--project-name` 改） |
 | 宿主机端口 | 8443 / 9443,9444（MCP 9445,9446） | 8443 / 9443,9444（MCP 9445,9446） | **8543 / 9543,9544（MCP 9545,9546）** |
-| 镜像 | `feedstock-center:local`、`feedstock-embedding:local` | 同开发栈 | `feedstock-demo-center:<sha>`、`feedstock-demo-embedding:<sha>` |
+| 镜像 | `feedstock-center:local`、`feedstock-embedding:local` | 同开发栈 | `feedstock-demo-center:<sha>`、`feedstock-demo-embedding:<sha>`、`feedstock-demo-connector:<sha>` |
 | 数据卷 | `feedstock_pgdata`、`feedstock_center-data` | 同开发栈 | `feedstock-demo_pgdata`、`feedstock-demo_center-data` |
-| 连接器 | 本机 node 进程（E2E 临时，非容器） | 容器 `feedstock-dev-demo-connector-zhangwei/wangqiang` | 容器 `feedstock-demo-connector-zhangwei/wangqiang` |
+| 连接器 | 本机 Go 进程（E2E 临时，非容器） | 容器 `feedstock-dev-demo-connector-zhangwei/wangqiang`（Go 三二进制 + 最小运行镜像，host 网络） | 容器 `feedstock-demo-connector-zhangwei/wangqiang`（快照 `docker/connector.Dockerfile` 构建的 Go 连接器镜像，host 网络） |
 | 运行期文件 | `<repo>/tmp/` | `<repo>/tmp/`（含 `certs`、`demo`） | `<target>/app/tmp/`（含 `certs`、`demo`、`compose.env`） |
 | 测试 CA | `docker/certs/test-ca.crt`（固定） | 同左 | 同左（同一张 CA，指纹不变） |
+
+- 连接器构建：开发内置演示要求宿主机 Go 工具链（构建 `tmp/connector-binaries/`），连接器容器由最小运行镜像承载 Go 二进制（`CONNECTOR_RUNTIME_IMAGE` > `RUNTIME_IMAGE` > `debian:bookworm-slim`）；独立部署不要求宿主机 Go/Node，在 Docker 构建阶段用快照内 `docker/connector.Dockerfile` 编译三二进制并生成连接器镜像（默认 `<project>-connector:<短提交>`，可由 `CONNECTOR_IMAGE` 覆盖；镜像已存在则复用；需要构建网络与 Go 模块源，可用 `CONNECTOR_BUILD_IMAGE`/`CONNECTOR_RUNTIME_IMAGE`/`RUNTIME_IMAGE`/`CONNECTOR_GO_DOWNLOAD_URL`/`GO_DOWNLOAD_URL`/`GOPROXY`/`GOSUMDB` 等覆盖；构建日志写入 `app/tmp/logs/connector-image-build.log`）。
 
 因此：
 
@@ -138,7 +140,7 @@ cd tmp/acceptance/feedstock-demo
 bash scripts/demo.sh deploy --dir tmp/acceptance
 ```
 
-- 新部署会先停止旧演示栈（连接器 + Compose + 卷）并**重置演示数据**，再替换 `app/` 快照、重建镜像（新标签 `<project>-center:<sha>`）、重新灌数据；期间演示有短暂中断。
+- 新部署会先停止旧演示栈（连接器 + Compose + 卷）并**重置演示数据**，再替换 `app/` 快照、重建镜像（新标签 `<project>-center:<sha>`、`<project>-embedding:<sha>` 与 `<project>-connector:<sha>`）、重新灌数据；期间演示有短暂中断。
 - 旧镜像/旧快照不会自动删除；如需回滚，用旧提交重新执行 `--ref <old-sha>`（会再次重置数据），或切回之前保留的目录。
 - 需要不中断切换时，用第 1.2 节示例：部署到新目录 + 新端口/项目名，验证后再停旧目录。
 - 演示数据不保留（每次重部署重置）；需要保留现场时请勿重部署，或自行备份 `app/tmp`（MVP 无正式备份/恢复能力）。
@@ -187,6 +189,7 @@ tmp/acceptance/feedstock-demo/demo.sh status
 | 端口被占用 | `demo.sh deploy` 会检查 `8543/9543,9544` 与 MCP `9545,9546`；被占用时换 `--center-port/--connector-ports/--connector-mcp-ports`，或停止占用者（开发栈默认 8443/9443,9444 与 MCP 9445,9446） |
 | 中心不健康 | `./demo.sh status`、`./demo.sh logs --service center --lines 100`；确认 Docker/WSL 正常、目标目录仍在；`./demo.sh up` 重置 |
 | 连接器离线/下载失败 | `docker ps \| grep feedstock-demo-connector`；`./demo.sh logs --service connector-zhangwei --lines 100`；`./demo.sh windows` 确认端口/CA；`./demo.sh up` 重置 |
+| 连接器镜像构建失败 | 独立部署在 Docker 构建期编译 Go 三二进制：检查构建网络/Go 下载源/模块源（`CONNECTOR_BUILD_IMAGE`/`RUNTIME_IMAGE`/`CONNECTOR_GO_DOWNLOAD_URL`/`GOPROXY`/`GOSUMDB`），或通过 `CONNECTOR_IMAGE` 复用已有连接器镜像；开发内置演示需先 `bash scripts/setup-env.sh` 准备 Go 工具链并成功运行 `scripts/build-connector-binaries.sh` |
 | Chrome 证书错误/下载 network.error | 完全重启浏览器；`./demo.sh windows`；确认访问的是 `https://localhost:8543/`（不是 8443，也不是 WSL IP） |
 | 重新部署后数据变了 | 正常：重部署会重置演示数据；需要保留数据请勿重部署 |
 | 部署目录能删吗 | 先 `./demo.sh down --volumes --purge`，再删目录；否则容器/卷/连接器可能残留（`docker rm -f feedstock-demo-connector-*`、`docker compose -p feedstock-demo down -v`） |

@@ -2,7 +2,7 @@
 
 面向 LLM 与 agent 的数据供给层：原始数据留在本域、受控访问；中心侧只用摘要描述完成集中检索；通过统一接入标准与 SDK（HTTP API、MCP、SKILL）把治理后的数据精确、安全地交给 agent。
 
-当前为 MVP（v1）实现：检索中心、连接器（含内嵌本地 MCP 与 agent 下载/接入工具）、Web 管理台、自有 embedding 服务、本地验收栈，以及独立交付的数据治理 SKILL、中心 Linux 离线镜像安装/更新包（Web 产物嵌入中心二进制、运行镜像无 Node）、连接器全局 CLI `feedstock-connector` 与 Linux 容器/独立包、Windows 安装包。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
+当前为 MVP（v1）实现：检索中心、连接器（Go 三二进制交付，含内嵌本地 MCP 与 agent 下载/接入工具）、Web 管理台（主流程以名称展示、不要求 UUID）、自有 embedding 服务、本地验收栈，以及独立交付的数据治理 SKILL、中心 Linux 离线镜像安装/更新包（Web 产物嵌入中心二进制、运行镜像无 Node）、连接器全局 CLI `feedstock-connector` 与 Linux 容器/独立包、Windows 安装包（连接器包不含 Node、可读源码、实现文档或技能）。业务范围与未完成项见 [docs/current.md](docs/current.md)、[docs/acceptance-record.md](docs/acceptance-record.md)；技术迭代方向见 [docs/roadmap.md](docs/roadmap.md)。
 
 ## 核心概念
 
@@ -18,7 +18,7 @@
 
 ## 快速开始
 
-前置环境（Linux/WSL2、Docker Compose、Go/Node/Python 工具链）见 [docs/deployment.md](docs/deployment.md) 第 1–2 节；独立部署中心见 [docs/center-install.md](docs/center-install.md)，连接器配置见 [docs/connector-setup.md](docs/connector-setup.md)，MCP 接入见 [docs/mcp.md](docs/mcp.md)。
+前置环境（Linux/WSL2、Docker Compose、Go/Node/Python 工具链）见 [docs/deployment.md](docs/deployment.md) 第 1–2 节；Node 仅用于 Web/中心构建，连接器构建与打包只需 Go 工具链。独立部署中心见 [docs/center-install.md](docs/center-install.md)，连接器配置见 [docs/connector-setup.md](docs/connector-setup.md)，MCP 接入见 [docs/mcp.md](docs/mcp.md)。
 
 ```bash
 bash scripts/setup-env.sh         # 准备项目内 Go/Node/uv/Python → tmp/.toolchain，Web E2E Playwright → tmp/playwright
@@ -27,6 +27,7 @@ bash scripts/dev-up.sh           # 构建并启动开发栈 → https://localhos
 bash scripts/e2e.sh --with-gates # 全量自动化验收（会重置开发数据卷）
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/（唯一正式安装路径）
 # 目标机：tar -xzf 离线包 && cd 解压目录 && bash install-center.sh
+bash scripts/build-connector-binaries.sh    # 连接器 Go 三二进制 → tmp/connector-binaries/
 bash scripts/package-connector.sh  # 连接器 Linux 独立包 / Windows 安装包 → tmp/connector-package/
 bash scripts/package-connector-container.sh  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 bash scripts/package-skills.sh   # 数据治理 SKILL 独立包 → tmp/skill-packages/feedstock-data-governance-<release-version>.zip
@@ -42,6 +43,7 @@ feedstock-connector start
 feedstock-connector-ingest --request ./ingest-request.json
 feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.md
 feedstock-connector mcp config --json  # 本地 MCP 配置（含敏感 PAT；勿写入日志/仓库）
+feedstock-connector ca trust           # 检查并安装部署 CA 到系统信任（已信任不提示）
 feedstock-connector uninstall --yes    # 默认保留 data/；--purge-data --yes 同时删除数据
 ```
 
@@ -54,12 +56,12 @@ feedstock-connector uninstall --yes    # 默认保留 data/；--purge-data --yes
 
 ```text
 spec/          接口事实源：OpenAPI、JSON Schema、错误码、审计动作、MCP 契约（spec/mcp/）、固定向量
-src/           中心（cmd/center、core、surfaces/http）、连接器（含内嵌本地 MCP）、SDK 生成物、embedding 服务
+src/           中心（cmd/center、core、surfaces/http）、连接器（cmd/feedstock-connector*、internal/connector、internal/agentcli；含内嵌本地 MCP）、SDK 生成物、embedding 服务
 .agents/skills 可分发数据治理 SKILL（独立打包；连接器操作只调用 agent 接入/下载工具）
 web/           React + TypeScript + Vite 管理与发现界面
-docker/        Compose、Center/Embedding 镜像、连接器 CA 覆盖、固定测试 CA
-scripts/       启动/停止、中心与连接器安装器、全局 CLI/控制入口、SKILL 与连接器打包、部署验证、评测、文档检查
-tests/         契约、中心、连接器（含本地 MCP/下载/全局 CLI/安装器）、embedding、部署安装、检索评测、后端 E2E、Web Playwright
+docker/        Compose、Center/Embedding/连接器镜像、连接器 CA 覆盖、固定测试 CA
+scripts/       启动/停止、中心与连接器安装器、连接器三二进制构建与打包、SKILL 与离线包打包、部署验证、评测、文档检查
+tests/         契约、中心、连接器（Go 测试；安装器/包内容/Windows 静态/本地 MCP/下载）、embedding、部署安装、检索评测、后端 E2E、Web Playwright
 docs/          业务规则、数据治理规范、设计与 ADR、部署安装与验收、实现说明
 ```
 
@@ -83,7 +85,7 @@ docs/          业务规则、数据治理规范、设计与 ADR、部署安装�
 ## 当前状态与约定
 
 - 当前只发布 v1；**稳定版本发布前不做历史版本/旧数据兼容**，破坏性变更直接重置数据并重新接入（完整约定见 [AGENTS.md](AGENTS.md)）。
-- 当前已交付：检索中心与 Web 管理台、连接器（含内嵌本地 MCP：检索/详情/申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`；安装器/`setup` 已信任不提示、未信任默认确认是或非交互尝试安装、失败给出手工命令并继续；不修改浏览器 NSS）、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance-<release-version>.zip`；连接器操作只调用 agent 工具）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 离线镜像安装/更新包（Web 产物嵌入二进制；运行镜像无 Node；安装器随包交付，仅离线镜像正式路径）与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包不含技能）。
+- 当前已交付：检索中心与 Web 管理台（授权、待办、审计、连接器与项目详情以人读名称展示，原始 ID 收进技术详情/高级筛选，主流程不要求 UUID）、连接器 Go 三二进制（`feedstock-connector`/`feedstock-connector-download`/`feedstock-connector-ingest`；含内嵌本地 MCP：检索/详情/申请；独立 HTTP 回环端口、仅同主机 loopback、Host 白名单、连接器 PAT、服务端裁决、不代理原文、不提供下载工具或治理 MCP）、宿主机 agent 下载/接入工具（支持实例模式与未安装 `--config` 直跑模式）、`health` 健康探测、部署 CA 系统信任默认处理与手动 CLI（`feedstock-connector ca download`/`ca trust`；安装器/`setup` 已信任不提示、未信任默认确认是或非交互尝试安装、失败给出手工命令并继续；不修改浏览器 NSS）、embedding 服务、独立交付的数据治理 SKILL（单包 `feedstock-data-governance-<release-version>.zip`；连接器操作只调用 agent 工具）、连接器全局 CLI `feedstock-connector` 与统一实例控制入口、中心 Linux 离线镜像安装/更新包（Web 产物嵌入二进制；运行镜像无 Node；安装器随包交付，仅离线镜像正式路径）与部署 CA/连接器证书自动签发、连接器终端 `setup`、连接器 Linux 容器离线包与独立包、Windows 安装包与托盘后台应用（含安装/升级/卸载与全局 CLI；连接器包仅含三二进制、必要引导脚本、最小说明、配置示例与 `RELEASE-INFO`/`SHA256SUMS`，不含 Node、可读源码、实现文档或技能）。
 - 语义检索仅覆盖中文，采用确定性词法归一化、CJK 二元 n-gram 覆盖与 BM25；默认参数保持，不默认引入 LLM 重排、查询改写或新 embedding 模型。
-- 尚未完成/未验证：Windows 连接器实机主链路（安装、CA 信任、接入与跨节点取数）已于 2026-12-30 三设备验收验证；Windows 其余人工验收项（托盘、全局 CLI PATH、指针 ACL、卸载、本地 `/mcp`、`mcp config`、`ca` 命令等）仍待逐项执行；Linux 真实 root/免密 sudo 下的系统信任自动写入成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支）；NAT/复杂网络未验证；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
+- 尚未完成/未验证：2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的安装、CA 信任、接入与跨节点取数主链路；当前 Go 三二进制 Windows 包仅完成 Linux 侧包结构/静态检查，实机安装、CA 信任、接入与跨节点取数需按清单复验，复验前不宣称 Go 版 Windows 主链路已实机通过。Windows 其余人工验收项（托盘、全局 CLI PATH、指针 ACL、旧 Node 同目录升级、卸载、本地 `/mcp`、`mcp config`、`download`、`ca` 命令等）也仍待逐项执行；Linux 真实 root/免密 sudo 下的系统信任自动写入成功路径需在目标主机补测（自动化以 fake root/命令验证检查、确认、安装、复检与失败分支）；NAT/复杂网络未验证；真实业务语料检索验收（L5）未完成；不提供检索 CLI、检索 SKILL、数据治理 MCP、stdio/远端 MCP、systemd/Windows Service、CRL/OCSP、项目 ZIP、HTTP Range、L3/L4、备份恢复、SSO/MFA（详见 [docs/backlog.md](docs/backlog.md)）。
 - 参与开发、运行测试或使用 coding agent 时，先读 [AGENTS.md](AGENTS.md)。

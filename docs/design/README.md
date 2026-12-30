@@ -27,10 +27,10 @@
 
 | 工作流 | 交付物 | 主要负责 | 不负责 | 目录 |
 | --- | --- | --- | --- | --- |
-| 契约 | `spec/`、生成客户端、契约测试、`spec/mcp/` | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/`、`src/connector/test/mcp*.test.ts` |
+| 契约 | `spec/`、生成客户端、契约测试、`spec/mcp/` | 唯一事实源、协议一致性、固定测试向量 | 业务逻辑、存储实现 | `spec/`、`src/sdk/`、`tests/contract/`、`src/internal/connector/mcp/`（MCP 契约测试） |
 | 检索中心 | 中心服务、PostgreSQL schema、HTTP API、部署 CA 签发 | 控制面：身份、授权、目录、检索、ticket、审计、证书签发 | 保存原文、直连外部业务系统、运行 MCP 协议 | `src/core/`、`src/surfaces/http/` |
-| 连接器 | Linux 容器/独立安装包、Windows 安装包、托盘应用、本机存储、终端 `setup`、内嵌本地 MCP、CLI 下载、全局 CLI 与实例控制入口 | 数据面：快照、原文、取数、状态上报、接入 CLI、终端配置与证书申请、本地 MCP 协议适配、CLI 下载落盘与校验、安装/升级/启停/卸载 | 全局授权裁决、搜索 | `src/connector/`、`scripts/install-connector*.sh`、`scripts/connector-control.sh`、`scripts/connector-cli*.sh` |
-| MCP 与 Agent 接入资产 | 连接器内嵌本地 MCP（`/mcp`）、宿主机 CLI 下载、数据治理 SKILL 资源包（独立分发） | 协议适配、参数映射、CLI 下载落盘与校验、工作流指引 | 业务裁决、直连数据库、保存原文 | `src/connector/src/mcp*.ts`、`src/connector/src/download.ts`、`.agents/skills/` |
+| 连接器 | Linux 容器/独立安装包、Windows 安装包、托盘应用、本机存储、终端 `setup`、内嵌本地 MCP、CLI 下载、全局 CLI 与实例控制入口 | 数据面：快照、原文、取数、状态上报、接入 CLI、终端配置与证书申请、本地 MCP 协议适配、CLI 下载落盘与校验、安装/升级/启停/卸载 | 全局授权裁决、搜索 | `src/cmd/feedstock-connector*`、`src/internal/connector/`、`src/internal/agentcli/`、`src/connector/`（打包资产）、`scripts/install-connector*.sh`、`scripts/package-connector*.sh` |
+| MCP 与 Agent 接入资产 | 连接器内嵌本地 MCP（`/mcp`）、宿主机 agent 下载/接入工具、数据治理 SKILL 资源包（独立分发） | 协议适配、参数映射、CLI 下载落盘与校验、工作流指引 | 业务裁决、直连数据库、保存原文 | `src/internal/connector/mcp/`、`src/internal/agentcli/`、`.agents/skills/` |
 | Embedding | Python 推理服务 | 文本向量、模型版本和内部 HTTP 接口 | 业务索引、授权和检索裁决 | `src/embedding/` |
 | Web | 浏览器管理台 | 交互与展示、调用中心 API | 业务裁决、原文持久化 | `web/` |
 | 平台 | Compose、中心离线镜像包与安装器、连接器 Go 二进制打包与安装器、全局 CLI、测试脚本、E2E | 可重复部署、安装与本地验收 | 产品业务能力 | `docker/`、`scripts/`、`tests/e2e/`、`tests/deploy/`、`tests/connector/` |
@@ -66,10 +66,10 @@ flowchart LR
 | 语义召回 | 描述符即 chunk：摘要向量 + 元数据向量（项目名称+标签、文件路径）+ 名称/标签/路径词法；8 通道加权 RRF（身份元数据权重 > 摘要语义，通用摘要关键词 0.5）；`top_k`/`candidate_k`/`rrf_k`/floors/组权重可按请求覆盖；仅中文语义；按字段重嵌入；当前版本无历史兼容/无回填工具，换模型或向量方案时重置数据卷并重新接入 | [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)、[语义召回设计](semantic-recall.md) |
 | 混合检索质量 | 确定性中文词法归一化与多 token 覆盖；摘要关键词字段隔离 + CJK 二元 n-gram 覆盖 + BM25（`k1=1.2`、`b=0`）；默认参数保持；三集冻结门禁；Ecom 公开集仅既有离线脚本校准复跑（不经过中心新词法，新代码未在 Ecom live 重测） | [ADR-0012](../adr/0012-hybrid-retrieval-quality.md)、[召回评测](../semantic-recall.md) |
 | 本地 MCP | 连接器内嵌、独立 HTTP 回环端口 `POST /mcp`、仅 loopback、Host 白名单、连接器 PAT、无 TLS/CA、无状态 Streamable HTTP；三工具（检索/详情/申请）；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成；中心不代理原文；不做治理 MCP | [ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[MCP 接入指南](../mcp.md) |
-| Agent CLI 边界 | 两个 Go 自包含 download/ingest 工具；统一入口委托；无运维命令、无 Docker/Node 依赖；仅容器 ingest 可写 data 任务临时目录；MCP/SKILL 只引用 agent 工具 | [ADR-0014](../adr/0014-agent-cli-boundary.md) |
+| Agent CLI 边界 | 两个 Go 自包含 download/ingest 工具；支持已安装实例模式（`--home`/指针，无凭据覆盖、忽略 `FEEDSTOCK_PAT*`）与未安装直跑模式（`--config` + 显式 PAT；`--config` 与显式 `--home` 互斥、忽略 `FEEDSTOCK_CONNECTOR_HOME` 与指针）；统一入口委托；无运维命令、无 Docker/Node 依赖；仅容器 ingest 可写 data `.ingest-tmp` 任务临时目录；MCP/SKILL 只引用 agent 工具 | [ADR-0014](../adr/0014-agent-cli-boundary.md) |
 | 部署 CA 与证书签发 | 自签部署 CA 或组织 CA；中心受认证签发连接器短期 TLS 证书；公开 `GET /api/v1/ca` 与指纹核对；SAN 受限策略；无 CRL/OCSP | [ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、[中心安装](../center-install.md) |
 | 中心二进制交付 | 中心 Web 产物嵌入 Go 二进制；运行镜像为 `debian:bookworm-slim` + `ca-certificates`（无 Node、无外置 `web/dist`）；删除源码包，正式安装仅离线镜像包 | [中心安装](../center-install.md)、[部署手册](../deployment.md) |
-| 连接器二进制交付 | 连接器改用 Go 三二进制交付，无 Node 运行时/可读 JS 源码；旧 Node 实现不保留双运行/双打包/回退路径 | [ADR-0015](../adr/0015-connector-binary-delivery.md) |
+| 连接器二进制交付 | 连接器改用 Go 三二进制交付，包只含三二进制、必要引导脚本、最小说明、配置示例与 `RELEASE-INFO`/`SHA256SUMS`；无 Node 运行时/可读 JS 源码/实现文档/旧 helper；旧 Node 实现不保留双运行/双打包/回退路径；同目录升级保留 `data/` | [ADR-0015](../adr/0015-connector-binary-delivery.md) |
 
 ## 4. 尚未定稿的技术事项
 
@@ -80,7 +80,7 @@ flowchart LR
 - Embedding 模型：已选定 `BAAI/bge-small-zh-v1.5`（[ADR-0008](../adr/0008-feedstock-own-embedding-service.md)、[embedding-eval.md](../embedding-eval.md)）；模型版本随索引记录，更换模型/版本后需重置数据卷并重新接入（当前版本不保留旧数据兼容，见 [deployment.md](../deployment.md) 第 6.4 节与 [ADR-0009](../adr/0009-descriptor-multivector-rrf-recall.md)）。
 - 契约默认值：内容 hash 算法、规范化 JSON 细节、错误响应模型、ticket 令牌形态、审计事件字段、证书签发与 SAN 策略已在 `spec` 与实现中确认。
 - 真实业务语料：已用公开集 EcomRetrieval 与演示/挑战/留出集校准默认权重/k/floors；真实业务语料（L5）仍需由使用方按接入标准组织并重新标定，在此之前不能宣称领域检索验收通过。
-- 部署与信任：自签部署 CA 与连接器证书自动签发已在 Linux 自动化验证；跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收验证；系统信任自动写入成功路径需 root/免密 sudo 环境，CRL/OCSP、反向代理/TLS 终止、NAT/复杂网络与组织 CA 轮换策略仍待验证或另行设计。
+- 部署与信任：自签部署 CA 与连接器证书自动签发已在 Linux 自动化验证；跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收验证（当时为 Node 内置运行时包；Go 三二进制 Windows 包待实机复验）；系统信任自动写入成功路径需 root/免密 sudo 环境，CRL/OCSP、反向代理/TLS 终止、NAT/复杂网络与组织 CA 轮换策略仍待验证或另行设计。
 
 ## 5. 工作流与并行推进
 

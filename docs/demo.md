@@ -20,11 +20,13 @@ bash scripts/demo-up.sh
 
 1. 停止旧演示连接器、重置 `feedstock` Compose 数据卷（`pgdata`/`center-data`）与 `tmp/demo`；
 2. 构建并启动 Compose 栈（当前仓库代码的 center/embedding/db）；
-3. 构建连接器 `dist/`，通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
-4. 以 Docker 容器（开发演示默认 `feedstock-dev-demo-connector-zhangwei`、`feedstock-dev-demo-connector-wangqiang`，host 网络、挂载当前仓库/部署目录同路径）启动两个连接器（默认张伟 HTTPS `9443`/MCP `9445`、王强 HTTPS `9444`/MCP `9446`；独立部署默认 HTTPS `9543`/`9544`、MCP `9545`/`9546`）并等待中心显示在线；两个连接器显式分配互不冲突的 MCP 回环端口（否则默认 `listen_port + 1` 会与第二个连接器 HTTPS 端口冲突）；
+3. 准备 Go 连接器：开发工作区调用 `scripts/build-connector-binaries.sh` 构建三二进制到 `tmp/connector-binaries/`，以最小运行镜像（`RUNTIME_IMAGE`，默认 `debian:bookworm-slim`）在 Docker 容器中运行；独立部署用快照内 `docker/connector.Dockerfile` 构建连接器镜像（默认 `<project>-connector:<短提交>`，不要求宿主机 Go/Node；`DEMO_CONNECTOR_MODE=binaries|image` 可显式覆盖）。随后通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
+4. 以 Docker 容器（`--network host`、挂载当前代码/部署根目录同路径，使配置中的证书/存储绝对路径可用；开发演示默认 `feedstock-dev-demo-connector-zhangwei`、`feedstock-dev-demo-connector-wangqiang`）运行 Go 连接器（默认张伟 HTTPS `9443`/MCP `9445`、王强 HTTPS `9444`/MCP `9446`；独立部署默认 HTTPS `9543`/`9544`、MCP `9545`/`9546`）并等待中心显示在线；两个连接器显式分配互不冲突的 MCP 回环端口（否则默认 `listen_port + 1` 会与第二个连接器 HTTPS 端口冲突）；连接器日志用 `docker logs <容器名>` 或 `./demo.sh logs --service connector-zhangwei` 查看；
 5. 做一轮 API 自检（检索可见性、访问状态、下载 hash、待办），写出：
    - `tmp/demo/DEMO-SUMMARY.md`：账号、数据清单与自检结果（可读）；
    - `tmp/demo/demo-info.json`：项目/文件/授权/连接器 ID 清单（0600，含运行期信息，不提交）。
+
+- 常用开关：`--no-build` 复用已有中心/embedding 镜像（连接器镜像缺失时仍会按需构建）；`--skip-connector-build` 跳过连接器二进制/镜像构建（复用已有产物，缺失时直接失败并提示）；`DEMO_CONNECTOR_MODE=binaries|image` 可显式选择运行方式（开发默认 `binaries`，独立部署默认 `image`）；开发构建依赖 Go 工具链（`bash scripts/setup-env.sh`）。连接器容器以 `--restart unless-stopped` 运行，日志用 `docker logs <容器名>` 查看；`DEMO-SUMMARY.md` 记录运行时与日志方式。
 
 运行结束后：
 

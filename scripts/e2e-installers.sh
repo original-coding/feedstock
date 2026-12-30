@@ -156,6 +156,8 @@ done
 # ---------------------------------------------------------------------------
 # 前置校验
 # ---------------------------------------------------------------------------
+# 默认 MCP 端口跟随最终解析后的连接器端口（--connector-port 可在参数阶段覆盖）。
+CONNECTOR_MCP_PORT=$((CONNECTOR_PORT + 1))
 for c in docker python3 openssl curl tar sha256sum git awk grep find sort; do
   command -v "$c" >/dev/null 2>&1 || die "缺少命令: $c"
 done

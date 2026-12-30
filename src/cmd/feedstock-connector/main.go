@@ -16,6 +16,7 @@ import (
 	"github.com/original-coding/feedstock/src/internal/connector/app"
 	"github.com/original-coding/feedstock/src/internal/connector/config"
 	"github.com/original-coding/feedstock/src/internal/connector/mcp"
+	"github.com/original-coding/feedstock/src/internal/connector/setup"
 )
 
 const usage = `feedstock-connector
@@ -41,6 +42,10 @@ func run(args []string) int {
 	switch args[0] {
 	case "serve":
 		return runServe(args[1:])
+	case "setup":
+		return setup.Run(args[1:], setup.WithReleaseVersion(releaseVersion()))
+	case "ca":
+		return setup.RunCA(args[1:], setup.WithReleaseVersion(releaseVersion()))
 	case "--version", "-V", "version":
 		fmt.Fprintf(os.Stdout, "feedstock-connector %s\n", releaseVersion())
 		return 0

@@ -36,11 +36,17 @@
 | 全量 E2E + 门禁 | `bash scripts/e2e.sh --with-gates` | 重置开发栈 → 后端 E2E → 连接器包+冒烟 → Web E2E → 日志敏感扫描 → docs/部署静态/Go 测试/契约/embedding/Web 检查 |
 | 文档与差异 | `bash scripts/check-docs.sh`、`git -c core.whitespace=cr-at-eol diff --check` | README/AGENTS 入口预算与全部 Markdown 相对链接；空白/行尾差异 |
 
-### 1.1 收尾验收结果（由最终全量验收填写）
+### 1.1 收尾验收结果
 
-- 执行范围与命令：`bash scripts/e2e.sh --with-gates`、`bash scripts/e2e-installers.sh`、`bash scripts/e2e-offline-packages.sh`、`cd web && npm run check`、`bash tests/web/run.sh`、`bash tests/connector/test-*.sh`、`bash scripts/check-docs.sh`。
-- 结果与证据：**以收尾运行记录为准**（记录各命令退出码/耗时、关键产物 `RELEASE-INFO`/`SHA256SUMS`/`package-info.txt`、失败项与未解决点）；本文件不保留历史重跑过程。
-- 收尾前追加的集成证据：Go 连接器 `serve`/ticket 取数对冻结基线中心的真实集成验证（主工作区 `tmp/baseline/GO-SERVE-TEST.md`，临时证据，不提交）已通过，用于确认 Go 连接器与被冻结实现之间的协议互操作；最终以本分支实栈门禁结果为准。
+收尾提交：`d5a7725`（`engineering/binary-delivery`）；环境：Linux 本机（Docker 29.7.2 / Docker Compose v5.5.0 / OpenSSL 3.0.2 / Go 1.23.6 / 项目 Python 3.12 / Chrome）。
+
+- **全量 E2E**：`bash scripts/e2e.sh --with-gates` → **exit 0，全绿**。重置 → dev-up → 后端 E2E **60/0**（30.6s）→ 连接器包构建/解压/启动接入冒烟通过 → Web E2E **16/0**（535s）→ 日志敏感扫描 0 命中 → docs、部署静态、Go 集成（`tests/center`）、契约与生成物、embedding、Web check 全通过。
+- **安装器/部署实栈**：`bash scripts/e2e-installers.sh`（6 个连接器分项脚本 + 部署验证）**29/0**；`bash scripts/e2e-offline-packages.sh --rebuild` **通过**（容器包 12 文件、镜像无 Node/非 root/三二进制/Go health、安装/升级/卸载、MCP、ingest、宿主侧 download、ca、敏感扫描 0 命中）。
+- **连接器包与安装器分项**：`test-standalone-install.sh` **173/0**；`test-container-install.sh` **100/0**（真实 Docker + fake 中心）；`test-package-content.sh` **20/0**（Linux 9 文件、Windows 20 文件、容器 12 文件）；`test-windows-files.sh` **474/0**（含 Windows zip 条目/PE/禁止项）；`test-center-ca-trust.sh` **72/0**；`test-skill-package.sh` 通过。
+- **包体积**：Linux 独立包 **8.23 MB / 9 文件**、Windows zip **8.46 MB / 20 文件**、Linux 容器离线包 **约 56.5 MB / 12 文件**（含 Go 镜像）；三包均含 `RELEASE-INFO` 与 `SHA256SUMS`，无 Node/JS/TS 源码、测试、实现文档、旧 helper、`skills/`。
+- **Web 与前端**：`npm run check` typecheck + **90** 单测 + build 通过；Web E2E **16/0**（真实栈、Go 状态/测试连接器）。
+- **环境备注**：Web E2E 在并发 Docker 网络活动期间曾出现 Chrome `ERR_NETWORK_CHANGED` 暂态（与 [web.md](web.md) 记录一致）；串行最终 `e2e.sh --with-gates` 全绿。真实 Windows 机与真实 root/sudo 系统信任仍按第 3 节人工验收，不在本自动化结果内。
+- **基线互操作**：Go 连接器 `serve` + ticket 取数对冻结基线中心的集成验证通过（临时证据，用于确认 Go 与冻结实现的协议互操作）；最终以本分支实栈门禁结果为准。
 
 ### 1.2 产物与隔离
 

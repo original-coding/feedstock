@@ -552,6 +552,7 @@ verify_package() {
     esac
   done <"$sums_file"
   for path in "${required[@]}"; do
+    [ "$path" = "SHA256SUMS" ] && continue
     grep -q "  ${path}$" "$sums_file" || die "SHA256SUMS 未覆盖必需文件: $path" "请重新获取完整发布包。"
   done
   command -v sha256sum >/dev/null 2>&1 || die "缺少依赖命令: sha256sum" "请安装 coreutils 后重试。"

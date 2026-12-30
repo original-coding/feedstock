@@ -558,7 +558,18 @@ done
 [[ "$SOURCE_APP_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "RELEASE-INFO version 包含非法字符: $SOURCE_APP_VERSION"
 [[ "$SOURCE_RELEASE_VERSION" =~ ^[A-Za-z0-9_.-]+$ ]] || die "发布版本号包含不适合 Docker 镜像标签的字符: $SOURCE_RELEASE_VERSION"
 SOURCE_VERSION="$SOURCE_RELEASE_VERSION"
-[ "$SOURCE_VERSION" = "${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}" ] || die "RELEASE-INFO release_version（$SOURCE_VERSION）与 version/commit 不一致（期望 ${SOURCE_APP_VERSION}-${SOURCE_COMMIT:0:9}）"
+# release_version 必须为 <version>-<提交前缀>，且前缀与 commit 一致。
+case "$SOURCE_VERSION" in
+  "${SOURCE_APP_VERSION}-"*) VERSION_COMMIT_SHORT="${SOURCE_VERSION#"${SOURCE_APP_VERSION}-"}" ;;
+  *) VERSION_COMMIT_SHORT="" ;;
+esac
+if [ -z "$VERSION_COMMIT_SHORT" ] || [ "${#VERSION_COMMIT_SHORT}" -lt 7 ] || [ "${#VERSION_COMMIT_SHORT}" -gt 40 ]; then
+  die "RELEASE-INFO release_version（$SOURCE_VERSION）与 version（$SOURCE_APP_VERSION）不一致（应为 <version>-<提交前缀>）"
+fi
+case "$SOURCE_COMMIT" in
+  "$VERSION_COMMIT_SHORT"*) ;;
+  *) die "RELEASE-INFO release_version（$SOURCE_VERSION）与 commit（$SOURCE_COMMIT）不一致" ;;
+esac
 
 MANIFEST_FILE="$PKG_ROOT/images/manifest.env"
 OFFLINE_IMAGE_ARCH="$(env_file_get "$MANIFEST_FILE" IMAGE_ARCH)"

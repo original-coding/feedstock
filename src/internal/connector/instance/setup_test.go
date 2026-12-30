@@ -351,9 +351,11 @@ func TestContainerSetupOneShotDockerCommand(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--rm", "--pull=never", "--network host",
+		"-e FEEDSTOCK_CONNECTOR_BOOTSTRAP=1",
 		"-v " + fixture.DataDir + ":/data",
 		"feedstock-test-connector:0.1.0",
 		"setup --install-dir /data --listen-port 19888",
+		"--mcp-port 19889",
 		"--center-url https://center.example:8443",
 		"--no-install-system-ca",
 	} {
@@ -372,6 +374,39 @@ func TestContainerSetupOneShotDockerCommand(t *testing.T) {
 		t.Errorf("container not started after one-shot setup: %s", logsRaw)
 	}
 	_ = time.Second
+
+	// Saved custom MCP port is forwarded; an explicit user --mcp-port wins.
+	custom := newInstall(t, installSpec{kind: KindContainer, listenPort: 19990, mcpPort: 20010})
+	writeTestFile(t, logPath, "", 0o644)
+	res = runCLIWith(t, opts, "--home", custom.Dir, "setup", "--non-interactive")
+	if res.Code != 0 {
+		t.Fatalf("custom mcp one-shot setup: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	logsRaw, _ = os.ReadFile(logPath)
+	line = ""
+	for _, l := range strings.Split(string(logsRaw), "\n") {
+		if strings.HasPrefix(l, "run ") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "--mcp-port 20010") {
+		t.Errorf("saved custom MCP port not forwarded: %s", line)
+	}
+	writeTestFile(t, logPath, "", 0o644)
+	res = runCLIWith(t, opts, "--home", custom.Dir, "setup", "--non-interactive", "--mcp-port", "20020")
+	if res.Code != 0 {
+		t.Fatalf("override mcp one-shot setup: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+	}
+	logsRaw, _ = os.ReadFile(logPath)
+	line = ""
+	for _, l := range strings.Split(string(logsRaw), "\n") {
+		if strings.HasPrefix(l, "run ") {
+			line = l
+		}
+	}
+	if strings.Count(line, "--mcp-port") != 1 || !strings.Contains(line, "--mcp-port 20020") {
+		t.Errorf("user --mcp-port not respected exactly once: %s", line)
+	}
 }
 
 func TestSetupSyncsMCPPortToInstallEnv(t *testing.T) {

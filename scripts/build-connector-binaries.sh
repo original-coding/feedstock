@@ -16,7 +16,7 @@
 # 行为：
 #   - 使用项目内 Go 工具链（bash scripts/setup-env.sh 准备；FEEDSTOCK_GO_BIN 可覆盖）；
 #   - 以 CGO_ENABLED=0、-trimpath、-s -w、-buildvcs=false 构建；Linux 产物不依赖动态库；
-#   - 提交与发布版本只由 --commit/--version 注入，不嵌入构建目录的 Git VCS 状态（避免 worktree/脏状态干扰）；
+#   - 提交与发布版本只由 --commit/--version 注入，不嵌入构建目录的 Git VCS 状态（避免本地工作树/脏状态干扰）；
 #   - 先构建到临时目录，三个二进制全部成功后才移入输出目录；任一失败非零退出且不留半成品；
 #   - 不修改其他构建/打包脚本，产物不进入 git。
 set -euo pipefail

@@ -200,7 +200,8 @@ func TestGrantListScopeFilters(t *testing.T) {
 		{"subject user bob", "?subject_type=user&subject_id=" + w.bob.UserID.String(), []string{g7.GrantID.String(), g6.GrantID.String(), g5.GrantID.String(), g2.GrantID.String(), g1.GrantID.String()}},
 		{"subject user carol", "?subject_type=user&subject_id=" + w.carol.UserID.String(), []string{mgVault.GrantID.String(), mgAlphaID}},
 		{"resource_type project", "?resource_type=project", []string{mgVault.GrantID.String(), g7.GrantID.String(), g6.GrantID.String(), g4.GrantID.String(), g3.GrantID.String(), g1.GrantID.String(), mgAlphaID}},
-		{"resource project alpha", "?resource_type=project&resource_id=" + w.alpha.ProjectID.String(), []string{g7.GrantID.String(), g3.GrantID.String(), g1.GrantID.String(), mgAlphaID}},
+		// 按项目筛选包含该项目下的文件级授权（g2/g5 为 alpha 内文件级授权）。
+		{"resource project alpha", "?resource_type=project&resource_id=" + w.alpha.ProjectID.String(), []string{g7.GrantID.String(), g5.GrantID.String(), g3.GrantID.String(), g2.GrantID.String(), g1.GrantID.String(), mgAlphaID}},
 		{"resource file fL2", "?resource_type=file&resource_id=" + w.fL2.FileID.String(), []string{g2.GrantID.String()}},
 		{"resource_type file", "?resource_type=file", []string{g5.GrantID.String(), g2.GrantID.String()}},
 		{"resource_id fL1 only", "?resource_id=" + w.fL1.FileID.String(), []string{g5.GrantID.String()}},

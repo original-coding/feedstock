@@ -301,6 +301,32 @@ def test_grant_response_enrichment_is_backward_compatible() -> None:
     assert validate_instance(grant_resolved, {**enriched_grant, "requested_days": 3651})
 
 
+def test_grant_list_resource_filter_semantics_are_documented() -> None:
+    spec = load_yaml(CENTER_SPEC)
+    op = spec["paths"]["/grants/list"]["post"]
+    params = {p["name"]: p for p in op["parameters"]}
+    assert set(params) == {"state", "resource_type", "resource_id", "subject_type", "subject_id", "action"}
+
+    resource_type = params["resource_type"]
+    assert resource_type["schema"]["enum"] == ["project", "file"]
+    assert "resource_id" in resource_type.get("description", "")
+
+    resource_id_desc = params["resource_id"]["description"]
+    # 按项目筛选（resource_type=project 或仅 resource_id）包含项目下文件级授权；
+    # resource_type=file 仅按文件 resource_id 匹配；未指定类型时按 resource_id OR project_id。
+    assert "resource_type=project" in resource_id_desc
+    assert "resource_type=file" in resource_id_desc
+    assert "project_id" in resource_id_desc
+    assert "文件级授权" in resource_id_desc
+    assert "resource_id=该文件" in resource_id_desc
+    assert "未指定 `resource_type`" in resource_id_desc
+    assert "不改变可见范围" in resource_id_desc
+    # 列表描述同样说明按项目筛选包含文件级授权，且不改变权限可见范围。
+    list_desc = op["description"]
+    assert "按项目筛选" in list_desc and "文件级授权" in list_desc
+    assert "不改变权限可见范围" in list_desc
+
+
 def test_connector_name_and_optional_create_request_contract() -> None:
     spec = load_yaml(CENTER_SPEC)
     schemas = spec["components"]["schemas"]

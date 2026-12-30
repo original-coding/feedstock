@@ -69,9 +69,41 @@ const grantScopeSQL = `(
     )
 )`
 
+// resourceFilterCondition 构造资源过滤条件（不改变权限可见范围，仅与范围条件 AND）：
+//   - 仅 resource_type：按资源类型匹配（project/file）；
+//   - resource_type=file + resource_id：仅按文件资源 ID 匹配（不按所属项目）；
+//   - resource_type=project + resource_id：匹配项目级授权（resource_id=项目）以及该项目下的
+//     文件级授权（project_id=项目），即“按项目筛选”包含该项目内文件级授权；
+//   - 仅 resource_id（未指定 resource_type）：按 resource_id 或 project_id 匹配（同样包含
+//     该项目下的文件级授权）。
+func resourceFilterCondition(filter ListFilter, args []any) (string, []any) {
+	cond := "EXISTS (SELECT 1 FROM grant_resources fr WHERE fr.grant_id = g.grant_id"
+	switch {
+	case filter.ResourceType == model.ResourceTypeProject && filter.ResourceID != nil:
+		args = append(args, *filter.ResourceID)
+		idx := len(args)
+		cond += fmt.Sprintf(" AND (fr.project_id = $%d OR (fr.resource_type = 'project' AND fr.resource_id = $%d))", idx, idx)
+	case filter.ResourceType == model.ResourceTypeFile && filter.ResourceID != nil:
+		args = append(args, *filter.ResourceID)
+		cond += fmt.Sprintf(" AND fr.resource_type = 'file' AND fr.resource_id = $%d", len(args))
+	default:
+		if filter.ResourceType != "" {
+			args = append(args, filter.ResourceType)
+			cond += fmt.Sprintf(" AND fr.resource_type = $%d", len(args))
+		}
+		if filter.ResourceID != nil {
+			args = append(args, *filter.ResourceID)
+			idx := len(args)
+			cond += fmt.Sprintf(" AND (fr.resource_id = $%d OR fr.project_id = $%d)", idx, idx)
+		}
+	}
+	return cond + ")", args
+}
+
 // List 实现 POST /grants/list：先惰性持久化到期授权（并写 grant.expire 审计），再按
 // 调用方权限范围与过滤条件（全部 AND）返回授权；按 created_at 倒序、grant_id 倒序。
 // 资源/受益人/创建者名称在查询时按当前记录解析；资源名称仅对调用方当前可查看的资源返回。
+// 按项目筛选（resource_type=project 或仅 resource_id）包含该项目下的文件级授权。
 func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter) ([]Grant, *apperr.Error) {
 	if actor == nil {
 		return nil, apperr.FromCode(apperr.CodeAuthLoginRequired)
@@ -105,16 +137,8 @@ func (s *Service) List(ctx context.Context, actor *model.User, filter ListFilter
 		add("g.subject_id = $%d", *filter.SubjectID)
 	}
 	if filter.ResourceType != "" || filter.ResourceID != nil {
-		cond := "EXISTS (SELECT 1 FROM grant_resources fr WHERE fr.grant_id = g.grant_id"
-		if filter.ResourceType != "" {
-			args = append(args, filter.ResourceType)
-			cond += fmt.Sprintf(" AND fr.resource_type = $%d", len(args))
-		}
-		if filter.ResourceID != nil {
-			args = append(args, *filter.ResourceID)
-			cond += fmt.Sprintf(" AND fr.resource_id = $%d", len(args))
-		}
-		cond += ")"
+		var cond string
+		cond, args = resourceFilterCondition(filter, args)
 		where = append(where, cond)
 	}
 	whereSQL := ""

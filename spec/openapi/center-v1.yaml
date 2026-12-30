@@ -1053,7 +1053,8 @@ paths:
       - bearerAuth: []
       summary: 授权列表
       description: |
-        结果按服务端权限范围过滤（范围不变）；可按状态、资源、主体和动作过滤。
+        结果按服务端权限范围过滤（范围不变）；可按状态、资源、主体和动作过滤（全部 AND）。
+        按项目筛选（`resource_type=project` 或仅传 `resource_id`）时包含该项目下的文件级授权；按文件筛选（`resource_type=file`）仅按文件资源 ID 匹配。资源过滤不改变权限可见范围，只在调用方可见授权中进一步筛选。
         响应 Grant 的 resources/subject 按当前记录解析名称、所有者、密级与受益人显示名，并补充 created_by 与 requested_days；仅对调用方可见的资源返回资源名称/父项目/owner/密级，不可见资源只保留 type/id；不开放按名称枚举用户或资源。
       parameters:
       - name: state
@@ -1075,12 +1076,20 @@ paths:
           enum:
           - project
           - file
+        description: |
+          资源类型过滤。单独使用时仅匹配包含该类型资源的授权行（project 仅项目级资源行；file 仅文件级资源行）。
+          与 resource_id 组合时按 resource_id 说明匹配；不改变调用方权限可见范围。
       - name: resource_id
         in: query
         required: false
         schema:
           type: string
           format: uuid
+        description: |
+          资源 ID 过滤（与 resource_type 为 AND 关系；仅在调用方可见授权中进一步筛选，不改变可见范围）：
+          - `resource_type=project`：按项目 ID 匹配，包含项目级授权（resource_type=project 且 resource_id=该项目）以及该项目下的文件级授权（project_id=该项目）；
+          - `resource_type=file`：仅按文件资源 ID 精确匹配文件级授权（resource_id=该文件），不按所属项目匹配；
+          - 未指定 `resource_type`：按 `grant_resources.resource_id` 或 `grant_resources.project_id` 匹配（resource_id=项目 ID 时同样包含该项目下的文件级授权；resource_id=文件 ID 时匹配该文件级授权）。
       - name: subject_type
         in: query
         required: false

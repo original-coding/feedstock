@@ -1197,12 +1197,20 @@ type ApproveGrantParams struct {
 
 // ListGrantsParams defines parameters for ListGrants.
 type ListGrantsParams struct {
-	State        *ListGrantsParamsState        `form:"state,omitempty" json:"state,omitempty"`
+	State *ListGrantsParamsState `form:"state,omitempty" json:"state,omitempty"`
+
+	// ResourceType 资源类型过滤。单独使用时仅匹配包含该类型资源的授权行（project 仅项目级资源行；file 仅文件级资源行）。
+	// 与 resource_id 组合时按 resource_id 说明匹配；不改变调用方权限可见范围。
 	ResourceType *ListGrantsParamsResourceType `form:"resource_type,omitempty" json:"resource_type,omitempty"`
-	ResourceId   *openapi_types.UUID           `form:"resource_id,omitempty" json:"resource_id,omitempty"`
-	SubjectType  *ListGrantsParamsSubjectType  `form:"subject_type,omitempty" json:"subject_type,omitempty"`
-	SubjectId    *openapi_types.UUID           `form:"subject_id,omitempty" json:"subject_id,omitempty"`
-	Action       *ListGrantsParamsAction       `form:"action,omitempty" json:"action,omitempty"`
+
+	// ResourceId 资源 ID 过滤（与 resource_type 为 AND 关系；仅在调用方可见授权中进一步筛选，不改变可见范围）：
+	// - `resource_type=project`：按项目 ID 匹配，包含项目级授权（resource_type=project 且 resource_id=该项目）以及该项目下的文件级授权（project_id=该项目）；
+	// - `resource_type=file`：仅按文件资源 ID 精确匹配文件级授权（resource_id=该文件），不按所属项目匹配；
+	// - 未指定 `resource_type`：按 `grant_resources.resource_id` 或 `grant_resources.project_id` 匹配（resource_id=项目 ID 时同样包含该项目下的文件级授权；resource_id=文件 ID 时匹配该文件级授权）。
+	ResourceId  *openapi_types.UUID          `form:"resource_id,omitempty" json:"resource_id,omitempty"`
+	SubjectType *ListGrantsParamsSubjectType `form:"subject_type,omitempty" json:"subject_type,omitempty"`
+	SubjectId   *openapi_types.UUID          `form:"subject_id,omitempty" json:"subject_id,omitempty"`
+	Action      *ListGrantsParamsAction      `form:"action,omitempty" json:"action,omitempty"`
 }
 
 // ListGrantsParamsState defines parameters for ListGrants.

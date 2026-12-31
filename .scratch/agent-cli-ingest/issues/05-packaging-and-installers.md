@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: packaging
 Blocked by: 03
@@ -90,4 +90,33 @@ python3 scripts/check-deploy-static.py
 
 ## Comments
 
-（实施后追加：包清单/大小、测试结果、旧残留清理、给 06 的 e2e/静态更新要点。）
+- 实施结果：连接器构建/打包/镜像/安装/升级/卸载/Windows 资产/包门禁全部改为两二进制（`feedstock-connector`、`feedstock-connector-agent`）；独立 SKILL 与旧 agent 工具不再安装/打包/执行，仅在升级/卸载时按“本项目生成”识别清理旧残留。分支 `agent-cli/05-packaging-and-installers`，提交：`68f6180`（打包/安装器/Windows/测试两二进制迁移）、`bb1c67b`（容器 MCP 指南路径断言修正）、`35e777a`（e2e 安装器说明 agent CLI 用法）；最终 HEAD 为 ticket 提交（仅 `.scratch` 变更）。包构建自代码/包输入提交 `35e777a`（发布版本 `0.2.0-35e777a02`，镜像 `feedstock-connector:0.2.0-35e777a02`）。
+- 构建与打包：
+  - `scripts/build-connector-binaries.sh`：只构建两二进制；agent 注入 `agentcli.Version`（同发布版本），主二进制注入 `main.appCommit`；Windows `.exe`；CGO=0/trimpath/strip/buildvcs=false 保持；两产物全部成功后才移入输出目录。
+  - `scripts/package-connector.sh`：`CONNECTOR_PKG_PATHS`/git archive 增 `src/cmd/feedstock-connector-agent`、`src/internal/agentguide`，删旧 cmd；Linux 独立包 **8 文件**、Windows zip **19 文件**（两 exe）；`--smoke` 改为准备临时工作根（`connector.json` + `secrets/pat.txt`，0700/0600）并调用 `feedstock-connector-agent --work-root <root> validate/ingest --request`，不再使用 `--config/--pat-file/FEEDSTOCK_PAT*` 直跑；输出/日志不打印凭据/请求体，输出含敏感模式时直接失败。
+  - `scripts/package-connector-container.sh` + `docker/connector.Dockerfile` + `scripts/connector-container-package-files.txt`：镜像构建并校验两二进制（`--version` 两者均校验），无 Node/npm/源码/非 root/CA 证书保持；宿主两二进制；容器离线包 **11 文件**；Compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}` 保持在包内。
+  - `scripts/check-connector-package.py`：两二进制/两 exe 循环、ELF/PE/可执行/版本/帮助、README/安装器/Windows 脚本断言、禁止项与默认体积上限；新增精确文件数要求 `8/11/19` 与“未预期文件”拒绝，旧二进制/旧工具路径不再被接受。
+- 包清单/大小（`35e777a` 构建，`--rebuild`，旧包已清理）：
+  - Linux 独立包：8 文件；解压内容 13,755,077 B；tar.gz 5,833,212 B，sha256 `4f2f28b3322d2c73bd3ea63d52d02269f8259196e2dbb21e1f2df0972a6d8a78`。
+  - Windows 包：19 文件；解压内容 14,251,930 B；zip 6,009,617 B，sha256 `a393bcaa9401278dd95d66047051590e3460094afe774f99e541dd02140445fe`；两 exe 为 PE/MZ 且均 ≥1 MiB。
+  - 容器离线包：11 文件（8 个 Linux 文件 + `docker/connector-compose.yaml` + `images/manifest.env` + `images/connector.tar`）；内容 128,621,093 B；tar.gz 49,311,245 B，sha256 `e8f87e23ae8fa81e761b5dd1c1eeeb1f93ef5243b77230c32c8cef0e481852dd`；`images/connector.tar` sha256 `c49c75b22d577bc524d0b405a669279f8af6465006b756d0ebaf41665c1bc6db`。
+- 安装器/升级/卸载/旧残留（真实独立包/容器包 + fake 中心，隔离 HOME/XDG/端口/项目）：
+  - `scripts/install-connector.sh`：必需包文件/校验为两二进制；`app/bin` 安装两二进制；CLI 目录安装 `feedstock-connector` + `feedstock-connector-agent`；冲突/归属/`--version`（agent 前缀 `feedstock-connector-agent `）适配；新增 `cleanup_legacy_cli_tools` 仅清理 `--version` 可确认属于本项目的旧 `feedstock-connector-download`/`-ingest`（不删未知文件/目录/符号链接、不提供旧别名、日志不打印旧工具名）；保留 `install.env`/data/身份/PAT/CA/证书/升级语义与旧 `skills`/`download-tmp` 清理；帮助/布局/摘要/下一步/安装信息更新为 agent CLI（`--work-root`）且不再宣传旧工具/SKILL 或全局 CLI ingest/download。
+  - `tests/connector/test-standalone-install.sh`：**通过 191，失败 0**。覆盖首次布局（app/bin 两二进制、CLI 两入口与 `--version`、旧二进制不存在）、`mcp config --json` 新 `download_command`/instructions、MCP 五工具/initialize.instructions/guide/work_root（独立包返回 `<install>/data`）、升级保留 data/身份/PAT/INSTALLED_AT 并清理旧 agent 工具残留、`--reconfigure`、旧 Node 布局升级（停止旧进程、清理 skills/.download-tmp/旧 helper/旧 agent 工具、安装 agent CLI）、宿主系统信任 fake root、卸载（移除两入口/不残留旧工具；多实例共享 CLI/agent 保留，指针非 self 不清 CLI；`--purge-data`）。
+  - `tests/connector/test-container-install.sh`：**通过 114，失败 0**。覆盖 app/bin 两二进制、镜像内两可执行/无旧二进制/无 Node/npm/CA、非 root、host 网络、data 挂载 `/data`、容器环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT=<install>/data`、MCP 五工具/instructions/guide 且 `feedstock_get_ingest_work_root` 返回宿主数据目录（非 `/data`）、`mcp config` 路径映射、升级保留 data/、`--reconfigure` 重建容器、卸载 compose down/保留镜像/data/两入口清理。
+  - `scripts/lib.sh`：`connector_built`/`connector_sources_ready`/`connector_binaries_up_to_date` 改两二进制与两 cmd 目录（含 `agentguide`）；`scripts/e2e-backend.sh`、`scripts/demo-up.sh` 三二进制检查/错误信息/注释改两二进制；`scripts/e2e-installers.sh` 包输入路径增删、`CONNECTOR_TEST_SCRIPTS` 6→5（移除 `test-skill-package.sh`）、说明改两二进制/五工具/agent CLI。
+  - `tests/connector/test-package-content.sh`：**通过 36，失败 0**（Linux 8/Windows 19/容器 11、SHA256SUMS、两二进制 `--version/--help`、两 exe PE、容器 Compose env、体积阈值、README 与禁止项/旧二进制二次断言）。
+  - `tests/connector/test-center-ca-trust.sh`：**通过 72 / 失败 0**（未受影响）。
+- Windows 资产（Linux 静态，无 Windows 实机）：
+  - `install-connector-windows.ps1`：包必需 19 文件、`bineedstock-connector.exe` + `bineedstock-connector-agent.exe`；CLI 目标增加 agent（冲突/归属/版本前缀 `feedstock-connector-agent `）；`Update-App` 复制两 exe；安装后 `Remove-LegacyCliTools` 仅清理版本前缀匹配的旧两工具；保留旧 `skills`/`.download-tmp` 清理与 data/升级/托盘/快捷方式/注册项语义；摘要/安装信息/下一步展示 `feedstock-connector-agent --work-root <data>`，去除“两个 agent 工具/全局 ingest”。
+  - `uninstall-connector-windows.ps1`：兜底清理 helper、agent CLI 与旧两工具（`Test-ManagedAgentTool` 只删可确认属于本项目的文件）；保留 Go 卸载主流程与旧 skills 清理；帮助/描述更新。`feedstock-connector-cli.ps1` 仅更新注释；`feedstock-connector-tray.ps1` 核对无 agent 工具引用、仍启动主二进制，未改。
+  - `src/connector/README.md`：两二进制/布局/agent CLI 用法/MCP 5 工具与 `download` 说明/旧残留清理/安全提示更新；不写自身凭据。
+  - `tests/connector/test-windows-files.sh`：**通过 494，失败 0**（19 文件/两 exe、安装器 agent 目标与旧工具仅清理、卸载器兜底、README 新模型、zip 归档 PE/条目/禁止项、旧变量与旧 `bin\` 路径拒绝）。
+- 静态门禁：
+  - `python3 scripts/check-deploy-static.py`：**OK**（MCP 五工具/instructions 无自身凭据/旧命令、spec 与内嵌契约/示例一致、`configutil.go` agent 下载命令、包文件数 8/11/19、Dockerfile 两二进制、Compose work-root env、Windows/安装器/README 两二进制与旧残留清理）。未再断言 `tests/deploy/**` 的新五工具/新 agent CLI 内容（避免越过 06 范围）；保留“不得硬编码旧统一入口下载命令”检查，06 更新后可在该脚本补增量断言。
+  - `--smoke`：已改为临时 work-root 夹具并做手工等价校验（临时工作根 + `feedstock-connector-agent --work-root ... validate` 退出 0；无效工作根 `ingest` 退出 2 仅输出“当前实例不可用”，不含路径/凭据；`guide` 含“feedstock 数据接入”）；**未在本工作树运行 `package-connector.sh --smoke`**：其依赖本工作树 `tmp/e2e/{e2e-state.json,connector.json}` 并会停止/占用共享开发栈连接器端口 9443，按隔离要求未触碰开发栈/人工验收栈/基线栈。留给 06/08 在隔离 E2E 栈执行并记录。
+- 未运行/延后项（交 06/08）：
+  - `bash scripts/e2e-installers.sh`、`bash scripts/e2e-offline-packages.sh`：本 issue 的 5 个连接器分项测试已逐一通过；其余 Python 部署验证（`tests/deploy/**`、`tests/e2e/**`）仍按旧三二进制/三工具/旧 agent 直跑参数断言，属 06 范围，运行会先失败于旧断言，故延后至 06 更新后执行。
+  - `scripts/seed-demo.py`（仍写“Go 三二进制”等，属 06 范围）；`tests/deploy/{deploy_helpers.py,mcp_checks.py,run_deploy_verification.py,run_offline_package_verification.py}`、`tests/e2e/backend.py`、`tests/connector/README.md`、`tests/deploy/README.md`、`docs/**` 按 06 更新。
+  - Windows 实机安装/升级/卸载/托盘/CA 仍为人工项；本 issue 仅完成 Linux 静态/包门禁与结构校验。
+- 工作树：已合并 `engineering/binary-delivery`（提交时 tip `da57a8f`，`git merge --no-edit` 为 up to date）；未提交到 `main`/集成分支、未推送。

@@ -33,7 +33,7 @@
 - **已确认约束（2026-12-15）**：生产部署中**连接器与中心使用同一组织 CA 签发**；客户端只需信任该 CA（SAN 仍按各自实际访问的域名/IP 配置）。实现生产部署时需确保该 CA 的信任范围覆盖全部访问方（组织内部分发信任，或对外网开放时使用客户端默认信任的正式 CA）。当前版本已提供自签部署 CA 与中心自动签发连接器证书作为快速部署路径，组织 CA 可作为生产模式替换同一流程。
 - **NAT / 内外网访问与证书 SAN 规划**：明确客户端实际访问使用的统一域名或内外网地址；需要时支持多域名与内外网 IP SAN；优先统一域名 + split-horizon DNS 或 NAT 回流，避免公网证书写入内网 IP；同一组织 CA 在内外网的信任分发与证书策略（内网地址/私有域名不写入公网受信任证书）。
 - **连接器取数地址的多网络可达性**：当前 `Connector.fetch_url` 由心跳上报单一 `public_fetch_origin + /v1/files/content`，ticket 只返回该地址；生产 NAT/多网络场景若内外调用方无法共用同一可达地址，需要评估多 fetch 地址/按网络选择等扩展，并同步中心允许的 Web origins（`WEB_ORIGIN` 与证书 SAN）、OAuth 回调、cookie/Origin 校验与连接器 `allowed_origins`。
-- **正式 TLS 与入口**：反向代理/TLS 终止职责、部署 CA 轮换与 CRL/OCSP、NAT/复杂网络（含防火墙、DNS 与证书 SAN 实测）；跨设备真实多机主链路（1 Linux 中心 + 2 Windows 接入/取数）与 TLS 数据链路已于 2026-12-30 验证（当时为 Node 内置运行时 Windows 包）；Go 三二进制 Windows 包需实机复验后再关闭该项。系统信任自动写入成功路径需在可 root/免密 sudo 的主机补测。
+- **正式 TLS 与入口**：反向代理/TLS 终止职责、部署 CA 轮换与 CRL/OCSP、NAT/复杂网络（含防火墙、DNS 与证书 SAN 实测）；跨设备真实多机主链路（1 Linux 中心 + 2 Windows 接入/取数）与 TLS 数据链路已于 2026-12-30 验证（当时为 Node 内置运行时 Windows 包）；Go 两二进制 Windows 包需实机复验后再关闭该项。系统信任自动写入成功路径需在可 root/免密 sudo 的主机补测。
 - **可信代理与真实客户端 IP**：当前审计来源网络记录 TCP 对端 IP（不记录端口），不信任 `X-Forwarded-For`/`Forwarded`/`X-Real-IP`；生产前置反向代理后，如需记录真实客户端 IP，需定义可信代理白名单/转发头信任策略与审计字段口径，并同步测试与文档。
 - **部署形态**：Compose 之外的生产编排/高可用/备份恢复/监控告警/日志轮转等（不属于 MVP 范围）。
 
@@ -66,11 +66,11 @@
 
 ## Agent 接入能力
 
-当前版本已提供连接器内嵌本地 MCP（检索、项目详情、访问申请）、宿主机 agent 下载/接入工具 `feedstock-connector-download`/`feedstock-connector-ingest`（统一入口委托）、独立交付的数据治理 SKILL 与连接器全局 CLI `feedstock-connector`；以下仅保留尚未提供的能力。
+当前版本已提供连接器内嵌本地 MCP（5 工具：检索、项目详情、访问申请，以及只读接入指南/工作根）、宿主机 agent CLI `feedstock-connector-agent`（`guide`/`validate`/`ingest`/`download`，仅 `--work-root` 选择实例）、唯一 agent 接入指南（源 `src/internal/agentguide/guide.md`）与连接器全局 CLI `feedstock-connector`；不再独立分发数据治理 SKILL 包。以下仅保留尚未提供的能力。
 
 ### 数据治理
 
-- 独立的数据治理 CLI（描述符生成/校验/治理质量检查编排；当前由数据治理 SKILL 与全局 CLI 的 `ingest` 覆盖连接器提交与接入）。
+- 独立的数据治理 CLI（描述符生成/校验/治理质量检查编排；当前由 agent 指南、`feedstock-connector-agent validate`/`ingest` 与人类规范 [data-governance.md](data-governance.md) 覆盖接入检查与提交）。
 - 外部 agent 数据治理本地 MCP 服务。
 
 ### 检索能力
@@ -84,10 +84,10 @@
 
 ## 业务系统接入
 
-- 企业微信接入 SKILL。
-- GitLab 接入 SKILL。
-- 禅道接入 SKILL。
-- 更多业务系统接入 SKILL。
+- 企业微信接入适配。
+- GitLab 接入适配。
+- 禅道接入适配。
+- 更多业务系统接入适配。
 
 ## 连接器接入与本地管理
 

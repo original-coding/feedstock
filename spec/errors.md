@@ -72,7 +72,7 @@
 
 ### 3.2 CLI 下载本地错误码与限制
 
-`feedstock-connector-download` 是连接器主机上的 agent 下载工具，不是 HTTP 端点，也不在 MCP 工具列表中；统一入口 `feedstock-connector download` 委托同一实现。失败时以中文诊断写 stderr（`错误：<message>（错误码：<code>[；请求 ID：<request_id>]）`），stdout 不输出结果；agent 工具的错误与帮助不包含运维命令名。退出码：`0` 成功；`1` 运行期/目标/中心/连接器/校验/写入/连接器未运行错误；`2` 用法/配置/PAT/CA 错误。
+`feedstock-connector-agent --work-root <数据目录> download` 是连接器主机上的宿主机 agent CLI 子命令（`feedstock-connector-agent` 的命令面为 `guide`/`validate`/`ingest`/`download`，仅由 `--work-root` 选择实例），不是 HTTP 端点，也不在 MCP 工具列表中；主 CLI `feedstock-connector` 不再提供 `download`/`ingest` 子命令。失败时以中文诊断写 stderr（`错误：<message>（错误码：<code>[；请求 ID：<request_id>]）`），stdout 不输出结果；agent CLI 的错误与帮助不包含运维命令名，也不包含当前实例的 PAT、CA、配置/secrets 路径或已移除参数；实例/认证类错误统一提示“当前实例不可用，请交由运维处理”。退出码：`0` 成功；`1` 运行期/目标/中心/连接器/校验/写入/连接器未运行错误；`2` 用法/输入/实例/配置错误（含工作根不可用、PAT/CA 不可读）。
 
 下载命令使用的错误码分为三类：
 

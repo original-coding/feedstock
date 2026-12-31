@@ -20,7 +20,7 @@ bash scripts/demo-up.sh
 
 1. 停止旧演示连接器、重置 `feedstock` Compose 数据卷（`pgdata`/`center-data`）与 `tmp/demo`；
 2. 构建并启动 Compose 栈（当前仓库代码的 center/embedding/db）；
-3. 准备 Go 连接器：开发工作区调用 `scripts/build-connector-binaries.sh` 构建三二进制到 `tmp/connector-binaries/`，以最小运行镜像（`RUNTIME_IMAGE`，默认 `debian:bookworm-slim`）在 Docker 容器中运行；独立部署用快照内 `docker/connector.Dockerfile` 构建连接器镜像（默认 `<project>-connector:<短提交>`，不要求宿主机 Go/Node；`DEMO_CONNECTOR_MODE=binaries|image` 可显式覆盖）。随后通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
+3. 准备 Go 连接器：开发工作区调用 `scripts/build-connector-binaries.sh` 构建两二进制（`feedstock-connector`、`feedstock-connector-agent`）到 `tmp/connector-binaries/`，以最小运行镜像（`RUNTIME_IMAGE`，默认 `debian:bookworm-slim`）在 Docker 容器中运行；独立部署用快照内 `docker/connector.Dockerfile` 构建连接器镜像（默认 `<project>-connector:<短提交>`，不要求宿主机 Go/Node；`DEMO_CONNECTOR_MODE=binaries|image` 可显式覆盖）。随后通过公开 API 创建固定演示账号、用户组、连接器、12 个项目、授权与审计；
 4. 以 Docker 容器（`--network host`、挂载当前代码/部署根目录同路径，使配置中的证书/存储绝对路径可用；开发演示默认 `feedstock-dev-demo-connector-zhangwei`、`feedstock-dev-demo-connector-wangqiang`）运行 Go 连接器（默认张伟 HTTPS `9443`/MCP `9445`、王强 HTTPS `9444`/MCP `9446`；独立部署默认 HTTPS `9543`/`9544`、MCP `9545`/`9546`）并等待中心显示在线；两个连接器显式分配互不冲突的 MCP 回环端口（否则默认 `listen_port + 1` 会与第二个连接器 HTTPS 端口冲突）；连接器日志用 `docker logs <容器名>` 或 `./demo.sh logs --service connector-zhangwei` 查看；
 5. 做一轮 API 自检（检索可见性、访问状态、下载 hash、待办），写出：
    - `tmp/demo/DEMO-SUMMARY.md`：账号、数据清单与自检结果（可读）；
@@ -131,12 +131,12 @@ foreach ($p in 8443,9443,9444) {
 
 ### 3.1 本地 MCP
 
-演示连接器以 `serve --config` 运行，不是安装实例；每个连接器使用独立的配置目录与 PAT 文件。MCP 地址与 PAT：
+演示连接器以 `serve --config` 运行，不是安装实例；每个连接器使用独立的配置目录（即该实例的宿主数据目录/工作根，含 `connector.json` 与 `secrets/pat.txt`）与 PAT 文件。MCP 地址、PAT 文件与工作根：
 
-| 连接器 | 开发演示地址 | 独立演示地址 | PAT 文件 |
+| 连接器 | 开发演示地址 | 独立演示地址 | PAT 文件 / 工作根 |
 | --- | --- | --- | --- |
-| 张伟 | `http://127.0.0.1:9445/mcp` | `http://127.0.0.1:9545/mcp` | 开发 `tmp/demo/zhangwei/secrets/pat.txt`；独立 `<部署目录>/app/tmp/demo/zhangwei/secrets/pat.txt` |
-| 王强 | `http://127.0.0.1:9446/mcp` | `http://127.0.0.1:9546/mcp` | 开发 `tmp/demo/wangqiang/secrets/pat.txt`；独立 `<部署目录>/app/tmp/demo/wangqiang/secrets/pat.txt` |
+| 张伟 | `http://127.0.0.1:9445/mcp` | `http://127.0.0.1:9545/mcp` | 开发工作根 `tmp/demo/zhangwei`（PAT：`tmp/demo/zhangwei/secrets/pat.txt`）；独立工作根 `<部署目录>/app/tmp/demo/zhangwei`（PAT：`<部署目录>/app/tmp/demo/zhangwei/secrets/pat.txt`） |
+| 王强 | `http://127.0.0.1:9446/mcp` | `http://127.0.0.1:9546/mcp` | 开发工作根 `tmp/demo/wangqiang`（PAT：`tmp/demo/wangqiang/secrets/pat.txt`）；独立工作根 `<部署目录>/app/tmp/demo/wangqiang`（PAT：`<部署目录>/app/tmp/demo/wangqiang/secrets/pat.txt`） |
 
 `demo-info.json` 的 `connectors.<owner>` 也列出 `mcp_url` 与 `pat_file`。客户端配置示例（PAT 从文件读取；不要写入日志/仓库；`Host` 由 URL 自动匹配 `127.0.0.1:<port>`）：
 
@@ -151,7 +151,19 @@ foreach ($p in 8443,9443,9444) {
 }
 ```
 
-`feedstock-connector mcp config --client` 用于已安装实例；演示连接器直接用上面的 URL 与 PAT 文件。本地 MCP 为明文 HTTP 回环，无需测试 CA；浏览器下载仍走连接器 HTTPS，需要信任测试 CA（见 [mcp.md](mcp.md)）。
+`feedstock-connector mcp config --client` 用于已安装实例；演示连接器直接用上面的 URL 与 PAT 文件配置 MCP 客户端。演示连接器的本地 MCP 提供 5 个工具：3 个中心工具（检索/详情/申请）+ 只读 `feedstock_get_ingest_guide`（与 `feedstock-connector-agent guide` 同一份指南）与 `feedstock_get_ingest_work_root`（返回演示宿主配置目录，即上表工作根；演示 raw `serve` 不注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT`，也**不**返回 `/data`）。
+
+演示环境没有安装实例指针与 `install.env`，宿主机 agent CLI 直接以工作根选择演示实例（使用演示连接器自己的 `connector.json`、`secrets/pat.txt` 与 CA；不需要传任何凭据）：
+
+```bash
+# 开发演示（张伟连接器为例；王强用 tmp/demo/wangqiang）
+feedstock-connector-agent --work-root tmp/demo/zhangwei validate --request ./ingest-request.json
+feedstock-connector-agent --work-root tmp/demo/zhangwei ingest --request ./ingest-request.json
+feedstock-connector-agent --work-root tmp/demo/zhangwei download --project-id <uuid> --file-id <uuid> --out ./report.md
+# 独立演示：--work-root <部署目录>/app/tmp/demo/zhangwei
+```
+
+`feedstock_get_ingest_work_root` 返回的值可直接作为上述 `--work-root`；不要把演示连接器当作已安装实例，也不要给 agent CLI 传 `--config`/`--pat`/`--home`（这些旧参数已移除）。本地 MCP 为明文 HTTP 回环，无需测试 CA；浏览器下载仍走连接器 HTTPS，需要信任测试 CA（见 [mcp.md](mcp.md)）。
 
 ## 4. 演示数据一览
 

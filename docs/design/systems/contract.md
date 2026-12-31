@@ -24,7 +24,7 @@
 - 连接器凭据动作：状态上报、接入提交、ticket 核销；不能用于搜索、授权、审批或单独读取原文。
 - 实现期补充（已落定）：`User.is_admin`、`FileDetail.access_status`、审计动作 `project.update`/`file.update`、中心 `GET /api/v1/health`、embedding 内部契约（`spec/openapi/embedding-v1.yaml`，仅内部网络、无认证）以及 `X-Request-Id` 约定；明细见 `spec/README.md` 第 8 节。
 - 部署 CA 与连接器证书签发：公开 `GET /api/v1/ca`、受认证 `POST /api/v1/connectors/certificate/issue`、错误码 `connector.certificate_unavailable`/`connector.certificate_san_not_allowed`、审计动作 `connector.certificate_issue` 与证书请求/响应 schema（[ADR-0011](../../adr/0011-deployment-ca-and-connector-enrollment.md)、[spec/README.md](../../../spec/README.md) 第 8 节）。
-- 本地 MCP：连接器内嵌 HTTP 回环 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、Host 白名单、连接器 PAT、无需 CA）的协议契约位于 `spec/mcp/`；三工具（检索/项目详情/访问申请）、`mcp.*` 错误与安全边界；下载由宿主机 agent 工具 `feedstock-connector-download`（统一入口委托）完成，不属于 MCP 工具。MCP 只复用中心现有 API，不新增中心端点、权限或审计动作（[ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)）；面向 Web 的人读名称增补（`GrantResource`/`GrantSubject`、`Connector.name`、检索/详情 `connector_name`/`connector_owner`、审计显示名与 `actor_username` 过滤）是向后兼容的可选响应字段与查询参数，见 [spec/README.md](../../../spec/README.md) 第 8 节。
+- 本地 MCP：连接器内嵌 HTTP 回环 `POST /mcp`（无状态 Streamable HTTP、仅 loopback、Host 白名单、连接器 PAT、无需 CA）的协议契约位于 `spec/mcp/`；五工具（检索/项目详情/访问申请 3 个中心工具 + 只读接入指南/工作根 2 个本地工具，后者使用最小包络）、`mcp.*` 错误（含 `mcp.work_root_unavailable`）、工作根解析与安全边界；下载由宿主机 agent CLI `feedstock-connector-agent --work-root <数据目录> download` 完成，不属于 MCP 工具；数据接入/更新由同一 agent CLI 的 `validate`/`ingest` 完成，唯一 agent 指南由 CLI `guide` 与 MCP `feedstock_get_ingest_guide` 共用（[ADR-0016](../../adr/0016-agent-cli-and-mcp-ingest-guide.md)，取代 [ADR-0013](../../adr/0013-connector-hosted-local-mcp.md)/[ADR-0014](../../adr/0014-agent-cli-boundary.md) 的相关决策）。MCP 只复用中心现有 API，不新增中心端点、权限或审计动作；面向 Web 的人读名称增补（`GrantResource`/`GrantSubject`、`Connector.name`、检索/详情 `connector_name`/`connector_owner`、审计显示名与 `actor_username` 过滤）是向后兼容的可选响应字段与查询参数，见 [spec/README.md](../../../spec/README.md) 第 8 节。
 
 详见 [ADR-0006](../../adr/0006-contract-and-descriptor-scope.md) 和 [ADR-0005](../../adr/0005-fetch-audit-and-connector-credentials.md)。
 
@@ -60,7 +60,7 @@ MVP 检索结果和接入快照至少要让调用方完成定位和取数：
 | --- | --- | --- |
 | schema/OpenAPI 有效性 | `scripts/contract-check.sh`（`openapi-spec-validator` + `jsonschema` 2020-12） | 无错误；引用可解析；正/负例符合预期 |
 | 生成客户端 | `src/sdk/` 生成命令 + `scripts/contract-check.sh` 无漂移与编译检查 | Go `go build ./...`、TypeScript `tsc --noEmit` 通过；重新生成不产生 diff |
-| 跨语言 hash | 在中心（`go test ./src/core/canonical/`）、连接器（`go test ./src/internal/connector/...`）和 Python 契约测试中运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
+| 跨语言 hash | 在中心（`go test ./src/core/canonical/`）、连接器（`go test ./src/internal/connector/...`、`./src/internal/agentcli/...`）和 Python 契约测试中运行同一组固定向量 | 相同规范化输入得到相同 hash；请求时间、请求 ID、文件顺序等不影响结果 |
 | 正向/反向请求 | 契约测试（`tests/contract/`） | 合法示例通过；空文件列表、L3/L4、错误字段、错误 hash 等被拒绝 |
 | 错误语义 | 契约测试 | 状态码和错误码稳定；错误体不泄露敏感信息；`X-Request-Id` 回显并用于 problem |
 | 连接器凭据动作 | 三类主体（网页用户、PAT、连接器凭据）的动作矩阵测试 | 连接器凭据不能搜索/授权/审批或单独取原文；未授权动作被拒绝 |
@@ -72,7 +72,7 @@ MVP 不做跨版本兼容验收；只验证当前 v1 契约本身。
 ## 6. 当前待验证与遗留
 
 - 真实业务语料（L5）上的检索质量验收与默认参数重标定；当前结论基于合成演示/挑战/留出集与 EcomRetrieval 公开集。
-- 部署 CA/证书运维：跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收覆盖（当时为 Node 内置运行时包；Go 三二进制 Windows 包待实机复验）；系统信任自动写入成功路径、CRL/OCSP、部署 CA 轮换、反向代理/TLS 终止与 NAT/复杂网络验收仍待完成。
+- 部署 CA/证书运维：跨设备真实多机主链路与 TLS 数据链路已由 2026-12-30 三设备验收覆盖（当时为 Node 内置运行时包；Go 两二进制 Windows 包待实机复验）；系统信任自动写入成功路径、CRL/OCSP、部署 CA 轮换、反向代理/TLS 终止与 NAT/复杂网络验收仍待完成。
 - 描述符长期字段扩展和稳定版之后的兼容策略以后另行设计。
 - 系统配置 API 待业务规则明确后补契约。
-- 连接器内嵌本地 MCP 契约位于 `spec/mcp/`（独立 HTTP 回环端口，HTTPS 端口不提供 `/mcp`）；不支持 `2026-07-28` 无握手修订，不提供 stdio、远端 MCP 或远端下载交付；数据治理 MCP/检索 CLI 不在当前契约范围。
+- 连接器内嵌本地 MCP 契约位于 `spec/mcp/`（独立 HTTP 回环端口，HTTPS 端口不提供 `/mcp`）；不支持 `2026-07-28` 无握手修订，不提供 stdio、远端 MCP 或远端下载交付；治理写操作/检索 CLI 不在当前契约范围（MCP 仅提供只读接入指南与工作根）。

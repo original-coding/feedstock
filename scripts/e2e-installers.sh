@@ -387,6 +387,15 @@ connector_pkg_compatible() {
   return 0
 }
 
+# 包必须由当前 HEAD 构建（RELEASE-INFO.commit = HEAD），避免 Linux/Windows 来自不同提交
+# （例如连接器测试仅重建了 Linux 包，留下旧提交的 Windows zip）。
+connector_pkg_at_head() {
+  local commit head
+  commit="$(connector_pkg_commit "$1")"
+  head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$commit" ] && [ -n "$head" ] && [ "$commit" = "$head" ]
+}
+
 redact_test_tail() {
   sed -E \
     -e 's/fspat_[A-Za-z0-9_-]+/<redacted>/g' \
@@ -451,13 +460,14 @@ build_connector_package() {
   if [ "$NO_BUILD" -eq 1 ]; then
     [ -s "$linux" ] && [ -s "$win" ] || die "--no-build 需要已有 tmp/connector-package/feedstock-connector-<发布版本>-linux-x86_64.tar.gz 与 feedstock-connector-<发布版本>-windows-x64.zip；请先运行 scripts/package-connector.sh"
     connector_pkg_compatible "$linux" || die "--no-build 复用的连接器包与当前 HEAD 的安装相关源码/文档不一致；请先运行 scripts/package-connector.sh 重新构建（或去掉 --no-build）"
-    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（与当前 HEAD 安装相关源码一致）"
+    connector_pkg_at_head "$linux" && connector_pkg_at_head "$win" || die "--no-build 复用的 Linux/Windows 连接器包必须都由当前 HEAD 构建（RELEASE-INFO.commit 与 HEAD 一致）；请先运行 scripts/package-connector.sh --rebuild"
+    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（当前 HEAD，安装相关源码一致）"
     return 0
   fi
   local need_build=0
   if [ "$REBUILD_CONNECTOR" -eq 1 ] || [ ! -s "$linux" ] || [ ! -s "$win" ]; then
     need_build=1
-  elif ! connector_pkg_compatible "$linux"; then
+  elif ! connector_pkg_compatible "$linux" || ! connector_pkg_at_head "$linux" || ! connector_pkg_at_head "$win"; then
     need_build=1
   fi
   if [ "$need_build" -eq 1 ]; then

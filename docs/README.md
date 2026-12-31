@@ -39,9 +39,9 @@
 - [数据治理规范](data-governance.md)：人类/所有者完整规范——项目/文件描述符、命名与摘要写作、密级与 discoverability、敏感信息边界、全量快照接入、检查清单与复核流程；精简 agent 接入指南由 `feedstock-connector-agent guide` 与 MCP `feedstock_get_ingest_guide` 提供（唯一来源 `src/internal/agentguide/guide.md`），离线预检用 `feedstock-connector-agent validate --request <file>`。
 - [中心 Linux 交互式部署与离线镜像包](center-install.md)：离线镜像安装/更新包（Web 嵌入二进制、运行镜像无 Node）、安装器、非交互参数、部署 CA/组织 CA、连接器证书签发开关、初始密码与 `center.sh`。
 - [连接器终端配置（setup）](connector-setup.md)：Go 实现的交互/非交互配置、引导模式、CA 指纹核对与系统信任、账户与所有权、PAT 文件、自动签发/已有证书、安装后的全局 CLI 用法、SAN 限制与 Windows 说明。
-- [连接器 Linux 容器化安装与升级](connector-container.md)：Go 两二进制最小离线镜像包、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`feedstock-connector-agent` 的 `ingest` 任务临时目录与路径改写、`download`/`mcp config`/`ca` 与卸载、旧 agent 工具与 skills 残留清理。
+- [连接器 Linux 容器化安装与升级](connector-container.md)：Go 两二进制最小离线镜像包、安装/升级/`--reconfigure`/形态切换拒绝、全局 CLI 与指针/PATH、host 网络、持久化数据目录、`connector.sh` 命令面、`feedstock-connector-agent` 的 `ingest` 任务临时目录与路径改写、`download`/`mcp config`/`ca` 与卸载、旧 agent 工具残留与旧 `skills` 清理（升级清理 `<data>/skills`、卸载清理 `<install>/skills`）。
 - [Windows 连接器托盘后台应用设计](design/windows-connector-tray.md)：per-user 托盘、安装/更新/卸载脚本、实例控制入口、全局 CLI helper/转发与指针/PATH、`data\` 布局、启动项与验收边界。
-- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：实机验收步骤（两 `.exe` 包/编码/`RELEASE-INFO`/`SHA256SUMS`、安装/升级、旧 Node 同目录升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载、旧 agent 工具/skills 残留清理）与记录模板；2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）；当前 Go 两二进制 Windows 包的实机安装/CA 信任/接入/取数与其余清单项待逐项复验，复验前不宣称 Go 版 Windows 主链路或全清单已实机通过。
+- [Windows 连接器人工验收清单](windows-connector-acceptance.md)：实机验收步骤（两 `.exe` 包/编码/`RELEASE-INFO`/`SHA256SUMS`、安装/升级、旧 Node 同目录升级、全局 CLI 与冲突、指针 ACL、托盘、多实例与卸载、旧 agent 工具残留与升级旧 `skills` 残留清理）与记录模板；2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）；当前 Go 两二进制 Windows 包的实机安装/CA 信任/接入/取数与其余清单项待逐项复验，复验前不宣称 Go 版 Windows 主链路或全清单已实机通过。
 - [语义检索召回率评测](semantic-recall.md)：8 通道加权 RRF 的纯 live API 评测（`./demo.sh eval`）：项目级 Recall@1/3/5/10、strict@5、MRR、nDCG@10、候选 Recall@100、反例、权重/k/floors 参数扫描、公开集与真实语料扩展。
 - [语义检索评测查询集](../tests/semantic-recall/README.md)：演示/挑战/留出查询集、冻结门禁与运行方式。
 - [测试 CA 材料](../docker/certs/README.md)：仓库跟踪的固定测试 CA（安装一次、长期有效；仅本机开发/演示用）。

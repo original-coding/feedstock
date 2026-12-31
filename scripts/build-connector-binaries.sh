@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建连接器交付的三个 Go 二进制：feedstock-connector、feedstock-connector-download、feedstock-connector-ingest。
+# 构建连接器交付的两个 Go 二进制：feedstock-connector（运行时/运维/全局 CLI）与 feedstock-connector-agent（宿主机 agent CLI）。
 #
 # 用法：
 #   bash scripts/build-connector-binaries.sh [--out-dir <目录>] [--goos <linux|windows>] [--goarch <amd64|arm64>] [--version <发布版本>] [--commit <完整 commit>]
@@ -8,7 +8,7 @@
 #   --out-dir <目录>   输出目录（默认 tmp/connector-binaries；相对路径按当前工作目录解析）
 #   --goos <系统>      目标系统：linux 或 windows（默认按构建主机推断）；windows 产物带 .exe 后缀
 #   --goarch <架构>    目标架构：amd64 或 arm64（默认按构建主机推断）
-#   --version <版本>   发布版本，注入两个 agent 工具的 agentcli.Version；默认 <应用版本>-<commit 前 9 位>，
+#   --version <版本>   发布版本，注入 feedstock-connector-agent 的 agentcli.Version；默认 <应用版本>-<commit 前 9 位>，
 #                      应用版本取自 src/cmd/feedstock-connector/VERSION
 #   --commit <commit>  完整 40 位 commit，注入主二进制 main.appCommit；默认当前 HEAD
 #   -h, --help         显示本帮助
@@ -17,7 +17,7 @@
 #   - 使用项目内 Go 工具链（bash scripts/setup-env.sh 准备；FEEDSTOCK_GO_BIN 可覆盖）；
 #   - 以 CGO_ENABLED=0、-trimpath、-s -w、-buildvcs=false 构建；Linux 产物不依赖动态库；
 #   - 提交与发布版本只由 --commit/--version 注入，不嵌入构建目录的 Git VCS 状态（避免本地工作树/脏状态干扰）；
-#   - 先构建到临时目录，三个二进制全部成功后才移入输出目录；任一失败非零退出且不留半成品；
+#   - 先构建到临时目录，两个二进制全部成功后才移入输出目录；任一失败非零退出且不留半成品；
 #   - 不修改其他构建/打包脚本，产物不进入 git。
 set -euo pipefail
 
@@ -124,7 +124,7 @@ if [ ! -x "$GO_BIN" ]; then
 fi
 [ -n "$GO_BIN" ] || build_error "未找到 Go 工具链（先运行 bash scripts/setup-env.sh，或设置 FEEDSTOCK_GO_BIN）"
 
-for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+for name in feedstock-connector feedstock-connector-agent; do
   [ -d "$ROOT/src/cmd/$name" ] || build_error "缺少源码目录: src/cmd/$name"
 done
 
@@ -158,13 +158,11 @@ build_one() {
 
 build_one feedstock-connector "$STAGE_DIR/feedstock-connector$SUFFIX" \
   "-s -w -X main.appCommit=$COMMIT"
-build_one feedstock-connector-download "$STAGE_DIR/feedstock-connector-download$SUFFIX" \
-  "-s -w -X github.com/original-coding/feedstock/src/internal/agentcli.Version=$VERSION"
-build_one feedstock-connector-ingest "$STAGE_DIR/feedstock-connector-ingest$SUFFIX" \
+build_one feedstock-connector-agent "$STAGE_DIR/feedstock-connector-agent$SUFFIX" \
   "-s -w -X github.com/original-coding/feedstock/src/internal/agentcli.Version=$VERSION"
 
-# 三个产物全部构建成功后再移入输出目录，避免失败时留下半成品。
-for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+# 两个产物全部构建成功后再移入输出目录，避免失败时留下半成品。
+for name in feedstock-connector feedstock-connector-agent; do
   mv -f "$STAGE_DIR/$name$SUFFIX" "$OUT_DIR/$name$SUFFIX" \
     || build_error "无法写入输出文件: $OUT_DIR/$name$SUFFIX"
   chmod 0755 "$OUT_DIR/$name$SUFFIX" \
@@ -175,5 +173,4 @@ printf '连接器二进制已生成（%s/%s，发布版本 %s，commit %s）:\n'
   "$GOOS" "$GOARCH" "$VERSION" "$COMMIT"
 printf '  %s\n' \
   "$OUT_DIR/feedstock-connector$SUFFIX" \
-  "$OUT_DIR/feedstock-connector-download$SUFFIX" \
-  "$OUT_DIR/feedstock-connector-ingest$SUFFIX"
+  "$OUT_DIR/feedstock-connector-agent$SUFFIX"

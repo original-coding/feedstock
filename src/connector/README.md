@@ -1,6 +1,6 @@
 # feedstock 连接器安装包
 
-本目录是连接器发布包的打包资产来源。发布包只包含三个 Go 二进制、安装/启动引导脚本、最小说明、配置示例与完整性校验文件，不包含源码、测试、构建脚本、实现文档或 Node 运行时。完整文档在仓库的 `docs/connector.md`、`docs/connector-setup.md`、`docs/connector-container.md`、`docs/mcp.md`。
+本目录是连接器发布包的打包资产来源。发布包只包含两个 Go 二进制、安装/启动引导脚本、最小说明、配置示例与完整性校验文件，不包含源码、测试、构建脚本、实现文档或 Node 运行时。完整文档在仓库的 `docs/connector.md`、`docs/connector-setup.md`、`docs/connector-container.md`、`docs/mcp.md`。
 
 ## 交付形态
 
@@ -16,11 +16,12 @@
 sha256sum -c SHA256SUMS
 ```
 
-三个二进制分工：
+两个二进制分工：
 
 - `feedstock-connector`：连接器服务（`serve`）、终端配置（`setup`）、全局 CLI、实例控制入口与 CA 命令；
-- `feedstock-connector-download`：agent 文件下载工具；
-- `feedstock-connector-ingest`：agent 数据接入工具。
+- `feedstock-connector-agent`：宿主机 agent CLI，提供 `guide`、`validate`、`ingest`、`download`，只通过 `--work-root <数据目录>` 选择当前实例。
+
+`feedstock-connector` 不提供 `ingest`/`download` 子命令；`feedstock-connector-agent` 不接收凭据或配置参数，也不读取当前实例指针或 `install.env`。工作根是实例的数据目录（含 `connector.json` 与 `secrets/pat.txt`）；容器实例使用宿主侧数据目录，agent CLI 会按配置中的 `/data` 视图自动映射并在接入时准备 `.ingest-tmp`。
 
 ## 安装与升级
 
@@ -45,6 +46,7 @@ Windows（解压后运行）：
 - 升级：解压新包后对原安装目录重跑 `install-connector.sh`（Windows 重跑 `install-connector-windows.cmd`）。默认保留 `data/` 与连接器身份、PAT、证书与存储，只替换程序与入口；未加 `--reconfigure`/`-Reconfigure` 时不重新运行 setup。
 - 变更监听端口或 MCP 端口需要同时使用 `--reconfigure`/`-Reconfigure`。
 - 部署 CA 系统信任由安装器在宿主侧处理；显式跳过请传 `--no-trust-system-ca`/`-NoTrustSystemCa`，需要时随时可运行 `feedstock-connector ca trust`。
+- 升级/卸载会清理旧版 agent 工具、旧 `skills` 与 `.download-tmp` 残留，不提供旧命令别名。
 - 安装器不打印密码、PAT、连接器凭据、ticket 或私钥。
 
 ## 安装后布局
@@ -53,7 +55,7 @@ Linux（独立包与容器包共用 `<安装目录>/connector.sh` 控制入口�
 
 ```text
 <安装目录>/
-  app/bin/                      feedstock-connector、feedstock-connector-download、feedstock-connector-ingest
+  app/bin/                      feedstock-connector、feedstock-connector-agent
   app/docker/connector-compose.yaml   仅容器包
   data/                         connector.json、secrets/、storage/（容器包挂载到 /data）
   connector.sh                  实例控制入口
@@ -62,7 +64,7 @@ Linux（独立包与容器包共用 `<安装目录>/connector.sh` 控制入口�
   .run/                         pid（独立包按需创建）
 ```
 
-容器包另有 `connector.env`（运行期 Compose 变量，0600）与 `install-info.txt`。Windows 安装目录为 `app\bin\*.exe`、`app\feedstock-connector-tray.*`、`connector.cmd/.ps1`、`data\`、`logs\`、`install.env`、`install-info.txt`；全局 CLI 为 `feedstock-connector.cmd` 及其辅助脚本与 `feedstock-connector-cli.exe`。
+容器包另有 `connector.env`（运行期 Compose 变量，0600）与 `install-info.txt`。Windows 安装目录为 `app\bin\*.exe`、`app\feedstock-connector-tray.*`、`connector.cmd/.ps1`、`data\`、`logs\`、`install.env`、`install-info.txt`；全局 CLI 为 `feedstock-connector.cmd` 及其辅助脚本与 `feedstock-connector-cli.exe`，agent CLI 为同目录的 `feedstock-connector-agent.exe`。
 
 全局 CLI 在 Linux 默认安装到 root 的 `/usr/local/bin` 或普通用户的 `$HOME/.local/bin`（`--cli-dir` 覆盖）；Windows 优先用户 PATH 中的可写目录，否则安装到 `<安装目录>\bin` 并追加用户 PATH。当前实例指针位于 Linux `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`、Windows `%LOCALAPPDATA%\feedstock-connector\current`。
 
@@ -77,15 +79,22 @@ feedstock-connector setup [setup 参数...]
 feedstock-connector mcp config [--client | --json]
 feedstock-connector ca download [--out <文件>] [--force] [--json]
 feedstock-connector ca trust [--yes] [--json]
-feedstock-connector download --project-id <uuid> --file-id <uuid> --out <文件>
-feedstock-connector ingest --request <请求 JSON | ->
 feedstock-connector use <安装目录>
 feedstock-connector uninstall [--purge-data] [--yes]
 ```
 
 `<安装目录>/connector.sh ...` 提供相同的实例控制命令；直接调用时 `start`/`restart` 支持 `--timeout <秒>`。`--home <安装目录>` 可临时选择其他实例，不修改当前实例指针。
 
-`feedstock-connector-download` 与 `feedstock-connector-ingest` 是 agent 工具，分别接收 `--project-id/--file-id/--out [--force] [--json]` 与 `--request <文件|->`，都支持 `--home <安装目录>`。
+agent CLI（宿主机执行；仅 `--work-root` 选择实例，不接收凭据/配置参数）：
+
+```bash
+feedstock-connector-agent --work-root <数据目录> guide
+feedstock-connector-agent --work-root <数据目录> validate --request <请求 JSON | ->
+feedstock-connector-agent --work-root <数据目录> ingest --request <请求 JSON | ->
+feedstock-connector-agent --work-root <数据目录> download --project-id <uuid> --file-id <uuid> --out <文件> [--force] [--json]
+```
+
+`guide` 输出唯一一份精简接入指南；`validate` 离线预检，`ingest` 自动预检后提交；`download` 按中心 ticket 直连连接器取数并原子落盘。工作根缺失/不可用时 agent CLI 仅给出通用实例不可用提示，不输出自身凭据或配置路径。
 
 ## MCP 配置
 
@@ -95,7 +104,7 @@ feedstock-connector uninstall [--purge-data] [--yes]
 feedstock-connector mcp config --client
 ```
 
-该输出包含连接器 PAT（按设计仅在此命令输出中展示），请勿写入公开日志或分享给他人。MCP 只提供检索、项目详情与访问申请；原文下载请使用 `feedstock-connector-download`。
+该输出包含连接器 PAT（按设计仅在此命令输出中展示），请勿写入公开日志或分享给他人。MCP 提供 5 个工具：`feedstock_search_projects`（检索）、`feedstock_get_project`（项目详情）、`feedstock_request_access`（访问申请）、`feedstock_get_ingest_guide`（feedstock 数据接入指南）与 `feedstock_get_ingest_work_root`（当前实例工作根）。MCP 不提供下载工具、不返回原文；原文下载使用宿主机 `feedstock-connector-agent` 的 `download` 子命令，并传入 `feedstock_get_ingest_work_root` 返回的工作根。
 
 ## 卸载
 
@@ -105,7 +114,7 @@ feedstock-connector uninstall --yes               # 非交互确认，仍保留 
 feedstock-connector uninstall --purge-data --yes  # 同时删除安装目录内的 data/
 ```
 
-容器形态卸载只停止并移除容器，不删除卷与已加载镜像；Windows 也可运行安装目录内的 `uninstall-connector-windows.cmd`（支持 `-PurgeData`、`-Yes`）。仅当当前实例指针指向本安装时才清理本项目全局 CLI、agent 工具与指针；指针指向其他安装或缺失/无效时保守保留并提示。数据目录位于安装目录之外时拒绝自动清除。
+容器形态卸载只停止并移除容器，不删除卷与已加载镜像；Windows 也可运行安装目录内的 `uninstall-connector-windows.cmd`（支持 `-PurgeData`、`-Yes`）。仅当当前实例指针指向本安装时才清理本项目全局 CLI、agent CLI 与指针；指针指向其他安装或缺失/无效时保守保留并提示。数据目录位于安装目录之外时拒绝自动清除。
 
 ## 安全提示
 

@@ -2,9 +2,11 @@
 """部署/安装器静态门禁（不启动 Docker、不访问网络）。
 
 覆盖交付路径上的静态漂移：
-  1. `spec/mcp/server.json` 的下载命令与 Go 内嵌契约/CLI/MCP 示例/部署断言一致；
-  2. 连接器包（Linux 独立/容器/Windows）只含 Go 三二进制、薄入口、安装器、RELEASE-INFO 与 SHA256SUMS，
-     不含 Node/旧 helper/旧 BUILD-INFO/.download-tmp 等；容器镜像运行阶段无 Node、非 root、直接二进制入口；
+  1. `spec/mcp/server.json` 的五工具与 `initialize.instructions`（feedstock 数据接入/guide+root/agent CLI）
+     与 Go 内嵌契约/CLI/MCP 示例一致，且不含自身凭据、CA、旧二进制或旧下载命令；
+  2. 连接器包（Linux 独立 8/容器 11/Windows 19 文件）只含 Go 两二进制（feedstock-connector、
+     feedstock-connector-agent）、薄入口、安装器、RELEASE-INFO 与 SHA256SUMS，不含 Node/旧 helper/
+     旧 BUILD-INFO/.download-tmp 等；容器镜像运行阶段无 Node、非 root、直接二进制入口与 work-root 注入；
   3. 生成的 `center.sh info` 可读取版本/额外 SAN；
   4. 中心 Web 嵌入、最小运行镜像与离线镜像唯一安装路径。
 
@@ -23,8 +25,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER_SPEC = ROOT / "spec" / "mcp" / "server.json"
 MANIFEST = ROOT / "scripts" / "connector-container-package-files.txt"
-DOWNLOAD_RE = re.compile(
-    r"feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <[^>\s]+>"
+AGENT_DOWNLOAD_COMMAND = (
+    "feedstock-connector-agent --work-root <data> download --project-id <uuid> --file-id <uuid> --out <path>"
+)
+MCP_TOOLS = [
+    "feedstock_search_projects",
+    "feedstock_get_project",
+    "feedstock_request_access",
+    "feedstock_get_ingest_guide",
+    "feedstock_get_ingest_work_root",
+]
+MCP_REQUIRED_INSTRUCTION_TOKENS = (
+    "feedstock 数据接入",
+    "feedstock_get_ingest_guide",
+    "feedstock_get_ingest_work_root",
+    "feedstock-connector-agent",
+    "guide",
+    "validate",
+    "ingest",
+    "download",
+)
+MCP_FORBIDDEN_INSTRUCTION_RE = re.compile(
+    r"feedstock-connector-download|feedstock-connector-ingest|feedstock-connector download|"
+    r"ca trust|FEEDSTOCK_PAT|secrets/pat\.txt|connector\.json|install\.env|ca_cert_file|tls\.key|"
+    r"--pat-file|--pat\b|--config\b|--home\b|\bPAT\b|\bCA\b|无需\s*CA"
 )
 
 
@@ -46,38 +70,50 @@ def require_contains(path: str, needle: str, label: str) -> None:
 def check_mcp_download_command() -> str:
     spec = json.loads(SERVER_SPEC.read_text(encoding="utf-8"))
     instructions = spec["initialize_result"]["instructions"]
-    match = DOWNLOAD_RE.search(instructions)
-    if not match:
-        fail("spec/mcp/server.json initialize_result.instructions 缺少 feedstock-connector-download 命令")
-    command = match.group(0)
-    if "feedstock-connector download --project-id" in instructions:
-        fail("spec/mcp/server.json initialize_result.instructions 仍包含旧统一入口下载命令")
+    for token in MCP_REQUIRED_INSTRUCTION_TOKENS:
+        if token not in instructions:
+            fail(f"spec/mcp/server.json initialize_result.instructions 缺少 {token!r}")
+    forbidden = MCP_FORBIDDEN_INSTRUCTION_RE.search(instructions)
+    if forbidden:
+        fail(f"spec/mcp/server.json initialize_result.instructions 含禁止的自身凭据/旧命令内容: {forbidden.group(0)!r}")
+    tools_spec = json.loads((ROOT / "spec" / "mcp" / "tools.json").read_text(encoding="utf-8"))
+    names = [tool.get("name") for tool in tools_spec.get("tools", [])]
+    if names != MCP_TOOLS:
+        fail(f"spec/mcp/tools.json 工具顺序应为 {MCP_TOOLS}，实际 {names}")
     # Go 连接器内嵌契约副本必须与 spec 一致；说明文字/下载命令在 Go 内嵌契约与 CLI 中同步。
-    embedded_spec = ROOT / "src" / "internal" / "connector" / "mcp" / "contract" / "server.json"
-    if not embedded_spec.is_file():
-        fail("缺少 Go 内嵌 MCP 契约副本 src/internal/connector/mcp/contract/server.json")
-    if json.loads(embedded_spec.read_text(encoding="utf-8")) != spec:
-        fail("src/internal/connector/mcp/contract/server.json 与 spec/mcp/server.json 不一致")
-    for path in (
-        "src/internal/connector/mcp/contract/server.json",
-        "src/internal/connector/instance/configutil.go",
-        "spec/mcp/examples/initialize.result.json",
+    for rel, spec_path in (
+        ("src/internal/connector/mcp/contract/server.json", SERVER_SPEC),
+        ("src/internal/connector/mcp/contract/tools.json", ROOT / "spec" / "mcp" / "tools.json"),
     ):
-        require_contains(path, command, "下载指引")
+        embedded_spec = ROOT / rel
+        if not embedded_spec.is_file():
+            fail(f"缺少 Go 内嵌 MCP 契约副本 {rel}")
+        if json.loads(embedded_spec.read_text(encoding="utf-8")) != json.loads(spec_path.read_text(encoding="utf-8")):
+            fail(f"{rel} 与 spec/mcp 契约不一致")
+    example = json.loads((ROOT / "spec" / "mcp" / "examples" / "initialize.result.json").read_text(encoding="utf-8"))
+    if example.get("result", {}).get("instructions") != instructions:
+        fail("spec/mcp/examples/initialize.result.json 的 instructions 与 spec/mcp/server.json 不一致")
+    require_contains("src/internal/connector/instance/configutil.go", AGENT_DOWNLOAD_COMMAND, "agent CLI 下载命令")
+    for path in ("src/internal/connector/instance/configutil.go", "src/internal/connector/instance/help.go"):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        if "feedstock-connector-agent" not in text:
+            fail(f"{path} 未指向 feedstock-connector-agent")
+        if re.search(r"feedstock-connector-(?:download|ingest)|feedstock-connector (?:ingest|download)(?!-agent)", text):
+            fail(f"{path} 仍包含旧 agent 工具/旧主 CLI 命令引用")
+    # 部署验证脚本不得硬编码旧统一入口下载命令；新五工具/本地工具断言由 tests/deploy 与 06 同步。
     for path in ("tests/deploy/mcp_checks.py", "tests/deploy/run_deploy_verification.py"):
         text = (ROOT / path).read_text(encoding="utf-8")
         if "feedstock-connector download --project-id" in text:
             fail(f"{path} 仍硬编码旧下载命令；应从 spec 派生")
-    ok("MCP 下载命令与 Go 内嵌契约/CLI/MCP 示例/部署断言一致")
-    return command
+    ok("MCP 五工具、initialize.instructions 与 Go 内嵌契约/CLI/MCP 示例/agent CLI 下载命令一致")
+    return AGENT_DOWNLOAD_COMMAND
 
 
 CONNECTOR_LINUX_FILES = {
     "install-connector.sh",
     "connector.sh",
     "feedstock-connector",
-    "feedstock-connector-download",
-    "feedstock-connector-ingest",
+    "feedstock-connector-agent",
     "config.example.json",
     "README.md",
     "RELEASE-INFO",
@@ -97,8 +133,7 @@ CONNECTOR_WINDOWS_FILES = {
     "feedstock-connector-tray.cmd", "feedstock-connector-tray.ps1",
     "feedstock-connector.ico",
     "bin/feedstock-connector.exe",
-    "bin/feedstock-connector-download.exe",
-    "bin/feedstock-connector-ingest.exe",
+    "bin/feedstock-connector-agent.exe",
     "config.example.json",
     "README.md",
     "RELEASE-INFO",
@@ -122,7 +157,12 @@ def check_package_manifest() -> None:
         )
     for path in ("scripts/package-connector-container.sh", "tests/deploy/run_offline_package_verification.py"):
         require_contains(path, "connector-container-package-files.txt", "共享包清单")
-    ok("连接器容器包清单精确为 12 文件（Linux 9 + Compose + manifest + 镜像）且被打包/门禁共享")
+    if len(CONNECTOR_LINUX_FILES) != 8 or len(CONNECTOR_CONTAINER_FILES) != 11 or len(CONNECTOR_WINDOWS_FILES) != 19:
+        fail(
+            "连接器包文件数应为 Linux 8 / 容器 11 / Windows 19，实际 "
+            f"{len(CONNECTOR_LINUX_FILES)}/{len(CONNECTOR_CONTAINER_FILES)}/{len(CONNECTOR_WINDOWS_FILES)}"
+        )
+    ok("连接器包文件数精确为 Linux 8 / 容器 11 / Windows 19，容器清单被打包/门禁共享")
 
 
 def check_bash_compatibility() -> None:
@@ -318,7 +358,7 @@ def check_center_binary_delivery() -> None:
 
 
 def check_connector_binary_delivery() -> None:
-    """连接器 Go 三二进制交付静态门禁：包脚本/镜像/薄入口/Windows 模板/无旧 Node 运行依赖。"""
+    """连接器 Go 两二进制交付静态门禁：包脚本/镜像/薄入口/Windows 模板/旧残留清理/无旧 Node 运行依赖。"""
     for legacy in (
         "docker/connector-entrypoint.sh",
         "scripts/connector-control.sh",
@@ -364,17 +404,22 @@ def check_connector_binary_delivery() -> None:
     pkg_script = (ROOT / "scripts" / "package-connector.sh").read_text(encoding="utf-8")
     for needle in (
         "build-connector-binaries.sh", "src/cmd/feedstock-connector/VERSION",
+        "src/cmd/feedstock-connector-agent", "src/internal/agentguide",
         "RELEASE-INFO", "SHA256SUMS", "check-connector-package.py",
         "git -C \"$ROOT\" archive", "src/connector/connector.sh",
         "src/connector/README.md", "src/connector/config.example.json",
+        "feedstock-connector-agent", "--work-root", "validate --request", "ingest --request",
     ):
         if needle not in pkg_script:
             fail(f"scripts/package-connector.sh 缺少 {needle!r}")
+    if re.search(r"feedstock-connector-(?:download|ingest)", pkg_script):
+        fail("scripts/package-connector.sh 仍引用旧 agent 工具")
     container_script = (ROOT / "scripts" / "package-connector-container.sh").read_text(encoding="utf-8")
     for needle in (
         "build-connector-binaries.sh", "connector-container-package-files.txt",
         "docker save", "images/manifest.env", "RELEASE-INFO", "SHA256SUMS",
         "check-connector-package.py", "git -C \"$ROOT\" archive",
+        "feedstock-connector-agent",
     ):
         if needle not in container_script:
             fail(f"scripts/package-connector-container.sh 缺少 {needle!r}")
@@ -389,8 +434,8 @@ def check_connector_binary_delivery() -> None:
         ("FROM ${RUNTIME_IMAGE} AS runtime", "最小运行阶段"),
         ("go build", "Go 构建"),
         ("/out/feedstock-connector ", "主二进制构建"),
-        ("/out/feedstock-connector-download", "下载工具构建"),
-        ("/out/feedstock-connector-ingest", "接入工具构建"),
+        ("/out/feedstock-connector-agent", "agent CLI 构建"),
+        ("COPY --from=build /out/feedstock-connector-agent /app/bin/feedstock-connector-agent", "agent CLI 复制到镜像"),
         ("ARG RUNTIME_IMAGE=debian:bookworm-slim", "运行基础镜像"),
         ("ca-certificates", "CA 证书"),
         ("USER 10001:10001", "非 root 运行用户"),
@@ -407,6 +452,8 @@ def check_connector_binary_delivery() -> None:
         fail("docker/connector.Dockerfile 运行阶段不应包含 Node/npm/源码/外置资源")
     if re.search(r"\bnode\b|\bnpm\b|node:|package\.json|NODE_IMAGE|package\.mjs|verify-package|BUILD-INFO", dockerfile.split("# ---------- 阶段 1：", 1)[0]):
         fail("docker/connector.Dockerfile 头部注释不应残留 Node 构建参数")
+    if re.search(r"feedstock-connector-(?:download|ingest)", dockerfile):
+        fail("docker/connector.Dockerfile 仍引用旧 agent 工具")
     if re.search(r"package\.mjs|verify-package|BUILD-INFO|NODE_IMAGE|npm\s+(?:run|install|ci)", dockerfile):
         fail("docker/connector.Dockerfile 不应引用旧 Node 构建入口")
 
@@ -420,6 +467,7 @@ def check_connector_binary_delivery() -> None:
         ("stop_grace_period: 30s", "停止宽限"),
         ("healthcheck:", "健康检查"),
         ('test: ["CMD", "/app/bin/feedstock-connector", "health", "--config", "/data/connector.json"]', "Go health 探测"),
+        ("FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}", "MCP 工作根宿主目录注入"),
     ):
         if needle not in compose:
             fail(f"docker/connector-compose.yaml 缺少 {label}（{needle!r}）")
@@ -475,10 +523,13 @@ def check_connector_binary_delivery() -> None:
                                          "$LASTEXITCODE", "uninstall")),
         ("feedstock-connector.ps1", ("feedstock-connector.exe", "$LASTEXITCODE")),
         ("install-connector-windows.ps1", ("RELEASE-INFO", "SHA256SUMS", "feedstock-connector.exe",
+                                           "bin\\feedstock-connector-agent.exe", "feedstock-connector-cli.exe",
+                                           "feedstock-connector-tray.ps1", "feedstock-connector-agent ",
                                            "feedstock-connector-download.exe", "feedstock-connector-ingest.exe",
-                                           "feedstock-connector-cli.exe", "feedstock-connector-tray.ps1",
-                                           "TrustSystemCa", "NoTrustSystemCa", "PurgeData")),
-        ("uninstall-connector-windows.ps1", ("PurgeData", "-Yes", "feedstock-connector-cli.exe")),
+                                           "TrustSystemCa", "NoTrustSystemCa", "PurgeData", "Remove-LegacyCliTools")),
+        ("uninstall-connector-windows.ps1", ("PurgeData", "-Yes", "feedstock-connector-cli.exe",
+                                             "feedstock-connector-agent.exe", "feedstock-connector-download.exe",
+                                             "feedstock-connector-ingest.exe", "Test-ManagedAgentTool")),
         ("feedstock-connector-tray.ps1", ("feedstock-connector", "feedstock-connector-tray")),
     ):
         text = win_text(name)
@@ -513,7 +564,31 @@ def check_connector_binary_delivery() -> None:
         if m:
             fail(f"{path} 仍引用旧连接器包/Node 资产: {m.group(0)!r}")
 
-    ok("连接器 Go 三二进制包/镜像/薄入口/Windows 模板与旧引用静态检查通过")
+    if re.search(r"bin[\\/]feedstock-connector-(?:download|ingest)\.exe", win_text("install-connector-windows.ps1")):
+        fail("install-connector-windows.ps1 不应再安装旧 agent 工具（仅允许清理旧残留）")
+
+    # Linux 安装器：安装两个二进制并清理旧残留，不再安装/暴露旧工具。
+    installer = (ROOT / "scripts" / "install-connector.sh").read_text(encoding="utf-8")
+    for needle, label in (
+        ("feedstock-connector-agent", "agent CLI 安装"),
+        ("cleanup_legacy_cli_tools", "旧 agent 工具清理"),
+        ("feedstock-connector-agent --work-root", "agent CLI 下一步提示"),
+    ):
+        if needle not in installer:
+            fail(f"scripts/install-connector.sh 缺少 {label}（{needle!r}）")
+    if re.search(r"（status[^）]*ingest|setup / ingest|/ ingest / download", installer):
+        fail("scripts/install-connector.sh 仍把 ingest/download 宣传为全局 CLI 子命令")
+
+    # 连接器包 README 只描述两二进制/新 agent CLI 与新 MCP 工具，不写自身凭据。
+    readme = (ROOT / "src" / "connector" / "README.md").read_text(encoding="utf-8")
+    for needle in ("feedstock-connector-agent", "--work-root", "feedstock_get_ingest_guide",
+                   "feedstock_get_ingest_work_root", "5 个工具", "guide", "validate", "ingest", "download"):
+        if needle not in readme:
+            fail(f"src/connector/README.md 缺少 {needle!r}")
+    if re.search(r"feedstock-connector-(?:download|ingest)", readme):
+        fail("src/connector/README.md 仍引用旧 agent 工具")
+
+    ok("连接器 Go 两二进制包/镜像/薄入口/Windows 模板/安装器/README 与旧引用静态检查通过")
 
 
 def main() -> int:

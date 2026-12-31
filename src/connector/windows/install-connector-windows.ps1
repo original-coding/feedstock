@@ -3,7 +3,7 @@
 # 连接器 HTTPS 默认端口 9045；本地 MCP 另监听 127.0.0.1:<MCP_PORT>（默认连接器端口 + 1，即 9046）。
 # 只做引导与 OS 必需动作（目录/端口/文件/PATH/快捷方式/注册项/托盘/自删除安全）；setup、CA 信任、
 # 实例控制与卸载逻辑由 app\bin\feedstock-connector.exe 承担；全局 CLI 为
-# feedstock-connector.cmd + feedstock-connector-cli.ps1 + feedstock-connector-cli.exe 与两个 agent 工具。
+# feedstock-connector.cmd + feedstock-connector-cli.ps1 + feedstock-connector-cli.exe 与 agent CLI（feedstock-connector-agent.exe）。
 # 首次/重配 setup 以 FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 调用二进制（传 --install-dir/--listen-port/--mcp-port/
 # --no-install-system-ca），宿主系统信任由安装器随后调用 ca trust 处理。
 # 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。
@@ -33,8 +33,9 @@ $DefaultPort = '9045'
 $GlobalCliCmdName = 'feedstock-connector.cmd'
 $GlobalCliHelperName = 'feedstock-connector-cli.ps1'
 $GlobalCliBinaryName = 'feedstock-connector-cli.exe'
-$AgentDownloadName = 'feedstock-connector-download.exe'
-$AgentIngestName = 'feedstock-connector-ingest.exe'
+$AgentName = 'feedstock-connector-agent.exe'
+# 旧版 agent 工具仅用于安装/升级后的残留清理，不安装、不提供命令入口。
+$LegacyAgentNames = @('feedstock-connector-download.exe', 'feedstock-connector-ingest.exe')
 
 function Write-ErrorLine {
   param([string]$Message)
@@ -204,7 +205,7 @@ function Test-PackageIntegrity {
     'feedstock-connector-cli.cmd', 'feedstock-connector-cli.ps1',
     'feedstock-connector-tray.cmd', 'feedstock-connector-tray.ps1',
     'feedstock-connector.ico',
-    'bin\feedstock-connector.exe', 'bin\feedstock-connector-download.exe', 'bin\feedstock-connector-ingest.exe',
+    'bin\feedstock-connector.exe', 'bin\feedstock-connector-agent.exe',
     'config.example.json', 'README.md'
   )
   foreach ($rel in $required) {
@@ -417,8 +418,7 @@ function Resolve-CliConflicts {
     @{ Path = (Join-Path $CliDir $GlobalCliCmdName); Kind = 'marker'; Prefix = ''; Label = '全局 CLI 主文件' },
     @{ Path = (Join-Path $CliDir $GlobalCliHelperName); Kind = 'marker'; Prefix = ''; Label = '全局 CLI 辅助脚本' },
     @{ Path = (Join-Path $CliDir $GlobalCliBinaryName); Kind = 'exe'; Prefix = 'feedstock-connector '; Label = '全局 CLI 可执行文件' },
-    @{ Path = (Join-Path $CliDir $AgentDownloadName); Kind = 'exe'; Prefix = 'feedstock-connector-download '; Label = 'agent 下载工具' },
-    @{ Path = (Join-Path $CliDir $AgentIngestName); Kind = 'exe'; Prefix = 'feedstock-connector-ingest '; Label = 'agent 接入工具' }
+    @{ Path = (Join-Path $CliDir $AgentName); Kind = 'exe'; Prefix = 'feedstock-connector-agent '; Label = 'agent CLI' }
   )
   $blocked = @()
   foreach ($t in $targets) {
@@ -433,11 +433,11 @@ function Resolve-CliConflicts {
   if ($AllowOverwrite) { return }
   $paths = @($blocked | ForEach-Object { $_.Path })
   if (-not (Test-Interactive)) {
-    Write-ErrorLine ("错误：全局 CLI/agent 工具目标位置存在非本项目文件：" + ($paths -join '；'))
+    Write-ErrorLine ("错误：全局 CLI/agent CLI 命令目标位置存在非本项目文件：" + ($paths -join '；'))
     Write-ErrorLine "下一步：改用 -CliDir <目录> 安装到其他位置，或确认覆盖后加 -ForceCli 重试。"
     exit 3
   }
-  $replace = Read-Confirm ("以下同名文件不是本项目生成的全局 CLI/agent 工具：" + ($paths -join '；') + "。是否清空并替换？") $false
+  $replace = Read-Confirm ("以下同名文件不是本项目生成的全局 CLI/agent CLI 命令：" + ($paths -join '；') + "。是否清空并替换？") $false
   if (-not $replace) {
     Write-ErrorLine ("已取消安装，未修改目标文件：" + ($paths -join '；'))
     Write-ErrorLine "下一步：可改用 -CliDir <目录> 安装到其他位置，或使用 -ForceCli 显式覆盖。"
@@ -729,7 +729,7 @@ function Update-App {
   $oldApp = Join-Path $InstallDir ('.app.old.' + [Guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path (Join-Path $newApp 'bin') | Out-Null
   try {
-    foreach ($name in @('feedstock-connector.exe', 'feedstock-connector-download.exe', 'feedstock-connector-ingest.exe')) {
+    foreach ($name in @('feedstock-connector.exe', 'feedstock-connector-agent.exe')) {
       Copy-Item -LiteralPath (Join-Path $PackageDir ('bin\' + $name)) -Destination (Join-Path $newApp ('bin\' + $name)) -Force
     }
     foreach ($name in @('feedstock-connector.cmd', 'feedstock-connector.ps1', 'feedstock-connector-tray.cmd', 'feedstock-connector-tray.ps1', 'feedstock-connector.ico')) {
@@ -760,6 +760,22 @@ function Remove-LegacyArtifacts {
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
     foreach ($stale in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.skills.new.*' -or $_.Name -like '.skills.old.*' -or $_.Name -like '.app.new.*' -or $_.Name -like '.app.old.*' })) {
       Remove-Item -LiteralPath $stale.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
+function Remove-LegacyCliTools {
+  param([string]$CliDir)
+  if ([string]::IsNullOrWhiteSpace($CliDir)) { return }
+  foreach ($name in $LegacyAgentNames) {
+    $path = Join-Path $CliDir $name
+    $item = Get-ItemIfExists $path
+    if ($null -eq $item -or $item.PSIsContainer) { continue }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+    $prefix = [System.IO.Path]::GetFileNameWithoutExtension($name) + ' '
+    $line = Get-VersionLine $path
+    if ($line.StartsWith($prefix, [System.StringComparison]::Ordinal)) {
+      try { Remove-Item -LiteralPath $path -Force -ErrorAction Stop } catch {}
     }
   }
 }
@@ -1260,17 +1276,16 @@ try {
   if ($trust.State -eq 'trusted' -or $trust.State -eq 'installed') { Write-Host ('系统信任: ' + $trust.Summary) }
   else { Write-Host ('提示：系统信任: ' + $trust.Summary) -ForegroundColor Yellow }
 
-  # 11. 安装全局 CLI（.cmd/.ps1/helper exe/agent 工具）+ 记录 + PATH。
+  # 11. 安装全局 CLI（.cmd/.ps1/helper exe/agent CLI）+ 清理旧版 agent 工具 + 记录 + PATH。
   $cliCmdPath = Join-Path $resolvedCliDir $GlobalCliCmdName
   $cliHelperPath = Join-Path $resolvedCliDir $GlobalCliHelperName
   $cliBinaryPath = Join-Path $resolvedCliDir $GlobalCliBinaryName
-  $downloadToolPath = Join-Path $resolvedCliDir $AgentDownloadName
-  $ingestToolPath = Join-Path $resolvedCliDir $AgentIngestName
+  $agentPath = Join-Path $resolvedCliDir $AgentName
   Write-Utf8Atomic -Path $cliCmdPath -Content $cliCmdSource -WithBom $false
   Write-Utf8Atomic -Path $cliHelperPath -Content $cliPs1Source -WithBom $true
   Copy-FileAtomic -Source (Join-Path $PackageDir 'bin\feedstock-connector.exe') -Destination $cliBinaryPath
-  Copy-FileAtomic -Source (Join-Path $PackageDir 'bin\feedstock-connector-download.exe') -Destination $downloadToolPath
-  Copy-FileAtomic -Source (Join-Path $PackageDir 'bin\feedstock-connector-ingest.exe') -Destination $ingestToolPath
+  Copy-FileAtomic -Source (Join-Path $PackageDir 'bin\feedstock-connector-agent.exe') -Destination $agentPath
+  Remove-LegacyCliTools -CliDir $resolvedCliDir
   if ((Get-TargetState -Path $cliCmdPath -Kind 'marker') -ne 'managed') { throw "全局 CLI 主文件写入后缺少所有权 marker：$cliCmdPath" }
   if ((Get-TargetState -Path $cliHelperPath -Kind 'marker') -ne 'managed') { throw "全局 CLI 辅助脚本写入后缺少所有权 marker：$cliHelperPath" }
   $pathResult = Add-CliDirToUserPath -CliDir $resolvedCliDir
@@ -1366,7 +1381,8 @@ try {
     ('托盘程序:     ' + $TrayScript),
     '卸载命令:     feedstock-connector uninstall（或 uninstall-connector-windows.cmd -PurgeData -Yes）',
     '卸载参数:     交互模式会询问是否清除数据（默认保留）；-PurgeData 配合 -Yes 非交互删除；-Yes 跳过交互确认',
-    '常用命令:     feedstock-connector status / start / stop / restart / logs / setup / ingest',
+    '常用命令:     feedstock-connector status / start / stop / restart / logs / setup / mcp config / ca',
+    ('agent CLI:    feedstock-connector-agent --work-root ' + $DataDir + ' guide | validate | ingest | download'),
     ('版本:         ' + $releaseVersion),
     ('应用版本:     ' + $appVersion),
     ('Commit:       ' + $commit),
@@ -1410,6 +1426,7 @@ try {
   if ($needSetup) { Write-Host '  Setup:        已完成' } else { Write-Host '  Setup:        保留现有配置' }
   Write-Host ('  托盘:         ' + $trayNotice)
   Write-Host '  下一步:       feedstock-connector status'
+  Write-Host ('  agent CLI:    feedstock-connector-agent --work-root ' + $DataDir + ' guide')
   Write-Host '  卸载:         feedstock-connector uninstall（交互模式询问是否清除数据，默认保留 data\）'
 
   if ((-not $NoPrompt) -and $interactive) {

@@ -2,7 +2,7 @@
 # rem feedstock-connector-managed: v1 （与 .cmd 的 rem marker 等价，便于统一的 marker 子串检测）
 # feedstock 连接器全局 CLI（Windows）薄转发脚本。
 # 由安装器安装为 PATH 目录中的 feedstock-connector.cmd + feedstock-connector-cli.ps1 +
-# feedstock-connector-cli.exe（Go 主二进制副本）与两个 agent 工具。
+# feedstock-connector-cli.exe（Go 主二进制副本）与 agent CLI（feedstock-connector-agent.exe）。
 # 本脚本只定位同目录的 feedstock-connector-cli.exe 并转发全部参数与退出码；
 # 实例选择/校验/命令逻辑全部在 Go 二进制中实现，不读取配置、PAT 或私钥。
 # 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。

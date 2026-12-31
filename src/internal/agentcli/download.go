@@ -18,152 +18,223 @@ import (
 
 const maxDownloadBytes int64 = 1024 * 1024 * 1024
 
-const downloadHelp = `用法:
-  feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--home <安装目录>]
-  feedstock-connector-download --config <connector.json> --project-id <uuid> --file-id <uuid> --out <目标文件路径> [--force] [--json] [--pat <令牌> | --pat-file <文件>]
+func downloadHelp() string {
+	return `用法: feedstock-connector-agent download --work-root <目录> --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]
 
-下载已获授权的文件到本机指定路径。读取连接器部署配置与数据源账户 PAT，经中心校验并申请一次性 ticket，
-直连连接器取数，校验 SHA-256 后原子写入目标。目标已存在且未加 --force、目标是目录或不是普通文件时失败；
-失败不清理旧目标。
+下载已获授权的文件到本机指定路径。经中心校验并申请一次性 ticket 后直连连接器取数，校验 SHA-256 后原子写入目标。
+目标已存在且未加 --force、目标是目录或不是普通文件时失败；失败不清理旧目标。download 不执行预检。
 
 选项:
+  --work-root <目录>   当前连接器实例的宿主机数据目录（必填）
   --project-id <uuid>  项目 ID（必填）
   --file-id <uuid>     文件 ID（必填）
   --out <路径>         目标文件路径（必填；相对路径按当前工作目录解析，父目录自动创建）
   --force              覆盖已存在的目标文件（仅替换目标本身，不写穿符号链接）
   --json               以 JSON 输出（stdout 仅 JSON）：file_id、project_id、path、bytes、sha256、content_hash
-  --home <安装目录>    临时选择已安装实例（默认使用当前实例指针或默认安装目录；PAT 取自实例数据目录）
-  --config <路径>      未安装直跑：直接使用 connector.json，不读取实例状态
-  --pat <令牌>         未安装直跑：直接提供 PAT（优先于 --pat-file 与环境变量）
-  --pat-file <路径>    未安装直跑：从文件读取 PAT（须为可读普通文件，内容为单个令牌）
   --help, -h           显示本帮助
   --version            显示版本
 
-说明:
-  - 已安装实例模式（--home 或默认实例）只读实例的 connector.json 与 secrets/pat.txt，不接受 --pat/--pat-file，
-    也不读取 FEEDSTOCK_PAT/FEEDSTOCK_PAT_FILE；--config 与 --home 不能同时使用。
-  - 未安装直跑模式（--config）按优先级读取 PAT：--pat > --pat-file > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE；
-    四者均缺失时退出 2，且不会读取配置文件目录下的 secrets/pat.txt。
-  - 直跑模式的相对 ca_cert_file 按配置文件所在目录解析；未配置 local_api_url 时使用 https://127.0.0.1:<listen_port>。
-  - 只写 --out；不写连接器安装目录、data/、配置或日志。
-  - 只读部署配置与 PAT；不输出 PAT、连接器凭据或 ticket。
-  - 需要连接器正在运行；不可用时请交由运维处理。
-`
+示例:
+  feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out ./report.md
+  feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out ./report.md --force --json
 
-type downloadOptions struct {
-	home       string
-	homeSet    bool
-	config     string
-	configSet  bool
-	pat        string
-	patSet     bool
-	patFile    string
-	patFileSet bool
-	projectID  string
-	fileID     string
-	out        string
-	force      bool
-	json       bool
-	help       bool
-	version    bool
+说明:
+  - 只写 --out；不写工作根或其他位置（容器形态下不复制源文件）。
+  - 输出不包含实例自身凭据、证书或 ticket。
+  - 需要连接器正在运行；实例不可用时请交由运维处理。
+
+退出码:
+  0 成功；1 下载/业务/API/网络失败；2 用法/输入/实例/配置错误
+`
 }
 
-func parseDownloadArgs(args []string) (*downloadOptions, *Failure) {
-	opts := &downloadOptions{}
+type downloadOptions struct {
+	workRoot    string
+	workRootSet bool
+	projectID   string
+	fileID      string
+	out         string
+	force       bool
+	json        bool
+}
+
+func (a *agent) runDownload(g globalOptions, args []string) int {
+	opts := &downloadOptions{workRoot: g.workRoot, workRootSet: g.workRootSet}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case arg == "--help" || arg == "-h":
-			opts.help = true
+			fmt.Fprint(a.stdout, downloadHelp())
+			return 0
 		case arg == "--version":
-			opts.version = true
+			return a.printVersion()
 		case arg == "--force":
 			opts.force = true
 		case arg == "--json":
 			opts.json = true
-		case arg == "--home":
-			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "--") || args[i+1] == "" {
-				return nil, usageFailure("--home 需要一个安装目录参数", "运行 feedstock-connector-download --help 查看用法。")
+		case arg == "--work-root" || strings.HasPrefix(arg, "--work-root="):
+			value, next, fail := takeValue(args, i, "work-root", "download")
+			if fail != nil {
+				return a.fail(fail)
 			}
-			opts.home = args[i+1]
-			opts.homeSet = true
-			i++
-		case strings.HasPrefix(arg, "--home="):
-			opts.home = strings.TrimPrefix(arg, "--home=")
-			if opts.home == "" {
-				return nil, usageFailure("--home 不能为空", "运行 feedstock-connector-download --help 查看用法。")
+			if fail := checkWorkRootArgument(value); fail != nil {
+				return a.fail(fail)
 			}
-			opts.homeSet = true
-		case arg == "--config" || strings.HasPrefix(arg, "--config="):
-			value, next, err := takeValue(args, i, "config")
-			if err != nil {
-				return nil, err
+			if opts.workRootSet {
+				return a.fail(usageFailure("重复参数：--work-root", helpHint("download")))
 			}
-			opts.config = value
-			opts.configSet = true
-			i = next
-		case arg == "--pat" || strings.HasPrefix(arg, "--pat="):
-			value, next, err := takeValue(args, i, "pat")
-			if err != nil {
-				return nil, err
-			}
-			opts.pat = value
-			opts.patSet = true
-			i = next
-		case arg == "--pat-file" || strings.HasPrefix(arg, "--pat-file="):
-			value, next, err := takeValue(args, i, "pat-file")
-			if err != nil {
-				return nil, err
-			}
-			opts.patFile = value
-			opts.patFileSet = true
+			opts.workRoot = value
+			opts.workRootSet = true
 			i = next
 		case arg == "--project-id" || strings.HasPrefix(arg, "--project-id="):
-			value, next, err := takeValue(args, i, "project-id")
-			if err != nil {
-				return nil, err
+			value, next, fail := takeValue(args, i, "project-id", "download")
+			if fail != nil {
+				return a.fail(fail)
 			}
 			opts.projectID = value
 			i = next
 		case arg == "--file-id" || strings.HasPrefix(arg, "--file-id="):
-			value, next, err := takeValue(args, i, "file-id")
-			if err != nil {
-				return nil, err
+			value, next, fail := takeValue(args, i, "file-id", "download")
+			if fail != nil {
+				return a.fail(fail)
 			}
 			opts.fileID = value
 			i = next
 		case arg == "--out" || strings.HasPrefix(arg, "--out="):
-			value, next, err := takeValue(args, i, "out")
-			if err != nil {
-				return nil, err
+			value, next, fail := takeValue(args, i, "out", "download")
+			if fail != nil {
+				return a.fail(fail)
 			}
 			opts.out = value
 			i = next
+		case arg == "--":
+			return a.fail(positionalFailure("download"))
 		case strings.HasPrefix(arg, "-"):
-			return nil, usageFailure("download 未知参数："+arg, "运行 feedstock-connector-download --help 查看用法。")
+			return a.fail(unknownParamFailure("download"))
 		default:
-			return nil, usageFailure("download 不接受位置参数："+arg, "运行 feedstock-connector-download --help 查看用法。")
+			return a.fail(positionalFailure("download"))
 		}
 	}
-	if fail := validateModeFlags("download", opts.configSet, opts.homeSet, opts.patSet, opts.patFileSet); fail != nil {
-		return nil, fail
+	if opts.projectID == "" {
+		return a.fail(usageFailure("download 需要 --project-id <uuid>", helpHint("download")))
 	}
-	return opts, nil
-}
+	if opts.fileID == "" {
+		return a.fail(usageFailure("download 需要 --file-id <uuid>", helpHint("download")))
+	}
+	if opts.out == "" {
+		return a.fail(usageFailure("download 需要 --out <目标文件路径>", helpHint("download")))
+	}
+	if !opts.workRootSet || opts.workRoot == "" {
+		return a.fail(usageFailure("download 需要 --work-root <目录>", helpHint("download")))
+	}
+	if !isUUID(opts.projectID) {
+		return a.fail(usageFailure("--project-id 必须是 UUID", helpHint("download")))
+	}
+	if !isUUID(opts.fileID) {
+		return a.fail(usageFailure("--file-id 必须是 UUID", helpHint("download")))
+	}
+	projectID := strings.ToLower(opts.projectID)
+	fileID := strings.ToLower(opts.fileID)
+	target, fail := validateOutValue(opts.out)
+	if fail != nil {
+		return a.fail(fail)
+	}
+	if fail := inspectTarget(target, opts.force); fail != nil {
+		return a.fail(fail)
+	}
 
-func takeValue(args []string, index int, flag string) (string, int, *Failure) {
-	arg := args[index]
-	if eq := strings.Index(arg, "="); eq >= 0 {
-		value := arg[eq+1:]
-		if value == "" {
-			return "", index, usageFailure("--"+flag+" 需要一个非空值", "运行 feedstock-connector-download --help 查看用法。")
+	loaded, fail := loadWorkRoot(opts.workRoot)
+	if fail != nil {
+		return a.fail(fail)
+	}
+	a.redactor.addOwnSecrets(loaded)
+
+	jsonClient, err := newHTTPClient(loaded.CAPEM, centerTimeoutMS, centerTimeoutMS)
+	if err != nil {
+		return a.fail(instanceUnavailableFailure())
+	}
+	fetchClient, err := newHTTPClient(loaded.CAPEM, 0, connectorHeaderTimeout)
+	if err != nil {
+		return a.fail(instanceUnavailableFailure())
+	}
+	requestID := generateRequestID()
+	ctx := context.Background()
+
+	detailURL, err := makeCenterURL(loaded.Config.CenterURL, "/api/v1/projects/detail", map[string]string{"project_id": projectID})
+	if err != nil {
+		return a.fail(instanceUnavailableFailure())
+	}
+	detailCtx, cancel := context.WithTimeout(ctx, centerTimeoutMS)
+	detailRes, err := postCenterJSON(detailCtx, jsonClient, detailURL, loaded.PAT, requestID)
+	cancel()
+	if err != nil {
+		return a.fail(failureFromTransport("center", err, requestID))
+	}
+	if detailRes.RequestID != "" {
+		requestID = detailRes.RequestID
+	}
+	if detailRes.Status != 200 {
+		return a.fail(failureFromResponse(detailRes, "center"))
+	}
+	var detail detailResponse
+	if err := json.Unmarshal(detailRes.Body, &detail); err != nil || !isUUID(detail.ProjectID) || detail.Files == nil {
+		return a.fail(invalidResponseFailure("center", requestID))
+	}
+	if !strings.EqualFold(detail.ProjectID, projectID) {
+		return a.fail(invalidResponseFailure("center", requestID))
+	}
+	found := false
+	for _, f := range detail.Files {
+		if isUUID(f.FileID) && strings.EqualFold(f.FileID, fileID) {
+			if f.Path == "" {
+				return a.fail(invalidResponseFailure("center", requestID))
+			}
+			found = true
+			break
 		}
-		return value, index, nil
 	}
-	if index+1 >= len(args) || strings.HasPrefix(args[index+1], "--") {
-		return "", index, usageFailure("--"+flag+" 需要一个值", "运行 feedstock-connector-download --help 查看用法。")
+	if !found {
+		return a.fail(serverFailure("文件不存在或不属于该项目，或当前账户无权查看", nextStepForProblem("resource.not_found"), "resource.not_found", requestID))
 	}
-	return args[index+1], index + 1, nil
+
+	ticketURL, err := makeCenterURL(loaded.Config.CenterURL, "/api/v1/files/fetch-ticket", map[string]string{"file_id": fileID})
+	if err != nil {
+		return a.fail(instanceUnavailableFailure())
+	}
+	ticketCtx, cancel := context.WithTimeout(ctx, centerTimeoutMS)
+	ticketRes, err := postCenterJSON(ticketCtx, jsonClient, ticketURL, loaded.PAT, requestID)
+	cancel()
+	if err != nil {
+		return a.fail(failureFromTransport("center", err, requestID))
+	}
+	if ticketRes.RequestID != "" {
+		requestID = ticketRes.RequestID
+	}
+	if ticketRes.Status != 200 {
+		return a.fail(failureFromResponse(ticketRes, "center"))
+	}
+	var ticketRaw ticketResponse
+	if err := json.Unmarshal(ticketRes.Body, &ticketRaw); err != nil {
+		return a.fail(invalidResponseFailure("center", requestID))
+	}
+	ticket, ok := validateTicket(ticketRaw, fileID)
+	if !ok {
+		return a.fail(invalidResponseFailure("center", requestID))
+	}
+	result, fail := fetchAndWrite(ctx, fetchClient, ticket, target, opts.force, requestID, projectID, fileID)
+	if fail != nil {
+		return a.fail(fail)
+	}
+	if opts.json {
+		payload, err := json.Marshal(result)
+		if err != nil {
+			return a.fail(operationFailure("生成结果失败", "请稍后重试。"))
+		}
+		fmt.Fprintf(a.stdout, "%s\n", payload)
+		return 0
+	}
+	fmt.Fprintf(a.stdout, "已下载文件到：%s\n  项目 ID: %s\n  文件 ID: %s\n  大小:    %d 字节\n  SHA-256: %s\n\n", result.Path, result.ProjectID, result.FileID, result.Bytes, result.SHA256)
+	return 0
 }
 
 func isUUID(value string) bool {
@@ -211,11 +282,11 @@ func validateOutValue(raw string) (string, *Failure) {
 		return "", usageFailure("--out 必须是非空文件路径", "请传入目标文件路径后重试。")
 	}
 	if strings.HasSuffix(raw, "/") || strings.HasSuffix(raw, "\\") || raw == "." || raw == ".." {
-		return "", usageFailure("--out 必须是文件路径（不能是目录或以分隔符结尾）："+raw, "请将 --out 改为具体文件路径后重试。")
+		return "", usageFailure("--out 必须是文件路径（不能是目录或以分隔符结尾）："+safeDisplay(raw), "请将 --out 改为具体文件路径后重试。")
 	}
 	base := filepath.Base(raw)
 	if base == "." || base == ".." || base == "" {
-		return "", usageFailure("--out 必须是文件路径（不能是目录）："+raw, "请将 --out 改为具体文件路径后重试。")
+		return "", usageFailure("--out 必须是文件路径（不能是目录）："+safeDisplay(raw), "请将 --out 改为具体文件路径后重试。")
 	}
 	if stringHasControl(raw) {
 		return "", usageFailure("--out 包含不允许的控制字符", "请改用不含控制字符的文件路径后重试。")
@@ -223,7 +294,7 @@ func validateOutValue(raw string) (string, *Failure) {
 	if !filepath.IsAbs(raw) {
 		abs, err := filepath.Abs(raw)
 		if err != nil {
-			return "", usageFailure("无法解析 --out 路径："+raw, "请检查目标路径后重试。")
+			return "", usageFailure("无法解析 --out 路径："+safeDisplay(raw), "请检查目标路径后重试。")
 		}
 		raw = abs
 	}
@@ -236,18 +307,18 @@ func inspectTarget(target string, force bool) *Failure {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return &Failure{Message: "无法检查目标路径：" + target, NextStep: "请检查目标路径与父目录权限后重试。", Code: "download.write_failed", Exit: 1}
+		return serverFailure("无法检查目标路径："+target, "请检查目标路径与父目录权限后重试。", "download.write_failed", "")
 	}
 	if info.IsDir() {
-		return &Failure{Message: "目标路径是目录，无法保存文件：" + target, NextStep: "请将 --out 改为具体文件路径后重试。", Code: "download.target_is_directory", Exit: 1}
+		return serverFailure("目标路径是目录，无法保存文件："+target, "请将 --out 改为具体文件路径后重试。", "download.target_is_directory", "")
 	}
 	if info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		if !force {
-			return &Failure{Message: "目标文件已存在：" + target, NextStep: "如需覆盖请加 --force 后重试。", Code: "download.target_exists", Exit: 1}
+			return serverFailure("目标文件已存在："+target, "如需覆盖请加 --force 后重试。", "download.target_exists", "")
 		}
 		return nil
 	}
-	return &Failure{Message: "目标路径不是普通文件：" + target, NextStep: "请更换目标路径后重试（仅支持普通文件或符号链接目标）。", Code: "download.target_not_regular", Exit: 1}
+	return serverFailure("目标路径不是普通文件："+target, "请更换目标路径后重试（仅支持普通文件或符号链接目标）。", "download.target_not_regular", "")
 }
 
 type detailFile struct {
@@ -334,156 +405,6 @@ func makeCenterURL(base, path string, query map[string]string) (string, error) {
 	return u.String(), nil
 }
 
-func RunDownload(args []string, stdout, stderr io.Writer) int {
-	opts, fail := parseDownloadArgs(args)
-	if fail != nil {
-		return printFailure(stderr, fail)
-	}
-	if opts.help {
-		fmt.Fprint(stdout, downloadHelp)
-		return 0
-	}
-	if opts.version {
-		fmt.Fprintf(stdout, "feedstock-connector-download %s\n", Version)
-		return 0
-	}
-	if opts.projectID == "" {
-		return printFailure(stderr, usageFailure("download 需要 --project-id <uuid>", "运行 feedstock-connector-download --help 查看用法。"))
-	}
-	if opts.fileID == "" {
-		return printFailure(stderr, usageFailure("download 需要 --file-id <uuid>", "运行 feedstock-connector-download --help 查看用法。"))
-	}
-	if opts.out == "" {
-		return printFailure(stderr, usageFailure("download 需要 --out <目标文件路径>", "运行 feedstock-connector-download --help 查看用法。"))
-	}
-	if !isUUID(opts.projectID) {
-		return printFailure(stderr, usageFailure("--project-id 必须是 UUID："+opts.projectID, "运行 feedstock-connector-download --help 查看用法。"))
-	}
-	if !isUUID(opts.fileID) {
-		return printFailure(stderr, usageFailure("--file-id 必须是 UUID："+opts.fileID, "运行 feedstock-connector-download --help 查看用法。"))
-	}
-	projectID := strings.ToLower(opts.projectID)
-	fileID := strings.ToLower(opts.fileID)
-	target, fail := validateOutValue(opts.out)
-	if fail != nil {
-		return printFailure(stderr, fail)
-	}
-	if fail := inspectTarget(target, opts.force); fail != nil {
-		return printFailure(stderr, fail)
-	}
-
-	var (
-		loaded *LoadedConfig
-		err    error
-	)
-	if opts.configSet {
-		loaded, err = loadDirectConnectorConfig(opts.config)
-		if err != nil {
-			return printFailure(stderr, err)
-		}
-		pat, fail := resolveDirectPAT(directPATOptions{pat: opts.pat, patSet: opts.patSet, patFile: opts.patFile, patFileSet: opts.patFileSet}, "download")
-		if fail != nil {
-			return printFailure(stderr, fail)
-		}
-		loaded.PAT = pat
-	} else {
-		inst, err := ResolveInstance(opts.home, opts.homeSet)
-		if err != nil {
-			return printFailure(stderr, err)
-		}
-		loaded, err = loadConnectorConfig(inst)
-		if err != nil {
-			return printFailure(stderr, err)
-		}
-	}
-	jsonClient, err := newHTTPClient(loaded.CAPEM, centerTimeoutMS, centerTimeoutMS)
-	if err != nil {
-		return printFailure(stderr, usageFailure("连接器 CA 配置无效；请交由运维处理。", "请交由运维处理。"))
-	}
-	fetchClient, err := newHTTPClient(loaded.CAPEM, 0, connectorHeaderTimeout)
-	if err != nil {
-		return printFailure(stderr, usageFailure("连接器 CA 配置无效；请交由运维处理。", "请交由运维处理。"))
-	}
-	requestID := generateRequestID()
-	ctx := context.Background()
-
-	detailURL, err := makeCenterURL(loaded.Config.CenterURL, "/api/v1/projects/detail", map[string]string{"project_id": projectID})
-	if err != nil {
-		return printFailure(stderr, usageFailure("连接器配置中的中心地址无效；请交由运维处理。", "请交由运维处理。"))
-	}
-	detailCtx, cancel := context.WithTimeout(ctx, centerTimeoutMS)
-	detailRes, err := postCenterJSON(detailCtx, jsonClient, detailURL, loaded.PAT, requestID)
-	cancel()
-	if err != nil {
-		return printFailure(stderr, failureFromTransport("center", err, requestID))
-	}
-	if detailRes.RequestID != "" {
-		requestID = detailRes.RequestID
-	}
-	if detailRes.Status != 200 {
-		return printFailure(stderr, failureFromResponse(detailRes, "center"))
-	}
-	var detail detailResponse
-	if err := json.Unmarshal(detailRes.Body, &detail); err != nil || !isUUID(detail.ProjectID) || detail.Files == nil {
-		return printFailure(stderr, &Failure{Message: "中心返回了非预期的项目详情响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: requestID, Exit: 1})
-	}
-	if !strings.EqualFold(detail.ProjectID, projectID) {
-		return printFailure(stderr, &Failure{Message: "中心返回了非预期的项目详情响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: requestID, Exit: 1})
-	}
-	found := false
-	for _, f := range detail.Files {
-		if isUUID(f.FileID) && strings.EqualFold(f.FileID, fileID) {
-			if f.Path == "" {
-				return printFailure(stderr, &Failure{Message: "中心返回了非预期的项目详情响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: requestID, Exit: 1})
-			}
-			found = true
-			break
-		}
-	}
-	if !found {
-		return printFailure(stderr, &Failure{Message: "文件不存在或不属于该项目，或当前账户无权查看", NextStep: nextStepForProblem("resource.not_found"), Code: "resource.not_found", RequestID: requestID, Exit: 1})
-	}
-
-	ticketURL, err := makeCenterURL(loaded.Config.CenterURL, "/api/v1/files/fetch-ticket", map[string]string{"file_id": fileID})
-	if err != nil {
-		return printFailure(stderr, usageFailure("连接器配置中的中心地址无效；请交由运维处理。", "请交由运维处理。"))
-	}
-	ticketCtx, cancel := context.WithTimeout(ctx, centerTimeoutMS)
-	ticketRes, err := postCenterJSON(ticketCtx, jsonClient, ticketURL, loaded.PAT, requestID)
-	cancel()
-	if err != nil {
-		return printFailure(stderr, failureFromTransport("center", err, requestID))
-	}
-	if ticketRes.RequestID != "" {
-		requestID = ticketRes.RequestID
-	}
-	if ticketRes.Status != 200 {
-		return printFailure(stderr, failureFromResponse(ticketRes, "center"))
-	}
-	var ticketRaw ticketResponse
-	if err := json.Unmarshal(ticketRes.Body, &ticketRaw); err != nil {
-		return printFailure(stderr, &Failure{Message: "中心返回了非预期的取数 ticket 响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: requestID, Exit: 1})
-	}
-	ticket, ok := validateTicket(ticketRaw, fileID)
-	if !ok {
-		return printFailure(stderr, &Failure{Message: "中心返回了非预期的取数 ticket 响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: requestID, Exit: 1})
-	}
-	result, fail := fetchAndWrite(ctx, fetchClient, ticket, target, opts.force, requestID, projectID, fileID)
-	if fail != nil {
-		return printFailure(stderr, fail)
-	}
-	if opts.json {
-		payload, err := json.Marshal(result)
-		if err != nil {
-			return printFailure(stderr, operationFailure("生成结果失败", "请稍后重试。"))
-		}
-		fmt.Fprintf(stdout, "%s\n", payload)
-		return 0
-	}
-	fmt.Fprintf(stdout, "已下载文件到：%s\n  项目 ID: %s\n  文件 ID: %s\n  大小:    %d 字节\n  SHA-256: %s\n\n", result.Path, result.ProjectID, result.FileID, result.Bytes, result.SHA256)
-	return 0
-}
-
 type downloadResult struct {
 	FileID      string `json:"file_id"`
 	ProjectID   string `json:"project_id"`
@@ -496,7 +417,7 @@ type downloadResult struct {
 func fetchAndWrite(ctx context.Context, client *http.Client, ticket *ticketInfo, target string, force bool, requestID, projectID, fileID string) (*downloadResult, *Failure) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ticket.connectorURL, nil)
 	if err != nil {
-		return nil, &Failure{Message: "连接器取数地址无效", NextStep: "请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("连接器取数地址无效", "请交由运维处理。", "mcp.connector_invalid_response", requestID)
 	}
 	req.Header.Set("Authorization", "Bearer "+ticket.ticket)
 	req.Header.Set("Accept", "application/octet-stream")
@@ -513,36 +434,36 @@ func fetchAndWrite(ctx context.Context, client *http.Client, ticket *ticketInfo,
 	if resp.StatusCode != 200 {
 		body, readErr := readLimited(resp.Body, maxErrorBodyBytes)
 		if readErr != nil {
-			return nil, &Failure{Message: "连接器返回了非预期的取数响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: requestID, Exit: 1}
+			return nil, invalidResponseFailure("connector", requestID)
 		}
 		return nil, failureFromResponse(&centerResponse{Status: resp.StatusCode, Header: resp.Header, Body: body, RequestID: requestID}, "connector")
 	}
 	contentType := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
 	if strings.ToLower(contentType) != "application/octet-stream" {
-		return nil, &Failure{Message: "连接器返回了非预期的取数响应（Content-Type 不是 application/octet-stream）", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("连接器返回了非预期的取数响应（Content-Type 不是 application/octet-stream）", "请稍后重试；若持续失败，请交由运维处理。", "mcp.connector_invalid_response", requestID)
 	}
 	for _, value := range resp.Header.Values("Content-Encoding") {
 		for _, part := range strings.Split(value, ",") {
 			enc := strings.ToLower(strings.TrimSpace(part))
 			if enc != "" && enc != "identity" {
-				return nil, &Failure{Message: "连接器返回了非预期的取数响应（Content-Encoding 不是 identity）", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: requestID, Exit: 1}
+				return nil, serverFailure("连接器返回了非预期的取数响应（Content-Encoding 不是 identity）", "请稍后重试；若持续失败，请交由运维处理。", "mcp.connector_invalid_response", requestID)
 			}
 		}
 	}
 	if values := resp.Header.Values("X-Feedstock-Content-Hash"); len(values) > 0 {
 		headerHash := strings.ToLower(strings.TrimSpace(values[0]))
 		if len(values) != 1 || !isSha256Hex(headerHash) || headerHash != ticket.fileHash {
-			return nil, &Failure{Message: "文件内容校验失败（响应头中的 X-Feedstock-Content-Hash 与预期不一致），未写入目标", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.download_hash_mismatch", RequestID: requestID, Exit: 1}
+			return nil, serverFailure("文件内容校验失败（响应头中的 X-Feedstock-Content-Hash 与预期不一致），未写入目标", "请稍后重试；若持续失败，请交由运维处理。", "mcp.download_hash_mismatch", requestID)
 		}
 	}
 	var contentLength int64 = -1
 	if raw := strings.TrimSpace(resp.Header.Get("Content-Length")); raw != "" {
 		parsed, err := parseContentLength(raw)
 		if err != nil {
-			return nil, &Failure{Message: "连接器返回了非预期的取数响应（Content-Length 无效）", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: requestID, Exit: 1}
+			return nil, serverFailure("连接器返回了非预期的取数响应（Content-Length 无效）", "请稍后重试；若持续失败，请交由运维处理。", "mcp.connector_invalid_response", requestID)
 		}
 		if parsed > maxDownloadBytes {
-			return nil, &Failure{Message: "文件超过下载大小上限（1 GiB），未写入目标", NextStep: "请确认文件大小；如需下载大文件请通过其他受控方式获取。", Code: "mcp.download_too_large", RequestID: requestID, Exit: 1}
+			return nil, serverFailure("文件超过下载大小上限（1 GiB），未写入目标", "请确认文件大小；如需下载大文件请通过其他受控方式获取。", "mcp.download_too_large", requestID)
 		}
 		contentLength = parsed
 	}
@@ -566,17 +487,17 @@ func fetchAndWrite(ctx context.Context, client *http.Client, ticket *ticketInfo,
 	hasher := sha256.New()
 	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, maxDownloadBytes+1))
 	if copyErr != nil {
-		return nil, &Failure{Message: "下载内容不完整（连接中断或响应提前结束），未写入目标", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.download_incomplete", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("下载内容不完整（连接中断或响应提前结束），未写入目标", "请稍后重试；若持续失败，请交由运维处理。", "mcp.download_incomplete", requestID)
 	}
 	if written > maxDownloadBytes {
-		return nil, &Failure{Message: "文件超过下载大小上限（1 GiB），未写入目标", NextStep: "请确认文件大小；如需下载大文件请通过其他受控方式获取。", Code: "mcp.download_too_large", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("文件超过下载大小上限（1 GiB），未写入目标", "请确认文件大小；如需下载大文件请通过其他受控方式获取。", "mcp.download_too_large", requestID)
 	}
 	if contentLength >= 0 && written != contentLength {
-		return nil, &Failure{Message: "下载内容不完整（实际字节数与 Content-Length 不一致），未写入目标", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.download_incomplete", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("下载内容不完整（实际字节数与 Content-Length 不一致），未写入目标", "请稍后重试；若持续失败，请交由运维处理。", "mcp.download_incomplete", requestID)
 	}
 	actualHash := strings.ToLower(hex.EncodeToString(hasher.Sum(nil)))
 	if actualHash != ticket.fileHash {
-		return nil, &Failure{Message: "文件内容校验失败（SHA-256 与预期不一致），未写入目标", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.download_hash_mismatch", RequestID: requestID, Exit: 1}
+		return nil, serverFailure("文件内容校验失败（SHA-256 与预期不一致），未写入目标", "请稍后重试；若持续失败，请交由运维处理。", "mcp.download_hash_mismatch", requestID)
 	}
 	if err := tmp.Sync(); err != nil {
 		return nil, writeFailure(target, err)
@@ -623,5 +544,5 @@ func writeFailure(target string, err error) *Failure {
 	if err != nil && err.Error() != "" {
 		reason = "（" + err.Error() + "）"
 	}
-	return &Failure{Message: "写入目标文件失败：" + target + reason, NextStep: "请检查目标目录权限与磁盘空间后重试。", Code: "mcp.download_write_failed", Exit: 1}
+	return serverFailure("写入目标文件失败："+target+reason, "请检查目标目录权限与磁盘空间后重试。", "mcp.download_write_failed", "")
 }

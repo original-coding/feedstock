@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"regexp"
@@ -27,6 +26,7 @@ const (
 var (
 	requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 	problemCodePat   = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
+	errTooLarge      = errors.New("数据过大")
 )
 
 type centerResponse struct {
@@ -81,13 +81,14 @@ func newHTTPClient(caPEM []byte, timeout, responseHeaderTimeout time.Duration) (
 	}, nil
 }
 
+// readLimited reads at most max bytes and reports errTooLarge beyond that.
 func readLimited(r io.Reader, max int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > max {
-		return nil, errors.New("响应过大")
+		return nil, errTooLarge
 	}
 	return data, nil
 }
@@ -137,52 +138,94 @@ func problemMessage(p *problemBody) string {
 	return sanitizeText(p.Code, 300)
 }
 
+// isOwnInstanceAuthProblem reports whether a problem code belongs to the
+// current instance's own authentication/configuration rather than to the
+// requested business operation. These must be projected to the generic
+// instance-unavailable message without server detail, because the detail may
+// describe the instance's own credentials, CA or config paths.
+//
+// Permission failures (auth.forbidden, access.denied) are business-oriented and
+// keep their actionable hints.
+func isOwnInstanceAuthProblem(code string) bool {
+	if code == "auth.forbidden" {
+		return false
+	}
+	if strings.HasPrefix(code, "auth.") {
+		return true
+	}
+	switch code {
+	case "connector.credential_invalid", "connector.credential_missing",
+		"connector.credential_expired", "connector.credential_revoked",
+		"connector.credential_forbidden", "connector.unauthorized",
+		"connector.auth_failed", "connector.token_invalid":
+		return true
+	}
+	return strings.HasPrefix(code, "connector.credential")
+}
+
 func nextStepForProblem(code string) string {
 	switch code {
-	case "auth.token_invalid", "auth.token_expired", "auth.login_required", "connector.credential_invalid":
-		return "请交由运维确认连接器使用的数据源账户 PAT 与连接器凭据是否有效。"
 	case "auth.forbidden", "access.denied":
 		return "请确认当前账户对该项目/文件有访问权限；需要时先申请访问后重试。"
 	case "resource.not_found":
 		return "请确认 --project-id 与 --file-id 是否正确，或先通过 MCP 检索/详情确认；无权限时请先申请访问。"
-	case "connector.offline":
-		return "连接器当前不可用；请交由运维处理。"
+	case "connector.offline", "service.unavailable":
+		return "连接器当前不可用；请稍后重试或交由运维处理。"
 	case "ticket.invalid", "ticket.expired", "ticket.used":
 		return "请稍后重试；若连接器刚启动，请等待就绪后再试。"
-	case "service.unavailable":
-		return "连接器当前不可用；请稍后重试或交由运维处理。"
 	case "validation.failed":
-		return "请检查命令参数后重试。"
+		return "请检查命令参数或接入请求后重试。"
 	default:
 		return "请稍后重试；若持续失败，请交由运维处理。"
 	}
 }
 
-func failureFromResponse(resp *centerResponse, kind string) *Failure {
-	if p := parseProblem(resp); p != nil {
+// failureFromProblem projects a structured center/connector problem response.
+func failureFromProblem(p *problemBody, requestID, kind string) *Failure {
+	if isOwnInstanceAuthProblem(p.Code) {
 		return &Failure{
-			Message:   problemMessage(p),
-			NextStep:  nextStepForProblem(p.Code),
+			Message:   instanceUnavailableMessage,
+			NextStep:  instanceUnavailableNextStep,
 			Code:      p.Code,
-			RequestID: resp.RequestID,
+			RequestID: requestID,
 			Exit:      1,
 		}
 	}
-	if kind == "center" {
-		return &Failure{Message: "中心返回了非预期的响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.center_invalid_response", RequestID: resp.RequestID, Exit: 1}
+	return &Failure{
+		Message:   problemMessage(p),
+		NextStep:  nextStepForProblem(p.Code),
+		Code:      p.Code,
+		RequestID: requestID,
+		Exit:      1,
 	}
-	return &Failure{Message: "连接器返回了非预期的取数响应", NextStep: "请稍后重试；若持续失败，请交由运维处理。", Code: "mcp.connector_invalid_response", RequestID: resp.RequestID, Exit: 1}
 }
 
+func failureFromResponse(resp *centerResponse, kind string) *Failure {
+	if p := parseProblem(resp); p != nil {
+		return failureFromProblem(p, resp.RequestID, kind)
+	}
+	return invalidResponseFailure(kind, resp.RequestID)
+}
+
+func invalidResponseFailure(kind, requestID string) *Failure {
+	if kind == "center" {
+		return serverFailure("中心返回了非预期的响应", "请稍后重试；若持续失败，请交由运维处理。", "mcp.center_invalid_response", requestID)
+	}
+	return serverFailure("连接器返回了非预期的取数响应", "请稍后重试；若持续失败，请交由运维处理。", "mcp.connector_invalid_response", requestID)
+}
+
+// failureFromTransport projects network/TLS failures without echoing raw
+// transport errors (which may contain URLs or file paths).
 func failureFromTransport(kind string, err error, requestID string) *Failure {
+	_ = err
 	switch kind {
 	case "center":
-		return &Failure{Message: "无法连接中心服务", NextStep: "请检查网络与 CA 配置后重试，或交由运维处理。", Code: "mcp.center_unreachable", RequestID: requestID, Exit: 1}
+		return serverFailure("无法连接中心服务", "请检查网络后重试，或交由运维处理。", "mcp.center_unreachable", requestID)
 	case "connector":
-		return &Failure{Message: "无法连接连接器取数接口（连接器可能未运行）", NextStep: "请交由运维处理。", Code: "mcp.connector_unreachable", RequestID: requestID, Exit: 1}
+		return serverFailure("无法连接连接器取数接口（连接器可能未运行）", "请交由运维处理。", "mcp.connector_unreachable", requestID)
 	case "ingest":
-		return &Failure{Message: "无法连接连接器本地 API（连接器可能未运行）", NextStep: "请交由运维处理。", Code: "mcp.connector_unreachable", RequestID: requestID, Exit: 1}
+		return serverFailure("无法连接连接器本地 API（连接器可能未运行）", "请交由运维处理。", "mcp.connector_unreachable", requestID)
 	default:
-		return &Failure{Message: fmt.Sprintf("连接失败：%v", err), NextStep: "请稍后重试；若持续失败，请交由运维处理。", Exit: 1}
+		return serverFailure("连接失败", "请稍后重试；若持续失败，请交由运维处理。", "", requestID)
 	}
 }

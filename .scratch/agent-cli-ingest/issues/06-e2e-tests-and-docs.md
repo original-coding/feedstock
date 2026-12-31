@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: tests-docs
 Blocked by: 02, 03, 04, 05
@@ -82,4 +82,33 @@ bash scripts/e2e-backend.sh    # 或 e2e.sh 中对应阶段，按 docs/deploymen
 
 ## Comments
 
-（实施后追加：门禁结果、文档清单/预算、未运行项、给 07/08 的入口与注意事项。）
+- **06a 实施结果（e2e/部署测试/静态门禁/脚本）**：分支 `agent-cli/06a-e2e-deploy-tests`，提交 `0c019fb`（迁移后端/部署验证到 agent CLI 与五工具模型）、`9678642`、`eb87b3c`、`b16c53a`、`2801932`（e2e-installers 包定位/构建后路径修复与帮助断言校准）、`05f1a8d`（部署日志扫描文档）；最终 HEAD 为 ticket 记录提交（仅 `.scratch` 变更）。包/实栈验证基于 `05f1a8d89`（中心离线包/连接器包/容器离线包均 `0.2.0-05f1a8d89`）。
+- **改动清单**（14 文件；`git diff --stat 7835a7d..05f1a8d`）：
+  - `tests/e2e/e2e_common.py`：删除 `CONNECTOR_DOWNLOAD_BIN`/`CONNECTOR_INGEST_BIN` 与三二进制注释；新增 `CONNECTOR_AGENT_BIN`、`OLD_CONNECTOR_BINS`、`AGENT_OWN_FORBIDDEN_RE`、`prepare_work_root`/`write_work_root_pat`（`connector.json`+`secrets/pat.txt`、0600/0700，供未安装/raw serve 夹具）；保留脱敏/HTTP/断言/Compose/连接器进程辅助。
+  - `tests/e2e/backend.py`：raw serve 工作根改为 `tmp/e2e/connector-data/`；`cli_ingest` 改 `feedstock-connector-agent --work-root <root> ingest --request`（alice 主工作根；admin 用独立工作根夹具，不替换运行中 serve 的 PAT）；新增 0.2 agent CLI 命令面/退出码/旧参数/无效工作根；新增 4.9 预检阻断（业务凭据（云访问密钥形态）/坏 hash/未知字段/缺文件/缺 PAT：退出 1/2、不产生 `ingest.submit` 审计、连接器 `/v1/projects/ingest` 计数不变、不建 `.ingest-tmp`、不回显匹配内容）；新增 7.14 agent CLI download 成功/失败（六字段/字节/hash/0600/`--force`/已存在/目录/错误文件/缺 PAT/无效工作根）；11.1 日志扫描加入 `agent-cli-output.log`（`--extra-log`）与 agent 输出自身凭据/类别计数扫描；12.1 产物路径更新；既有业务断言保留。
+  - `tests/deploy/deploy_helpers.py`：包输入增 `src/cmd/feedstock-connector-agent`、`src/internal/agentguide`，删旧 cmd；文件集合 Linux 8 / Windows 19 / 容器 11。
+  - `tests/deploy/mcp_checks.py`：`TOOL_ORDER` 5 工具；`initialize.instructions` 断言改为“feedstock 数据接入”/guide/root/agent CLI 且禁用 PAT/CA/`ca trust`/旧下载命令；新增 `expect_local_guide`/`expect_local_work_root`/`expect_local_work_root_unavailable`（guide 原始 Markdown 无 structuredContent、root 最小 `{"work_root":...}`、`mcp.work_root_unavailable`）；`MCP_DOWNLOAD_COMMAND` 改 agent CLI；`mcp config` 断言保留 PAT/CA 运维字段并更新 `download_command`/instructions。
+  - `tests/deploy/run_deploy_verification.py`：预检/2.1/2.3 包文件数 8/19、两 exe、agent CLI 安装；新增 2.3b agent CLI 面；2.5 validate/ingest 改 agent CLI 并断言不建 `.ingest-tmp`；2.7 本地 guide/root（root=`<install>/data`，审计总数不变）；2.8 日志含本地工具安全元数据且不含指南/工作根；2.9 download 改 agent 并覆盖缺 PAT/错误/停止；2.10 缺 PAT 下 ingest/download 通用投影；2.11 预置旧 agent 工具/helper/skills 并断言清理；2.12 B 实例工作根 ingest；2.14 CLI/agent 入口保留/移除与旧残留断言；phase_scan 增加 agent 捕获自身凭据/路径扫描；报告与敏感扫描保留。
+  - `tests/deploy/run_offline_package_verification.py`：容器包 11 文件/两二进制/Compose work-root env；布局/CLI 目录两入口/旧工具不存在；agent CLI 帮助/版本/guide/旧参数/无效工作根；MCP guide/root 最小包络（`work_root`=宿主数据目录、非 `/data`、容器 env、审计总数不变、日志不含指南/工作根）；`validate` 无工作根非阻断提示/容器工作根映射/坏 `/data` hash 阻断；`ingest` 改 agent CLI（`/data` + 宿主绝对/相对/重名、原请求不变、`.ingest-tmp` 清理）；download 改 agent CLI 并新增工作根不可用分支；升级预置旧工具/helper/skills；卸载两入口；agent 输出自身凭据扫描。
+  - `scripts/e2e-installers.sh`：连接器包首次构建后刷新产物路径；要求 Linux/Windows 包均来自当前 HEAD 并按当前发布版本精确选择（修复旧包按字典序误选）；`--no-build` 同样要求两包均当前 HEAD；升级说明补旧 agent 工具/helper。
+  - `scripts/check-deploy-static.py`：新增 `check_tests_and_scripts_migrated`（包输入/文件集合、MCP 5 工具/本地包络、部署/E2E/后端脚本、e2e-installers 清单、seed-demo、测试 README）。
+  - `scripts/e2e-backend.sh`：注释/产物更新为 `connector-data` 工作根与 `agent-cli-output.log`；`scripts/seed-demo.py`：三二进制→两二进制文案（demo raw serve 数据目录=工作根模型不变，无旧 agent CLI 调用）。
+  - 文档定向修订：`docs/connector.md`（三二进制→两二进制措辞；§7.4 覆盖归属：`--smoke` 仅 validate/ingest unchanged，ticket 取数/取数后校验归部署实栈+Go 测试）、`docs/deployment.md`（e2e-installers 分项测试显式含独立包/容器安装器；§8.2 后端 E2E 工作根/预检/下载/agent 输出扫描/产物权限；§9 日志扫描）、`docs/README.md`（措辞）；`tests/deploy/README.md` 校准 PAT/升级/容器 ingest/卸载/下载行；`tests/connector/README.md` 复核无需改。未改 `docs/acceptance-record.md`、历史 ADR/验收记录。
+- **06b 记录**：§3 技术文档已由 `cf0d04f`（`docs: 更新技术文档为两二进制、五工具与工作根模型`，22 文件，`check-docs` 通过）完成并合入；06a 仅做上述定向修正，不重写广泛文档。
+- **验证命令与结果**（最终代码/包提交 `05f1a8d`；ticket 提交仅 `.scratch`）：
+  - `python3 -m py_compile tests/e2e/*.py tests/deploy/*.py scripts/seed-demo.py scripts/check-deploy-static.py`：通过；`bash -n scripts/{e2e-backend,e2e-installers,e2e-offline-packages,demo,demo-up,demo-down}.sh`：通过；`python3 tests/e2e/backend.py --self-test`：通过。
+  - `bash scripts/check-docs.sh`：OK（80 个 Markdown / 893 条相对链接；README 91/120 行，AGENTS 100/180 行）。
+  - `python3 scripts/check-deploy-static.py`：OK（含新增测试/脚本迁移断言）。
+  - `bash scripts/contract-check.sh`：全部通过。
+  - `bash scripts/e2e-installers.sh --center-port 9143 --connector-port 9647`：**通过（EXIT=0）**；5 个连接器分项脚本通过；中心离线包/连接器包 `0.2.0-05f1a8d89`；部署验证 **30/0**；敏感扫描 188 目标/16 秘密/5 模式 0 命中；清理无残留、9143/9647/9648 空闲、开发/演示栈保持健康。（默认 9644/9645/9646 当时被本机其他进程占用，故用非保留端口 9647；默认 9644 未被脚本改动。）
+  - `bash scripts/e2e-offline-packages.sh`：**通过（EXIT=0）**；复用 `0.2.0-05f1a8d89` 中心包并构建容器离线包；容器安装/升级/卸载、work-root env、MCP 5 工具/本地指南/root、validate/ingest（含 `/data` 混合请求）、agent download、ca、敏感扫描（102 目标/15 秘密/5 模式 0 命中）、agent CLI 输出（21 段）0 命中；临时资源清理。
+  - 修复的脚本/测试缺陷（非产品实现缺陷）：`scripts/e2e-installers.sh` 首次构建后未刷新包路径、连接器分项测试只重建 Linux 包后旧 Windows 包被误选、多旧包时未按当前 HEAD 版本选择；`tests/deploy/run_deploy_verification.py` 安装器帮助断言误把“清理旧 skills 残留”当技能宣传。均已在测试/脚本侧修复；未发现需要修改 `src/**` 的实现缺陷。
+- **未运行项与原因**：
+  - `bash scripts/e2e-backend.sh`/`--fresh` 与 `bash scripts/e2e.sh --with-gates`：**未运行**；会重置 `feedstock` 开发栈（8443/9443）数据卷并占用 9443，按任务要求留给 08 在用户确认后执行。`tests/e2e/backend.py` 已通过 py_compile、`--self-test`、Ctx/agent helper 离线冒烟与代码审查；真实栈后端 E2E 待 08 复跑。
+  - `scripts/package-connector.sh --smoke`：未在本独立验证中运行（依赖开发栈 9443 连接器）；包构建与真实接入由隔离的 `e2e-installers`/`e2e-offline-packages` 覆盖，交 08 在隔离栈执行。
+  - Windows 实机安装/升级/托盘/本地 MCP/`mcp config`/agent CLI/`ca` 仍为人工项；07 临时混合多实例验证按计划另行执行。
+- **给 07/08 的入口与注意**：
+  - 后端 E2E 工作根在 `tmp/e2e/connector-data/`（`connector.json` + `secrets/pat.txt`），`e2e-state.json.connector_config` 已指向该路径；Web E2E 按 state 读取即可；admin 的 CLI 接入使用独立工作根夹具（`tmp/e2e/workroots/pat-*`）。
+  - 容器 MCP 工作根来自 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`；容器 `ingest` 的 `/data` 映射与 `.ingest-tmp` 由 `e2e-offline-packages.sh` 实栈覆盖；独立包不创建 `.ingest-tmp`。
+  - `e2e-installers.sh` 默认 9143/9644/9645；如端口被占用用 `--connector-port <空闲端口>`（MCP 自动 +1，第二实例另取空闲端口）；`--no-build` 现要求 Linux/Windows 连接器包均由当前 HEAD 构建。`e2e-offline-packages.sh` 默认 9153/9654/9665，自动复用当前 HEAD 已有中心包/镜像，`--rebuild` 强制重建。两者均不触碰 `feedstock`/`feedstock-demo`/baseline 栈。
+  - 08 全量门禁按 `docs/deployment.md` §8；本阶段验收记录由 08 追加到 `docs/acceptance-record.md`。

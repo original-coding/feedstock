@@ -61,6 +61,17 @@ deploy_env_get() {
   env_get "$key" "$file" 2>/dev/null || true
 }
 
+# 独立部署：中心镜像的 APP_COMMIT 必须取部署快照提交，而不是 git HEAD。
+# app/ 位于开发仓库 tmp/ 下时，git HEAD 可能指向外层开发仓库（例如 main），
+# 导致 deploy.env/DEPLOY-INFO 与 center --version 不一致。
+if [ "${FEEDSTOCK_DEPLOYED:-0}" = "1" ] || [ -f "$ROOT/../deploy.env" ]; then
+  _deployed_commit="${DEPLOY_COMMIT:-}"
+  [ -n "$_deployed_commit" ] || _deployed_commit="$(deploy_env_get DEPLOY_COMMIT)"
+  if [ -n "$_deployed_commit" ]; then
+    export APP_COMMIT="$_deployed_commit"
+  fi
+fi
+
 # 取值优先级：当前环境变量 > tmp/compose.env > 默认值。
 env_or_compose() {
   local key="$1" def="${2:-}" val

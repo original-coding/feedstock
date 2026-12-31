@@ -1,30 +1,29 @@
 # 连接器（feedstock-connector）实现说明
 
-> 状态：当前实现 · Go 三二进制交付
-> 代码：`src/cmd/feedstock-connector*`、`src/internal/connector/`、`src/internal/agentcli/`；打包资产：`src/connector/`；测试：`src/internal/...`、`tests/connector/`。
-> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、[ADR-0015](adr/0015-connector-binary-delivery.md)、[ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)、[ADR-0013](adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](adr/0014-agent-cli-boundary.md)。
+> 状态：当前实现 · Go 两二进制交付
+> 代码：`src/cmd/feedstock-connector`、`src/cmd/feedstock-connector-agent`、`src/internal/connector/`、`src/internal/agentcli/`、`src/internal/agentguide/`；打包资产：`src/connector/`；测试：`src/internal/...`、`tests/connector/`。
+> 上游事实源：`spec/`（接口契约）、`docs/current.md`（业务规则）、`docs/design/systems/connector.md`、[ADR-0016](adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)/[ADR-0014](adr/0014-agent-cli-boundary.md)/[ADR-0015](adr/0015-connector-binary-delivery.md) 中关于三工具/旧 agent 工具/三二进制的相关决策）、[ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
 > 相关文档：[本地 MCP 使用指南](mcp.md) · [连接器终端配置](connector-setup.md) · [连接器 Linux 容器化安装](connector-container.md) · [中心 Linux 安装](center-install.md) · [Windows 连接器人工验收](windows-connector-acceptance.md) · [部署与验收手册](deployment.md) · [数据治理规范](data-governance.md)。
 
-连接器交付三个 Go 二进制，共用同一 Go module 与内部包，不携带 Node 运行时、可读 JavaScript/TypeScript 源码、`dist/`、测试、构建脚本或实现文档：
+连接器交付两个 Go 二进制，共用同一 Go module 与内部包，不携带 Node 运行时、可读 JavaScript/TypeScript 源码、`dist/`、测试、构建脚本或实现文档：
 
-- `feedstock-connector`：连接器服务（`serve`）、终端配置（`setup`）、健康探测（`health`）、全局 CLI 与实例控制入口。
-- `feedstock-connector-download`：宿主机 agent 下载工具（按项目详情与一次性 ticket 直连连接器取数）。
-- `feedstock-connector-ingest`：宿主机 agent 接入工具（提交项目全量快照）。
+- `feedstock-connector`：连接器服务（`serve`）、终端配置（`setup`）、健康探测（`health`）、全局 CLI、实例控制入口与 `mcp config`/`ca` 运维命令；**不提供 `ingest`/`download` 子命令**。
+- `feedstock-connector-agent`：宿主机 agent CLI（`guide`、`validate`、`ingest`、`download`），仅在宿主机安装/运行；实例只由 `--work-root <宿主数据目录>` 选择。
 
-术语区分：**包内二进制**指交付包自带的三个可执行文件（Linux 无后缀、Windows `.exe`）；未安装时可直接运行 `feedstock-connector serve --config <path>`、`feedstock-connector health --config <path>`，或在安装器/容器引导模式下运行 `setup`；`feedstock-connector-download`/`feedstock-connector-ingest` 既支持已安装实例模式（`--home`/当前指针），也支持未安装直跑模式（`--config`）。**全局 CLI** 指安装器安装到 PATH 的 `feedstock-connector`，负责实例选择与公共命令分发；**实例控制入口**指安装目录下的 Linux `connector.sh` 或 Windows `connector.cmd`/`.ps1`，是同一 Go 实现的薄包装。三者在安装后命令面一致，详见第 6 节。
+术语区分：**包内二进制**指交付包自带的两个可执行文件（Linux 无后缀、Windows `.exe`）；未安装时可直接运行 `feedstock-connector serve --config <path>`、`feedstock-connector health --config <path>`，或在安装器/容器引导模式下运行 `setup`。**全局 CLI** 指安装器安装到 PATH 的 `feedstock-connector`，负责实例选择与运维命令分发；**实例控制入口**指安装目录下的 Linux `connector.sh` 或 Windows `connector.cmd`/`.ps1`，是同一 Go 实现的薄包装；两者安装后命令面一致（详见第 6 节）。**agent CLI** 独立于全局 CLI：不读取 `install.env`、当前实例指针、`FEEDSTOCK_CONNECTOR_HOME` 或环境变量凭据，也没有直跑模式与默认实例；`guide`/`validate` 不强制 `--work-root`，`ingest`/`download` 必须提供 `--work-root`。
 
 ## 1. 职责与边界
 
 连接器是安装在数据源一侧的数据平面组件，使用一个对外 HTTPS 监听端口，并在同进程内嵌本地 MCP 的独立明文 HTTP 回环端口：
 
 - **本机项目接入**（`POST /v1/projects/ingest`，只接受本机回环直连）：校验输入与密级规则、校验/复制本地文件到内容寻址 blob、生成规范化快照与 `sha256-jcs-v1` 快照 hash、提交中心、在中心确认后原子切换当前快照。
-- **本地 MCP**（`POST /mcp`，只接受本机回环直连）：连接器同进程在独立明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 内嵌的本地 MCP 表面（无 TLS/CA）；使用连接器 PAT 认证，提供检索、项目详情、访问申请三个工具，只做协议适配与中心调用；不提供下载工具、stdio 或远端接入。
-- **凭 ticket 取数**（`POST /v1/files/content`，可跨设备）：先向中心核销一次性 ticket，再按中心返回的项目/路径/hash 定位本地当前清单与 blob，校验 blob 的 SHA-256 后流式返回完整单文件。宿主机 agent 工具 `feedstock-connector-download`（统一入口 `feedstock-connector download` 委托同一实现）与 Web/API 调用方共用该取数流程。
-- **agent CLI 与本地 MCP 配置**：`feedstock-connector-download` 按项目详情与 ticket 取数流程下载单个文件到宿主机目标路径，只写 `--out`，不调用 Docker、不写 `data/`；`feedstock-connector-ingest` 提交接入；统一入口 `feedstock-connector` 的 `download`/`ingest` 委托这两个工具。`feedstock-connector mcp config` 离线输出本地 MCP 的 URL、PAT、CA、数据目录与下载命令；`feedstock-connector ca download`/`ca trust` 在宿主侧导出部署 CA 并安装到系统信任（不要求连接器运行）。
+- **本地 MCP**（`POST /mcp`，只接受本机回环直连）：连接器同进程在独立明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 内嵌的本地 MCP 表面（无 TLS/CA）；使用连接器 PAT 认证，提供 5 个工具：检索、项目详情、访问申请 3 个中心工具 + 只读的 `feedstock_get_ingest_guide`（feedstock 数据接入指南）与 `feedstock_get_ingest_work_root`（当前实例宿主工作根）；只做协议适配与中心/本地读取；不提供下载工具、治理写操作、stdio 或远端接入。
+- **凭 ticket 取数**（`POST /v1/files/content`，可跨设备）：先向中心核销一次性 ticket，再按中心返回的项目/路径/hash 定位本地当前清单与 blob，校验 blob 的 SHA-256 后流式返回完整单文件。宿主机 agent CLI `feedstock-connector-agent --work-root <数据目录> download` 与 Web/API 调用方共用该取数流程。
+- **agent CLI 与本地 MCP 配置**：`feedstock-connector-agent` 是唯一宿主机 agent 入口：`guide` 输出唯一接入指南（源 `src/internal/agentguide/guide.md`，与 MCP `feedstock_get_ingest_guide` 同一文本）；`validate` 离线预检；`ingest` 自动预检后提交接入；`download` 按项目详情与 ticket 取数流程下载单个文件到宿主机目标路径（只写 `--out`，不调用 Docker、不写 `data/`）。容器形态下 `ingest` 按工作根映射 `/data` 路径并写 `<work-root>/.ingest-tmp`，`download` 由宿主机直接取数。`feedstock-connector mcp config` 离线输出本地 MCP 的 URL、PAT、CA、数据目录、新 agent 下载命令与 instructions（运维配置面）；`feedstock-connector ca download`/`ca trust` 在宿主侧导出部署 CA 并安装到系统信任（不要求连接器运行）。
 - **部署 CA 系统信任**：中心安装器、连接器 Linux 容器/独立包安装器、Windows 安装器与直接 `setup` 默认检查部署 CA 是否已受系统信任；未信任时交互确认（默认是）或非交互尝试安装，失败/拒绝给出手工命令并继续；容器/独立包由宿主安装器与控制入口在宿主侧处理，容器内不安装。详见 [connector-setup.md](connector-setup.md) 第 5.4–5.5 节。
 - **心跳**：启动即报、之后每 `heartbeat_interval_ms`（默认 15 秒）向中心上报取数地址、软件版本、`storage_dir` 所在磁盘容量与占用。
 - **终端配置与健康探测**：`feedstock-connector setup` 在终端完成连接器身份、PAT、TLS 与启动配置生成（见 [connector-setup.md](connector-setup.md)）；`feedstock-connector health --config <path>` 检查 HTTPS 与本地 MCP 监听端口，供容器健康检查与安装器/控制入口等待就绪使用。不提供远程管理命令。
-- **安装、全局 CLI 与实例控制**：Linux 容器包、Linux 独立包与 Windows 包三种安装形态都生成实例控制入口（`<安装目录>/connector.sh` 或 `<InstallDir>\connector.cmd`），并安装全局 CLI `feedstock-connector`；全局 CLI 负责实例选择与公共命令分发，其中 `download`/`ingest` 委托 agent 工具；实例控制入口调用同一 Go 二进制，负责实际启停、日志、状态/信息查询、`mcp config` 与卸载。两种 Linux 安装形态在后台运行服务（容器 Compose 或独立包 `serve`），Windows 复用托盘应用；均不注册 systemd/Windows Service。Agent 数据治理 SKILL 独立打包交付，连接器操作只调用 agent 接入/下载工具，不随连接器包分发。
+- **安装、全局 CLI 与实例控制**：Linux 容器包、Linux 独立包与 Windows 包三种安装形态都生成实例控制入口（`<安装目录>/connector.sh` 或 `<InstallDir>\connector.cmd`），并安装全局 CLI `feedstock-connector` 与宿主机 agent CLI `feedstock-connector-agent`；全局 CLI 负责实例选择与运维命令分发（不含 `ingest`/`download`）；实例控制入口调用同一 Go 二进制，负责实际启停、日志、状态/信息查询、`mcp config` 与卸载；不提供 `ingest`/`download` 子命令。两种 Linux 安装形态在后台运行服务（容器 Compose 或独立包 `serve`），Windows 复用托盘应用；均不注册 systemd/Windows Service。不独立分发数据治理 SKILL 包；唯一 agent 接入指南随 agent CLI 与连接器 MCP 提供，升级/卸载清理旧 `feedstock-connector-download`/`feedstock-connector-ingest` 与旧 `skills` 残留但不保留旧命令入口。
 - **单进程本地存储**：内容寻址 blob + 不可变快照清单 + `current` 指针 + `pending` 恢复标记；项目接入使用 serve 进程内项目锁，不写入 `storage/locks`。
 
 连接器**不做**以下事情（与 ADR-0004/0005 一致）：
@@ -65,7 +64,7 @@
 补充：
 
 - 本地 MCP 监听器固定绑定 `127.0.0.1:<mcp_listen_port>`，不受 `listen_host` 影响；`mcp_listen_port` 未配置时按 `listen_port + 1` 推导（Linux 默认 9044→9045，Windows 默认 9045→9046）。MCP 端口被占用、不可绑定或与 `listen_port` 相同时连接器启动失败并报明确错误，不自动换端口或降级。
-- 本地 MCP 与 `download` 使用 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT：`<data>` 为 `connector.json` 所在目录，运行时由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `--storage-dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config` 离线读取同一文件。PAT 文件跟随符号链接，最终目标必须为可读普通文件；内容为单个不含空白/控制字符的令牌（≤4096 字节）。缺失、不可读、为空或非法时 `/mcp` 返回 `503 service.unavailable`，`mcp config`/`download` 退出 2 并提示先完成 setup。
+- 本地 MCP 与 agent CLI（`ingest`/`download`）使用 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT：`<data>` 为 `connector.json` 所在目录，也是 `--work-root` 指向的工作根；运行时由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `--storage-dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config` 离线读取同一文件。PAT 文件跟随符号链接，最终目标必须为可读普通文件；内容为单个不含空白/控制字符的令牌（≤4096 字节）。缺失、不可读、为空或非法时 `/mcp` 返回 `503 service.unavailable`，`mcp config` 退出 2 并提示先完成 setup；agent CLI 统一提示当前实例不可用（退出 2），不输出路径或凭据。
 - 相对路径（`storage_dir`、`tls_cert_file`、`tls_key_file`、`ca_cert_file`）相对**配置文件所在目录**解析；绝对路径按原样规范化。
 - 配置加载只做结构/格式校验，不检查证书文件是否存在或可读；缺失的证书/CA 文件在服务启动（或 CLI 初始化）时产生明确错误。
 - `allowed_origins` 只影响取数端点的 CORS 响应头；不会拒绝未知 `Origin` 的非浏览器请求（CORS 由浏览器执行）。浏览器访问中心时使用的域名/IP 来自中心证书 SAN（含默认 `center.feedstock.internal` 与额外 IP）；`setup` 以这些 Origin 作为默认值。
@@ -83,7 +82,7 @@
   tmp/                                   写入中的临时文件；启动时清理
 ```
 
-- 数据目录根（`<data>/`，与 `storage/` 同级）另有容器接入任务临时目录 `<data>/.ingest-tmp/<任务ID>/`（由容器形态的 agent 接入工具复制宿主源文件与改写临时请求时创建），不属于 `storage_dir` 布局、不进入清单或取数；成功/失败/中断清理，陈旧残留由 `start`/`setup` 清理。下载由宿主机 agent 工具直接写入 `--out`，不创建 `.download-tmp`；启动时同样清理遗留的 `.download-tmp` 残留。
+- 数据目录根（`<data>/`，与 `storage/` 同级）另有容器接入任务临时目录 `<data>/.ingest-tmp/<任务ID>/`（由 agent CLI 在容器形态复制宿主源文件与改写临时请求时创建），不属于 `storage_dir` 布局、不进入清单或取数；成功/失败/中断清理，陈旧残留由 `start`/`setup` 清理。下载由宿主机 agent CLI 直接写入 `--out`，不创建 `.download-tmp`；启动时同样清理遗留的 `.download-tmp` 残留。
 - `projectKey = sha256(project_name 的 UTF-8 字节)` 的小写十六进制。项目身份为 `(connector_id, project_name)`；本地按 `project_name` 的 `projectKey` 隔离。
 - `manifests/<projectKey>/<snapshot_hash>.json` 内容即 `spec/schemas/snapshot-manifest.json`：`schema_version`、`snapshot_hash_algorithm`、`snapshot_hash`、`project`（`tags` 已排序）、`files`（按 `path` 排序、密级已解析）。清单不可变：同一路径已存在时不重写。
 - `current/<projectKey>.json` 只含 `snapshot_hash`，通过临时文件 + `fsync` + `rename` 原子替换。
@@ -262,9 +261,9 @@
 - **端点与本地限制**：独立明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>`（无 TLS/CA、不绑定 `0.0.0.0`、不随 `listen_host` 改变）；路径精确为 `/mcp`，方法仅 `POST`。处理顺序（`Host` 缺失/重复等 HTTP/1.1 畸形请求在进入 handler 前即由 Go HTTP 服务器以 `400` 拒绝）：路径 → 直接对端 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）→ `Host` 白名单（`127.0.0.1:<mcp_port>`、`localhost:<mcp_port>`、`[::1]:<mcp_port>`，大小写不敏感、端口精确；存在但为空/非法/不在白名单 → `403 access.denied`）→ 方法 → `Origin` → 媒体类型/Accept/Encoding → 大小 → `Authorization` 格式 → PAT 文件 → PAT 比较 → 请求体/JSON-RPC → 协议版本 → 分发。非 loopback、`Host` 存在但为空/非法/不在白名单与任意带 `Origin` 的请求返回 `403 access.denied`；`Host` 缺失/重复由协议层 `400` 拒绝（可能无 problem body，安全边界不变：只有白名单 `Host` 可达）；非 `POST` 返回 `405 mcp.method_not_allowed` + `Allow: POST`；`/mcp/` 等其他路径返回 `404`。不信任转发头，不返回 CORS 头；连接器 HTTPS 端口的 `/mcp` 返回 `404 resource.not_found`，MCP 端口不提供 `/v1/*`、`/health` 或 CORS。
 - **认证**：每个 `/mcp` 请求（含 `initialize`、`tools/list`、通知）必须带 `Authorization: Bearer <PAT>`，PAT 即 `<data>/secrets/pat.txt` 中数据源账户 PAT（`<data>` 为 `connector.json` 所在目录；PAT 文件跟随符号链接，最终目标须为可读普通文件），每请求读取、常量时间比较；缺失/空白 `Authorization` 返回 `401 auth.login_required`，非 Bearer/格式错误或与 PAT 不匹配返回 `401 auth.token_invalid`（均带 `WWW-Authenticate: Bearer realm="feedstock-mcp"`）；PAT 文件缺失/不可读/为空/格式非法返回 `503 service.unavailable`。端点不调用中心 `/auth/me`；PAT 过期/撤销/禁用由工具调用中心时由中心裁决。
 - **协议**：无状态 Streamable HTTP，仅返回单个 JSON 对象（无会话、无 SSE、无服务端请求/通知）；支持 `2025-11-25`（默认）与 `2025-06-18`，不支持 `2026-07-28`；非 `initialize` 请求必须带受支持的 `MCP-Protocol-Version`；`Content-Type: application/json`、`Accept` 需接受 `application/json`、请求体 ≤ 1 MiB；响应带 `X-Request-Id` 与 `Cache-Control: no-store`。`X-Request-Id` 沿用连接器规则：合法客户端值回显，否则生成 `req_<32 位十六进制>`；工具调用与中心请求共用该 ID，中心 problem/响应头返回合法 ID 时以中心值为准作为工具结果 `request_id`（传输响应头保持传输 ID）。连接器到中心的单次请求总超时为 15 秒（含响应读取）；客户端断开连接时取消进行中的中心请求。
-- **工具**：`tools/list` 固定顺序返回 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`（无下载工具）；`tools/call` 以连接器 PAT 调用中心 `POST /api/v1/search`、`POST /api/v1/projects/detail`、`POST /api/v1/auth/me` + `POST /api/v1/grants/create`，不复制权限/审批/检索逻辑。`initialize.serverInfo.name` 为 `feedstock_mcp`，`version` 跟随连接器应用版本（发布版本中的 `<应用版本>`）；`instructions` 说明 MCP 为本地 HTTP 回环（无需 CA）、下载在宿主机执行 `feedstock-connector-download`（统一入口委托），并提示浏览器/HTTPS 客户端可用 `feedstock-connector ca trust` 信任部署 CA。
-- **错误与日志**：工具失败为 HTTP `200` + `isError:true`、`content[0].text` 为 `{code, message, request_id}`；协议层错误使用 JSON-RPC error（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）。MCP 日志进入连接器日志，仅记录安全元数据，不记录 PAT、查询词、用途、请求/响应体、原文或 `connector_url`。
-- **配置与下载**：`feedstock-connector mcp config --client` 离线输出可直接粘贴到本机 MCP 客户端的完整 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅 `url`（`http://127.0.0.1:<mcp_port>/mcp`）/`headers`，无 `type`、无 CA 字段）；`--json` 输出完整诊断字段（URL、Authorization（PAT）、`ca_file`/`ca_fingerprint`、数据目录、下载命令、`mcpServers` 与 `instructions`），用于诊断/自动化，其中 CA 字段供 CLI HTTPS 与手动 CA 信任，不用于 MCP；人读输出含可粘贴示例、`--client` 与 `ca trust` 提示（见 §6.4）。下载由宿主机 agent 工具 `feedstock-connector-download` 完成（统一入口委托同一实现；见 §6.6）。完整契约与示例见 [spec/mcp/README.md](../spec/mcp/README.md) 与 [docs/mcp.md](mcp.md)。
+- **工具**：`tools/list` 固定顺序返回 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`、`feedstock_get_ingest_guide`、`feedstock_get_ingest_work_root`（5 工具；无下载工具、无治理写工具）。前三个中心工具以连接器 PAT 调用中心 `POST /api/v1/search`、`POST /api/v1/projects/detail`、`POST /api/v1/auth/me` + `POST /api/v1/grants/create`，不复制权限/审批/检索逻辑；后两个本地只读工具不调用中心：guide 返回唯一 agent 指南原始 Markdown（`src/internal/agentguide/guide.md`，与 `feedstock-connector-agent guide` 同一文本，无 `structuredContent`/`outputSchema`/`schema_version`/`request_id`），root 返回 `{"work_root":"<宿主数据目录>"}`（`content[0].text` 紧凑 JSON + 同对象 `structuredContent`，无 `schema_version`/`request_id`）。工作根解析：`FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空 → 该值；否则 MCP 数据目录非 `/data` → 该数据目录；容器 `/data` 且无 env → 工具错误 `mcp.work_root_unavailable`（不返回 `/data`）。`initialize.serverInfo.name` 为 `feedstock_mcp`，`version` 跟随连接器应用版本（发布版本中的 `<应用版本>`）；`instructions` 强调 feedstock 数据接入（guide → work root → 宿主机 `feedstock-connector-agent` 的 `guide`/`validate`/`ingest`；下载用 agent CLI `download`；保留检索与访问申请说明），不含当前实例 PAT、CA、`ca trust`、配置/secrets 路径或旧下载命令。
+- **错误与日志**：工具失败为 HTTP `200` + `isError:true`、`content[0].text` 为 `{code, message, request_id}`（不含 `structuredContent`）；本地只读工具错误同样格式，工作根不可用返回 `mcp.work_root_unavailable`（固定安全消息 `The ingest work root is unavailable for this instance.`）。协议层错误使用 JSON-RPC error（`-32700`/`-32600`/`-32601`/`-32602`/`-32603`）。MCP 日志进入连接器日志，仅记录安全元数据，不记录 PAT、查询词、用途、请求/响应体、原文、工作根路径或 `connector_url`。
+- **配置与下载**：`feedstock-connector mcp config --client` 离线输出可直接粘贴到本机 MCP 客户端的完整 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅 `url`（`http://127.0.0.1:<mcp_port>/mcp`）/`headers`，无 `type`、无 CA 字段）；`--json` 输出完整诊断字段（URL、Authorization（PAT）、`ca_file`/`ca_fingerprint`、数据目录、`download_command`（新 agent CLI 命令）、`mcpServers` 与 `instructions`），用于诊断/自动化，其中 CA 字段供 agent CLI HTTPS 与手动 CA 信任，不用于 MCP；`mcp config`/`ca` 属运维配置面，按设计可输出 PAT/CA，与 agent 工具结果/MCP 结果的自身凭据边界不同。人读输出含可粘贴示例、`--client` 与 `ca trust` 提示（见 §6.4）。下载由宿主机 agent CLI `feedstock-connector-agent --work-root <数据目录> download` 完成（见 §6.6）。完整契约与示例见 [spec/mcp/README.md](../spec/mcp/README.md) 与 [docs/mcp.md](mcp.md)。
 
 ## 5. 中心错误映射
 
@@ -277,7 +276,7 @@
 4. 中心 2xx 但响应体不符合 `ingest-result.json`/`ticket-redemption.json`，或接入返回的 `snapshot_hash` 与本地计算值不同、核销返回的 `file_id` 与请求不同：`503 service.unavailable`，不切换 `current`、不返回数据。
 5. 失败的接入不会留下指向不完整快照的 `current`；错误 detail 不包含原文本地路径、请求体、凭据或 ticket。
 
-## 6. 入口、全局 CLI、实例控制与 agent 工具
+## 6. 入口、全局 CLI、实例控制与 agent CLI
 
 ### 6.1 服务进程
 
@@ -293,13 +292,13 @@ feedstock-connector serve --config /path/to/connector.json
 
 ### 6.2 二进制入口、健康探测与命令面
 
-- **交付二进制**：`feedstock-connector`（服务、setup、health、全局 CLI、实例控制）、`feedstock-connector-download`、`feedstock-connector-ingest`；Linux 包根直接放置三个无后缀可执行文件，Windows 包 `bin\` 放置三个 `.exe`。安装后位于 `<安装目录>/app/bin/`（Windows 为 `app\bin\`），agent 工具同时安装到全局 CLI 同目录并加入 PATH。
+- **交付二进制**：`feedstock-connector`（服务、setup、health、全局 CLI、实例控制、`mcp config`/`ca`）与 `feedstock-connector-agent`（宿主机 agent CLI：`guide`/`validate`/`ingest`/`download`）；Linux 包根直接放置两个无后缀可执行文件，Windows 包 `bin\` 放置两个 `.exe`。安装后位于 `<安装目录>/app/bin/`（Windows 为 `app\bin\`）；agent CLI 同时安装到全局 CLI 同目录并加入 PATH。
 - **健康探测**：
   ```sh
   feedstock-connector health --config <path> [--json] [--timeout 3s]
   ```
   读取并校验配置，按 `listen_host`（通配地址归一为回环）与 `listen_port` 探测 HTTPS 端口，并探测 `127.0.0.1:<mcp_listen_port>`；两端口均可连接时退出 0 并输出 `ok`（`--json`：`{"status":"ok","listen_port":N,"mcp_listen_port":M}`）；任一不可达时退出 1（`--json`：`{"status":"unavailable","check":"https|mcp"}`，人读输出到 stderr）；用法或配置错误退出 2。`health` 不访问中心、不校验 PAT、不写审计。容器 Compose healthcheck 使用镜像内 `/app/bin/feedstock-connector health --config /data/connector.json`；控制入口的 `start`/`restart` 以容器健康状态（`healthy`/`running`）、独立包 HTTPS/MCP 端口探测和 Windows 进程状态判断就绪；安装器通过控制入口或同一探测逻辑等待服务就绪。
-- **安装前直接运行**：未安装布局下可用 `feedstock-connector serve --config <path>`、`feedstock-connector health --config <path>`；`setup` 在引导模式下运行（`FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 feedstock-connector setup --install-dir <data> --listen-port <端口> [--mcp-port <端口>] ...`），安装器与容器一次性 `setup` 使用该模式传入布局参数；普通模式 `setup` 由实例控制入口管理布局参数并拒绝 `--install-dir`/`--config`/`--secrets-dir`/`--storage-dir`/`--listen-port`。未安装直跑接入/下载见 §6.6。
+- **安装前直接运行**：未安装布局下可用 `feedstock-connector serve --config <path>`、`feedstock-connector health --config <path>`；`setup` 在引导模式下运行（`FEEDSTOCK_CONNECTOR_BOOTSTRAP=1 feedstock-connector setup --install-dir <data> --listen-port <端口> [--mcp-port <端口>] ...`），安装器与容器一次性 `setup` 使用该模式传入布局参数；普通模式 `setup` 由实例控制入口管理布局参数并拒绝 `--install-dir`/`--config`/`--secrets-dir`/`--storage-dir`/`--listen-port`。未安装/演示式数据目录（含 `connector.json` 与 `secrets/pat.txt`）可直接作为 `--work-root` 交给 agent CLI，无需安装实例或指针（见 §6.6）。
 - **安装后入口**：全局 CLI `feedstock-connector` 与实例控制入口（Linux `<安装目录>/connector.sh`、Windows `<InstallDir>\connector.cmd`/`.ps1`）。Linux 控制入口是薄 shell 包装：设置 `FEEDSTOCK_CONNECTOR_CONTROL_ENTRY=1` 与安装目录后 `exec "$DIR/app/bin/feedstock-connector" "$@"`；Windows `connector.cmd`/`.ps1` 转发到 `app\bin\feedstock-connector.exe`。安装后日常管理使用全局 CLI，排障时可直接调用控制入口或 `app/bin` 二进制。
 - **退出码**：`0` 成功（含帮助/版本；`status` 在有效安装但进程未运行或 `online` 为 `false`/`unknown` 时也退出 0）；`1` 运行/中心/证书/签发/下载/校验错误；`2` 用法、实例校验、配置或非交互输入错误；`130` 交互中断（`setup`）。`setup` 的系统信任安装失败不改变退出码，只在摘要中如实提示。
 
@@ -315,8 +314,6 @@ feedstock-connector serve --config /path/to/connector.json
 | `start` | 启动当前实例（不删除数据） |
 | `stop` | 停止当前实例（保留 `data/`） |
 | `restart` | 重启当前实例（保留 `data/`） |
-| `ingest --request <文件> [参数...]` | 提交本机接入请求（委托同目录 `feedstock-connector-ingest` 的实例模式；不提供直跑凭据参数） |
-| `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 下载已获授权的单个文件到本机目标路径（委托同目录 `feedstock-connector-download` 的实例模式；需要连接器运行中） |
 | `mcp config [--client\|--json]` | 离线输出本地 MCP 配置（`--client` 可直接粘贴到本机客户端且无 `type`；`--json` 为完整诊断字段；含敏感 PAT） |
 | `ca download [--out <文件>] [--force] [--json]` | 导出部署 CA 到本机文件（默认当前目录 `feedstock-deployment-ca.crt`；不修改系统信任/实例 CA；不要求连接器运行） |
 | `ca trust [--yes] [--json]` | 检查并安装部署 CA 到系统受信任根证书存储（已信任不提示；未信任交互确认默认是或 `--yes`；不要求连接器运行） |
@@ -326,16 +323,16 @@ feedstock-connector serve --config /path/to/connector.json
 | `help [命令]` | 显示总帮助或指定命令帮助 |
 | `--version` | 显示版本（可用 `--home` 选择实例；拒绝未知参数/多余命令参数） |
 
-- 帮助与版本：无参数显示总帮助；`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`-h` 与 `--version` 退出码 0。帮助为中文，包含常用示例与 `--home`/`--json` 说明；每个子命令都有独立帮助。`--version` 可配合 `--home <目录>`/`--home=<目录>`（任意顺序）输出所选实例版本，但拒绝未知参数与多余命令参数（如 `--version --bogus`、`--version extra` 退出 2）。未知命令、非法参数、实例校验失败退出码 2；命令退出码由实例控制入口/agent 工具透传。
-- 全局参数：`--home <安装目录>`（也支持 `--home=<安装目录>`）与 `--json` 可写在命令前或后；`--home` 只临时选择实例、不修改当前实例指针；`--` 之后参数原样透传（用于 `setup`/`ingest`；全局参数扫描遇 `--` 即停止，`setup` 消费首个 `--` 后转发给 setup 实现，`ingest` 消费首个 `--` 后转发给 agent 工具，`setup -- --help` 显示 setup 帮助）；`--json` 仅 `status`/`info`/`download`/`mcp config`/`ca` 支持（`mcp` 仅 `config` 子命令），其他命令传 `--json` 退出 2；`status`/`info`/`download`/`mcp config`/`ca --json` 时 stdout 只输出 JSON；`mcp config --client` 时 stdout 只输出可直接粘贴的完整 JSON（`--client` 与 `--json` 互斥，同时使用退出 2 且 stdout 为空）；`help <命令>` 不解析全局参数。
+- 帮助与版本：无参数显示总帮助；`--help`/`-h`/`help`/`help <命令>`/`<命令> --help`/`-h` 与 `--version` 退出码 0。帮助为中文，包含常用示例与 `--home`/`--json` 说明；每个子命令都有独立帮助。`--version` 可配合 `--home <目录>`/`--home=<目录>`（任意顺序）输出所选实例版本，但拒绝未知参数与多余命令参数（如 `--version --bogus`、`--version extra` 退出 2）。未知命令、非法参数、实例校验失败退出码 2；命令退出码由实例控制入口/agent CLI 透传。
+- 全局参数：`--home <安装目录>`（也支持 `--home=<安装目录>`）与 `--json` 可写在命令前或后；`--home` 只临时选择实例、不修改当前实例指针；`--` 之后参数原样透传（用于 `setup`；全局参数扫描遇 `--` 即停止，`setup` 消费首个 `--` 后转发给 setup 实现，`setup -- --help` 显示 setup 帮助）；`--json` 仅 `status`/`info`/`mcp config`/`ca` 支持（`mcp` 仅 `config` 子命令），其他命令传 `--json` 退出 2；`status`/`info`/`mcp config`/`ca --json` 时 stdout 只输出 JSON；`mcp config --client` 时 stdout 只输出可直接粘贴的完整 JSON（`--client` 与 `--json` 互斥，同时使用退出 2 且 stdout 为空）；`help <命令>` 不解析全局参数。
 - 实例选择顺序：`--home` > 环境变量 `FEEDSTOCK_CONNECTOR_HOME` > 当前实例指针 > 默认安装目录。默认安装目录：Linux `$HOME/.local/share/feedstock-connector`，Windows `%LOCALAPPDATA%\feedstock-connector`。`--home` 与环境变量只临时选择，不写指针。
 - 当前实例指针：Linux `${XDG_CONFIG_HOME:-$HOME/.config}/feedstock-connector/current`（目录 `0700`、文件 `0600`、属主为当前用户），Windows `%LOCALAPPDATA%\feedstock-connector\current`（UTF-8 无 BOM、当前用户 ACL）。内容为单行绝对安装目录；Linux 读取时校验权限/属主、拒绝符号链接、相对路径、多行、空内容、NUL/控制字符与非规范路径；Windows 校验重解析点、相对路径、多行、NUL 与非规范路径。`use <安装目录>` 校验目标后原子更新指针；安装/升级也自动更新指针；只有当前指针指向被卸载实例时卸载才清除指针。
 - 实例合法性：`install.env` 存在、`INSTALL_FORMAT=1`、`INSTALL_KIND` 为 `container|standalone|windows`、`INSTALL_DIR` 与当前目录一致、对应平台实例控制入口存在（Linux `<安装目录>/connector.sh`、Windows `<InstallDir>\connector.cmd`）。不合法的目录或指针退出 2 并给出下一步；缺少 `INSTALL_KIND` 的安装目录按不合法处理，需重新安装/升级。
-- 全局 CLI 只负责选择实例与转发：`status`/`info`/`setup`/`start`/`stop`/`restart`/`logs`/`mcp config`/`ca`/`use`/`uninstall` 调用同一 Go 实现的实例逻辑；`download`/`ingest` 调用同目录的 agent 工具，并把已解析实例通过 `--home` 显式传入；`--home` 不传给控制入口；`--json` 仅追加到 `status`/`info`/`download`/`mcp config`/`ca` 命令后；`mcp config --client` 的 `--client` 作为命令参数原样转发（不是全局参数）。全局 CLI 不读取请求文件、配置或 PAT（`mcp config` 的配置/PAT 读取由实例逻辑完成）。`ca` 子命令在全局 CLI 先做参数校验（子命令/`--out`/`--force`/`--yes`），再按实例执行。`help download`/`download --help`、`help mcp`/`mcp config --help` 与 `help ca`/`ca --help` 提供中文用法与示例。
+- 全局 CLI 只负责选择实例与转发：`status`/`info`/`setup`/`start`/`stop`/`restart`/`logs`/`mcp config`/`ca`/`use`/`uninstall` 调用同一 Go 实现的实例逻辑；不含 `ingest`/`download`（数据接入/下载使用宿主机 `feedstock-connector-agent --work-root <数据目录>`，不读取全局 CLI 指针或 `--home`）；`--home` 不传给控制入口；`--json` 仅追加到 `status`/`info`/`mcp config`/`ca` 命令后；`mcp config --client` 的 `--client` 作为命令参数原样转发（不是全局参数）。全局 CLI 不读取请求文件、配置或 PAT（`mcp config` 的配置/PAT 读取由实例逻辑完成）。`ca` 子命令在全局 CLI 先做参数校验（子命令/`--out`/`--force`/`--yes`），再按实例执行。`help mcp`/`mcp config --help` 与 `help ca`/`ca --help` 提供中文用法与示例。
 
 **安装位置、PATH 与冲突（Linux）**
 
-- root 默认 `/usr/local/bin/feedstock-connector`；普通用户默认 `$HOME/.local/bin/feedstock-connector`；`--cli-dir <目录>` 覆盖（必须为绝对路径；存在时必须是目录）。安装器直接安装 Go 二进制（`0755`），同目录放置 `feedstock-connector-download`/`feedstock-connector-ingest`。
+- root 默认 `/usr/local/bin/feedstock-connector`；普通用户默认 `$HOME/.local/bin/feedstock-connector`；`--cli-dir <目录>` 覆盖（必须为绝对路径；存在时必须是目录）。安装器直接安装 Go 二进制（`0755`），同目录放置 `feedstock-connector-agent`；升级/卸载清理旧 `feedstock-connector-download`/`feedstock-connector-ingest` 残留。
 - 目标不存在，或目标为本项目已安装的 CLI（旧版本项目 marker 脚本，或可识别为本项目二进制的可执行文件）→ 安装/更新；目标为其他程序的文件 → 交互询问“清空并替换 / 取消并改用 `--cli-dir`”（默认取消），非交互拒绝并提示 `--cli-dir` 或 `--force-cli`；`--force-cli` 显式覆盖；目标为目录时拒绝；符号链接按未知文件处理，`--force-cli` 只替换链接本身、不写穿目标。不会静默覆盖未知文件。
 - 安装后检测 CLI 目录是否在当前 `PATH`；不在时只打印 `export PATH=...` 与写入 `~/.bashrc`/`~/.profile` 的配置示例，不自动修改 profile。
 - 升级时若未传 `--cli-dir`，安装器沿用 `install.env` 中记录的 `GLOBAL_CLI_PATH` 所在目录，保持 CLI 位置稳定；显式改变 `--cli-dir` 时新位置被更新，原位置由本项目安装的 CLI 不会自动删除。
@@ -348,7 +345,7 @@ feedstock-connector serve --config /path/to/connector.json
 
 ### 6.4 实例控制入口
 
-所有安装形态都提供实例控制入口：Linux 为 `<安装目录>/connector.sh`，Windows 为 `<InstallDir>\connector.cmd`（转发到同目录 `connector.ps1`）。全局 CLI 与用户直接调用都使用同一命令面：
+所有安装形态都提供实例控制入口：Linux 为 `<安装目录>/connector.sh`，Windows 为 `<InstallDir>\connector.cmd`（转发到同目录 `connector.ps1`）。全局 CLI 与用户直接调用都使用同一命令面；数据接入与下载不在该命令面中，使用宿主机 agent CLI（见 §6.6）：
 
 | 命令 | 说明 |
 | --- | --- |
@@ -359,8 +356,6 @@ feedstock-connector serve --config /path/to/connector.json
 | `restart [--timeout <秒>]` | 停止后重新启动；保留 `data/` |
 | `logs [--lines <N>] [-f]` | 查看日志（默认 100 行；`-f` 跟随） |
 | `setup [setup 参数...]` | 配置/重新配置连接器，参数透传 |
-| `ingest --request <文件\|-> [--pat-file <路径>] [--pat <PAT>]` | 提交本机接入请求（委托 agent 接入工具；容器形态复制宿主源文件到任务临时目录并改写请求，见下） |
-| `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` | 下载已获授权的文件到宿主目标路径（委托 agent 下载工具；需要连接器运行中） |
 | `mcp config [--client\|--json]` | 离线输出本地 MCP 配置（`--client` 可直接粘贴；不要求连接器/中心/Docker 在线） |
 | `ca download [--out <文件>] [--force] [--json]` | 在宿主侧导出部署 CA 到本机文件（不进入容器、不要求连接器运行；优先本地 CA，缺失时从中心获取并校验 TLS/指纹） |
 | `ca trust [--yes] [--json]` | 在宿主侧检查并安装部署 CA 到系统信任（不进入容器；已信任不提示；未信任交互确认默认是或 `--yes`） |
@@ -369,9 +364,9 @@ feedstock-connector serve --config /path/to/connector.json
 
 各形态差异：
 
-- **容器**：`start` = `docker compose up -d` 并等待容器健康（默认 60s，读取 Compose healthcheck/容器状态）；`stop` = `compose down --remove-orphans`（从不传 `--volumes`）；`restart` = 停后启；`logs` = `compose logs --no-color --tail N [-f] connector`；`setup` = 停服 → 一次性容器 `setup --install-dir /data --listen-port <端口> --no-install-system-ca`（引导模式）→ 启动并等待健康 → 宿主侧系统信任处理（`--install-system-ca`/`--no-install-system-ca` 映射为宿主信任请求并剥离，默认检查/确认/安装）；`ca download`/`ca trust` 在宿主侧执行（不调用 Docker）；`ingest` = 委托宿主 agent 接入工具（容器路径映射见下）；`download` = 委托宿主 agent 下载工具直接取数并原子写入宿主目标（不调用一次性容器、不创建 `.download-tmp`）；`mcp config` 离线读取安装目录与 `data/`，不调用 Docker/不启动容器。`info` 直接读取宿主安装目录与 `data/connector.json`，不调用 Docker、不启动容器；`status` 直接读取宿主配置/PAT/CA、查询 Docker 容器状态并查询中心在线状态，不启动一次性容器。Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。
-- **Linux 独立包**：`start` 后台运行 `app/bin/feedstock-connector serve --config data/connector.json`，pid 写 `.run/connector.pid`，stdout/stderr 追加到 `logs/connector.out.log`/`logs/connector.err.log`，等待配置的 HTTPS 端口与 MCP HTTP 回环端口可连接（默认 30s）；`stop` 先 `SIGTERM` 后必要时 `SIGKILL` 并清理 pid，停止前按 pid + 命令行核对归属（包含本实例配置路径）；`restart` 停后启；`logs` tail 两个日志文件；`setup` 停服 → 运行 setup 实现（数据目录固定为 `<安装目录>/data`；直接 setup 负责系统信任检查/确认/安装，支持 `--install-system-ca`/`--no-install-system-ca`）→ 仅当原先在运行才自动重启；`ca download`/`ca trust` 在宿主侧由同一 Go 实现执行（`ca` 不依赖外部 helper 脚本）；`ingest`/`download` 委托 agent 工具（默认使用 `data/secrets/pat.txt`）；`mcp config` 离线读取安装目录。不注册 systemd。
-- **Windows**：`start`/`stop`/`restart` 复用托盘应用与 `logs\connector.pid`/`logs\tray.pid`；停止 pid 文件指向的进程前按 CIM 命令行核对归属（connector：`feedstock-connector.exe` + `serve` + 本安装 `data\connector.json`；兼容迁移期旧 Node 进程；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配时只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；`logs` 读取 `logs\connector.out.log`/`.err.log`；`setup` 由安装器以引导模式调用 `app\bin\feedstock-connector.exe setup --install-dir <InstallDir>\data`（`-Reconfigure` 同）；控制入口 `connector.cmd setup` 以实例模式运行，沿用已有数据目录并拒绝布局参数；`ca download`/`ca trust` 在宿主执行（`CurrentUser\Root`/管理员 `LocalMachine\Root`，失败/拒绝/EOF 给出手工命令；中心获取的 CA 保存到 `<data>\deployment-ca.crt` 稳定路径；`ca trust` 更新 `install.env` 的 `CA_TRUST_STATE`/`CA_TRUST_STORE`）；`ingest`/`download` 委托 `app\bin` 下 agent `.exe`；`mcp config` 离线读取安装目录；`uninstall` 委托 `uninstall-connector-windows.ps1 -InstallDir <InstallDir> [-PurgeData] [-Yes]`。不注册 Windows Service。
+- **容器**：`start` = `docker compose up -d` 并等待容器健康（默认 60s，读取 Compose healthcheck/容器状态）；`stop` = `compose down --remove-orphans`（从不传 `--volumes`）；`restart` = 停后启；`logs` = `compose logs --no-color --tail N [-f] connector`；`setup` = 停服 → 一次性容器 `setup --install-dir /data --listen-port <端口> --no-install-system-ca`（引导模式）→ 启动并等待健康 → 宿主侧系统信任处理（`--install-system-ca`/`--no-install-system-ca` 映射为宿主信任请求并剥离，默认检查/确认/安装）；`ca download`/`ca trust` 在宿主侧执行（不调用 Docker）；`mcp config` 离线读取安装目录与 `data/`，不调用 Docker/不启动容器。`info` 直接读取宿主安装目录与 `data/connector.json`，不调用 Docker、不启动容器；`status` 直接读取宿主配置/PAT/CA、查询 Docker 容器状态并查询中心在线状态，不启动一次性容器。Docker 或镜像不可用时 `status --json` 仍输出固定字段（`process_state` 取可得状态或 `unknown`、`online:"unknown"`，退出 0；字段值按 JSON 规则转义引号、反斜杠与控制字符），人类输出说明原因并给出下一步。容器 Compose 为 `connector` 服务注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`，使 MCP `feedstock_get_ingest_work_root` 返回宿主数据目录而非 `/data`。
+- **Linux 独立包**：`start` 后台运行 `app/bin/feedstock-connector serve --config data/connector.json`，pid 写 `.run/connector.pid`，stdout/stderr 追加到 `logs/connector.out.log`/`logs/connector.err.log`，等待配置的 HTTPS 端口与 MCP HTTP 回环端口可连接（默认 30s）；`stop` 先 `SIGTERM` 后必要时 `SIGKILL` 并清理 pid，停止前按 pid + 命令行核对归属（包含本实例配置路径）；`restart` 停后启；`logs` tail 两个日志文件；`setup` 停服 → 运行 setup 实现（数据目录固定为 `<安装目录>/data`；直接 setup 负责系统信任检查/确认/安装，支持 `--install-system-ca`/`--no-install-system-ca`）→ 仅当原先在运行才自动重启；`ca download`/`ca trust` 在宿主侧由同一 Go 实现执行（`ca` 不依赖外部 helper 脚本）；`mcp config` 离线读取安装目录。不注册 systemd。
+- **Windows**：`start`/`stop`/`restart` 复用托盘应用与 `logs\connector.pid`/`logs\tray.pid`；停止 pid 文件指向的进程前按 CIM 命令行核对归属（connector：`feedstock-connector.exe` + `serve` + 本安装 `data\connector.json`；兼容迁移期旧 Node 进程；tray：`powershell.exe` + 本安装 tray 脚本/`InstallDir`），不匹配时只清理陈旧 pid 文件、不杀进程，CIM 不可用时保守不杀；`logs` 读取 `logs\connector.out.log`/`.err.log`；`setup` 由安装器以引导模式调用 `app\bin\feedstock-connector.exe setup --install-dir <InstallDir>\data`（`-Reconfigure` 同）；控制入口 `connector.cmd setup` 以实例模式运行，沿用已有数据目录并拒绝布局参数；`ca download`/`ca trust` 在宿主执行（`CurrentUser\Root`/管理员 `LocalMachine\Root`，失败/拒绝/EOF 给出手工命令；中心获取的 CA 保存到 `<data>\deployment-ca.crt` 稳定路径；`ca trust` 更新 `install.env` 的 `CA_TRUST_STATE`/`CA_TRUST_STORE`）；`mcp config` 离线读取安装目录；`uninstall` 委托 `uninstall-connector-windows.ps1 -InstallDir <InstallDir> [-PurgeData] [-Yes]`。不注册 Windows Service。数据接入/下载使用同目录 `app\bin\feedstock-connector-agent.exe` 或 PATH 中的 `feedstock-connector-agent.exe`，以 `--work-root <InstallDir>\data` 选择本实例。
 
 公共约束：
 
@@ -411,62 +406,69 @@ feedstock-connector serve --config /path/to/connector.json
 - `info --json` 固定 9 个字段：`install_format`（`1`）、`install_kind`、`install_dir`、`config_path`、`pat_file`、`center_url`、`control_entry`、`source_version`（缺省回退配置的 `software_version`，再回退 `unknown`）、`mcp_url`（`http://127.0.0.1:<mcp_port>/mcp`；配置不可用或端口无法推导时为 `null`）；`status --json` 保持固定 8 字段不变；不查询中心。
 - 人类可读的 `status`/`info` 输出为中文，包含安装信息、进程/在线状态与按原因定制的下一步（`feedstock-connector start`、`logs --lines 100`、`setup`、`status` 等）；不打印 PAT、连接器凭据、私钥或证书内容。有效安装且进程未运行或在线为 `false`/`unknown` 时 `status` 仍退出 0；用法错误或安装不完整退出 2。
 
-**`ingest` 与 `local_disk_path`**
+**`mcp config`**
 
-- `ingest --request <文件|->` 使用实例自己的 `data/connector.json` 与 PAT（默认 `data/secrets/pat.txt`；`--pat-file`/`--pat` 仅由 agent 工具直跑模式或旧包内直接调用支持；安装后经统一入口/控制入口委托时固定使用实例数据目录中的 PAT）；`--request -` 从 stdin 读取请求。请求文件与 `local_disk_path` 位于连接器主机；用户原始请求文件不被修改。
-- **容器**：宿主机解析请求中 `files[].local_disk_path`：`/data` 或 `/data/...` 保持原样（`data/` 已挂载到 `/data`）；相对路径按当前工作目录解析；其余宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 下的唯一临时文件（序号前缀避免重名；符号链接解析为真实普通文件内容，悬空链接按缺失、指向目录按目录报错），并生成请求临时副本把对应 `local_disk_path` 改写为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`，其余字段保持不变；随后经宿主 agent 接入工具向常驻 serve 本地 API 提交。不挂载任何宿主源文件，不使用 `--direct`，项目并发由 serve 进程内锁保证（409 `connector.conflict`）。缺失、不可读、目录、非普通文件、非规范路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符或非法 JSON 在提交前报错（缺失/不可读退出 1；目录/非普通文件/非法路径/非法 JSON 退出 2）；磁盘空间不足或复制失败同样不提交。任务目录 `0700`、复制文件 `0600`，root 安装时 `chown` 为容器运行 UID（默认 10001）保证可读；成功/失败/中断清理任务目录，`start`/`setup` 清理超过 1 小时且无存活持有进程的陈旧 `.ingest-tmp` 残留（`.ingest-tmp` 空根目录保留）。错误均为中文并含下一步。
+- `mcp config --client` 离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA（容器形态不启动 Docker、不访问中心），stdout 只输出可直接粘贴到本机 MCP 客户端的完整 JSON：顶层 `mcpServers`，服务 `feedstock_mcp` 只含 `url`（`http://127.0.0.1:<mcp_port>/mcp`）与 `headers`（`headers.Authorization`），默认不输出 `type`、无 CA 字段。`--client` 与 `--json` 互斥（同时使用退出 2、stdout 为空）。
+- `mcp config --json` 输出完整诊断字段：`transport`、`url`（`http://127.0.0.1:<mcp_port>/mcp`）、`headers`（`Authorization: Bearer <PAT>`）、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`（`feedstock-connector-agent --work-root <data> download --project-id <uuid> --file-id <uuid> --out <path>`）、`mcpServers`（与 `--client` 同构，无 `type`）与 `instructions`；用于诊断/自动化，不保证整段可直接粘贴。MCP 端口取配置 `mcp_listen_port`，未配置时按 `listen_port + 1` 推导（`listen_port` 取配置值 > `install.env` 的 `CONNECTOR_PORT` > 默认 9044；Linux 默认 MCP 9045，Windows 默认 9046）；配置的 `mcp_listen_port` 非法或等于 `listen_port` 时退出 2。CA 字段保留供 agent CLI HTTPS 调用与手动 CA 信任（`feedstock-connector ca trust`），不用于 MCP；容器形态把 `/data` 映射为宿主数据目录，`ca_file` 为宿主路径（系统信任模式或不可用时 `null`），`ca_fingerprint` 为首张证书 DER 的 SHA-256。
+- `mcp config` 是运维配置面，输出可含 PAT 明文/CA 诊断信息；MCP 工具结果、指南正文与 `initialize.instructions` 不含这些自身凭据信息。人读输出包含 MCP 地址与端口、Host 白名单提示、Authorization、CA、数据目录、下载命令、可直接粘贴的 `mcpServers` 示例与 `mcp config --client`/`ca trust` 提示。PAT 缺失/不可读/为空或未 setup 退出 2 并提示先完成 `feedstock-connector setup`；PAT 过期/撤销无法离线判断，仍输出配置。输出含 PAT 明文（按设计），人读与文档均提示敏感、勿写日志或仓库；完整字段与示例见 [docs/mcp.md](mcp.md) 第 3 节。
+
+**`agent`、容器映射与 `local_disk_path`**
+
+- `feedstock-connector-agent --work-root <数据目录>` 是唯一宿主机 agent 入口（`guide`/`validate`/`ingest`/`download`）；`guide`/`validate` 不强制 `--work-root`，`ingest`/`download` 必须提供。工作根 = 含 `connector.json` 与 `secrets/pat.txt` 的宿主数据目录：独立包/Windows 为 `<install>/data`，容器为宿主侧数据目录（容器内 `/data` 的宿主映射），演示 raw `serve` 为宿主配置目录；实例只由 `--work-root` 选择，不读取 `install.env`、当前实例指针、`FEEDSTOCK_CONNECTOR_HOME` 或环境变量凭据，无默认实例、无直跑模式。`fixture` 或未安装/演示式数据目录只要能提供 `connector.json` 与 `secrets/pat.txt`，即可作为工作根使用。
+- `ingest --request <文件|->` 先解析工作根（配置/必需字段/HTTPS URL 校验与容器形态判定），再自动运行与 `validate` 相同的 Go 离线预检；预检错误退出 1 且不创建 `.ingest-tmp`、不调用连接器；成功 stdout 输出既有 ingest result JSON。`--request -` 从 stdin 读取请求。请求文件与 `local_disk_path` 位于连接器主机；用户原始请求文件不被修改。
+- **容器形态判定**：仅当配置中的 `ca_cert_file`/`tls_cert_file`/`tls_key_file`/`storage_dir` 任一为 `/data` 或 `/data/...` 时判定为容器形态（不依赖 `install.env`），把这些 `/data` 路径映射到 `<work-root>/...`（越界拒绝）；独立包/Windows/演示 raw `serve` 保持宿主路径，不映射、不复制。
+- **容器 `ingest`**：宿主机解析请求中 `files[].local_disk_path`：`/data` 或 `/data/...` 保持原样（`data/` 已挂载到 `/data`）；相对路径按当前工作目录解析；其余宿主普通可读文件复制到 `<work-root>/.ingest-tmp/<任务ID>/` 下的唯一临时文件（序号前缀避免重名；符号链接解析为真实普通文件内容，悬空链接按缺失、指向目录按目录报错），并生成请求临时副本把对应 `local_disk_path` 改写为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`，其余字段保持不变；随后向常驻 serve 本地 API 提交（`local_api_url`，缺省 `https://127.0.0.1:<listen_port>`）。不挂载任何宿主源文件，不使用 `--direct`，项目并发由 serve 进程内锁保证（409 `connector.conflict`）。缺失、不可读、目录、非普通文件、非规范路径（含 `.`/`..`/`//`/尾部 `/`）、控制字符或非法 JSON 在提交前报错（缺失/不可读退出 1；目录/非普通文件/非法路径/非法 JSON 退出 2）；磁盘空间不足或复制失败同样不提交。任务目录 `0700`、复制文件 `0600`；非 root 时依赖宿主用户与容器运行用户一致、不 chown，root 时按工作根目录 owner UID/GID 调整 `.ingest-tmp`、任务目录、`.owner-pid` 与复制文件归属（不读取 `install.env`）。成功/失败/中断清理任务目录；`start`/`setup` 清理超过 1 小时且无存活持有进程的陈旧 `.ingest-tmp` 残留（`.ingest-tmp` 空根目录保留）。错误均为中文并含下一步。
+- **`validate` 与 `/data` 路径**：`validate` 不要求 `--work-root`；提供指向容器形态工作根的 `--work-root` 时读取该工作根 `connector.json` 识别容器形态，把 `/data`、`/data/...` 映射后核对 `content_hash`；未提供 `--work-root` 时不对 `/data` 路径做映射猜测，输出非阻断 `[INFO]` 并在 `[OK]` 中报告未离线核对（接入时会核对），仍退出 0；独立包/Windows 工作根不映射 `/data`（按宿主路径，缺失即报错）。`ingest` 始终先解析工作根再映射并核对 hash。详见 [data-governance.md](data-governance.md) 附录 A。
 - **Linux 独立包 / Windows**：连接器直接在宿主上读取 `local_disk_path`（连接器主机绝对路径），不复制、不改写；`/data/...` 特例仅适用于容器形态。
 - 接入请求与字段规则见 `spec/schemas/ingest-request.json`。
 
 **`download` 与容器形态**
 
-- `download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` 要求连接器运行中；流程为项目详情校验 → 中心一次性 ticket → 直连连接器取数 → 校验 SHA-256/响应头/大小 → 原子写入目标。目标已存在且未传 `--force`、目标为目录或非普通文件时失败；`--force` 只替换目标本身、不写穿符号链接；写入使用目标目录内唯一临时文件 + `fsync` + 原子重命名，失败清理临时文件并保留旧目标（规则见 [docs/mcp.md](mcp.md) 第 7 节）。
-- 容器形态由宿主 agent 下载工具直接取数并在宿主目标路径原子写入（不挂载目标目录、不创建任务临时目录、不写 `data/`）；`--json` 输出宿主目标 `path` 与 `file_id`、`project_id`、`bytes`、`sha256`、`content_hash`，人读输出中文摘要；不输出 PAT、连接器凭据或 ticket。独立包/Windows 走同一实现。
-
-**`mcp config`**
-
-- `mcp config --client` 离线读取 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA（容器形态不启动 Docker、不访问中心），stdout 只输出可直接粘贴到本机 MCP 客户端的完整 JSON：顶层 `mcpServers`，服务 `feedstock_mcp` 只含 `url`（`http://127.0.0.1:<mcp_port>/mcp`）与 `headers`（`headers.Authorization`），默认不输出 `type`、无 CA 字段。`--client` 与 `--json` 互斥（同时使用退出 2、stdout 为空）。
-- `mcp config --json` 输出完整诊断字段：`transport`、`url`（`http://127.0.0.1:<mcp_port>/mcp`）、`headers`（`Authorization: Bearer <PAT>`）、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcpServers`（与 `--client` 同构，无 `type`）与 `instructions`；用于诊断/自动化，不保证整段可直接粘贴。MCP 端口取配置 `mcp_listen_port`，未配置时按 `listen_port + 1` 推导（`listen_port` 取配置值 > `install.env` 的 `CONNECTOR_PORT` > 默认 9044；Linux 默认 MCP 9045，Windows 默认 9046）；配置的 `mcp_listen_port` 非法或等于 `listen_port` 时退出 2。CA 字段保留供 CLI HTTPS 调用与手动 CA 信任（`feedstock-connector ca trust`），不用于 MCP；容器形态把 `/data` 映射为宿主数据目录，`ca_file` 为宿主路径（系统信任模式或不可用时 `null`），`ca_fingerprint` 为首张证书 DER 的 SHA-256。
-- 人读输出包含 MCP 地址与端口、Host 白名单提示、Authorization、CA、数据目录、下载命令、可直接粘贴的 `mcpServers` 示例与 `mcp config --client`/`ca trust` 提示。PAT 缺失/不可读/为空或未 setup 退出 2 并提示先完成 `feedstock-connector setup`；PAT 过期/撤销无法离线判断，仍输出配置。输出含 PAT 明文（按设计），人读与文档均提示敏感、勿写日志或仓库；完整字段与示例见 [docs/mcp.md](mcp.md) 第 3 节。
+- `feedstock-connector-agent --work-root <数据目录> download --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]` 要求连接器运行中；流程为项目详情校验 → 中心一次性 ticket → 直连连接器取数 → 校验 SHA-256/响应头/大小 → 原子写入目标。目标已存在且未传 `--force`、目标为目录或非普通文件时失败；`--force` 只替换目标本身、不写穿符号链接；写入使用目标目录内唯一临时文件 + `fsync` + 原子重命名，失败清理临时文件并保留旧目标（规则见 [docs/mcp.md](mcp.md) 第 7 节）。
+- 容器形态由宿主机 agent CLI 直接取数并在宿主目标路径原子写入（不挂载目标目录、不创建任务临时目录、不写 `data/`、不调用 Docker）；`--json` 输出宿主目标 `path` 与 `file_id`、`project_id`、`bytes`、`sha256`、`content_hash`，人读输出中文摘要；不输出 PAT、连接器凭据或 ticket。独立包/Windows 走同一实现。
 
 **卸载语义**
 
 - 卸载默认保留 `data/`；交互模式先确认卸载，再询问是否同时清除数据目录（默认否；空回车保留，答否改为保留数据继续卸载）；`--purge-data` 在交互模式下仍会询问（默认否）；非交互删除数据需 `--purge-data --yes`；`--yes` 跳过交互确认；非交互未传 `--yes` 退出 2 且不做任何修改。
 - 停止服务后移除：实例控制入口、`app/`、日志、`.run/`、`.docker-config`、`connector.env`、`install-info.txt`、`install.env` 与安装产生的残留目录；容器先 `compose down --remove-orphans`（不删卷）；安装目录为空时删除。
 - 递归删除前校验目标均位于安装目录内；符号链接只 unlink 不跟随；`--purge-data` 在删除前校验数据目录真实路径位于安装目录内，外部数据目录会被拒绝（退出 2）且尚未开始删除。
-- 全局 CLI 与 agent 工具：Linux 仅删除本项目已安装的 CLI（旧 marker 脚本或可识别为本项目二进制）与按 `--version` 确认归属的 `feedstock-connector-download`/`feedstock-connector-ingest`，候选路径优先 `install.env` 记录的 `GLOBAL_CLI_PATH`，缺失时探测默认位置（root `/usr/local/bin/feedstock-connector`、普通用户 `$HOME/.local/bin/feedstock-connector`）；Windows 另清理带 `rem feedstock-connector-managed: v1` marker 的 `.cmd`/`.ps1`、`feedstock-connector-cli.exe` 与按归属核对的快捷方式/注册项/agent 工具。仅当当前指针为 `self`（指向本安装）时才删除本项目全局 CLI、agent 工具与指针；指针为 `missing`（缺失）、`invalid`（无效）或 `other`（指向其他安装）时保守保留 CLI 与指针并提示用户确认后手动清理。
+- 全局 CLI 与 agent CLI：Linux 仅删除本项目已安装的 CLI（旧 marker 脚本或可识别为本项目二进制）与按 `--version` 确认归属的 `feedstock-connector-agent`，并清理旧 `feedstock-connector-download`/`feedstock-connector-ingest` 残留；候选路径优先 `install.env` 记录的 `GLOBAL_CLI_PATH`，缺失时探测默认位置（root `/usr/local/bin/feedstock-connector`、普通用户 `$HOME/.local/bin/feedstock-connector`）；卸载还清理 `<install>/skills`、`<data>/skills` 与旧 `.download-tmp` 残留（数据目录位于安装目录内时一并清理 `.ingest-tmp`）。Windows 另清理带 `rem feedstock-connector-managed: v1` marker 的 `.cmd`/`.ps1`、`feedstock-connector-cli.exe` 与按归属核对的快捷方式/注册项/agent CLI（含旧 agent 工具残留）。仅当当前指针为 `self`（指向本安装）时才删除本项目全局 CLI、agent CLI 与指针；指针为 `missing`（缺失）、`invalid`（无效）或 `other`（指向其他安装）时保守保留 CLI 与指针并提示用户确认后手动清理。
 - Windows 额外移除记录在 `install.env` 的 `CLI_DIR`/`GLOBAL_CLI_HELPER`/`PATH_ENTRY_ADDED`（仅移除本安装追加的精确 PATH 项）；固定名快捷方式/注册项按目标核对，不误删其他安装。运行中脚本自删除失败时提示关闭终端后手动删除。
 
-### 6.5 SKILL 独立交付与 agent 使用
+### 6.5 唯一 agent 接入指南
 
-- Agent 数据治理 SKILL 独立打包为 `tmp/skill-packages/feedstock-data-governance-<release-version>.zip`，不随连接器包或中心包分发；连接器包不包含 `skills/`，安装器也不安装或更新技能目录。检索与访问申请由连接器内嵌本地 MCP 与中心 Web 提供，原文下载由 `feedstock-connector-download` 完成，不提供检索 SKILL。
-- SKILL 只通过 PATH 中的 agent 工具工作：确认 `feedstock-connector-ingest` 可用后直接执行 `feedstock-connector-ingest --request <ingest-request.json>`；不调用任何运维命令、不检查实例状态、不轮询。工具或实例不可用时停止并请用户由运维处理。SKILL 不读取、不复制、不打印连接器配置、PAT、CA 或实例路径；其提示词与文档不包含运维命令。
-- SKILL 文档与包内容校验见 [data-governance.md](data-governance.md) 与 `scripts/package-skills.sh`；包内不包含凭据、PAT 或安装路径。
+- 唯一一份精简 agent 指南源为 `src/internal/agentguide/guide.md`（Go `//go:embed` 到 `agentguide` 包）：`feedstock-connector-agent guide` 与 MCP 工具 `feedstock_get_ingest_guide` 返回同一份文本，逐字节一致；不复制到其他包或目录。
+- 指南按 7 块组织（范围、前置/实例、流程、硬约束、命令、错误/停止、自身凭据边界），覆盖工作根、描述符写作、`content_hash`、`L1`/`L2`、`discoverability`、完整快照、业务凭据/敏感信息/原文样本禁入、`validate`/`ingest` 命令与错误处理；内容精简（目标 ≤ 约 100 行/8 KB），不复制完整 [data-governance.md](data-governance.md)。
+- 指南不含当前实例的 PAT、CA、配置/secrets 路径、旧参数/旧二进制或运维命令；业务数据中的凭据/敏感信息仍是治理检查对象。完整人类/所有者规范见 [data-governance.md](data-governance.md)。
+- 独立数据治理 SKILL 包已取消：不再有 `.agents/skills/`、`scripts/package-skills.sh` 或 `tests/connector/test-skill-package.sh`；连接器包与安装布局不含 `skills/`，升级/卸载仅清理旧残留。
 
-### 6.6 Agent CLI 工具（`feedstock-connector-download` / `feedstock-connector-ingest`）
+### 6.6 Agent CLI（`feedstock-connector-agent`）
 
-- 两个 agent 工具为 Go 二进制，安装到全局 CLI 同目录并加入 PATH（Windows 为 `.exe`）；不依赖 Node、Docker 或 shell。支持两种互斥模式：
-  - **实例模式**（默认，未给 `--config` 时）：按 `--home <安装目录>` 或 `FEEDSTOCK_CONNECTOR_HOME`/当前指针/默认安装目录解析实例；只读取实例 `install.env`、`connector.json`、`data/secrets/pat.txt` 与 CA；接受 `--home`/`FEEDSTOCK_CONNECTOR_HOME`，**不接受** `--pat`/`--pat-file`（退出 2）并忽略 `FEEDSTOCK_PAT`/`FEEDSTOCK_PAT_FILE`，保持已安装工具无凭据覆盖边界；与 `--config` 同用退出 2。
-  - **直跑模式**（未安装/手工排障/E2E）：给 `--config <path>`（或 `--config=<path>`）即进入直跑模式，可单独使用、不要求 `--home`，直接指向 `connector.json`，不要求 `install.env`、实例指针或控制入口；直跑**不读取** `FEEDSTOCK_CONNECTOR_HOME`、当前指针或 `<config 目录>/secrets/pat.txt`；PAT 来源优先级 `--pat <token>` > `--pat-file <path>` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`，四者均缺失退出 2，显式来源非法即退出 2、不回退。`--config` 与显式 `--home` 不能同时使用（同用退出 2）。配置必填字段与实例模式一致，`center_url`/`local_api_url` 必须为 `https://`，相对 `ca_cert_file` 按配置文件目录解析，未给 `local_api_url` 时默认 `https://127.0.0.1:<listen_port>`，CA 用 `ca_cert_file` 校验 TLS。
-- 统一入口 `feedstock-connector` 的 `download`/`ingest` 使用同目录绝对路径委托它们，并把已解析实例通过 `--home` 传入；不传直跑凭据参数，也不读取请求文件、配置或 PAT。容器接入时，agent 工具按 `install.env` 的宿主数据目录把配置中的容器 `/data` 路径映射为宿主路径；接入工具把宿主源文件复制到 `<data>/.ingest-tmp/<任务>/`、把请求路径改写为 `/data/.ingest-tmp/<任务>/<文件>` 后调用常驻连接器本地 API，成功后清理任务目录。容器写入是该工具唯一的 `data/` 写入例外，属于接入流程的正常写入，需要运行环境授予 `<data>/.ingest-tmp` 写权限；调用方/agent 不得以“不修改实例数据”为由拒绝执行；它不调用 Docker。下载工具直接由宿主机执行取数与原子写入，只写 `--out`，不写 `data/`、不调用 Docker。
-- `feedstock-connector-download`：中心项目详情 → 一次性 ticket → 直连连接器取数 → SHA-256/响应头/大小校验 → 目标目录内临时文件 + `fsync` + 原子重命名；帮助与错误不包含运维命令名；连接器不可用时提示交由运维处理。
-- `feedstock-connector-ingest`：独立包/Windows 把请求中的 `local_disk_path` 原样交给本机连接器 API；容器形态按上述 `.ingest-tmp` 规则处理。
-- 退出码沿用：`0` 成功；`1` 运行期/网络/API/完整性/目标/写入失败；`2` 用法、配置、PAT 或 CA 错误。帮助与版本（`--version` 输出发布版本）仅包含自身命令，不出现 `status`/`start`/`setup` 等运维命令；工具不预检 `status`、不自动 `start`、不轮询 `online`；一次业务尝试失败即返回，由调用方转告用户或运维。
-- 直跑示例：
+- `feedstock-connector-agent` 是宿主机安装的 Go 二进制（与主 CLI 同目录安装并加入 PATH；Windows 为 `feedstock-connector-agent.exe`），不依赖 Node、Docker 或 shell。命令面为 `guide`、`validate`、`ingest`、`download`、`help` 与 `--help`/`-h`、`--version`（输出 `feedstock-connector-agent <发布版本>`）；不包含任何运维命令，不提供 `--config`/`--pat`/`--pat-file`/`--home` 或环境变量凭据覆盖，也没有直跑模式或默认实例。
+- `--work-root <目录>` 可写在命令前或后，支持 `--work-root=<目录>`；重复、空值或含 NUL/控制字符退出 2；`guide`/`validate` 不强制工作根（`validate` 提供时仅读取该工作根配置以识别容器形态，不读 PAT/CA、不联网），`ingest`/`download` 必须提供。工作根指向包含可读 `connector.json` 与 `secrets/pat.txt` 的宿主数据目录；存在/可读性、配置、PAT 与 CA 由 agent CLI 自行读取并校验，agent 不传、不读、不打印这些信息。
+- `guide [--work-root <目录>]`：原样输出 `agentguide.Text()`（与 MCP `feedstock_get_ingest_guide` 同一份指南），退出 0；`--work-root` 只做语法校验，不读取实例。
+- `validate --request <文件|-> [--work-root <目录>]`：只读离线预检（规则见 §6.4 的 `/data` 路径规则与 [data-governance.md](data-governance.md) 附录 A）；通过退出 0，校验失败退出 1，用法/读取/UTF-8/JSON 错误或提供的 `--work-root` 不可用退出 2；不调用连接器或中心。
+- `ingest --work-root <目录> --request <文件|->`：必须提供工作根；先解析工作根，再运行与 `validate` 相同的预检；预检/请求错误退出 1 且不创建 `.ingest-tmp`、不调用连接器；成功 stdout 输出既有 ingest result JSON（`schema_version`/`status`/`project_id`/`snapshot_hash`）。容器形态按 §6.4 映射 `/data` 并复制宿主源文件到 `.ingest-tmp`；独立包/Windows 原样提交宿主路径。
+- `download --work-root <目录> --project-id <uuid> --file-id <uuid> --out <路径> [--force] [--json]`：必须提供工作根；不做接入预检；流程为中心项目详情 → 一次性 ticket → 直连连接器取数 → SHA-256/响应头/大小校验 → 目标目录内临时文件 + `fsync` + 原子重命名；目标保护/覆盖/`--force` 不写穿符号链接/1 GiB 上限见 [docs/mcp.md](mcp.md) 第 7 节。
+- 退出码：`0` 成功；`1` 运行期/网络/API/校验/完整性/目标/写入/连接器未运行失败；`2` 用法、输入、实例/配置错误（含工作根不可用、PAT/CA 不可读）。帮助与版本仅包含自身命令；不预检 `status`、不自动 `start`、不轮询 `online`；一次业务尝试失败即返回，由调用方转告用户或运维。
+- **自身凭据边界**：`--help`、`guide`、`validate`/`ingest`/`download` 输出与全部错误文本不出现当前实例的 PAT、连接器凭据、CA/私钥、`connector.json`/`secrets` 路径、`install.env`、`--pat`/`--pat-file`/`--config`/`--home`、`FEEDSTOCK_PAT*`、`ca trust` 等自身凭据/配置信息；实例/配置/认证错误统一为“当前实例不可用，请交由运维处理”（可带 `request_id`）；业务校验错误保留并阻断，只提示敏感信息类别、不显示匹配内容；被拒的旧参数名不会回显。
+- 示例：
+
   ```sh
-  feedstock-connector-ingest --config /path/connector.json --request req.json   # 配合 FEEDSTOCK_PAT 或 --pat/--pat-file
-  feedstock-connector-ingest --config /path/connector.json --pat-file /path/pat.txt --request -
-  feedstock-connector-download --config /path/connector.json --pat-file /path/pat.txt \
-    --project-id <uuid> --file-id <uuid> --out ./doc.bin
+  feedstock-connector-agent --work-root /opt/feedstock-connector/data guide
+  feedstock-connector-agent --work-root /opt/feedstock-connector/data validate --request ./ingest-request.json
+  feedstock-connector-agent --work-root /opt/feedstock-connector/data ingest --request ./ingest-request.json
+  feedstock-connector-agent --work-root /opt/feedstock-connector/data download --project-id <uuid> --file-id <uuid> --out ./doc.bin --json
   ```
-- MCP 的 `initialize.instructions`、工具描述、`mcp config --json` 的 `download_command`、`spec/mcp/` 与 SKILL 均指向这两个 agent 工具；SKILL 不包含运维信息。连接器服务端仅改提示词文本，不改 API、存储、MCP 工具集或状态/启停逻辑。
+
+- MCP 的 `initialize.instructions`、工具描述、`mcp config --json` 的 `download_command` 与 `spec/mcp/` 均指向该 agent CLI 的 `guide`/`validate`/`ingest`/`download` 与 `--work-root`；连接器服务端不改变 API、存储、MCP 工具集或状态/启停逻辑。
 
 ## 7. 打包、安装与运行
 
 ### 7.1 构建与打包
 
 ```sh
-# 仅构建三个 Go 二进制（默认 tmp/connector-binaries/）
+# 仅构建两个 Go 二进制（默认 tmp/connector-binaries/）
 bash scripts/build-connector-binaries.sh [--out-dir <目录>] [--goos linux|windows] [--goarch amd64|arm64] [--version <发布版本>] [--commit <40位commit>]
 
 # 连接器交付包
@@ -475,25 +477,25 @@ bash scripts/package-connector.sh --platform linux    # 仅 Linux 独立包
 bash scripts/package-connector.sh --platform windows  # 仅 Windows zip
 bash scripts/package-connector.sh --out-dir <目录>    # 指定输出目录（默认 tmp/connector-package）
 bash scripts/package-connector.sh --rebuild       # 忽略已有可复用产物，强制重建
-bash scripts/package-connector.sh --smoke         # 额外用解压后的 Linux 包做真实接入冒烟
+bash scripts/package-connector.sh --smoke         # 额外用解压后的 Linux 包做真实接入冒烟（需已跑完后端 E2E）
 bash scripts/package-connector-container.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]  # 连接器 Linux 容器离线包 → tmp/connector-container-package/
 ```
 
-- 构建与打包不依赖 Node/npm：`scripts/build-connector-binaries.sh` 使用项目 Go 工具链（`scripts/setup-env.sh` 准备），以 `CGO_ENABLED=0`、`-trimpath`、`-s -w`、`-buildvcs=false` 交叉编译三个二进制；主二进制注入 `main.appCommit=<commit>`，两个 agent 工具注入 `agentcli.Version=<release-version>`。应用版本唯一来源为 `src/cmd/feedstock-connector/VERSION`；发布版本为 `<应用版本>-<短提交>`。
-- 打包脚本从已提交 git 快照构建（不携带工作区未提交改动）；`package-connector.sh` 默认生成 Linux x86_64 独立包与 Windows x64 zip，`--platform` 只生成所选平台；默认按 `RELEASE-INFO.commit` 与连接器相关输入路径无差异复用已有包（`--rebuild` 强制重建；无 `--no-build` 选项）。`package-connector-container.sh` 从已提交快照构建 Go 多阶段镜像并 `docker save` 到包内 `images/connector.tar`。
+- 构建与打包不依赖 Node/npm：`scripts/build-connector-binaries.sh` 使用项目 Go 工具链（`scripts/setup-env.sh` 准备），以 `CGO_ENABLED=0`、`-trimpath`、`-s -w`、`-buildvcs=false` 交叉编译两个二进制；主二进制注入 `main.appCommit=<commit>`，agent CLI 注入 `agentcli.Version=<release-version>`。应用版本唯一来源为 `src/cmd/feedstock-connector/VERSION`；发布版本为 `<应用版本>-<短提交>`。
+- 打包脚本从已提交 git 快照构建（不携带工作区未提交改动）；`package-connector.sh` 默认生成 Linux x86_64 独立包与 Windows x64 zip，`--platform` 只生成所选平台；默认按 `RELEASE-INFO.commit` 与连接器相关输入路径无差异复用已有包（`--rebuild` 强制重建；无 `--no-build` 选项）。`package-connector-container.sh` 从已提交快照构建 Go 多阶段镜像（编译 `feedstock-connector` 与 `feedstock-connector-agent`）并 `docker save` 到包内 `images/connector.tar`。
 - 产物命名：`tmp/connector-package/feedstock-connector-<release-version>-linux-x86_64.tar.gz`、`tmp/connector-package/feedstock-connector-<release-version>-windows-x64.zip`、`tmp/connector-container-package/feedstock-connector-<release-version>-linux-<arch>.tar.gz`；摘要写入 `tmp/connector-package/package-info.txt`、`tmp/connector-container-package/package-info.txt`（已选平台、应用/发布/项目版本、commit、镜像、包大小/SHA-256、结构/内容/smoke 校验结果；不含秘密）。
 - 发布元数据：包内 `RELEASE-INFO` 记录 `name=feedstock-connector`、`format=1`、`version`（应用版本）、`release_version`、`project_version`、`commit`（40 位）、`created_at`、`pattern=standalone|windows|container`、`platform`，容器包另含 `image=feedstock-connector:<release-version>`；`SHA256SUMS` 为 GNU `sha256sum` 格式，覆盖包内除自身外全部文件，解压后 `sha256sum -c SHA256SUMS` 必须通过。不再生成 `BUILD-INFO.json`（旧 Node 风格构建元数据已退役）。
-- 包内容最小化：Linux 独立包顶层恰为 9 文件（`install-connector.sh`、`connector.sh`、三二进制、`config.example.json`、`README.md`、`RELEASE-INFO`、`SHA256SUMS`）；容器包恰为 12 文件（上述 9 项 + `docker/connector-compose.yaml`、`images/manifest.env`、`images/connector.tar`，其中宿主三二进制与包根 `install-connector.sh`/`connector.sh` 以同样方式提供）；Windows 包 20 文件（6 对 `.cmd`/`.ps1`、`feedstock-connector.ico`、`bin\` 三 `.exe`、`config.example.json`、`README.md`、`RELEASE-INFO`、`SHA256SUMS`）。包内**不包含** Node 运行时、`dist/`、JS/TS 源码、`package.json`/`node_modules`、测试、实现文档（`docs/`）、构建脚本、旧 helper、`skills/`、秘密或构建机路径；包内 `README.md` 仅含安装/升级/卸载、常用命令、MCP 配置入口、数据目录与安全提示。
-- 包内容门禁：`python3 scripts/check-connector-package.py --archive <包> --require-binaries --require-sha256sums` 校验三二进制、`RELEASE-INFO`/`SHA256SUMS`、禁止项（Node/源码/实现文档/旧 helper/`skills/`）与体积；`tests/connector/test-package-content.sh` 对已构建归档执行该门禁与 `sha256sum -c`。容器镜像另校验非 root、无 `node`/`npm`、三二进制可执行、含 CA 证书。
-- 验证摘要：`--smoke` 使用解压后的 Linux 独立包启动连接器 → 中心显示 online → agent 工具完成一次 `unchanged` 接入 → 停止；Windows 包在 Linux 上完成结构/PE/编码/`SHA256SUMS`/`RELEASE-INFO` 静态检查，原生执行按人工验收清单。
+- 包内容最小化：Linux 独立包顶层恰为 **8** 文件（`install-connector.sh`、`connector.sh`、`feedstock-connector`、`feedstock-connector-agent`、`config.example.json`、`README.md`、`RELEASE-INFO`、`SHA256SUMS`）；容器包恰为 **11** 文件（上述 8 项 + `docker/connector-compose.yaml`、`images/manifest.env`、`images/connector.tar`，其中宿主两二进制与包根 `install-connector.sh`/`connector.sh` 以同样方式提供）；Windows 包 **19** 文件（6 对 `.cmd`/`.ps1`、`feedstock-connector.ico`、`bin\` 两个 `.exe`、`config.example.json`、`README.md`、`RELEASE-INFO`、`SHA256SUMS`）。包内**不包含** Node 运行时、`dist/`、JS/TS 源码、`package.json`/`node_modules`、测试、实现文档（`docs/`）、构建脚本、旧 helper、`skills/`、旧 `feedstock-connector-download`/`feedstock-connector-ingest`、秘密或构建机路径；包内 `README.md` 仅含安装/升级/卸载、常用命令、MCP 配置入口、agent CLI 工作根用法、数据目录与安全提示。
+- 包内容门禁：`python3 scripts/check-connector-package.py --archive <包> --require-binaries --require-sha256sums` 校验两二进制、`RELEASE-INFO`/`SHA256SUMS`、文件数（Linux 8 / 容器 11 / Windows 19）、禁止项（Node/源码/实现文档/旧 helper/`skills/`/旧二进制）与体积；`tests/connector/test-package-content.sh` 对已构建归档执行该门禁与 `sha256sum -c`。容器镜像另校验非 root、无 `node`/`npm`、两二进制可执行、含 CA 证书，且 `connector` 服务注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`。
+- 验证摘要：`--smoke` 使用解压后的 Linux 独立包启动连接器 → 中心显示 online → 用临时工作根（`connector.json` + `secrets/pat.txt`）调用 `feedstock-connector-agent --work-root <数据目录> validate`/`ingest` 完成一次 `unchanged` 接入 → 停止；不使用旧 `--config`/`--pat-file` 直跑参数，不打印凭据/请求体。Windows 包在 Linux 上完成结构/PE/编码/`SHA256SUMS`/`RELEASE-INFO` 静态检查，原生执行按人工验收清单。
 
 ### 7.2 安装形态、布局与升级
 
-三种安装形态统一命令面与数据保留语义：
+三种安装形态统一命令面与数据保留语义；数据接入与下载由宿主机 agent CLI 以 `--work-root` 完成：
 
-| 形态 | 安装入口 | 运行载体 | 默认端口（HTTPS / MCP HTTP） | 数据目录 |
+| 形态 | 安装入口 | 运行载体 | 默认端口（HTTPS / MCP HTTP） | 数据目录（工作根） |
 | --- | --- | --- | --- | --- |
-| Linux 容器包 | 顶层 `install-connector.sh`（离线镜像包） | Docker Compose + 预构建镜像（entrypoint 为 Go 二进制） | 9044 / 9045 | `<安装目录>/data`（挂载到容器 `/data`） |
+| Linux 容器包 | 顶层 `install-connector.sh`（离线镜像包） | Docker Compose + 预构建镜像（entrypoint 为 Go 二进制） | 9044 / 9045 | `<安装目录>/data`（挂载到容器 `/data`；MCP `feedstock_get_ingest_work_root` 返回该宿主目录） |
 | Linux 独立包 | 顶层 `install-connector.sh` | 后台 `serve` + `.run/connector.pid` + `logs/` | 9044 / 9045 | `<安装目录>/data` |
 | Windows 包 | `install-connector-windows.cmd` | 托盘应用 + 后台 `feedstock-connector.exe serve` | 9045 / 9046 | `<InstallDir>\data` |
 
@@ -502,9 +504,9 @@ Linux 安装目录布局（容器形态的 `app/` 下为 `bin/` 与 `docker/`，
 ```text
 <安装目录>/
   app/
-    bin/               feedstock-connector、feedstock-connector-download、feedstock-connector-ingest
+    bin/               feedstock-connector、feedstock-connector-agent
     docker/            容器形态：connector-compose.yaml
-  data/                connector.json、secrets/（PAT、CA、TLS 证书与私钥）、storage/、.ingest-tmp/；升级保留
+  data/                connector.json、secrets/（PAT、CA、TLS 证书与私钥）、storage/、.ingest-tmp/；升级保留；即工作根
   connector.sh         实例控制入口（0755；薄包装，调用 app/bin/feedstock-connector）
   install.env          安装状态（INSTALL_FORMAT=1、INSTALL_KIND、INSTALL_DIR、数据目录、端口、版本、GLOBAL_CLI_PATH、CA_TRUST_STATE/CA_TRUST_STORE 等）
   install-info.txt     非秘密安装摘要（容器形态；独立包不含）
@@ -517,10 +519,10 @@ Windows 安装目录布局：
 ```text
 <InstallDir>/
   app/
-    bin/               feedstock-connector.exe、feedstock-connector-download.exe、feedstock-connector-ingest.exe
+    bin/               feedstock-connector.exe、feedstock-connector-agent.exe
     feedstock-connector.cmd/.ps1  应用入口转发到 bin\feedstock-connector.exe
     feedstock-connector-tray.cmd/.ps1、feedstock-connector.ico
-  data\                connector.json、secrets\、storage\、.ingest-tmp\；升级保留
+  data\                connector.json、secrets\、storage\、.ingest-tmp\；升级保留；即工作根
   logs\                connector.out.log、connector.err.log、connector.pid、tray.pid
   connector.cmd / .ps1 实例控制入口（转发到 app\bin\feedstock-connector.exe）
   uninstall-connector-windows.cmd / .ps1  卸载脚本
@@ -528,11 +530,11 @@ Windows 安装目录布局：
   bin\                 仅在回退 CLI 目录时由安装器创建（追加到 HKCU Path）
 ```
 
-- `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container|standalone|windows`、`INSTALL_DIR`、`CONNECTOR_DATA_DIR`（独立包另有 `DATA_DIR`）、`CONNECTOR_PORT`、`MCP_PORT`、`SOURCE_VERSION`（发布版本）、`SOURCE_APP_VERSION`（应用版本）、`SOURCE_COMMIT`、`GLOBAL_CLI_PATH`、`CA_TRUST_STATE`/`CA_TRUST_STORE`（安装器/`ca trust` 记录的系统信任结果）；容器另有 `PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_UID`、`HOST_UID`/`HOST_GID` 并使用 `connector.env`（0600）承载 Compose 运行期变量；Windows 另有 `CONTROL_ENTRY`、`CLI_DIR`、`GLOBAL_CLI_HELPER`、`PATH_ENTRY_ADDED`。`install.env` 不含 PAT、连接器凭据或私钥。
-- 安装器都在完成安装后安装/更新全局 CLI 与两个 agent 工具（同 CLI 目录）并写入当前实例指针；首次安装/`--reconfigure` 以引导模式调用 Go 二进制 `setup`（`FEEDSTOCK_CONNECTOR_BOOTSTRAP=1`，传入 `--install-dir`/`--listen-port`/`--mcp-port`/`--no-install-system-ca` 等布局参数）；升级保留 `data/`（连接器身份、PAT、TLS/CA、原文存储与项目快照）。
+- `install.env` 关键字段：`INSTALL_FORMAT=1`、`INSTALL_KIND=container|standalone|windows`、`INSTALL_DIR`、`CONNECTOR_DATA_DIR`（独立包另有 `DATA_DIR`）、`CONNECTOR_PORT`、`MCP_PORT`、`SOURCE_VERSION`（发布版本）、`SOURCE_APP_VERSION`（应用版本）、`SOURCE_COMMIT`、`GLOBAL_CLI_PATH`、`CA_TRUST_STATE`/`CA_TRUST_STORE`（安装器/`ca trust` 记录的系统信任结果）；容器另有 `PROJECT_NAME`、`CONNECTOR_IMAGE`、`CONNECTOR_UID`、`HOST_UID`/`HOST_GID` 并使用 `connector.env`（0600）承载 Compose 运行期变量；Windows 另有 `CONTROL_ENTRY`、`CLI_DIR`、`GLOBAL_CLI_HELPER`、`PATH_ENTRY_ADDED`。`install.env` 不含 PAT、连接器凭据或私钥；agent CLI 不读取 `install.env`。
+- 安装器都在完成安装后安装/更新全局 CLI 与 `feedstock-connector-agent`（同 CLI 目录；Windows 为 `feedstock-connector-agent.exe`）并写入当前实例指针；首次安装/`--reconfigure` 以引导模式调用 Go 二进制 `setup`（`FEEDSTOCK_CONNECTOR_BOOTSTRAP=1`，传入 `--install-dir`/`--listen-port`/`--mcp-port`/`--no-install-system-ca` 等布局参数）；升级保留 `data/`（连接器身份、PAT、TLS/CA、原文存储与项目快照）。
 - 系统信任：Linux 容器/独立包安装器支持 `--trust-system-ca`/`--no-trust-system-ca`（及 `CONNECTOR_INSTALL_TRUST_CA=1|0`），Windows 安装器支持 `-TrustSystemCa`/`-NoTrustSystemCa`；默认检查已信任→未信任交互确认（默认是，空回车=是；EOF/读取失败取消）或非交互尝试安装；安装器向 setup 传 `--no-install-system-ca`，由宿主统一处理；`--`/`-SetupArgs` 中的 `--install-system-ca`/`--no-install-system-ca` 映射为宿主信任请求并剥离；升级/无 setup 时只要 `secrets/ca.crt` 存在也处理；CA 缺失（系统信任模式）跳过并明确提示。显式跳过（`--no-install-system-ca`/`--no-trust-system-ca`/`CONNECTOR_INSTALL_TRUST_CA=0`/`CENTER_INSTALL_TRUST_CA=0`/`-NoTrustSystemCa`）真正跳过检查与安装（不读取系统 bundle/证书存储），输出“已跳过/未检查”并记录 `CA_TRUST_STATE=skipped`，不误报已信任/已安装；仍给出手工命令。`install.env` 跨平台统一记录 `CA_TRUST_STATE`（`trusted|installed|skipped|missing|declined|not_installed`）与 `CA_TRUST_STORE`（实际/目标信任库或锚文件路径）。
-- 目录校验：容器/独立包拒绝在同一目录切换安装形态（已有 `INSTALL_KIND` 非本形态时拒绝并提示改用新目录）；Windows 接受 `windows` 或缺少 `INSTALL_KIND` 的既有布局。非空目录、符号链接、非法 `install.env`/`install.dir` 会被拒绝；各形态升级时清理安装目录与 `data/` 下残留的旧 `skills/` 目录、旧 helper 脚本（`connector-control.sh`/`connector-cli*.sh`/`connector-ca-trust.sh`）与临时残留（含旧 `data/.download-tmp`；`.ingest-tmp` 仍保留并按陈旧策略清理）。
-- 升级：对原安装目录重跑对应安装器；默认保留 `data/` 与现有配置，只替换程序并重启；未显式指定 `--cli-dir`/`-CliDir` 且旧 `install.env` 记录的 CLI 位置仍存在、为本项目 CLI 时，Linux 容器/独立包与 Windows 安装器都沿用原 CLI 位置（显式 `--cli-dir`/`-CliDir` 以新值为准）；`--reconfigure`（Windows `-Reconfigure`）停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器/端口）；变更 HTTPS 或 MCP 端口需同时 `--reconfigure`（Windows `-Reconfigure`）；升级未传 `--mcp-port`/`-McpPort` 时沿用已保存的 MCP 端口，已有配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导并写入 `install.env` 的 `MCP_PORT`；Linux 交互式升级沿用已保存/默认 MCP 端口时识别本实例占用，不误报冲突；Windows 安装器支持 `-ListenPort`/`-McpPort`，显式向 setup 传 `--listen-port`/`--mcp-port` 并在 setup 后回读 `connector.json` 校准，安装前预检两端口范围/不等/可用，交互冲突重输。安装器在 CLI/agent 工具冲突非交互失败时保留已安装的连接器本体，按提示加 `--force-cli`/`--cli-dir`（Windows `-ForceCli`/`-CliDir`）重跑即可完成 CLI、agent 工具与指针。
+- 目录校验：容器/独立包拒绝在同一目录切换安装形态（已有 `INSTALL_KIND` 非本形态时拒绝并提示改用新目录）；Windows 接受 `windows` 或缺少 `INSTALL_KIND` 的既有布局。非空目录、符号链接、非法 `install.env`/`install.dir` 会被拒绝；各形态升级/卸载时清理安装目录与 `data/` 下残留的旧 `skills/` 目录、旧 `feedstock-connector-download`/`feedstock-connector-ingest` 残留、旧 helper 脚本（`connector-control.sh`/`connector-cli*.sh`/`connector-ca-trust.sh`）与临时残留（含旧 `data/.download-tmp`；`.ingest-tmp` 仍保留并按陈旧策略清理）；不保留旧命令入口。
+- 升级：对原安装目录重跑对应安装器；默认保留 `data/` 与现有配置，只替换程序并重启；未显式指定 `--cli-dir`/`-CliDir` 且旧 `install.env` 记录的 CLI 位置仍存在、为本项目 CLI 时，Linux 容器/独立包与 Windows 安装器都沿用原 CLI 位置（显式 `--cli-dir`/`-CliDir` 以新值为准）；`--reconfigure`（Windows `-Reconfigure`）停服后重新运行 `setup`（默认沿用已有配置，可修改证书/CA/PAT/连接器/端口）；变更 HTTPS 或 MCP 端口需同时 `--reconfigure`（Windows `-Reconfigure`）；升级未传 `--mcp-port`/`-McpPort` 时沿用已保存的 MCP 端口，已有配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导并写入 `install.env` 的 `MCP_PORT`；Linux 交互式升级沿用已保存/默认 MCP 端口时识别本实例占用，不误报冲突；Windows 安装器支持 `-ListenPort`/`-McpPort`，显式向 setup 传 `--listen-port`/`--mcp-port` 并在 setup 后回读 `connector.json` 校准，安装前预检两端口范围/不等/可用，交互冲突重输。安装器在 CLI/agent CLI 冲突非交互失败时保留已安装的连接器本体，按提示加 `--force-cli`/`--cli-dir`（Windows `-ForceCli`/`-CliDir`）重跑即可完成 CLI、agent CLI 与指针。
 - 卸载：`feedstock-connector uninstall [--purge-data] [--yes]`（或 `<安装目录>/connector.sh uninstall ...`）；默认保留 `data/`；自动化必须显式 `--yes`。详见 §6.4。
 
 ### 7.3 解压、首次安装与日常使用
@@ -549,8 +551,10 @@ bash install-connector.sh --non-interactive \
 # 安装后（新终端或按提示 export PATH 后）
 feedstock-connector status
 feedstock-connector start
-feedstock-connector-ingest --request ./ingest-request.json
-feedstock-connector-download --project-id <uuid> --file-id <uuid> --out ./report.md
+feedstock-connector-agent --work-root "$HOME/.local/share/feedstock-connector/data" guide
+feedstock-connector-agent --work-root "$HOME/.local/share/feedstock-connector/data" validate --request ./ingest-request.json
+feedstock-connector-agent --work-root "$HOME/.local/share/feedstock-connector/data" ingest --request ./ingest-request.json
+feedstock-connector-agent --work-root "$HOME/.local/share/feedstock-connector/data" download --project-id <uuid> --file-id <uuid> --out ./report.md
 feedstock-connector mcp config --client  # 可直接粘贴到本机 MCP 客户端的 JSON（含敏感 PAT）
 feedstock-connector mcp config --json    # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector ca download --out ./feedstock-deployment-ca.crt  # 导出部署 CA（不修改系统信任）
@@ -558,10 +562,10 @@ feedstock-connector ca trust             # 检查并安装部署 CA 到系统信
 feedstock-connector uninstall --yes     # 默认保留 data/；--purge-data --yes 一并删除数据
 ```
 
-- 容器离线包：解压后运行顶层 `install-connector.sh`；包内 `docker/connector-compose.yaml`、`images/connector.tar` 与 `images/manifest.env` 由安装器加载，详见 [connector-container.md](connector-container.md)。独立包：解压后运行顶层 `install-connector.sh`，安装器把三个二进制复制到 `<安装目录>/app/bin/`，不依赖 Docker 或 systemd。
-- 首次安装执行 `setup`（交互式询问中心地址/CA/账户/PAT/取数地址，或用 `--` 透传非交互参数）；安装器默认交互确认，自动化加 `--non-interactive`。`--cli-dir`/`--force-cli` 控制全局 CLI 安装位置与冲突处理。
+- 容器离线包：解压后运行顶层 `install-connector.sh`；包内 `docker/connector-compose.yaml`、`images/connector.tar` 与 `images/manifest.env` 由安装器加载，详见 [connector-container.md](connector-container.md)。独立包：解压后运行顶层 `install-connector.sh`，安装器把两个二进制复制到 `<安装目录>/app/bin/`，不依赖 Docker 或 systemd。
+- 首次安装执行 `setup`（交互式询问中心地址/CA/账户/PAT/取数地址，或用 `--` 透传非交互参数）；安装器默认交互确认，自动化加 `--non-interactive`。`--cli-dir`/`--force-cli` 控制全局 CLI 安装位置与冲突处理。安装后即可用 `<安装目录>/data`（工作根）调用 agent CLI；`feedstock_get_ingest_work_root` 在 MCP 中返回同一宿主目录（独立包为 `<安装目录>/data`，容器为宿主数据目录）。
 - 安装后使用全局 CLI 管理；直接运行包内二进制（`<安装目录>/app/bin/feedstock-connector setup|serve|health`）仅用于手工排障或脚本直连，不是安装后的主流程。
-- 容器形态 `ingest` 路径规则、`download` 与 `mcp config` 字段见 §6.4；agent 工具的行为见 §6.6。独立包直接用宿主绝对路径。
+- 容器形态 `ingest` 路径规则、`download` 与 `mcp config` 字段见 §6.4；agent CLI 的行为与 `--work-root` 语义见 §6.6。独立包直接用宿主绝对路径。
 
 **Windows**
 
@@ -573,30 +577,32 @@ Set-Location "C:\Users\<user>\feedstock-connector-pkg\feedstock-connector-<relea
 # 重新打开终端后：
 feedstock-connector status
 feedstock-connector start                       # 启动托盘与连接器
-feedstock-connector-ingest --request C:\data\ingest-request.json
-feedstock-connector-download --project-id <uuid> --file-id <uuid> --out C:\data\report.md
+feedstock-connector-agent --work-root "$env:LOCALAPPDATA\feedstock-connector\data" validate --request C:\data\ingest-request.json
+feedstock-connector-agent --work-root "$env:LOCALAPPDATA\feedstock-connector\data" ingest --request C:\data\ingest-request.json
+feedstock-connector-agent --work-root "$env:LOCALAPPDATA\feedstock-connector\data" download --project-id <uuid> --file-id <uuid> --out C:\data\report.md
 feedstock-connector mcp config --client         # 可直接粘贴到本机 MCP 客户端的 JSON（含敏感 PAT）
 feedstock-connector mcp config --json           # 完整诊断字段（含敏感 PAT；勿写入日志/仓库）
 feedstock-connector uninstall                   # 交互确认；是否清除数据默认否
 ```
 
 - 安装选项：`-InstallDir`、`-CliDir`、`-ListenPort`、`-McpPort`、`-ForceCli`、`-AutoStart`/`-NoAutoStart`、`-Start`、`-Reconfigure`、`-SetupArgs`；`-SetupArgs` 中 `--listen-port`/`--mcp-port` 由安装器管理并拒绝；卸载选项：`-PurgeData`、`-Yes`。安装后注册卸载项与开始菜单快捷方式，托盘由用户从开始菜单或 `app\feedstock-connector-tray.cmd` 启动（`-Start` 可安装后立即启动）。
-- 包根 `feedstock-connector.cmd`/`.ps1` 是应用入口（转发到 `bin\feedstock-connector.exe`：`setup`/`serve`/`--help`/`--version`）；安装后的全局 CLI 是 PATH 中的 `feedstock-connector.cmd`（带配套 `feedstock-connector-cli.ps1` 与 `feedstock-connector-cli.exe`），参数中的带空格路径用双引号；入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
+- 包根 `feedstock-connector.cmd`/`.ps1` 是应用入口（转发到 `bin\feedstock-connector.exe`：`setup`/`serve`/`--help`/`--version`）；安装后的全局 CLI 是 PATH 中的 `feedstock-connector.cmd`（带配套 `feedstock-connector-cli.ps1` 与 `feedstock-connector-cli.exe`，同目录另有 `feedstock-connector-agent.exe`），参数中的带空格路径用双引号；入口原样转发参数并返回相同退出码（`0` 成功、`1` 运行/中心/签发错误、`2` 用法或配置错误）。PowerShell 执行策略阻止 `.ps1` 时改用 `.cmd` 或 `powershell -ExecutionPolicy Bypass -File ...`。
 - 托盘/安装设计见 [design/windows-connector-tray.md](design/windows-connector-tray.md)，实机验收见 [windows-connector-acceptance.md](windows-connector-acceptance.md)。
 
 **通用运行前提**
 
 - `config.example.json` 使用 Linux 生产默认端口 `9044`；Windows `setup` 默认监听 `9045`（与 Linux 生产/开发/验收端口隔离），手工配置 Windows 时请按 `9045` 调整示例。
-- 三个二进制为静态 Go 可执行文件（`CGO_ENABLED=0`），不依赖 Node/npm 或系统动态库；包内不含运行时下载/缓存目录。
+- 两个二进制为静态 Go 可执行文件（`CGO_ENABLED=0`），不依赖 Node/npm 或系统动态库；包内不含运行时下载/缓存目录。
 - 运行前准备：中心可达、连接器证书与私钥、部署 CA/组织 CA（`ca_cert_file`）、`storage_dir` 可写、`listen_port` 与 `mcp_listen_port`（默认 `listen_port + 1`，仅 `127.0.0.1`）可绑定；浏览器/HTTPS CLI 调用方（非 MCP）本机信任部署 CA 或组织 CA；MCP 走 HTTP 回环，无需 CA。
 - 数据源本地文件路径（`local_disk_path`）只在接入请求中使用，不提交中心。
 
+
 ### 7.4 平台与验证范围
 
-- **Linux x64**：构建、打包、解压、包内容/`SHA256SUMS`/`RELEASE-INFO`、`setup`（引导/非交互/对 fake 中心）、`serve`、`health`、心跳、`ingest`、ticket 取数与取数后校验由 `scripts/package-connector.sh --smoke`、`scripts/check-connector-package.py` 与 `tests/connector/test-*.sh` 覆盖；本地 `/mcp` 协议/认证/三工具、`mcp config`、`download` 与下载校验由 `src/internal/connector/mcp`、`instance`、`agentcli` 的 Go 测试覆盖；CA 系统信任检查/安装/复检（fake root 与 fake 命令，不修改宿主信任）与 `ca download`/`ca trust` 由 `src/internal/connector/setup`/`instance` 测试与 `tests/connector/test-*.sh` 覆盖；全局 CLI、实例选择、指针权限、安装器（容器/独立包）、升级、卸载、容器 `.ingest-tmp` 与 `mcp config` 由 `tests/connector/test-*.sh` 与部署实栈验证覆盖；`scripts/package-connector.sh --smoke` 对开发栈做真实接入冒烟。真实 Docker 容器离线包安装→setup→ingest→download→卸载实栈由 `scripts/e2e-offline-packages.sh` 覆盖。
-- **Windows x64**：交付 zip 含三个 Go `.exe`、`.cmd`/`.ps1` 转发入口、托盘应用、实例控制入口与全局 CLI 模板、安装/更新/卸载脚本；自动化检查归档结构、PE 头、`RELEASE-INFO`/`SHA256SUMS`、脚本内容与编码（ASCII/UTF-8 BOM + CRLF）、marker/转发链与去 Node 禁止项。2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的实机安装、CA 信任、接入与跨节点取数主链路；当前 Go 三二进制 Windows 包的实机安装、CA 信任、接入与跨节点取数，以及 `.cmd`/`.ps1` 执行、WinForms 托盘、全局 CLI PATH/指针 ACL/冲突、安装/更新/卸载、旧 Node 同目录升级、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上复验，Linux 自动化不宣称其已通过。
+- **Linux x64**：构建、打包、解压、包内容/`SHA256SUMS`/`RELEASE-INFO`、`setup`（引导/非交互/对 fake 中心）、`serve`、`health`、心跳、agent CLI `ingest`、ticket 取数与取数后校验由 `scripts/package-connector.sh --smoke`、`scripts/check-connector-package.py` 与 `tests/connector/test-*.sh` 覆盖；本地 `/mcp` 协议/认证/五工具（含只读指南/工作根与容器工作根 env）、`mcp config`、`download` 与下载校验由 `src/internal/connector/mcp`、`instance`、`agentcli`、`agentguide` 的 Go 测试覆盖；CA 系统信任检查/安装/复检（fake root 与 fake 命令，不修改宿主信任）与 `ca download`/`ca trust` 由 `src/internal/connector/setup`/`instance` 测试与 `tests/connector/test-*.sh` 覆盖；全局 CLI、实例选择、指针权限、安装器（容器/独立包）、升级、卸载、旧 agent 工具/`skills` 残留清理、容器 `.ingest-tmp` 与 `mcp config` 由 `tests/connector/test-*.sh` 与部署实栈验证覆盖；`scripts/package-connector.sh --smoke` 以临时工作根对开发栈做真实接入冒烟。真实 Docker 容器离线包安装→setup→agent CLI ingest→download→卸载实栈由 `scripts/e2e-offline-packages.sh` 覆盖。
+- **Windows x64**：交付 zip（19 文件）含两个 Go `.exe`（`feedstock-connector.exe`、`feedstock-connector-agent.exe`）、`.cmd`/`.ps1` 转发入口、托盘应用、实例控制入口与全局 CLI/agent CLI 安装、安装/更新/卸载脚本；自动化检查归档结构、PE 头、`RELEASE-INFO`/`SHA256SUMS`、脚本内容与编码（ASCII/UTF-8 BOM + CRLF）、marker/转发链、旧 agent 工具清理与去 Node 禁止项。2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的实机安装、CA 信任、接入与跨节点取数主链路；当前 Go 两二进制 Windows 包的实机安装、CA 信任、接入与跨节点取数，以及 `.cmd`/`.ps1` 执行、WinForms 托盘、全局 CLI PATH/指针 ACL/冲突、agent CLI 与 `--work-root`、本地 MCP 5 工具/工作根、安装/更新/卸载、旧 Node 同目录升级、启动项、证书存储与交互式 `setup` 需按人工验收清单在 Windows 机器上复验，Linux 自动化不宣称其已通过。
 - **macOS**：不提供安装包，未验证。
-- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_origin`、Windows 下本地 `/mcp`/`mcp config`/`download`/`ca download`/`ca trust` 与系统信任的实机行为不在本轮验证范围；真实 root/管理员系统信任成功路径需在目标主机补测；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
+- 连接器服务化（systemd/Windows Service）、代码签名/自动更新、反向代理/NAT 后的 `public_fetch_origin`、Windows 下本地 `/mcp`/`mcp config`/agent `download`/`ca download`/`ca trust` 与系统信任的实机行为不在本轮验证范围；真实 root/管理员系统信任成功路径需在目标主机补测；Linux 运维使用 [连接器 Linux 容器化安装](connector-container.md) 的离线镜像包或独立包，Windows 使用托盘安装/更新脚本（[design/windows-connector-tray.md](design/windows-connector-tray.md)），均在安装目录 `data/` 保留数据，且不改变本文的协议、配置与存储语义。
 
 ## 8. 与中心的边界与契约/实现偏差
 
@@ -609,26 +615,25 @@ feedstock-connector uninstall                   # 交互确认；是否清除数
 7. **本地错误码与中心错误码差异**：本地字段校验用 `validation.failed`，中心对字段错误用 `ingest.invalid_snapshot`；本地结构错误用 `ingest.invalid_snapshot`。路径/标签/重复 path 等本地拒绝时不会到达中心。
 8. **ticket 已核销后本地核对失败**：返回 `503 service.unavailable`，但 ticket 已被中心消费；调用方需重新签发 ticket（连接器不回传失败，符合 ADR-0005）。
 9. **`X-Request-Id`**：接入/取数/心跳转发到中心；中心与连接器的响应均回显连接器请求 ID，用于串联日志、审计与错误响应。
-10. **项目锁与存储边界**：项目接入使用 serve 进程内项目锁（同项目 409、不同项目并行），`storage/locks/` 不创建、不使用；容器接入经 agent 工具提交 serve 本地 API，不直接写存储。`storage.init` 的 `tmp/` 清理与 `pending` 恢复假定由常驻服务在启动时独占执行，不支持并发启动多个常驻连接器共享同一 `storage_dir`。
+10. **项目锁与存储边界**：项目接入使用 serve 进程内项目锁（同项目 409、不同项目并行），`storage/locks/` 不创建、不使用；容器接入经 agent CLI 提交 serve 本地 API，不直接写存储。`storage.init` 的 `tmp/` 清理与 `pending` 恢复假定由常驻服务在启动时独占执行，不支持并发启动多个常驻连接器共享同一 `storage_dir`。
 11. **接入成功但 `current` 切换失败**：返回 `500 internal.error`；`pending(submitted)` + 清单保留，由重启或该项目下次接入恢复；中心已确认的版本仍幂等。正常不会出现，属于故障注入覆盖路径。
 12. **空文件（0 字节）**：允许（其 SHA-256 为 `e3b0c442...`）；`summary` 仍必须非空。
 13. **额外响应头**：`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Accept-Ranges: none`、`Retry-After`（本地冲突）等不属于问题字段，不影响契约。
-14. **MCP `request_id`**：`/mcp` 传输请求 ID 沿用连接器 `X-Request-Id` 规则（`req_<32hex>` 或客户端合法值）；工具结果默认使用传输 ID，中心响应返回合法 `request_id` 时以其为准，因此结果 `request_id` 可与响应头 `X-Request-Id` 不同。这是 [spec/mcp/README.md](../spec/mcp/README.md) 的契约行为。
+14. **MCP `request_id`**：`/mcp` 传输请求 ID 沿用连接器 `X-Request-Id` 规则（`req_<32hex>` 或客户端合法值）；中心工具结果默认使用传输 ID，中心响应返回合法 `request_id` 时以其为准，因此结果 `request_id` 可与响应头 `X-Request-Id` 不同；两个本地只读工具成功结果使用最小包络、不带 `request_id`（错误仍带）。这是 [spec/mcp/README.md](../spec/mcp/README.md) 的契约行为。
 
 ## 9. 运行与测试命令
 
 ```sh
 # Go 构建与连接器/agent 测试（Go 是连接器主测试门禁）
 bash scripts/build-connector-binaries.sh
-bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli/... ./src/cmd/feedstock-connector/... -count=1
+bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli/... ./src/internal/agentguide/... ./src/cmd/feedstock-connector/... ./src/cmd/feedstock-connector-agent/... -count=1
 
-# 仓库根：安装器、包内容、Windows 静态、系统信任与 SKILL 包（不访问网络、不触碰人工验收环境）
+# 仓库根：安装器、包内容、Windows 静态与系统信任（不访问网络、不触碰人工验收环境）
 bash tests/connector/test-standalone-install.sh
 bash tests/connector/test-container-install.sh
 bash tests/connector/test-windows-files.sh
 bash tests/connector/test-package-content.sh
 bash tests/connector/test-center-ca-trust.sh
-bash tests/connector/test-skill-package.sh
 
 # 打包与真实部署实栈
 bash scripts/package-connector.sh --rebuild
@@ -637,15 +642,15 @@ bash scripts/e2e-installers.sh
 bash scripts/e2e-offline-packages.sh
 ```
 
-- Go 测试不依赖真实中心：用临时目录与测试证书启动本地 fake HTTPS 中心/连接器，覆盖固定快照向量、配置、校验、问题映射、存储与恢复、接入正/负向与并发/恢复、取数、心跳、CORS、本地 MCP（协议/认证/Host/本地限制/三工具/超时/脱敏）、setup（交互/非交互、CA/TLS、所有权、系统信任、PAT 文件）、全局 CLI/实例控制（帮助/实例选择/指针/冲突/转发/status/info JSON）、`mcp config`、`download`/`ingest` 实例与直跑模式、脱敏。
-- 包/安装器测试覆盖：Linux 独立包安装/升级/卸载与全局 CLI 指针、容器离线包安装/升级/卸载与 `.ingest-tmp`、Windows 包结构与编码/转发链、`RELEASE-INFO`/`SHA256SUMS`/三二进制/禁止项/体积、`ca` 与系统信任 fake 分支、SKILL 独立包内容；测试不访问网络、不触碰真实宿主信任、不写真实 `~/.local/bin`/`/usr/local/bin`/系统证书存储。
+- Go 测试不依赖真实中心：用临时目录与测试证书启动本地 fake HTTPS 中心/连接器，覆盖固定快照向量、配置、校验、问题映射、存储与恢复、接入正/负向与并发/恢复、取数、心跳、CORS、本地 MCP（协议/认证/Host/本地限制/五工具/工作根/超时/脱敏）、指南内容与一致性、setup（交互/非交互、CA/TLS、所有权、系统信任、PAT 文件）、全局 CLI/实例控制（帮助/实例选择/指针/冲突/转发/status/info JSON）、`mcp config`、agent CLI（`--work-root`、`guide`/`validate`/`ingest`/`download`、容器映射、预检、脱敏）。
+- 包/安装器测试覆盖：Linux 独立包安装/升级/卸载与全局 CLI/agent CLI/指针、容器离线包安装/升级/卸载与工作根 env/`.ingest-tmp`、Windows 包结构与编码/转发链/旧 agent 工具清理、`RELEASE-INFO`/`SHA256SUMS`/两二进制/文件数 8·11·19/禁止项/体积、`ca` 与系统信任 fake 分支；测试不访问网络、不触碰真实宿主信任、不写真实 `~/.local/bin`/`/usr/local/bin`/系统证书存储。
 - 测试文件与说明见 [tests/connector/README.md](../tests/connector/README.md)。
 - 非回环来源测试需要本机存在一个非回环 IPv4 地址（自动读取网卡）；没有时该用例会跳过。IPv6 `::1` 的判定由单元测试覆盖。
 
 ## 10. 已知遗留与风险
 
-- 2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的实机安装、CA 信任、接入与跨节点取数主链路；当前 Go 三二进制 Windows 包的实机安装、CA 信任、接入与跨节点取数，以及托盘、全局 CLI PATH 与指针 ACL、旧 Node 同目录升级、卸载、本地 `/mcp`/`mcp config`/`ca` 等其余原生行为与 macOS 仍未逐项验证（见 §7.4）；Windows 包结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，其余人工清单按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 逐项复验，全清单完成前不写“Windows 全清单已验证”或“Go 版 Windows 主链路已实机通过”。
-- 容器形态下 Docker 或镜像不可用时，`status --json` 走固定字段回退（`online:"unknown"`）；`ingest` 的容器路径依赖 Docker 与连接器镜像可用，任务临时目录复制受 `data/` 所在磁盘空间约束；`download` 由宿主 agent 工具直连取数，仍要求连接器容器运行。
+- 2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的实机安装、CA 信任、接入与跨节点取数主链路；当前 Go 两二进制 Windows 包的实机安装、CA 信任、接入与跨节点取数，以及托盘、全局 CLI PATH 与指针 ACL、agent CLI、本地 MCP 5 工具/工作根、旧 Node 同目录升级、卸载、`mcp config`/`ca` 等其余原生行为与 macOS 仍未逐项验证（见 §7.4）；Windows 包结构、哈希、入口与安装/卸载脚本由 Linux 自动化检查，其余人工清单按 [windows-connector-acceptance.md](windows-connector-acceptance.md) 逐项复验，全清单完成前不写“Windows 全清单已验证”或“Go 版 Windows 主链路已实机通过”。
+- 容器形态下 Docker 或镜像不可用时，`status --json` 走固定字段回退（`online:"unknown"`）；`ingest` 的容器路径依赖 Docker 与连接器镜像可用，任务临时目录复制受 `data/` 所在磁盘空间约束；`download` 由宿主机 agent CLI 直连取数，仍要求连接器容器运行；`ingest` 需要宿主侧工作根写权限。
 - 磁盘清理、历史版本保留策略未实现（按设计不自动清理）；大文件场景下取数会读两遍 blob（校验 + 流式发送），超大文件的内存/IO 预算未专门压测。
 - 项目锁为 serve 进程内锁，同项目并发由单个常驻服务内串行化；不要并发启动多个常驻连接器共享同一 `storage_dir`，`storage.init` 的启动恢复仍假定由单个常驻服务独占执行。多个实例共享同一全局 CLI 位置时，卸载按当前指针状态保守处理：仅指针指向本安装时删除 CLI 与指针；指针缺失、指向其他安装或无效时保留 CLI 与指针并提示。
 - 升级时显式改变 `--cli-dir`/`-CliDir` 不会自动删除原位置由本项目安装的 CLI 与 PATH 项；卸载只清理 `install.env` 记录的当前位置。

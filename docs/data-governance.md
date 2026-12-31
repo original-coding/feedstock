@@ -470,6 +470,8 @@ feedstock-connector-agent validate --request /path/to/ingest-request.json
 
 预检检查字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式及其与 `local_disk_path` 实际内容的 SHA-256 一致性，以及请求文本中的业务凭据/敏感信息模式（只给结论，不显示匹配内容）；通过退出 0，校验失败退出 1，用法/读取/JSON 错误退出 2。`ingest` 提交前会自动运行同一套预检。预检不替代服务端裁决，**不检查**项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线和 discoverability，也不扫描源文件全文；细节见附录 A 与 [docs/current.md](current.md)。
 
+容器形态的 `/data` 路径在 `validate` 中按以下规则处理：`--work-root` 指向容器形态工作根时，`validate` 读取该工作根的 `connector.json` 识别容器形态，把 `/data`、`/data/...` 映射到 `<work_root>/...` 后核对 `content_hash`（不一致退出 1）；**未提供 `--work-root` 时，`validate` 不猜测容器映射**，对 `/data` 路径只输出非阻断的 `[INFO]` 提示，并在 `[OK]` 摘要中说明有 N 个容器视图路径未离线核对（接入时会核对），仍退出 0；独立包/Windows/演示 raw `serve` 工作根不映射 `/data`（按宿主机路径处理，缺失即报错）。`ingest` 始终先解析 `--work-root`，再按同一规则映射并核对 hash，因此建议 `validate` 与 `ingest` 使用同一 `--work-root`。
+
 如本机安装了 Python `jsonschema`，可再用契约 schema 做一次结构校验（在仓库根目录执行；只校验 schema，不校验本地文件与 hash）：
 
 ```bash
@@ -727,7 +729,8 @@ feedstock-connector-agent validate --request -
 feedstock-connector-agent --work-root <work_root> validate --request <ingest-request.json>
 ```
 
-- 通过退出 `0`；校验失败退出 `1`；用法/读取/JSON 错误退出 `2`。
+- 通过退出 `0`；校验失败退出 `1`；用法/读取/JSON 错误退出 `2`。提供 `--work-root` 时 `validate` 只读取该工作根的 `connector.json` 以识别容器形态（不读 PAT/CA、不联网）；提供的 `--work-root` 不可用时退出 `2`。
+- **`/data` 容器视图路径**：`validate` 不强制 `--work-root`。提供指向容器形态工作根的 `--work-root` 时，把 `/data`、`/data/...` 映射到 `<work_root>/...` 后核对 `content_hash`；未提供 `--work-root` 时不对 `/data` 路径做映射猜测，输出非阻断 `[INFO]` 并在 `[OK]` 摘要中报告这些路径未离线核对（接入时会核对），仍退出 `0`；独立包/Windows/演示 raw `serve` 工作根不映射 `/data`，按宿主机路径处理。`ingest` 始终先解析工作根再映射并核对 hash，不提供跳过开关。
 - `feedstock-connector-agent ingest` 提交前自动运行同一套预检，发现错误直接拒绝、不提交；不提供跳过预检的开关。
 - 预检不能替代连接器/中心校验：**不检查**项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线和 discoverability，**不扫描源文件全文**；描述符语义质量、原文样本与未脱敏个人信息判断仍由数据提供方与 agent 负责。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源；agent 接入流程与命令见 `feedstock-connector-agent guide` 或 MCP 工具 `feedstock_get_ingest_guide`（[MCP 接入指南](mcp.md)）。
 

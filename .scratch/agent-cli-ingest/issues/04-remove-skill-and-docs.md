@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: docs-governance
 Blocked by: 01, 03
@@ -80,4 +80,28 @@ bash scripts/check-docs.sh   # 如被 06 项阻断，记录剩余并继续
 
 ## Comments
 
-（实施后追加：删除/迁移清单、剩余引用、check-docs 结果、给 05/06 的具体待办。）
+- 实施结果：独立数据治理 SKILL 及其打包/测试入口已删除；人类治理规范、范围/入口文档、版本说明、ADR 与设计索引已迁移到两二进制/5 工具/唯一 agent 指南/无直跑模式模型。分支 `agent-cli/04-remove-skill-and-docs`，提交 `7681eb8`（`docs: 退役独立数据治理 SKILL 并收敛 agent 指南与范围文档`）。
+- 删除清单：`.agents/skills/feedstock-data-governance/`（9 个文件：`SKILL.md`、`assets/**`、`references/commit-checklist.md`、`scripts/check_ingest_request.py`、`tests/run-tests.py`）、`.agents/skills/.gitkeep`（`.agents/` 目录已移除）、`scripts/package-skills.sh`、`tests/connector/test-skill-package.sh`。
+- 迁移清单：
+  - `docs/data-governance.md`：保留完整人类/所有者规范与全部业务规则（853→734 行）；新增 §1.2 agent 指南说明（`feedstock-connector-agent guide` / MCP `feedstock_get_ingest_guide`，源 `src/internal/agentguide/guide.md`，不复制全文、不暴露自身凭据/配置）；§7.2/§7.3 改为 `feedstock-connector-agent --work-root <work_root> validate|ingest`、工作根=数据目录与容器 `.ingest-tmp` 语义、无 `--pat`/`--config`/`--home` 覆盖；§9.2 改为 `validate` 预检（`ingest` 自动同套预检）并保留可选 jsonschema 校验；§10.1“数据接入技能”改“数据接入流程/agent 指南”；§13 走查与附录 A 改为 `validate` 说明，已整体移除旧 Python 脚本路径/嵌入副本/用法；保留人类可读的自身凭据/运维提示。
+  - `docs/current.md`：§1 范围边界改为两二进制（`feedstock-connector` 运维/全局 CLI、无 `ingest`/`download`；`feedstock-connector-agent` 宿主机 `guide`/`validate`/`ingest`/`download`，仅 `--work-root`）、MCP 5 工具（3 中心 + 2 只读接入指南/工作根）、“不提供治理写操作；MCP 仅提供只读接入指引与工作根”、独立 SKILL 取消、无直跑模式/旧入口；同步部署包内容为两二进制、升级/卸载清理旧 agent 工具与旧 `skills` 残留、Windows 验收口径（Go 两二进制）；§9/§12 下载改 `feedstock-connector-agent download`。
+  - `AGENTS.md`：导航“三工具”→“五工具（检索/详情/申请 + 接入指南/工作根）”；数据治理行去独立 SKILL，指向 `docs/data-governance.md` + `guide`/MCP guide + `validate`；命令区删除 `package-skills.sh`/`test-skill-package.sh`，构建/包内容改两二进制，Go 测试补 `agentguide`/`cmd/feedstock-connector-agent`；范围边界改两二进制/五工具/无独立 SKILL/无直跑/旧残留清理；100 行（≤180）。
+  - `README.md`：入口、核心概念、快速开始、仓库结构、文档导航、当前状态改为两二进制/5 工具/唯一指南/无独立 SKILL；命令区改 `feedstock-connector-agent guide|validate|ingest|download`；91 行（≤120）。
+  - `docs/README.md`：同步数据治理、MCP（五工具/agent CLI 下载）、连接器容器/Windows（两二进制/旧残留清理）、连接器实现、spec/mcp（五工具）、agentguide/agentcli 入口与 ADR 索引；保留 OPAT 交付清单中泛称 SKILL/MCP。
+  - `spec/versioning.md`：删除 SKILL 独立版本/分发/归档/构建元数据行；连接器版本源明确 `feedstock-connector` 与 `feedstock-connector-agent` 共用；本地 MCP 版本说明区分 3 个中心工具（带 `schema_version`）与 2 个本地只读工具（最小包络，见 `spec/mcp/README.md` §5.6）；未改 `spec/mcp/**`、`spec/README.md`。
+  - ADR：新增 `docs/adr/0016-agent-cli-and-mcp-ingest-guide.md`（核对当前下一可用号为 0016）；记录两二进制、删除旧 agent 二进制/直跑/主 CLI ingest+download、工作根=数据目录与容器 `/data` 映射/`.ingest-tmp`、唯一指南（CLI+MCP）与人类规范分工、`FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}` 注入及缺失不返回 `/data`、5 工具与最小包络、自身凭据边界 vs 业务凭据治理、取消独立 SKILL/无兼容别名/旧残留清理、与 ADR-0013/0014/0015 关系。旧 ADR 仅加“部分取代 by 0016”注记，原文未改写（含既有历史内容）。
+  - `docs/design/README.md`：同步范围/工作流表、Mermaid、基线表（运行时/本地 MCP/Agent CLI/连接器二进制交付）、未定稿事项与 ADR 索引当前决策指向 0016；保留 0013/0014/0015 历史链接并标注取代关系。
+- 验证：
+  - 删除确认：`.agents/`、`scripts/package-skills.sh`、`tests/connector/test-skill-package.sh` 均不存在；`git status` 干净。
+  - `bash scripts/check-docs.sh`：**OK**（80 个 Markdown / 865 条相对链接；README 91/120 行，AGENTS 100/180 行）。
+  - `git diff --check`：通过；行数：`docs/data-governance.md` 734、`docs/current.md` 216、`docs/design/README.md` 102、`docs/README.md` 70、`spec/versioning.md` 71、ADR-0016 40。
+  - 合并集成分支：`git merge --no-edit engineering/binary-delivery` = Already up to date（当时 tip `d44875d`）；提交 `7681eb8` 基于该 tip。
+  - `grep -RIn "package-skills\|test-skill-package\|\.agents/skills\|feedstock-data-governance"` 本 issue 范围内仅剩 ADR-0016 的删除清单声明与历史 ADR 注记；`docs/current.md`/`AGENTS.md`/`README.md`/`docs/design/README.md` 中旧二进制/“SKILL”字样均为“已移除/清理/不再分发”的当前状态说明。
+- 给 05 的具体待办：
+  - `scripts/e2e-installers.sh:112` 仍列 `tests/connector/test-skill-package.sh`（已删除，需从 `CONNECTOR_TEST_SCRIPTS` 移除，5 个脚本）；同时更新其 `CONNECTOR_PKG_PATHS`、旧二进制/计数/三工具断言。
+  - 打包/安装器/Windows/静态脚本仍按三二进制与旧命令：`scripts/build-connector-binaries.sh`、`package-connector.sh`、`package-connector-container.sh`、`connector-container-package-files.txt`、`check-connector-package.py`、`check-deploy-static.py`、`install-connector.sh`、`lib.sh`、`e2e-backend.sh`、`demo-up.sh`、`src/connector/windows/{install,uninstall}-connector-windows.ps1`、`src/connector/README.md` 与 `tests/connector/test-{package-content,standalone-install,container-install,windows-files}.sh`；容器 compose env 注入已在 02 完成，需补断言。`scripts/package-skills.sh` 已删除，确认无打包引用。
+- 给 06 的具体待办（本 issue 不改，`check-docs` 当前不报）：
+  - 文档仍含旧模型：`docs/mcp.md`（三工具/旧下载/CA 文案）、`docs/connector.md`、`docs/connector-setup.md:404`（仍运行 `test-skill-package.sh`）、`docs/connector-container.md`、`docs/deployment.md`、`docs/windows-connector-acceptance.md`、`docs/backlog.md`、`docs/design/acceptance.md`、`docs/design/windows-connector-tray.md`、`docs/design/systems/{connector,contract,platform}.md`；`spec/README.md`（三工具/旧下载/旧二进制）与 `spec/errors.md:75`（旧下载命令）按 06 范围清理。
+  - 测试/门禁：`tests/connector/README.md`（24/61 行 `test-skill-package.sh`/`package-skills.sh`）、`tests/deploy/README.md:52`（6 脚本含已删项）、`tests/deploy/**`、`scripts/check-deploy-static.py`、`tests/e2e/**` 与静态门禁按两二进制/五工具/新 instructions 更新；`scripts/check-deploy-static.py` 旧 instructions 断言需与 01/05 对齐。
+  - 本分支提交时 ticket 03 尚未合入集成分支（其工作区仍有未提交改动），`src/**` 下旧二进制/三工具引用与 `src/cmd/feedstock-connector-agent` 需在 03 合入后复核；本 issue 文档依据 03 工作区的 `agentcli.go`/`guide.md`/`workroot.go` 实际行为编写。03 合入后建议核对 `AGENTS.md` 测试命令的 `./src/cmd/feedstock-connector-agent/...` 与指南/命令文案是否需微调。
+  - 有意保留、不要当作残留清理：历史 ADR-0013/0014/0015 原文与 supersede 注记、ADR-0016 删除/旧残留清单、`docs/current.md`/`AGENTS.md`/`README.md` 的旧入口移除说明、`src/internal/agentguide/guide_test.go` 的禁用 pattern 断言、`docs/acceptance-record.md` 与 `.scratch/**` 历史。

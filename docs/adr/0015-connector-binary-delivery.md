@@ -1,6 +1,7 @@
 # 连接器改用 Go 二进制交付
 
 > 状态：已接受 · 2026-12-30
+> 部分取代：[ADR-0016](0016-agent-cli-and-mcp-ingest-guide.md) 取代本文“初始交付三个 Go 二进制”的决策（当前为两二进制：`feedstock-connector` 与 `feedstock-connector-agent`）；连接器全部 Go 实现、无 Node 运行时/可读源码、共用版本来源与发布规则等其余决策继续有效。
 > 取代：[ADR-0001](0001-runtime-and-connector-delivery.md) 中连接器运行时与交付方式的部分；中心仍按 [ADR-0001](0001-runtime-and-connector-delivery.md) 使用 Go/Linux 与容器离线镜像交付。
 > 相关：[docs/connector.md](../connector.md) · [docs/connector-setup.md](../connector-setup.md) · [docs/connector-container.md](../connector-container.md) · [docs/mcp.md](../mcp.md) · [spec/versioning.md](../../spec/versioning.md)
 

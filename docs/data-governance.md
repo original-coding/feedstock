@@ -7,7 +7,7 @@
 
 ## 1. 目的、范围与关系
 
-**按任务阅读**：数据接入按第 3 → 4 → 5 → 7 → 9 节执行；接入后的检索/访问状态验证、评测与复核见第 10 节（独立的治理活动，不属于数据接入技能）；更新、移除与恢复看第 8 节；不确定找谁确认看第 12 节；演示走查与可执行检查脚本见第 13 节与附录 A。
+**按任务阅读**：数据接入按第 3 → 4 → 5 → 7 → 9 节执行；接入后的检索/访问状态验证、评测与复核见第 10 节（独立的治理活动，不属于数据接入流程）；更新、移除与恢复看第 8 节；不确定找谁确认看第 12 节；演示走查与提交前预检命令见第 13 节与附录 A。
 
 ### 1.1 目的
 
@@ -21,7 +21,8 @@
 ### 1.2 适用范围与边界
 
 - **适用**：准备接入或更新 feedstock 项目的数据提供方；代为准备描述符、生成接入请求、校验、接入和复核的 agent。
-- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[部署与验收手册](deployment.md) 与 [连接器实现说明](connector.md)）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP 的协议与工具用法（见 [MCP 接入指南](mcp.md) 与 [MCP 契约](../spec/mcp/README.md)）；SKILL 的触发与工作流见数据治理 SKILL（`SKILL.md`）；其接入范围到提交返回状态为止，不含接入后的检索/访问状态验证（由所有者/管理员按第 10 节另行执行）。
+- **agent 指南**：面向 agent 的精简接入指南由 `feedstock-connector-agent guide` 与本地 MCP 工具 `feedstock_get_ingest_guide` 提供（唯一来源 `src/internal/agentguide/guide.md`，CLI 与 MCP 返回同一份文本）。它不复制本规范全文，只覆盖接入范围、流程、硬约束、命令与停止条件，且不包含当前实例自身的凭据、证书或配置信息；本规范保留为人类/所有者完整规范，含自身凭据与运维说明。
+- **不适用**：修改业务规则、权限模型、审批流程或数据模型；连接器安装/证书/端口的详细运维步骤（见 [连接器终端配置](connector-setup.md)、[中心 Linux 安装](center-install.md)、[部署与验收手册](deployment.md) 与 [连接器实现说明](connector.md)）；检索算法、默认参数与排序调优（见 [语义召回设计](design/semantic-recall.md) 与 [召回评测](semantic-recall.md)）；MCP 的协议与工具用法（见 [MCP 接入指南](mcp.md) 与 [MCP 契约](../spec/mcp/README.md)）；接入范围到提交返回状态为止，不含接入后的检索/访问状态验证（由所有者/管理员按第 10 节另行执行）。
 - **当前版本边界**（不承诺）：不支持 L3/L4 密级、字段级脱敏、连接器原始数据删除、项目 ZIP、断点续传/HTTP Range、正文 chunk 索引；原文只留在数据源域。项目所有者/管理员可删除项目在中心的目录与检索索引（不删除连接器原始数据）。详见 [docs/current.md](current.md)。
 
 ### 1.3 与业务规则、契约和实现的关系
@@ -30,7 +31,7 @@
 - **协议字段与错误码**以 `spec/` 为准；接入请求字段见 [ingest-request.json](../spec/schemas/ingest-request.json)，快照清单见 [snapshot-manifest.json](../spec/schemas/snapshot-manifest.json)，快照 hash 规则见 [canonicalization.md](../spec/canonicalization.md)。
 - **权限、可见性、密级、审批、取数与审计**由服务端裁决；本文不改变任何规则，也不构成新的审批或准入流程。摘要、标签、路径只影响检索与可读性，**不是**权限控制，不能替代密级、discoverability 或授权。
 - **实现约定**（如校验顺序、错误映射、本地存储）以 [连接器实现说明](connector.md)、[中心实现说明](catalog-search.md) 和代码为准；本文引用字段、命令和 hash 规则时以当前实现为准。
-- 需要新增权限、角色、审批、密级或改变业务规则时，不在本文或接入脚本中自行实现；按第 12 节回到项目负责人确认，并先更新 [docs/current.md](current.md)。
+- 需要新增权限、角色、审批、密级或改变业务规则时，不在本文或接入工具中自行实现；按第 12 节回到项目负责人确认，并先更新 [docs/current.md](current.md)。
 
 ### 1.4 现有角色与治理职责
 
@@ -314,25 +315,27 @@
 
 ### 7.2 路径 A：连接器部署配置（运维/账户所有者）
 
-连接器安装、中心登录、连接器与 PAT/TLS 配置由数据所属账户的所有者在部署环节完成，步骤见 [connector-setup.md](connector-setup.md)。本规范与 agent SKILL 不包含安装、启动、状态或配置命令；首次接入必须由该账户完成，不得借用管理员、共享服务账号或他人 PAT。配置完成后按第 7.3 节提交接入请求。
+连接器安装、中心登录、连接器与 PAT/TLS 配置由数据所属账户的所有者在部署环节完成，步骤见 [connector-setup.md](connector-setup.md)。本规范与 agent 指南不包含安装、启动、状态或配置命令；首次接入必须由该账户完成，不得借用管理员、共享服务账号或他人 PAT。配置完成后按第 7.3 节提交接入请求。
 
-### 7.3 路径 B：已有连接器 + `feedstock-connector-ingest --request`
+### 7.3 路径 B：已有连接器 + `feedstock-connector-agent ingest`
 
-如果连接器已安装并完成部署配置（或已有可用配置），由自动化/agent 在连接器主机本机执行：
+如果连接器已安装并完成部署配置（或已有可用配置），由自动化/agent 在连接器主机本机执行；实例只由工作根选择：
 
-1. **确认接入工具可用**：当前环境需提供 `feedstock-connector-ingest`（PATH 中）；本技能不检查连接器状态、不读取配置。工具不存在或实例/配置不可用时停止并请用户由运维处理；不要自行安装、启动或修改连接器。连接器配置、PAT、CA 与实例数据由工具自行读取和管理，不要读取、复制或传入这些配置与凭据；不要复用他人的连接器凭据。
-2. **确认 PAT 归属**：连接器与接入使用的 PAT 必须属于数据/项目所属账户；没有 PAT 时在该账户下创建（Web 个人令牌页或 `POST /api/v1/pats/create`，创建时只显示一次）。`feedstock-connector-ingest` 自行读取 PAT，不要在命令参数、请求 JSON、日志或截图中暴露。
-3. **本机提交**（在连接器所在主机执行）：
+1. **确认接入工具可用**：当前环境需提供 `feedstock-connector-agent`（PATH 中）；本规范与 agent 指南不检查连接器状态、不读取实例配置。工具不存在或工作根/实例不可用时停止并请用户由运维处理；不要自行安装、启动或修改连接器。agent 只通过 `--work-root <work_root>` 选择实例；连接器配置、PAT、CA 由工具从工作根自行读取，不要读取、复制或传入这些配置与凭据；不要复用他人的连接器凭据。
+2. **确认 PAT 归属与工作根**：连接器与接入使用的 PAT 必须属于数据/项目所属账户；没有 PAT 时在该账户下创建（Web 个人令牌页或 `POST /api/v1/pats/create`，创建时只显示一次）。`feedstock-connector-agent` 自行从工作根读取当前实例 PAT，不要在命令参数、请求 JSON、日志或截图中暴露；工具不提供 `--pat`/`--pat-file`/`--config`/`--home` 等凭据或实例覆盖参数。工作根 `<work_root>` 是当前实例的宿主机数据目录（含 `connector.json` 与 `secrets/pat.txt`），由 MCP 工具 `feedstock_get_ingest_work_root` 或运维提供：独立包/Windows 为 `<install>/data`，容器为宿主侧数据目录（容器内 `/data` 的宿主映射），演示 raw `serve` 为宿主配置目录；`ingest`/`download` 必须提供 `--work-root`，`guide`/`validate` 可选。
+3. **本机预检与提交**（在连接器所在主机执行）：
 
    ```bash
-   command -v feedstock-connector-ingest
-   feedstock-connector-ingest --request <ingest-request.json>
+   command -v feedstock-connector-agent
+   feedstock-connector-agent --work-root <work_root> validate --request <ingest-request.json>
+   feedstock-connector-agent --work-root <work_root> ingest --request <ingest-request.json>
    ```
 
-   - `local_disk_path` 使用连接器主机上的路径：独立包/Windows 直接读取绝对路径；容器安装形态会把宿主普通可读文件复制到 `<data>/.ingest-tmp/<任务ID>/` 并改写临时请求中的 `local_disk_path`（相对路径按接入工具当前工作目录解析；`/data` 或 `/data/...` 保持原样），不挂载宿主源文件；该写入是接入流程允许的临时写入，需要该目录写权限；若运行环境限制工作区外写入，应先请求/取得该目录写权限后原样重试，不要以“不修改实例数据”为由拒绝接入。请求文件放在连接器主机可读位置。
-   - `feedstock-connector-ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/实例/配置错误。
+   - `local_disk_path` 使用连接器主机上的路径：独立包/Windows/演示 raw `serve` 直接读取宿主路径；容器安装形态会把宿主普通可读文件复制到 `<work-root>/.ingest-tmp/<任务ID>/`（目录 `0700`、文件 `0600`，成功/失败均清理）并改写临时请求中的 `local_disk_path` 为 `/data/.ingest-tmp/<任务ID>/<临时文件名>`（相对路径按接入工具当前工作目录解析；`/data` 或 `/data/...` 保持原样；原始请求文件不修改），不挂载宿主源文件；该写入是接入流程允许的临时写入，需要该工作根写权限；若运行环境限制工作区外写入，应先请求/取得该目录写权限后原样重试，不要以“不修改实例数据”为由拒绝接入。请求文件放在连接器主机可读位置。
+   - `validate` 只读、离线运行；`ingest` 提交前自动运行同一套预检，发现错误直接拒绝、不提交，不提供跳过开关。预检覆盖项与退出码见第 9.2 节与附录 A。
+   - `ingest` 成功退出码 `0`，stdout 输出单行 ingest result JSON（`schema_version`、`status`、`project_id`、`snapshot_hash`）；`1` 为请求/API/网络错误（stderr 为 problem+json 或本地读取/连接错误说明，不含凭据）；`2` 为用法/输入/实例/配置错误。实例/配置类错误统一提示“当前实例不可用/需要运维处理”，不暴露自身凭据与路径。
    - 失败时把工具输出的错误与错误码转告用户，由运维处理；不要绕过工具直接运行连接器内部命令，也不要自行写配置或索要秘密。
-   - 工具只封装连接器本机接入接口，不做请求语义校验（校验由连接器服务完成），不提供取数或远程管理命令。
+   - 工具提供离线预检并封装连接器本机接入接口；不替代连接器/中心的服务端校验与裁决，不提供检索、访问申请或远程管理命令。下载已授权文件使用 `feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out <路径>`。
 4. **可选：直接调用本机接入接口**（自动化脚本/agent 在连接器主机上，如 `scripts/seed-demo.py` 的做法）：
 
    ```http
@@ -434,7 +437,7 @@
 | 8 | 密级与 L3/L4 | 每个文件 `L1` 或 `L2`；不出现 L3/L4/未知值；已有路径不试图改密级；新文件密级不超过项目最高密级；已规划首快照最高密级 | 修正密级或拆分项目；需改密级/升最高密级先与所有者确认 |
 | 9 | discoverability | 明确 public/restricted/hidden 计划；记住接入不能设置/修改；新项目/新文件默认 public，敏感内容接入后立即由所有者/管理员调整 | 接入后立即修改；不能接受短暂 public 窗口时先与所有者确认接入方式 |
 | 10 | 连接器与中心 | 连接器已由运维启动且在线（心跳正常）；配置可加载；中心可达且 TLS 可信；在连接器主机本机调用（回环）；`storage_dir` 可写且容量足够；同一项目不并发接入 | 修复连接器/网络/证书/磁盘；离线时不要开始接入或取数 |
-| 11 | 凭据与秘密 | PAT、连接器凭据、私钥、ticket 不在请求 JSON、脚本、仓库、日志、截图或命令行可见区；PAT 用环境变量/受控文件；秘密文件 `0600` | 移除并轮换已暴露凭据；清理记录 |
+| 11 | 凭据与秘密 | PAT、连接器凭据、私钥、ticket 不在请求 JSON、脚本、仓库、日志、截图或命令行可见区；PAT 由实例工作根/受控来源提供（直接 API 调用时由受控环境提供）；秘密文件 `0600` | 移除并轮换已暴露凭据；清理记录 |
 | 12 | 请求结构 | 只含 `schema_version`、`project{name,summary,tags}`、`files[{path,local_disk_path,summary,content_hash,classification?}]`；`schema_version: "1"`；UTF-8 JSON；无未知字段 | 按 `spec/schemas/ingest-request.json` 修正 |
 | 13 | 幂等与重试 | 知道 `unchanged` 不是错误；`409 connector.conflict`/`503`/网络中断时原样重试；422 类错误先修正；不在重试前改部分文件 | 按第 8.2 节处理 |
 
@@ -455,17 +458,17 @@ shasum -a 256 "<源目录>/面试/题库.md"
 (Get-FileHash -Algorithm SHA256 "<源目录>\面试\题库.md").Hash.ToLower()
 ```
 
-`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。请求中的 `local_disk_path` 使用连接器主机上的路径（独立包/Windows 用绝对路径；容器安装形态把宿主普通可读文件复制到任务临时目录并改写请求，相对路径按控制入口当前工作目录解析，`/data` 或 `/data/...` 保持原样）。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
+`content_hash` 必须为 64 位**小写**十六进制；不要使用目录 hash、文本行尾转换后的内容或未保存的编辑器缓冲区。请求中的 `local_disk_path` 使用连接器主机上的路径（独立包/Windows 用绝对路径；容器安装形态把宿主普通可读文件复制到 `<work_root>/.ingest-tmp/<任务ID>/` 并改写临时请求，相对路径按 `feedstock-connector-agent` 当前工作目录解析，`/data` 或 `/data/...` 保持原样）。若要验证快照 hash，规则见 [spec/canonicalization.md](../spec/canonicalization.md) 与固定向量 [spec/fixtures/snapshot-hash-v1.json](../spec/fixtures/snapshot-hash-v1.json)；正常情况下由连接器计算、中心重算，无需手工填入请求。
 
-**步骤 2：生成请求并在提交前自检**
+**步骤 2：生成请求并运行预检**
 
-按第 7.4 节字段写 `ingest-request.json`（完整示例见第 13 节）。然后在连接器主机或任意有 Python 3 的机器上运行附录 A 的自检脚本（只读、不联网）：
+按第 7.4 节字段写 `ingest-request.json`（完整示例见第 13 节）。然后在连接器主机运行 agent CLI 的离线预检（只读、不联网；不要求 `--work-root`）：
 
 ```bash
-python3 check_ingest_request.py /path/to/ingest-request.json
+feedstock-connector-agent validate --request /path/to/ingest-request.json
 ```
 
-脚本检查字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式及其与 `local_disk_path` 实际内容的 SHA-256 一致性；通过时输出 `[OK]` 并退出 0，失败时列出问题并退出 1。脚本不替代服务端裁决，**不检查**项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线和 discoverability。
+预检检查字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式及其与 `local_disk_path` 实际内容的 SHA-256 一致性，以及请求文本中的业务凭据/敏感信息模式（只给结论，不显示匹配内容）；通过退出 0，校验失败退出 1，用法/读取/JSON 错误退出 2。`ingest` 提交前会自动运行同一套预检。预检不替代服务端裁决，**不检查**项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线和 discoverability，也不扫描源文件全文；细节见附录 A 与 [docs/current.md](current.md)。
 
 如本机安装了 Python `jsonschema`，可再用契约 schema 做一次结构校验（在仓库根目录执行；只校验 schema，不校验本地文件与 hash）：
 
@@ -475,27 +478,27 @@ python3 -m jsonschema -i /path/to/ingest-request.json spec/schemas/ingest-reques
 
 **步骤 3：确认权限、连接器与凭据**
 
-- 确认 PAT 属于数据/项目所属账户（首次接入不得用管理员/共享服务账号）；已有项目确认自己具备所有者/管理员/项目级管理者权限，且使用首次绑定的原连接器。
-- 运行环境（连接器、TLS、存储）由部署环节保证；本技能不检查连接器状态、不读取配置；通过工具错误反馈连接器不可用。
+- 确认 PAT 属于数据/项目所属账户（首次接入不得用管理员/共享服务账号）；已有项目确认自己具备所有者/管理员/项目级管理者权限，且使用首次绑定的原连接器。`feedstock-connector-agent` 从 `--work-root` 自行读取当前实例配置与 PAT；agent 只传工作根，不读取、不传入凭据。
+- 运行环境（连接器、TLS、存储）由部署环节保证；本规范与 agent 指南不检查连接器状态、不读取实例配置；通过工具错误反馈实例不可用。
 - 接入时本机回环调用，不经过代理。
 - 扫描描述符与请求：不出现 `fspat_`、`fsc_` 等凭据形态、密码/私钥/ticket、未脱敏个人信息或原文样本；请求 JSON 不包含 PAT/连接器凭据。
 
 **步骤 4：提交并处理结果**
 
 ```bash
-feedstock-connector-ingest --request <ingest-request.json>
+feedstock-connector-agent --work-root <work_root> ingest --request <ingest-request.json>
 ```
 
 - 退出码 `0`：读取 stdout 的 `status`、`project_id`、`snapshot_hash`。首次接入应为 `created`；若为 `updated`/`unchanged` 请核对是否符合预期。
-- 退出码 `1`：读取 stderr 的 problem JSON 的 `code`、`errors`、`request_id`，按第 8.2 节修正；修正后重新提交**完整**快照。
-- 退出码 `2`：检查命令用法、实例/配置错误或工具输出；工具不存在或实例不可用时停止，并让用户由运维处理。不要把 stderr 中的 problem 直接贴到公开 issue；如需排查，保留 `request_id` 与错误码即可，不带凭据和原文。
+- 退出码 `1`：校验/请求/API/网络失败；读取 stderr 的错误码、`errors`、`request_id`（本地预检失败时只给脱敏说明与修正建议），按第 8.2 节修正；修正后重新提交**完整**快照。
+- 退出码 `2`：检查命令用法、输入或实例/配置错误；工作根或实例不可用时停止，并让用户由运维处理。不要把 stderr 中的错误直接贴到公开 issue；如需排查，保留 `request_id` 与错误码即可，不带凭据和原文。
 - 成功接入后，数据接入流程即完成；第 10 节的接入后验证、评测与复核是独立的治理活动，由所有者/管理员或治理复核按需执行。如需要 `restricted`/`hidden`，由所有者/管理员在接入后立即更新 discoverability。
 
 ## 10. 接入后验证、评测与复核（独立治理活动）
 
-### 10.1 接入后验证（检索与访问状态；不属于数据接入技能）
+### 10.1 接入后验证（检索与访问状态；不属于数据接入流程）
 
-接入结果只说明快照已落库；本节用于按需验证“能被找到”和“权限符合预期”，属于独立的治理/验收活动，不属于数据接入技能。数据接入技能只以 `feedstock-connector-ingest` 的退出码和返回 `status` 作为完成判定，不查询检索、项目详情或访问状态。需要验证时，由所有者/管理员和至少一个普通用户（或使用非所有者测试账号）分别执行。
+接入结果只说明快照已落库；本节用于按需验证“能被找到”和“权限符合预期”，属于独立的治理/验收活动，不属于数据接入流程或 agent 指南。数据接入流程只以 `feedstock-connector-agent ingest` 的退出码和返回 `status` 作为完成判定，不查询检索、项目详情或访问状态。需要验证时，由所有者/管理员和至少一个普通用户（或使用非所有者测试账号）分别执行。
 
 **1. 确认归属与快照**
 
@@ -584,7 +587,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 - **摘要**：见第 4.4 节；主题、对象、别名与典型用途齐全，不写测试信息和原文样本。
 - **标签**：`招聘`、`面试`、`人才`；`运营`、`周会`、`收入`、`项目`、`人员`；`FAQ` 作为别名标签参与检索并命中“客服常见问题”。
 - **密级与可见性**：通用规范/FAQ 用 L1；客户案例、经营财务、人员信息用 L2；需要限定受众的 `客户成功案例库` 用 `restricted`；仅所有者/管理员可见的 `高管驾驶舱` 用 `hidden`；公开项目中的内部预算底稿用文件级 `hidden`。详见 [scripts/seed-demo.py](../scripts/seed-demo.py)。
-- **请求与凭据**：首次接入使用数据所属账户（如 `王强` 的账户）PAT 与自己的连接器；PAT 与连接器配置由连接器 CLI 自行读取/管理；请求 JSON 不含凭据；提交后核对 `owner`、检索命中与访问状态。
+- **请求与凭据**：首次接入使用数据所属账户（如 `王强` 的账户）PAT 与自己的连接器；PAT 与连接器配置由 `feedstock-connector-agent` 从工作根自行读取/管理；请求 JSON 不含凭据；提交后核对 `owner`、检索命中与访问状态。
 
 ### 11.2 具体反例
 
@@ -600,7 +603,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | 把文件名改了再重新接入作为“更新” | 路径是文件身份，改名等于新文件；旧文件隐藏且旧授权不迁移。 | 保持原路径更新内容；确需新文件时重新说明理由、摘要与密级，并处理旧文件。 |
 | 发现敏感内容后只想“设为 hidden”或提交空快照删除 | hidden 不是删除（历史、授权与管理员可见描述符仍保留，恢复可见后原授权重新生效）；空快照无效。 | 需要阻断时先设置 hidden/受限并评估；凭据泄露先轮换；从完整快照移除文件（只隐藏）；密级需提升时另建项目；按第 6.2 节处理。 |
 | 用管理员或共享服务账号 PAT 完成首次接入 | 首次成功接入人成为所有者；审批与治理责任落到错误账户；管理员代为更新也不转移所有权。 | 使用数据/项目所属账户 PAT；连接器与数据账户保持一致；管理员只做平台管理。 |
-| 把 PAT 写进请求 JSON、脚本、仓库、issue 截图或命令行可见区 | 凭据泄露；PAT 与网页会话权限等同。 | PAT 由连接器自行读取或受控来源提供；不放命令行可见区；泄露后立即撤销/轮换。 |
+| 把 PAT 写进请求 JSON、脚本、仓库、issue 截图或命令行可见区 | 凭据泄露；PAT 与网页会话权限等同。 | PAT 由 agent CLI 从工作根自行读取或受控来源提供；不放命令行可见区；泄露后立即撤销/轮换。 |
 | 先算好 hash，再编辑文件后提交 | 源文件与声明 hash 不一致，整次接入失败（`ingest.hash_mismatch`）。 | 对最终文件重新计算并确认 hash 后再提交；接入前不再改动文件。 |
 | 摘要写“仅限 XX 查看”“已脱敏，可公开”，或把密级当访问控制说明 | 摘要/标签不执行权限；访问由服务端按密级、discoverability、授权裁决。 | 用密级与 discoverability 正确控制；摘要只描述内容。 |
 | 把整份网盘/备份目录直接接入，或把不相关文件堆进“杂项”项目 | 描述符噪声大、召回变差；易混入秘密/临时文件；难以维护。 | 按主题与受众选择文件、拆分项目；清理临时/测试/敏感内容后再接入。 |
@@ -622,7 +625,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 **基本原则**
 
 - **业务上不确定，找资源所有者确认**；首次接入前的数据归属/密级/可见性/是否纳入，找数据源账户所有者或项目负责人确认。不要自行猜测后把敏感数据公开。
-- **权限、角色、审批有疑问，回到 [docs/current.md](current.md)**；需要改变业务规则、增加角色或审批步骤时，由项目负责人确认并先更新业务规则；不在数据接入、脚本、摘要或 SKILL 中默默实现。
+- **权限、角色、审批有疑问，回到 [docs/current.md](current.md)**；需要改变业务规则、增加角色或审批步骤时，由项目负责人确认并先更新业务规则；不在数据接入、接入工具、摘要或 agent 指南中默默实现。
 - **平台/凭据/连接器故障找管理员/所有者**；不要共享、借用或重置他人凭据，不要把 PAT 发到群里“临时用一下”。
 - **任何情况下都不要绕过服务端裁决**：不接受“先设 public 方便大家下载，以后再改”或“用管理员账号先传上去”的做法；不修改安全/审计设置来绕过限制。
 
@@ -636,7 +639,7 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | 发现描述符/原文/日志/请求中有秘密或未脱敏个人信息 | 资源所有者 + 安全/管理员 | 按第 6.2 节：停止扩散、先轮换凭据、修正描述符/隐藏/移除、评估是否关闭项目、记录脱敏结论 | 只在群里说一声或仅设为 hidden；继续提交同类内容 |
 | 授权状态/审批/可见性不符合预期 | 资源所有者（审批）/ 管理员（平台） | 核对 `access_status`、授权状态、discoverability、连接器在线；按现有审批与撤销规则处理 | 绕过审批、让客户端声明角色、临时改成 public |
 | 检索未命中、排序不理想或想改默认参数 | 检索/平台负责人 + 资源所有者 | 先核对标注与描述符覆盖，再按 [semantic-recall.md](semantic-recall.md) 评测；参数变更需评测依据 | 为单条查询堆关键词；用 holdout 调参；把 demo/公开集当 L5 |
-| 需要新密级/新角色/新审批/字段级脱敏/连接器原始数据删除等当前不支持的能力 | 项目负责人 | 回到 [docs/current.md](current.md) 与规划流程确认；不在本规范或接入脚本中自行实现 | 在文档/脚本里新增权限或“临时审批”；用 hidden/摘要冒充支持；把中心项目删除当作源端删除 |
+| 需要新密级/新角色/新审批/字段级脱敏/连接器原始数据删除等当前不支持的能力 | 项目负责人 | 回到 [docs/current.md](current.md) 与规划流程确认；不在本规范或接入工具中自行实现 | 在文档/脚本里新增权限或“临时审批”；用 hidden/摘要冒充支持；把中心项目删除当作源端删除 |
 | 业务规则与本文/实现冲突 | 项目负责人（业务规则）/ 平台负责人（契约/实现） | 记录冲突点与最小复现；按业务规则优先；修正文档/契约/实现 | 按文档绕过业务规则；按脚本绕过服务端校验 |
 
 ## 13. 演示项目走查：`招聘面试题库`
@@ -691,15 +694,15 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 | 身份与权限 | 首次接入使用数据账户（王强）PAT 与自己的连接器；未使用管理员/共享服务账号；项目 owner 即该账户。 |
 | 文件选择 | 2 个文件同属招聘面试主题；无秘密、无未脱敏个人信息、无临时/测试文件；`files` 非空。 |
 | 路径 | `面试/题库.md`、`面试/评估表.md`：相对 POSIX、无前导/尾随 `/`、无空段/`.`/`..`/NUL，唯一且语义清晰；`local_disk_path` 为连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由接入工具复制到任务临时目录并改写请求）。 |
-| Hash | 按 `scripts/seed-demo.py` 的 `project_file_content(...)` 生成源文件后计算 SHA-256；两文件 `content_hash` 与本地内容一致，自检脚本通过。 |
+| Hash | 按 `scripts/seed-demo.py` 的 `project_file_content(...)` 生成源文件后计算 SHA-256；两文件 `content_hash` 与本地内容一致，`feedstock-connector-agent validate` 预检通过。 |
 | 摘要 | 项目摘要覆盖主题、对象（各岗位、面试官）、材料类型（题库、评估表、录用建议）与用途；文件摘要主题/对象清楚；不含测试信息、秘密、个人信息或原文样本。 |
 | 标签 | 3 个（`招聘`、`面试`、`人才`），≤10，均 1..64 码点、非空、无 NUL；覆盖名称之外的常用词与身份词。 |
 | 空列表/完整快照 | `files` 含项目当前全部 2 个文件；不是空列表。 |
 | 密级与 L3/L4 | 仅 L1/L2；无 L3/L4；两文件为新路径，显式给出密级；首快照最高 L2，`project_max_classification=L2`。 |
 | discoverability | 演示计划为 `public`；接入默认即 public；无需额外更新。若为真实项目需要 restricted/hidden，接入后由所有者/管理员更新。 |
 | 连接器与中心 | 演示中连接器已由运维启动且在线（心跳正常）；`storage_dir` 可写；本机回环调用；未并发接入同一项目。 |
-| 凭据与秘密 | 请求 JSON 不含 PAT/连接器凭据；PAT 与连接器配置由连接器 CLI 自行读取/管理，不在命令或请求中暴露；配置与秘密文件保持受控权限（`0600`）。 |
-| 请求结构 | 仅含 `schema_version`、`project{name,summary,tags}`、`files[...]`；`schema_version="1"`；无未知字段；通过 `spec/schemas/ingest-request.json` 校验与自检脚本。 |
+| 凭据与秘密 | 请求 JSON 不含 PAT/连接器凭据；PAT 与连接器配置由 `feedstock-connector-agent` 从工作根自行读取/管理，不在命令或请求中暴露；配置与秘密文件保持受控权限（`0600`）。 |
+| 请求结构 | 仅含 `schema_version`、`project{name,summary,tags}`、`files[...]`；`schema_version="1"`；无未知字段；通过 `spec/schemas/ingest-request.json` 校验与 `feedstock-connector-agent validate` 预检。 |
 | 幂等与重试 | 首次提交预期 `created`；原样重试得到 `unchanged`；若遇 `409 connector.conflict`/`503`/网络中断按第 8.2 节重试；422 类错误先修正。 |
 
 ### 13.3 接入后验证
@@ -707,147 +710,25 @@ curl --cacert "$CA_CERT" -sS -X POST --get "$CENTER_URL/api/v1/search" \
 - **检索**：按 `tests/semantic-recall/queries-demo.json` 中与该项目相关的查询验证：`招聘面试题库`、`招聘`、`面试`、`招聘数据`、`招人面试题`、`候选人面试评估`；这些查询的 `expected` 均为 `招聘面试题库`（`招聘数据` 的回归备注要求首位为 `招聘面试题库`）；实际排序与指标以当前评测结果为准，见 [semantic-recall.md](semantic-recall.md)。可用 `search_mode=hybrid`（默认）或 `semantic`，并核对 `matched_files`/`matched_by`/`snippet` 是否合理。
 - **访问状态**：所有者（王强）查看项目详情时，两个文件均为 `owner`；普通用户（如李娜）查看时，`面试/评估表.md`（L1）为 `direct`，`面试/题库.md`（L2）为 `requestable`，项目 `access_summary` 为 `partial`（部分可获取）；未授权用户不能直接取 L2 原文。项目 `public`，登录用户可见描述符；连接器离线时 `connector_online=false`，取数失败。
 - **复核建议**：演示数据本身无需修改；若用于真实业务，可把“候选人”“录用建议”“评估表”等自然语言别名显式纳入摘要/标签，以提升口语查询覆盖，并按第 10.2 节用真实语料查询集验证。
-- **复现方式**：按 [scripts/seed-demo.py](../scripts/seed-demo.py) 的 `招聘面试题库` 定义生成源文件、计算 hash、组装请求并运行第 9.2 节的自检；验证时按此流程执行，不启动或重置共享演示/验收环境。
+- **复现方式**：按 [scripts/seed-demo.py](../scripts/seed-demo.py) 的 `招聘面试题库` 定义生成源文件、计算 hash、组装请求并运行第 9.2 节的 `validate` 预检与 `ingest`；验证时按此流程执行，不启动或重置共享演示/验收环境。
 
-## 附录 A：提交前自检脚本（`check_ingest_request.py`）
+## 附录 A：提交前预检（`feedstock-connector-agent validate`）
 
-只读、不联网，仅使用 Python 3 标准库。校验字段结构、长度/路径/标签/密级约束、`files` 非空、`content_hash` 格式与本地文件 SHA-256 一致性。它不能替代连接器/中心校验：不检查项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线与 discoverability。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源。
+预检由宿主机 agent CLI 提供，只读、离线运行，不要求 `--work-root`，不调用连接器或中心。覆盖：
 
-保存为 `check_ingest_request.py` 后运行：`python3 check_ingest_request.py <request.json>`。`local_disk_path` 应使用连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由宿主机 agent 接入工具按当前工作目录解析相对路径并复制到 `.ingest-tmp` 任务临时目录）；自检脚本按当前工作目录解析相对路径，最终以连接器/中心校验为准。
+- 请求顶层/`project`/`files` 字段与未知字段、`schema_version: "1"`、长度/字符/路径/标签/密级约束、`files` 非空、重复路径、`content_hash` 格式；
+- 每个 `content_hash` 与 `local_disk_path` 实际内容的 SHA-256 一致性；
+- 请求文本（项目名、摘要、标签、路径、文件摘要）中的业务凭据/敏感信息模式，命中时只提示“疑似敏感信息/凭据”，不显示匹配内容。
 
-```python
-#!/usr/bin/env python3
-"""提交前自检：校验 ingest-request JSON 的字段约束与本地 content_hash。
-
-用法: python3 check_ingest_request.py <request.json>
-只读、不联网；不校验项目历史密级（project_max / 已有路径继承）、权限与连接器在线。
-最终校验与裁决仍以连接器/中心为准（spec/schemas/ingest-request.json）。
-"""
-import hashlib
-import json
-import re
-import sys
-from pathlib import Path
-
-SHA = re.compile(r"^[a-f0-9]{64}$")
-TOP = {"schema_version", "project", "files"}
-PROJECT = {"name", "summary", "tags"}
-FILE = {"path", "local_disk_path", "summary", "content_hash", "classification"}
-
-
-def cp(s: str) -> int:
-    return len(s)
-
-
-def valid_name(v) -> bool:
-    return isinstance(v, str) and 1 <= cp(v) <= 200 and v not in (".", "..") and "/" not in v and "\x00" not in v
-
-
-def valid_path(v) -> bool:
-    if not isinstance(v, str) or not (1 <= cp(v) <= 4096) or "\x00" in v:
-        return False
-    if v.startswith("/") or v.endswith("/"):
-        return False
-    return all(seg not in ("", ".", "..") for seg in v.split("/"))
-
-
-def valid_text(v, max_len: int) -> bool:
-    return isinstance(v, str) and 1 <= cp(v) <= max_len and "\x00" not in v
-
-
-def main() -> int:
-    if len(sys.argv) != 2:
-        print("用法: python3 check_ingest_request.py <request.json>", file=sys.stderr)
-        return 2
-    errors: list[str] = []
-    notes: list[str] = []
-    try:
-        req = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-    except Exception as exc:
-        print(f"[FAIL] 无法解析 JSON: {exc}", file=sys.stderr)
-        return 2
-    if not isinstance(req, dict):
-        print("[FAIL] 顶层必须是 JSON 对象", file=sys.stderr)
-        return 1
-
-    for key in sorted(set(req) - TOP):
-        errors.append(f"顶层未知字段: {key}（只允许 {sorted(TOP)}）")
-    if req.get("schema_version") != "1":
-        errors.append('schema_version 必须是字符串 "1"')
-
-    project = req.get("project")
-    if not isinstance(project, dict):
-        errors.append("project 必须是对象")
-    else:
-        for key in sorted(set(project) - PROJECT):
-            errors.append(f"project 未知字段: {key}")
-        if not valid_name(project.get("name")):
-            errors.append("project.name 必须是 1..200 码点、非 . 或 ..、不含 / 或 NUL 的字符串")
-        if not valid_text(project.get("summary"), 4096):
-            errors.append("project.summary 必须是 1..4096 码点且不含 NUL 的字符串")
-        tags = project.get("tags")
-        if not isinstance(tags, list):
-            errors.append("project.tags 必须是数组")
-        else:
-            if len(tags) > 10:
-                errors.append("project.tags 在本机接入接口最多 10 个（中心上限 128；本地接入以 10 为准）")
-            for i, tag in enumerate(tags):
-                if not (isinstance(tag, str) and 1 <= cp(tag) <= 64 and "\x00" not in tag):
-                    errors.append(f"project.tags[{i}] 必须是 1..64 码点且不含 NUL 的字符串")
-
-    files = req.get("files")
-    if not isinstance(files, list) or len(files) == 0:
-        errors.append("files 必须是非空数组（空列表会被拒绝: ingest.empty_files）")
-        files = []
-    seen: dict[str, int] = {}
-    for i, f in enumerate(files):
-        idx = f"files[{i}]"
-        if not isinstance(f, dict):
-            errors.append(f"{idx} 必须是对象")
-            continue
-        for key in sorted(set(f) - FILE):
-            errors.append(f"{idx} 未知字段: {key}")
-        if not valid_path(f.get("path")):
-            errors.append(f"{idx}.path 必须是相对 POSIX 路径（1..4096 码点、无前导/尾随 /、无空段/./../NUL）")
-        elif f["path"] in seen:
-            errors.append(f"{idx}.path 与 files[{seen[f['path']]}] 重复: {f['path']}")
-        else:
-            seen[f["path"]] = i
-        local = f.get("local_disk_path")
-        if not (isinstance(local, str) and 1 <= cp(local) <= 4096):
-            errors.append(f"{idx}.local_disk_path 必须是 1..4096 码点的字符串")
-        if not valid_text(f.get("summary"), 4096):
-            errors.append(f"{idx}.summary 必须是 1..4096 码点且不含 NUL 的字符串")
-        digest = f.get("content_hash")
-        if not (isinstance(digest, str) and SHA.match(digest)):
-            errors.append(f"{idx}.content_hash 必须是 64 位小写十六进制 SHA-256")
-        cls = f.get("classification")
-        if cls is not None and cls not in ("L1", "L2"):
-            errors.append(f"{idx}.classification 只允许 L1/L2（L3/L4 等会被拒绝）")
-        elif cls is None:
-            notes.append(f"{idx} 未指定 classification：新路径默认 L2；已有路径沿用原密级")
-        if isinstance(local, str) and local and isinstance(digest, str) and SHA.match(digest):
-            try:
-                data = Path(local).read_bytes()
-            except OSError:
-                errors.append(f"{idx}.local_disk_path 不存在或不可读: {local}")
-            else:
-                actual = hashlib.sha256(data).hexdigest()
-                if actual != digest:
-                    errors.append(f"{idx}.content_hash 与本地文件不符（实际 {actual}）")
-
-    for n in notes:
-        print(f"[INFO] {n}")
-    if errors:
-        print(f"[FAIL] {len(errors)} 个问题:", file=sys.stderr)
-        for e in errors:
-            print(f"  - {e}", file=sys.stderr)
-        return 1
-    print(f"[OK] 结构与字段约束通过；{len(files)} 个文件的 content_hash 与本地文件一致。")
-    print("[提示] 仍需确认：PAT 属于数据/项目所属账户、连接器在线、已有路径密级未变、新文件密级不超过项目最高密级、discoverability 计划。")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+```bash
+feedstock-connector-agent validate --request <ingest-request.json>
+# 也支持标准输入，或与 ingest 使用同一工作根：
+feedstock-connector-agent validate --request -
+feedstock-connector-agent --work-root <work_root> validate --request <ingest-request.json>
 ```
+
+- 通过退出 `0`；校验失败退出 `1`；用法/读取/JSON 错误退出 `2`。
+- `feedstock-connector-agent ingest` 提交前自动运行同一套预检，发现错误直接拒绝、不提交；不提供跳过预检的开关。
+- 预检不能替代连接器/中心校验：**不检查**项目历史密级（`project_max_classification`、已有路径密级继承）、权限、连接器在线和 discoverability，**不扫描源文件全文**；描述符语义质量、原文样本与未脱敏个人信息判断仍由数据提供方与 agent 负责。请以 [spec/schemas/ingest-request.json](../spec/schemas/ingest-request.json)、[spec/canonicalization.md](../spec/canonicalization.md) 与 [连接器实现说明](connector.md) 为契约事实源；agent 接入流程与命令见 `feedstock-connector-agent guide` 或 MCP 工具 `feedstock_get_ingest_guide`（[MCP 接入指南](mcp.md)）。
+
+`local_disk_path` 应使用连接器主机上的可读路径（独立包/Windows 为绝对路径；容器安装形态由 `feedstock-connector-agent` 按当前工作目录解析相对路径并复制到 `<work_root>/.ingest-tmp/` 任务临时目录）；预检与接入均按同一路径语义读取本地文件，最终以连接器/中心校验为准。

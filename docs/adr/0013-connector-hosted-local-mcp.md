@@ -1,6 +1,7 @@
 # 连接器内嵌本地 MCP 与宿主机 agent 下载
 
 > 状态：已接受 · 2026-12-23（连接器运行时与交付按 [ADR-0015](0015-connector-binary-delivery.md) 更新为 Go 三二进制；本文的下载/容器 ingest 行为已同步为当前实现）
+> 部分取代：[ADR-0016](0016-agent-cli-and-mcp-ingest-guide.md) 取代本文“三工具、下载/容器 ingest 由旧 agent 工具承担”的决策（当前为 5 工具，下载与接入统一由 `feedstock-connector-agent` 完成）；连接器内嵌 MCP、回环/Host 限制、连接器 PAT 认证等其余决策继续有效。
 > 契约：[spec/mcp/README.md](../../spec/mcp/README.md) · 业务规则：[docs/current.md](../current.md) · 使用指南：[docs/mcp.md](../mcp.md) · 相关决策：[ADR-0005](0005-fetch-audit-and-connector-credentials.md) · [ADR-0007](0007-mvp-deployment-and-verification-scope.md) · [ADR-0011](0011-deployment-ca-and-connector-enrollment.md) · [ADR-0014](0014-agent-cli-boundary.md) · [ADR-0015](0015-connector-binary-delivery.md) · 被取代：[ADR-0010](0010-mcp-surface.md)
 
 **决策**

@@ -4,11 +4,12 @@
 # 用法：
 #   bash scripts/package-connector.sh [--platform <all|linux|windows>] [--rebuild] [--smoke] [--out-dir <目录>]
 #
-#   （默认）    从已提交快照（HEAD）构建三二进制、组装 Linux 独立包与 Windows zip、运行包内容门禁与解压校验，
+#   （默认）    从已提交快照（HEAD）构建两二进制、组装 Linux 独立包与 Windows zip、运行包内容门禁与解压校验，
 #               产物写入 tmp/connector-package/。
 #   --platform  目标平台：all（默认）、linux 或 windows。单平台构建不要求另一个平台的产物。
 #   --rebuild   忽略已有兼容产物，强制重新构建所选平台。
-#   --smoke     额外用解压后的 Linux 包启动连接器并提交一次真实接入冒烟（需已运行 tests/e2e/scripts/e2e-backend.sh
+#   --smoke     额外用解压后的 Linux 包启动连接器，并准备临时工作根（connector.json + secrets/pat.txt）调用
+#               feedstock-connector-agent validate/ingest 提交一次真实接入冒烟（需已运行 tests/e2e/scripts/e2e-backend.sh
 #               与 scripts/e2e.sh 完成后的开发栈；会临时占用连接器端口并在结束时停止；需要 Linux 包）。
 #   --out-dir   输出目录（默认 tmp/connector-package）。
 #   默认行为（未指定 --smoke/--rebuild）：若输出目录已有与当前 HEAD 相关输入一致的所选平台产物与 package-info，
@@ -23,7 +24,8 @@
 #   tmp/connector-package/feedstock-connector-<发布版本>-linux-x86_64.tar.gz   （顶层目录同名）
 #   tmp/connector-package/feedstock-connector-<发布版本>-windows-x64.zip       （顶层目录同名）
 #   tmp/connector-package/package-info.txt
-# 包内容与完整性：RELEASE-INFO + SHA256SUMS；不含 Node/源码/测试/实现文档/旧 helper。
+# 包内容与完整性：两个 Go 二进制（feedstock-connector、feedstock-connector-agent）+ RELEASE-INFO + SHA256SUMS；
+# 不含 Node/源码/测试/实现文档/旧 helper。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,10 +124,10 @@ CONNECTOR_PKG_PATHS=(
   go.sum
   src/connector
   src/cmd/feedstock-connector
-  src/cmd/feedstock-connector-download
-  src/cmd/feedstock-connector-ingest
+  src/cmd/feedstock-connector-agent
   src/internal/connector
   src/internal/agentcli
+  src/internal/agentguide
   scripts/build-connector-binaries.sh
   scripts/install-connector.sh
   scripts/install-connector-standalone.sh
@@ -213,7 +215,7 @@ mkdir -p "$BUILD_SRC"
 git -C "$ROOT" archive --format=tar "$CONNECTOR_COMMIT" -- \
   VERSION go.mod go.sum \
   scripts/build-connector-binaries.sh scripts/install-connector.sh \
-  src/cmd/feedstock-connector src/cmd/feedstock-connector-download src/cmd/feedstock-connector-ingest \
+  src/cmd/feedstock-connector src/cmd/feedstock-connector-agent \
   src/core src/internal src/connector | tar -xf - -C "$BUILD_SRC" \
   || die "导出已提交快照失败: ${CONNECTOR_COMMIT_SHORT}"
 [ -f "$BUILD_SRC/scripts/build-connector-binaries.sh" ] || die "提交 ${CONNECTOR_COMMIT_SHORT} 缺少 scripts/build-connector-binaries.sh"
@@ -229,7 +231,7 @@ build_platform_binaries() { # goos goarch out-dir
   local suffix=""
   [ "$goos" = "windows" ] && suffix=".exe"
   local name
-  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for name in feedstock-connector feedstock-connector-agent; do
     [ -x "$outdir/${name}${suffix}" ] || die "构建产物缺失: $outdir/${name}${suffix}"
   done
 }
@@ -279,7 +281,7 @@ build_linux_package() {
   cp -f "$BUILD_SRC/src/connector/README.md" "$pkg/README.md" || die "复制 README 失败"
   cp -f "$BUILD_SRC/src/connector/config.example.json" "$pkg/config.example.json" || die "复制 config.example.json 失败"
   local name
-  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for name in feedstock-connector feedstock-connector-agent; do
     cp -f "$bin_dir/$name" "$pkg/$name" || die "复制二进制失败: $name"
     chmod 0755 "$pkg/$name"
   done
@@ -302,7 +304,7 @@ build_windows_package() {
   local pkg="$WORK/package-windows/$top"
   mkdir -p "$pkg/bin"
   local name
-  for name in feedstock-connector.exe feedstock-connector-download.exe feedstock-connector-ingest.exe; do
+  for name in feedstock-connector.exe feedstock-connector-agent.exe; do
     cp -f "$bin_dir/$name" "$pkg/bin/$name" || die "复制 Windows 二进制失败: $name"
   done
   local f
@@ -360,7 +362,7 @@ verify_linux_archive() {
   help_out="$(bash "$top/install-connector.sh" --help 2>&1)" || die "包内 install-connector.sh --help 失败: ${help_out:0:300}"
   printf '%s' "$help_out" | grep -q '安装选项' || die "包内 install-connector.sh --help 缺少安装选项说明"
   local bin ver
-  for bin in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for bin in feedstock-connector feedstock-connector-agent; do
     ver="$("$top/$bin" --version | head -n1 | tr -d '\r' || true)"
     [ "$ver" = "$bin $CONNECTOR_RELEASE_VERSION" ] || die "包内 $bin --version 不匹配（期望 \"$bin $CONNECTOR_RELEASE_VERSION\"，实际 \"$ver\"）"
     "$top/$bin" --help >/dev/null 2>&1 || die "包内 $bin --help 失败"
@@ -377,7 +379,7 @@ verify_windows_archive() {
 }
 
 # ---------------------------------------------------------------------------
-# 可选冒烟：解压后的 Linux 包启动 serve + agent 工具直跑接入一次 unchanged
+# 可选冒烟：解压后的 Linux 包启动 serve + 临时工作根调用 agent CLI validate/ingest 一次 unchanged
 # ---------------------------------------------------------------------------
 smoke_linux() {
   local archive="$1"
@@ -395,20 +397,24 @@ smoke_linux() {
   local top
   top="$(find "$unpack" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   [ -n "$top" ] || die "解压后未找到包顶层目录"
-  local ca="$CERT_DIR/ca.crt"
   local connector_id
   connector_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connector_id"])' "$E2E_DIR/connector.json")"
 
   SMOKE_TMP="$(mktemp -d "$OUT_DIR/.smoke.XXXXXX")"
-  local pat_file="$SMOKE_TMP/alice-pat.txt"
   local admin_pat_file="$SMOKE_TMP/admin-pat.txt"
-  ( umask 077; python3 "$ROOT/tests/e2e/mint_pat.py" --state "$STATE_FILE" --user alice --name "package-smoke-alice" >"$pat_file" ) \
+  ( umask 077; python3 "$ROOT/tests/e2e/mint_pat.py" --state "$STATE_FILE" --user alice --name "package-smoke-alice" >"$SMOKE_TMP/alice-pat.txt" ) \
     || die "签发 alice 临时 PAT 失败"
   ( umask 077; python3 "$ROOT/tests/e2e/mint_pat.py" --state "$STATE_FILE" --user admin --name "package-smoke-admin" >"$admin_pat_file" ) \
     || die "签发 admin 临时 PAT 失败"
 
+  # 临时工作根：agent CLI 只从 --work-root 读取 connector.json 与 secrets/pat.txt，不接收凭据参数。
+  local work_root="$SMOKE_TMP/workroot"
+  mkdir -p "$work_root/secrets" || die "创建临时工作根失败"
+  chmod 700 "$work_root" "$work_root/secrets" || die "设置临时工作根权限失败"
+  cp -f "$SMOKE_TMP/alice-pat.txt" "$work_root/secrets/pat.txt" || die "写入临时工作根 PAT 失败"
+  chmod 600 "$work_root/secrets/pat.txt" || die "设置临时工作根 PAT 权限失败"
   local smoke_storage="$SMOKE_TMP/storage"
-  local smoke_cfg="$SMOKE_TMP/connector-smoke.json"
+  local smoke_cfg="$work_root/connector.json"
   python3 - "$E2E_DIR/connector.json" "$smoke_cfg" "$smoke_storage" <<'PY'
 import json, os, socket, sys
 src, dst, storage = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -430,6 +436,9 @@ with open(dst, "w", encoding="utf-8") as f:
     json.dump(cfg, f, ensure_ascii=False, indent=2)
 os.chmod(dst, 0o600)
 PY
+
+  "$top/feedstock-connector-agent" --help >/dev/null 2>&1 || die "包内 feedstock-connector-agent --help 失败"
+  "$top/feedstock-connector-agent" --version >/dev/null 2>&1 || die "包内 feedstock-connector-agent --version 失败"
 
   : >"$SMOKE_LOG"
   log "启动解压后的连接器（独立存储）..."
@@ -504,16 +513,29 @@ req = {
 with open(out, "w", encoding="utf-8") as handle:
     json.dump(req, handle, ensure_ascii=False, indent=2)
 PY
-  log "用解压后的 agent 工具提交一次接入（研发知识库，期望 unchanged）..."
+
+  log "用解压后的 agent CLI 离线预检（validate，不打印请求体/凭据）..."
+  local val_out="" val_rc=0
+  set +e
+  val_out="$("$top/feedstock-connector-agent" --work-root "$work_root" validate --request "$smoke_req" 2>&1)"
+  val_rc=$?
+  set -e
+  [ "$val_rc" -eq 0 ] || { warn "打包 agent CLI 预检失败（rc=${val_rc}）: $(printf '%s' "$val_out" | head -c 300)"; die "连接器包冒烟预检失败"; }
+  ok "解压后的 agent CLI 预检通过"
+
+  log "用解压后的 agent CLI 提交一次接入（研发知识库，期望 unchanged）..."
   local ing_out="" ing_rc=0
   set +e
-  ing_out="$("$top/feedstock-connector-ingest" --config "$smoke_cfg" --pat-file "$pat_file" --request "$smoke_req" 2>&1)"
+  ing_out="$("$top/feedstock-connector-agent" --work-root "$work_root" ingest --request "$smoke_req" 2>&1)"
   ing_rc=$?
   set -e
-  [ "$ing_rc" -eq 0 ] || { warn "打包 agent 工具接入失败（rc=${ing_rc}）: $(printf '%s' "$ing_out" | head -c 300)"; die "连接器包冒烟接入失败"; }
-  printf '%s' "$ing_out" | grep -q '"status"' || die "打包 agent 工具接入输出缺少 status"
-  printf '%s' "$ing_out" | grep -q '"unchanged"' || die "打包 agent 工具接入应返回 unchanged（请求与当前快照不一致或状态被修改）: $(printf '%s' "$ing_out" | head -c 300)"
-  ok "解压后的 agent 工具接入成功（status=unchanged，中心快照未变化）"
+  [ "$ing_rc" -eq 0 ] || { warn "打包 agent CLI 接入失败（rc=${ing_rc}）: $(printf '%s' "$ing_out" | head -c 300)"; die "连接器包冒烟接入失败"; }
+  printf '%s' "$ing_out" | grep -q '"status"' || die "打包 agent CLI 接入输出缺少 status"
+  printf '%s' "$ing_out" | grep -q '"unchanged"' || die "打包 agent CLI 接入应返回 unchanged（请求与当前快照不一致或状态被修改）: $(printf '%s' "$ing_out" | head -c 300)"
+  if printf '%s' "$ing_out" | grep -qE 'fspat_[A-Za-z0-9_-]{8,}|fsc_[A-Za-z0-9_-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+    die "打包 agent CLI 输出包含敏感内容"
+  fi
+  ok "解压后的 agent CLI 接入成功（status=unchanged，中心快照未变化）"
 
   kill "$SMOKE_PID" 2>/dev/null || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$SMOKE_PID" 2>/dev/null || break; sleep 0.3; done
@@ -523,11 +545,12 @@ PY
   {
     echo "smoke: ok"
     echo "connector_online: true"
+    echo "agent_cli_preflight: validate-ok"
     echo "cli_ingest_status: unchanged"
-    echo "smoke_storage: $smoke_storage"
+    echo "smoke_work_root_mode: temp-work-root"
     echo "smoke_log: $SMOKE_LOG"
   } >>"$OUT_DIR/package-info.txt"
-  ok "连接器包冒烟完成（启动/上线/agent 接入/停止）"
+  ok "连接器包冒烟完成（启动/上线/工作根 validate+ingest/停止）"
 }
 
 # ---------------------------------------------------------------------------

@@ -6,12 +6,13 @@
 #   - 转发链与 marker（connector.cmd/.ps1 → app\bin\feedstock-connector.exe + 控制入口 env；
 #     feedstock-connector.cmd/.ps1 → bin\feedstock-connector.exe；CLI .cmd/.ps1 → feedstock-connector-cli.exe；
 #     托盘/安装/卸载入口）；
-#   - 安装器：bootstrap setup 参数、宿主 ca trust、CLI helper exe/agent 工具/PATH/指针/快捷方式/注册项、
-#     端口参数、旧 Node 进程匹配与卸载入口；卸载器：确认/-Yes/-PurgeData/临时副本/helper 清理；
+#   - 安装器：bootstrap setup 参数、宿主 ca trust、CLI helper exe/agent CLI（feedstock-connector-agent.exe）/
+#     PATH/指针/快捷方式/注册项、端口参数、旧 Node 进程匹配、旧版 agent 工具残留清理与卸载入口；
+#     卸载器：确认/-Yes/-PurgeData/临时副本/helper 与 agent CLI 兜底、旧版 agent 工具清理；
 #   - 托盘：WinForms 菜单、Go 二进制 serve、connector.pid、mcp config --client、单实例；
 #   - 去 Node 运行期/源码：薄入口不含 Node 引用，整体无 runtime/node、dist、cjs、package.json、npm 等；
-#   - 无秘密/构建机路径；README 最小包说明；config.example 字段完整；
-#   - 若已有构建好的 Windows zip，额外校验归档条目与禁止项。
+#   - 无秘密/构建机路径；README 最小包说明（两二进制/agent CLI/MCP 接入指南与工作根）；config.example 字段完整；
+#   - 若已有构建好的 Windows zip，额外校验 19 文件/两 exe 归档条目与禁止项。
 #
 # 用法：bash tests/connector/test-windows-files.sh
 set -u -o pipefail
@@ -212,8 +213,16 @@ for needle in [
     "INSTALLED_AT", "-PurgeData", "Uninstall", "New-Shortcut", "icacls", "GetValueKind",
     "ExpandString", "HKCU", "Win32_Process", "server.js", "node.exe", "feedstock-connector-cli.exe",
     "Test-PortAvailable", "DefaultPort", "9045", "Test-Interactive", "Read-Confirm",
+    "feedstock-connector-agent.exe", "bin\\feedstock-connector-agent.exe", "feedstock-connector-agent ",
+    "Remove-LegacyCliTools", "feedstock-connector-download.exe", "feedstock-connector-ingest.exe",
 ]:
     check(needle in installer, f"install: 含 {needle!r}")
+check("$AgentName = 'feedstock-connector-agent.exe'" in installer, "install: 安装 agent CLI 为 feedstock-connector-agent.exe")
+check("$AgentDownloadName" not in installer and "$AgentIngestName" not in installer, "install: 不再使用旧 agent 工具变量")
+check("bin\\feedstock-connector-download.exe" not in installer and "bin\\feedstock-connector-ingest.exe" not in installer,
+      "install: 不安装旧 agent 二进制（仅清理 CLI 目录旧残留）")
+check("feedstock-connector-agent --work-root" in installer, "install: 摘要/提示展示 agent CLI --work-root 用法")
+check("'bin\\feedstock-connector.exe', 'bin\\feedstock-connector-agent.exe'" in installer, "install: 包必需文件为两 exe")
 check("$port + 1" in installer or "existingListenPort + 1" in installer, "install: MCP 端口默认按连接器端口 + 1 推导")
 check("IsInputRedirected" in installer, "install: 使用 IsInputRedirected 判定交互模式")
 check("--no-install-system-ca" in installer and "hostsystemtrust" in installer.lower(), "install: 宿主系统信任流程")
@@ -224,8 +233,12 @@ for needle in [
     "--home", "--purge-data", "--yes", "feedstock-connector-cli.exe", "GLOBAL_CLI_BINARY",
     "Stop-Existing", "node.exe", "server.js", "Win32_Process", "uninstall-connector-windows.cmd",
     "feedstock-connector-uninstall-", "Test-Path", "Remove-Item",
+    "feedstock-connector-agent.exe", "Test-ManagedAgentTool",
+    "feedstock-connector-download.exe", "feedstock-connector-ingest.exe",
 ]:
     check(needle in uninstaller, f"uninstall: 含 {needle!r}")
+check("$AgentName = 'feedstock-connector-agent.exe'" in uninstaller, "uninstall: 兜底清理 agent CLI 与旧残留")
+check("$AgentDownloadName" not in uninstaller and "$AgentIngestName" not in uninstaller, "uninstall: 不再使用旧 agent 工具变量")
 
 print("== 去 Node 运行期/源码、无秘密/构建路径 ==")
 for name in CMD_FILES + PS1_FILES:
@@ -253,11 +266,14 @@ for name in CMD_FILES + PS1_FILES:
 print("== README 与 config.example ==")
 readme = (root / "src" / "connector" / "README.md").read_text(encoding="utf-8")
 for needle in [
-    "feedstock-connector", "feedstock-connector-download", "feedstock-connector-ingest",
+    "feedstock-connector", "feedstock-connector-agent", "--work-root",
+    "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root",
     "RELEASE-INFO", "SHA256SUMS", "install-connector.sh", "install-connector-windows.cmd",
     "connector.sh", "connector.cmd", "mcp config --client", "uninstall", "data/", "PAT",
 ]:
     check(needle in readme, f"README: 含 {needle!r}")
+for old in ("feedstock-connector-download", "feedstock-connector-ingest"):
+    check(old not in readme, f"README: 不引用旧 agent 工具 {old}")
 for pattern, label in [
     (r"npm\s+(run|ci|install)", "npm"),
     (r"TypeScript", "TypeScript"),
@@ -304,10 +320,12 @@ else:
             "feedstock-connector-cli.cmd", "feedstock-connector-cli.ps1",
             "feedstock-connector-tray.cmd", "feedstock-connector-tray.ps1",
             "feedstock-connector.ico",
-            "bin/feedstock-connector.exe", "bin/feedstock-connector-download.exe", "bin/feedstock-connector-ingest.exe",
+            "bin/feedstock-connector.exe", "bin/feedstock-connector-agent.exe",
             "config.example.json", "README.md", "RELEASE-INFO", "SHA256SUMS",
         }
-        check(rels == expected, f"zip: 条目集合为 20 个新包文件（缺 {sorted(expected - rels)}，多 {sorted(rels - expected)}）")
+        check(rels == expected, f"zip: 条目集合为 19 个新包文件（缺 {sorted(expected - rels)}，多 {sorted(rels - expected)}）")
+        for old in ("bin/feedstock-connector-download.exe", "bin/feedstock-connector-ingest.exe"):
+            check(old not in rels, f"zip: 不含旧二进制 {old}")
         for name in names:
             rel = name[len(top) + 1:] if name.startswith(top + "/") else name
             if rel.endswith("/"):
@@ -315,7 +333,7 @@ else:
             check(not re.search(r"(^|/)(node|node\.exe|dist|runtime|src|tests?|docs|skills|node_modules)(/|$)", rel),
                   f"zip: 不含禁止路径 {rel}")
             check(not re.search(r"\.(js|mjs|cjs|ts|tsx|log)$", rel), f"zip: 不含 JS/TS/日志 {rel}")
-        for exe in ("bin/feedstock-connector.exe", "bin/feedstock-connector-download.exe", "bin/feedstock-connector-ingest.exe"):
+        for exe in ("bin/feedstock-connector.exe", "bin/feedstock-connector-agent.exe"):
             check(zf.read(top + "/" + exe)[:2] == b"MZ", f"zip: {exe} 为 PE（MZ）")
 
 print(f"\n== 结果 ==\n通过 {passed}，失败 {failed}")

@@ -20,7 +20,7 @@ COMPOSE_FILE="$ROOT/docker/compose.yaml"
 ENV_FILE="${FEEDSTOCK_ENV_FILE:-$ROOT/tmp/compose.env}"
 CERT_DIR="${FEEDSTOCK_CERT_DIR:-$ROOT/tmp/certs}"
 E2E_DIR="$ROOT/tmp/e2e"
-# 连接器 Go 三二进制目录（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
+# 连接器 Go 两二进制目录（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
 CONNECTOR_BIN_DIR="${FEEDSTOCK_CONNECTOR_BIN_DIR:-$ROOT/tmp/connector-binaries}"
 case "$CONNECTOR_BIN_DIR" in
   /*) ;;
@@ -160,10 +160,10 @@ read_admin_initial_password() {
   return 1
 }
 
-# 本地是否已有可用的连接器 Go 三二进制（feedstock-connector / -download / -ingest）。
+# 本地是否已有可用的连接器 Go 两二进制（feedstock-connector / feedstock-connector-agent）。
 connector_built() {
   local name
-  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for name in feedstock-connector feedstock-connector-agent; do
     [ -x "$CONNECTOR_BIN_DIR/$name" ] || return 1
   done
   return 0
@@ -173,25 +173,24 @@ connector_built() {
 connector_sources_ready() {
   [ -f "$ROOT/scripts/build-connector-binaries.sh" ] &&
     [ -d "$ROOT/src/cmd/feedstock-connector" ] &&
-    [ -d "$ROOT/src/cmd/feedstock-connector-download" ] &&
-    [ -d "$ROOT/src/cmd/feedstock-connector-ingest" ] &&
+    [ -d "$ROOT/src/cmd/feedstock-connector-agent" ] &&
     [ -d "$ROOT/src/internal/connector" ] &&
-    [ -d "$ROOT/src/internal/agentcli" ]
+    [ -d "$ROOT/src/internal/agentcli" ] &&
+    [ -d "$ROOT/src/internal/agentguide" ]
 }
 
-# 构建连接器 Go 三二进制到 CONNECTOR_BIN_DIR；其余参数原样传给构建脚本。
+# 构建连接器 Go 两二进制到 CONNECTOR_BIN_DIR；其余参数原样传给构建脚本。
 build_connector_binaries() {
   bash "$ROOT/scripts/build-connector-binaries.sh" --out-dir "$CONNECTOR_BIN_DIR" "$@"
 }
 
-# 三二进制是否比连接器相关源码/构建输入更新（供 E2E 决定复用还是重建）。
+# 两二进制是否比连接器相关源码/构建输入更新（供 E2E 决定复用还是重建）。
 connector_binaries_up_to_date() {
   connector_built || return 1
   # 与 Web E2E 的构建输入保持一致：cmd、internal 与连接器依赖的 core 包变化都会触发重建。
   local -a inputs=(
     "$ROOT/src/cmd/feedstock-connector"
-    "$ROOT/src/cmd/feedstock-connector-download"
-    "$ROOT/src/cmd/feedstock-connector-ingest"
+    "$ROOT/src/cmd/feedstock-connector-agent"
     "$ROOT/src/internal"
     "$ROOT/src/core"
     "$ROOT/go.mod"
@@ -200,7 +199,7 @@ connector_binaries_up_to_date() {
     "$ROOT/src/cmd/feedstock-connector/VERSION"
   )
   local name
-  for name in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for name in feedstock-connector feedstock-connector-agent; do
     if [ -n "$(find "${inputs[@]}" -type f -newer "$CONNECTOR_BIN_DIR/$name" -print -quit 2>/dev/null || true)" ]; then
       return 1
     fi

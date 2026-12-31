@@ -3,8 +3,7 @@
 install-connector.sh
 connector.sh
 feedstock-connector
-feedstock-connector-download
-feedstock-connector-ingest
+feedstock-connector-agent
 docker/connector-compose.yaml
 config.example.json
 README.md

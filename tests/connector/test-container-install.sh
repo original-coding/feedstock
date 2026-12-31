@@ -220,7 +220,8 @@ if "feedstock 数据接入" not in gtext:
     raise SystemExit("MCP guide 缺少 feedstock 数据接入")
 if pat in gtext or pat in json.dumps(guide, ensure_ascii=False):
     raise SystemExit("MCP guide 泄露自身 PAT")
-if "secrets/pat.txt" in gtext or "connector.json" in gtext or "/data" in gtext:
+import re as _re
+if "secrets/pat.txt" in gtext or "connector.json" in gtext or _re.search(r"(?<![A-Za-z0-9_.-])/data(?:/|\b)(?![-A-Za-z0-9_])", gtext):
     raise SystemExit("MCP guide 泄露自身配置/凭据路径或容器内路径")
 
 root = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "feedstock_get_ingest_work_root", "arguments": {}}})

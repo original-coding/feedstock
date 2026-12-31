@@ -512,7 +512,7 @@ def establish_api(base: str, origin: str, ca: str, username: str, candidates: li
 
 
 def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, connector_id: str, credential: str,
-                           owner_key: str, port: int, mcp_port: int) -> Path:
+                           owner_key: str, port: int, mcp_port: int, pat: str) -> Path:
     cfg = {
         "connector_id": connector_id,
         "credential": credential,
@@ -532,7 +532,16 @@ def write_connector_config(demo_dir: Path, certs_dir: Path, base_url: str, conne
         "software_version": "0.1.0-demo",
         "heartbeat_interval_ms": 15000,
     }
-    path = demo_dir / f"connector-{owner_key}.json"
+    # 每个连接器使用独立 data 目录：MCP 从 <config 所在目录>/secrets/pat.txt 读取 PAT。
+    data_dir = demo_dir / owner_key
+    secrets_dir = data_dir / "secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(data_dir, 0o700)
+    os.chmod(secrets_dir, 0o700)
+    pat_path = secrets_dir / "pat.txt"
+    pat_path.write_text(pat + "\n", encoding="utf-8")
+    os.chmod(pat_path, 0o600)
+    path = data_dir / "connector.json"
     path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.chmod(path, 0o600)
     return path
@@ -832,7 +841,7 @@ def main(argv: list[str]) -> int:
         credential = r.data["credential"]
         cfg_path = write_connector_config(
             demo_dir, certs_dir, base_url, conn["connector_id"], credential, cspec["key"],
-            cspec["port"], cspec["mcp_port"],
+            cspec["port"], cspec["mcp_port"], owner["pat"],
         )
         container, runtime_desc = start_connector(
             repo_root, demo_dir, cspec["key"], cfg_path, connector_prefix, connector_runtime
@@ -845,6 +854,8 @@ def main(argv: list[str]) -> int:
             "mcp_port": cspec["mcp_port"],
             "label": cspec["label"],
             "config_path": str(cfg_path),
+            "mcp_url": f"http://127.0.0.1:{cspec['mcp_port']}/mcp",
+            "pat_file": str(cfg_path.parent / "secrets" / "pat.txt"),
             "container": container,
             "runtime": connector_runtime["mode"],
             "runtime_image": connector_runtime.get("image") or connector_runtime.get("runtime_image"),
@@ -1236,6 +1247,8 @@ def main(argv: list[str]) -> int:
                 "label": v["label"],
                 "fetch_url": v["fetch_url"],
                 "config_path": v["config_path"],
+                "mcp_url": v["mcp_url"],
+                "pat_file": v["pat_file"],
                 "container": v["container"],
                 "runtime": v["runtime"],
                 "runtime_image": v["runtime_image"],
@@ -1300,7 +1313,8 @@ def main(argv: list[str]) -> int:
 
 ## 关于连接器与下载
 
-- 两个连接器以 Docker 容器（`{connectors['zhangwei']['container']}` / `{connectors['wangqiang']['container']}`，host 网络、挂载当前部署根目录同路径）后台运行，运行时为 {runtime_summary}；配置在 `tmp/demo/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`（独立部署用 `./demo.sh down`）。
+- 两个连接器以 Docker 容器（`{connectors['zhangwei']['container']}` / `{connectors['wangqiang']['container']}`，host 网络、挂载当前部署根目录同路径）后台运行，运行时为 {runtime_summary}；各连接器配置与 PAT 在 `tmp/demo/<owner>/`，日志用 `docker logs <容器名>` 查看，凭据不落文档；停止演示用 `bash scripts/demo-down.sh`（独立部署用 `./demo.sh down`）。
+- 本地 MCP：张伟 `{connectors['zhangwei']['mcp_url']}`（PAT 文件 `tmp/demo/zhangwei/secrets/pat.txt`）；王强 `{connectors['wangqiang']['mcp_url']}`（PAT 文件 `tmp/demo/wangqiang/secrets/pat.txt`）；客户端请求使用 `Authorization: Bearer <PAT>`，Host 由 URL 自动匹配。`demo-info.json` 含 `mcp_url`/`pat_file`。
 - 浏览器下载走中心签发 ticket → 浏览器直连连接器 HTTPS → SHA-256 校验；浏览器需信任 `{ca_cert}`（详见 `docs/demo.md`）。
 - 连接器当前在线；若手动关闭/撤销凭据，对应项目会显示离线、取数失败，可重启 `bash scripts/demo-up.sh`（独立部署用 `./demo.sh up`）重置演示数据。
 

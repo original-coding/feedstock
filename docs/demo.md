@@ -129,7 +129,29 @@ foreach ($p in 8443,9443,9444) {
 - **张伟的本机连接器**：HTTPS 端口 `9443`、本地 MCP HTTP 回环端口 `9445`，承载运营周会、客户成功案例库、高管驾驶舱、数据治理规范、财务报销指南、季度经营复盘、客服常见问题。
 - **王强的本机连接器**：HTTPS 端口 `9444`、本地 MCP HTTP 回环端口 `9446`，承载研发知识库、市场活动素材、产品需求池、销售培训资料、招聘面试题库。
 
-> 本地 MCP 走明文 HTTP 回环端口（`http://127.0.0.1:<mcp_port>/mcp`，无需测试 CA）；浏览器下载仍走连接器 HTTPS 端口，需信任测试 CA。MCP 客户端配置用全局 CLI `feedstock-connector mcp config --client`（见 [mcp.md](mcp.md)）。
+### 3.1 本地 MCP
+
+演示连接器以 `serve --config` 运行，不是安装实例；每个连接器使用独立的配置目录与 PAT 文件。MCP 地址与 PAT：
+
+| 连接器 | 开发演示地址 | 独立演示地址 | PAT 文件 |
+| --- | --- | --- | --- |
+| 张伟 | `http://127.0.0.1:9445/mcp` | `http://127.0.0.1:9545/mcp` | 开发 `tmp/demo/zhangwei/secrets/pat.txt`；独立 `<部署目录>/app/tmp/demo/zhangwei/secrets/pat.txt` |
+| 王强 | `http://127.0.0.1:9446/mcp` | `http://127.0.0.1:9546/mcp` | 开发 `tmp/demo/wangqiang/secrets/pat.txt`；独立 `<部署目录>/app/tmp/demo/wangqiang/secrets/pat.txt` |
+
+`demo-info.json` 的 `connectors.<owner>` 也列出 `mcp_url` 与 `pat_file`。客户端配置示例（PAT 从文件读取；不要写入日志/仓库；`Host` 由 URL 自动匹配 `127.0.0.1:<port>`）：
+
+```json
+{
+  "mcpServers": {
+    "feedstock-zhangwei": {
+      "url": "http://127.0.0.1:9545/mcp",
+      "headers": { "Authorization": "Bearer <PAT>" }
+    }
+  }
+}
+```
+
+`feedstock-connector mcp config --client` 用于已安装实例；演示连接器直接用上面的 URL 与 PAT 文件。本地 MCP 为明文 HTTP 回环，无需测试 CA；浏览器下载仍走连接器 HTTPS，需要信任测试 CA（见 [mcp.md](mcp.md)）。
 
 ## 4. 演示数据一览
 

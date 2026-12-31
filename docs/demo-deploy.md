@@ -132,6 +132,10 @@ cd tmp/acceptance/feedstock-demo
 - 只重启不重置：`docker restart feedstock-demo-center-1` 等；但不要手工拼装数据；需要干净数据时直接用 `./demo.sh up`。
 - 不要在演示目录运行 `app/scripts/e2e.sh`：E2E 默认面向开发栈（Compose 项目 `feedstock`、8443/9443,9444）并会重置其数据；演示部署应保持只读，E2E 请在开发工作区运行。
 
+### 4.1 本地 MCP
+
+独立演示的两个连接器 MCP 地址为 `http://127.0.0.1:9545/mcp`（张伟）与 `http://127.0.0.1:9546/mcp`（王强）；PAT 文件分别为 `app/tmp/demo/zhangwei/secrets/pat.txt`、`app/tmp/demo/wangqiang/secrets/pat.txt`（`demo-info.json` 也提供 `mcp_url`/`pat_file`）。客户端配置示例与说明见 [demo.md](demo.md) 第 3.1 节；PAT 不要写入日志/仓库。
+
 ## 5. 更新与重部署
 
 开发继续迭代后，把新提交合入 `main`（或指定其他 ref），然后重新部署：

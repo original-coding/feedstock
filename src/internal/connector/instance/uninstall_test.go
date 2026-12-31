@@ -33,8 +33,11 @@ func TestUninstallKeepsDataAndRemovesOwnedArtifacts(t *testing.T) {
 	fixture := newInstall(t, installSpec{})
 	writeMarkerCLI(t, fixture.CLI)
 	toolDir := filepath.Dir(fixture.CLI)
-	writeAgentStub(t, toolDir, "feedstock-connector-download", 0)
-	writeAgentStub(t, toolDir, "feedstock-connector-ingest", 0)
+	writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-agent"), "feedstock-connector-agent")
+	writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-download"), "feedstock-connector-download")
+	writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-ingest"), "feedstock-connector-ingest")
+	writeTestFile(t, filepath.Join(fixture.DataDir, ".download-tmp", "old-task", "file.bin"), "old\n", 0o600)
+	writeTestFile(t, filepath.Join(fixture.DataDir, ".ingest-tmp", "old-task", ".owner-pid"), "999999\n", 0o600)
 	writeTestFile(t, filepath.Join(fixture.DataDir, "storage", "keep.txt"), "keep-data\n", 0o600)
 	writeTestFile(t, filepath.Join(fixture.Dir, "skills", "old", "SKILL.md"), "old\n", 0o644)
 	writeTestFile(t, filepath.Join(fixture.Dir, "connector.env"), "X=1\n", 0o600)
@@ -49,7 +52,7 @@ func TestUninstallKeepsDataAndRemovesOwnedArtifacts(t *testing.T) {
 	if res.Code != 0 {
 		t.Fatalf("uninstall --yes: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
 	}
-	for _, want := range []string{"卸载完成", "已移除全局 CLI", "已移除 agent 工具", "已移除当前实例指针", "数据目录已保留"} {
+	for _, want := range []string{"卸载完成", "已移除全局 CLI", "已移除 agent 工具", "已清理旧 agent 工具残留", "已移除当前实例指针", "数据目录已保留"} {
 		if !strings.Contains(res.Out, want) {
 			t.Errorf("uninstall output missing %q:\n%s", want, res.Out)
 		}
@@ -58,7 +61,9 @@ func TestUninstallKeepsDataAndRemovesOwnedArtifacts(t *testing.T) {
 		filepath.Join(fixture.Dir, "app"), fixture.Control, filepath.Join(fixture.Dir, "connector-ca-trust.sh"),
 		fixture.EnvPath, filepath.Join(fixture.Dir, "install-info.txt"), filepath.Join(fixture.Dir, "connector.env"),
 		filepath.Join(fixture.Dir, "skills"), fixture.LogDir, filepath.Join(fixture.Dir, ".run"),
-		fixture.CLI, filepath.Join(toolDir, "feedstock-connector-download"), filepath.Join(toolDir, "feedstock-connector-ingest"),
+		fixture.CLI, filepath.Join(toolDir, "feedstock-connector-agent"),
+		filepath.Join(toolDir, "feedstock-connector-download"), filepath.Join(toolDir, "feedstock-connector-ingest"),
+		filepath.Join(fixture.DataDir, ".download-tmp"), filepath.Join(fixture.DataDir, ".ingest-tmp"),
 		ptr,
 	} {
 		if _, err := os.Lstat(gone); err == nil {
@@ -243,6 +248,7 @@ func TestUninstallPointerStatesAndCLIOwnership(t *testing.T) {
 		fixture := newInstall(t, installSpec{})
 		writeVersionCLI(t, fixture.CLI, "feedstock-connector")
 		toolDir := filepath.Dir(fixture.CLI)
+		writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-agent"), "feedstock-connector-agent")
 		writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-download"), "feedstock-connector-download")
 		writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-ingest"), "feedstock-connector-ingest")
 		opts := uninstallEnv(t, home)
@@ -253,7 +259,7 @@ func TestUninstallPointerStatesAndCLIOwnership(t *testing.T) {
 		if res.Code != 0 || !strings.Contains(res.Out, "已移除全局 CLI") {
 			t.Fatalf("version-owned CLI: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
 		}
-		for _, p := range []string{fixture.CLI, filepath.Join(toolDir, "feedstock-connector-download"), filepath.Join(toolDir, "feedstock-connector-ingest")} {
+		for _, p := range []string{fixture.CLI, filepath.Join(toolDir, "feedstock-connector-agent"), filepath.Join(toolDir, "feedstock-connector-download"), filepath.Join(toolDir, "feedstock-connector-ingest")} {
 			if _, err := os.Lstat(p); err == nil {
 				t.Errorf("version-owned artifact not removed: %s", p)
 			}
@@ -278,6 +284,31 @@ func TestUninstallPointerStatesAndCLIOwnership(t *testing.T) {
 		}
 		if _, err := os.Lstat(defaultCLI); !os.IsNotExist(err) {
 			t.Errorf("default CLI probe did not remove marker-owned CLI")
+		}
+	})
+
+	// Legacy agent tools are still cleaned when the main CLI binary is missing.
+	t.Run("legacy tools cleaned without main CLI", func(t *testing.T) {
+		home := t.TempDir()
+		fixture := newInstall(t, installSpec{})
+		toolDir := filepath.Dir(fixture.CLI)
+		writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-download"), "feedstock-connector-download")
+		writeVersionCLI(t, filepath.Join(toolDir, "feedstock-connector-ingest"), "feedstock-connector-ingest")
+		opts := uninstallEnv(t, home)
+		if res := runCLIWith(t, opts, "use", fixture.Dir); res.Code != 0 {
+			t.Fatalf("use failed: %s", res.Err)
+		}
+		res := runCLIWith(t, opts, "--home", fixture.Dir, "uninstall", "--yes")
+		if res.Code != 0 || !strings.Contains(res.Out, "已清理旧 agent 工具残留") {
+			t.Fatalf("legacy cleanup without CLI: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
+		}
+		for _, p := range []string{filepath.Join(toolDir, "feedstock-connector-download"), filepath.Join(toolDir, "feedstock-connector-ingest")} {
+			if _, err := os.Lstat(p); !os.IsNotExist(err) {
+				t.Errorf("legacy agent tool not removed without main CLI: %s", p)
+			}
+		}
+		if _, err := os.Stat(fixture.DataDir); err != nil {
+			t.Errorf("data not preserved: %v", err)
 		}
 	})
 

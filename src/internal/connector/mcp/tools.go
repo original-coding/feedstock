@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/original-coding/feedstock/src/internal/agentguide"
 )
 
 // toolError is the safe tool error payload (code, message, request_id), rendered
@@ -17,8 +19,14 @@ type toolError struct {
 }
 
 // toolOutcome is the result of executing one contract tool.
+//
+// Center tools return a full structured document in structured. Local read-only
+// tools return local=true and either raw text (guide) or a minimal structured
+// object rendered without schema_version/request_id (work root).
 type toolOutcome struct {
 	structured map[string]any
+	text       string
+	local      bool
 	err        *toolError
 	requestID  string
 }
@@ -48,6 +56,27 @@ func internalOutcome(rid string) toolOutcome {
 	return toolOutcome{
 		err:       &toolError{Code: "mcp.internal_error", RequestID: rid},
 		requestID: rid,
+	}
+}
+
+func workRootUnavailableOutcome(rid string) toolOutcome {
+	return toolOutcome{
+		err:       &toolError{Code: "mcp.work_root_unavailable", RequestID: rid},
+		requestID: rid,
+	}
+}
+
+// guideOutcome returns the shared agent guide as raw Markdown text.
+func guideOutcome(rid string) toolOutcome {
+	return toolOutcome{text: agentguide.Text(), local: true, requestID: rid}
+}
+
+// workRootOutcome returns the minimal {"work_root":"..."} local result.
+func workRootOutcome(workRoot string, rid string) toolOutcome {
+	return toolOutcome{
+		structured: map[string]any{"work_root": workRoot},
+		local:      true,
+		requestID:  rid,
 	}
 }
 
@@ -375,9 +404,40 @@ func toolRequestAccess(ctx context.Context, center CenterClient, pat string, arg
 	return finishOutput("feedstock_request_access", doc, rid, true)
 }
 
+// toolGetIngestGuide returns the shared agent ingest guide as raw Markdown. It
+// is local and read-only: it never calls the center and does not depend on the
+// work root.
+func toolGetIngestGuide(args map[string]any, rid string) toolOutcome {
+	schema := toolInputSchema("feedstock_get_ingest_guide")
+	if schema == nil {
+		return internalOutcome(rid)
+	}
+	if issues := validateSchemaValue(schema, args); len(issues) > 0 {
+		return invalidArgsOutcome(issues, rid)
+	}
+	return guideOutcome(rid)
+}
+
+// toolGetIngestWorkRoot returns the minimal work root object for this instance.
+// It is local and read-only: it never calls the center. When the work root is
+// unavailable it returns mcp.work_root_unavailable and never the container path.
+func toolGetIngestWorkRoot(args map[string]any, rid, workRoot string, workRootOK bool) toolOutcome {
+	schema := toolInputSchema("feedstock_get_ingest_work_root")
+	if schema == nil {
+		return internalOutcome(rid)
+	}
+	if issues := validateSchemaValue(schema, args); len(issues) > 0 {
+		return invalidArgsOutcome(issues, rid)
+	}
+	if !workRootOK || workRoot == "" {
+		return workRootUnavailableOutcome(rid)
+	}
+	return workRootOutcome(workRoot, rid)
+}
+
 // executeTool runs one contract tool; unknown tool names are rejected by the
 // caller before execution.
-func executeTool(ctx context.Context, center CenterClient, pat, name string, args map[string]any, requestID string) toolOutcome {
+func executeTool(ctx context.Context, center CenterClient, pat, name string, args map[string]any, requestID, workRoot string, workRootOK bool) toolOutcome {
 	switch name {
 	case "feedstock_search_projects":
 		return toolSearchProjects(ctx, center, pat, args, requestID)
@@ -385,6 +445,10 @@ func executeTool(ctx context.Context, center CenterClient, pat, name string, arg
 		return toolGetProject(ctx, center, pat, args, requestID)
 	case "feedstock_request_access":
 		return toolRequestAccess(ctx, center, pat, args, requestID)
+	case "feedstock_get_ingest_guide":
+		return toolGetIngestGuide(args, requestID)
+	case "feedstock_get_ingest_work_root":
+		return toolGetIngestWorkRoot(args, requestID, workRoot, workRootOK)
 	default:
 		return internalOutcome(requestID)
 	}

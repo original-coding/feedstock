@@ -13,6 +13,9 @@ services:
     user: "${CONNECTOR_UID:?CONNECTOR_UID 未设置}:${HOST_GID:?HOST_GID 未设置}"
     command: ["serve", "--config", "/data/connector.json"]
     network_mode: host
+    environment:
+      # MCP 工作根工具返回宿主数据目录；容器内 /data 不是宿主可访问路径。
+      - FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}
     volumes:
       - ${CONNECTOR_DATA_DIR:?CONNECTOR_DATA_DIR 未设置}:/data
     restart: unless-stopped

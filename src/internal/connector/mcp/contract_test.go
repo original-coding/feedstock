@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/original-coding/feedstock/src/internal/agentguide"
 )
 
 func specMCPDir(t *testing.T) string {
@@ -51,8 +54,11 @@ func TestEmbeddedContractMirrorsSpec(t *testing.T) {
 	if specServer := readSpecJSON(t, filepath.Join(dir, "server.json")); !reflect.DeepEqual(embeddedServerValue, specServer) {
 		t.Fatalf("embedded contract/server.json differs from spec/mcp/server.json; copy the spec file into the package")
 	}
-	if len(embeddedTools.Tools) != 3 {
-		t.Fatalf("expected exactly 3 tools, got %d", len(embeddedTools.Tools))
+	if len(embeddedTools.Tools) != 5 {
+		t.Fatalf("expected exactly 5 tools, got %d", len(embeddedTools.Tools))
+	}
+	if len(embeddedServer.ToolOrder) != len(embeddedTools.Tools) {
+		t.Fatalf("tool_order length %d != tools length %d", len(embeddedServer.ToolOrder), len(embeddedTools.Tools))
 	}
 	for index, name := range embeddedServer.ToolOrder {
 		if embeddedTools.Tools[index].Name != name {
@@ -77,7 +83,13 @@ func TestToolsListMatchesSpecExactly(t *testing.T) {
 		t.Fatalf("download fields must not appear in tools/list")
 	}
 	tools := asSlice(t, result["tools"], "tools")
-	wantOrder := []string{"feedstock_search_projects", "feedstock_get_project", "feedstock_request_access"}
+	wantOrder := []string{
+		"feedstock_search_projects",
+		"feedstock_get_project",
+		"feedstock_request_access",
+		"feedstock_get_ingest_guide",
+		"feedstock_get_ingest_work_root",
+	}
 	if len(tools) != len(wantOrder) {
 		t.Fatalf("tool count: got %d", len(tools))
 	}
@@ -88,6 +100,22 @@ func TestToolsListMatchesSpecExactly(t *testing.T) {
 		}
 		if strings.Contains(tool["name"].(string), "download") {
 			t.Fatalf("download tool must not be listed")
+		}
+		if tool["name"] == "feedstock_get_ingest_guide" {
+			if _, present := tool["outputSchema"]; present {
+				t.Fatalf("feedstock_get_ingest_guide must not declare outputSchema")
+			}
+		}
+		if tool["name"] == "feedstock_get_ingest_work_root" {
+			outputSchema := asMap(t, tool["outputSchema"], "outputSchema")
+			required := asSlice(t, outputSchema["required"], "required")
+			if len(required) != 1 || required[0] != "work_root" {
+				t.Fatalf("work root outputSchema.required must be exactly [work_root], got %v", required)
+			}
+			properties := asMap(t, outputSchema["properties"], "properties")
+			if len(properties) != 1 {
+				t.Fatalf("work root outputSchema.properties must only contain work_root, got %v", properties)
+			}
 		}
 	}
 }
@@ -111,16 +139,37 @@ func TestInitializeMatchesSpec(t *testing.T) {
 	}
 	instructions, _ := result["instructions"].(string)
 	for _, needle := range []string{
+		"feedstock 数据接入",
+		"feedstock_get_ingest_guide",
+		"feedstock_get_ingest_work_root",
+		"feedstock-connector-agent",
+		"guide", "validate", "ingest", "download",
 		"feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
-		"feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>",
-		"PAT", "HTTP 回环", "ca trust",
+		"HTTP 回环",
 	} {
 		if !strings.Contains(instructions, needle) {
 			t.Fatalf("instructions must mention %q", needle)
 		}
 	}
-	if strings.Contains(instructions, "feedstock_download_file") {
-		t.Fatalf("instructions must not name a removed download tool")
+	// Instructions must not carry the instance's own credential/CA/config guidance
+	// or the removed download tool/commands.
+	for _, forbidden := range []string{
+		"PAT", "ca trust", "ca_cert_file", "无需部署 CA", "无需 CA",
+		"feedstock-connector-download", "feedstock-connector-ingest",
+		"secrets/pat.txt", "connector.json", "install.env", "FEEDSTOCK_PAT",
+		"--pat", "--config", "--home", "feedstock_download_file",
+	} {
+		if strings.Contains(instructions, forbidden) {
+			t.Fatalf("instructions must not mention %q", forbidden)
+		}
+	}
+	for _, pattern := range []*regexp.Regexp{
+		regexp.MustCompile(`\bPAT\b`),
+		regexp.MustCompile(`\bCA\b`),
+	} {
+		if loc := pattern.FindStringIndex(instructions); loc != nil {
+			t.Fatalf("instructions must not contain own-credential/CA pattern %q", instructions[loc[0]:loc[1]])
+		}
 	}
 
 	// initialize example mirrors server.json.
@@ -156,19 +205,27 @@ func TestExamplesValidateAgainstSchemas(t *testing.T) {
 	errorSchema := asMap(t, readSpecJSON(t, filepath.Join(dir, "schemas", "tool-error.json")), "tool-error")
 	parsedErrorSchema := decodeSchema(t, errorSchema)
 
+	centerExamples := map[string]string{
+		"feedstock_search_projects": "search_projects",
+		"feedstock_get_project":     "get_project",
+		"feedstock_request_access":  "request_access",
+	}
+	localExamples := map[string]string{
+		"feedstock_get_ingest_guide":     "get_ingest_guide",
+		"feedstock_get_ingest_work_root": "get_ingest_work_root",
+	}
+
 	for _, rawTool := range tools {
 		tool := asMap(t, rawTool, "tool")
 		name := tool["name"].(string)
-		base := map[string]string{
-			"feedstock_search_projects": "search_projects",
-			"feedstock_get_project":     "get_project",
-			"feedstock_request_access":  "request_access",
-		}[name]
+		base := centerExamples[name]
+		if base == "" {
+			base = localExamples[name]
+		}
 		if base == "" {
 			t.Fatalf("unexpected tool %s", name)
 		}
 		inputSchema := decodeSchema(t, asMap(t, tool["inputSchema"], "inputSchema"))
-		outputSchema := decodeSchema(t, asMap(t, tool["outputSchema"], "outputSchema"))
 
 		request := asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", base+".request.json")), "request")
 		if request["method"] != "tools/call" {
@@ -187,32 +244,79 @@ func TestExamplesValidateAgainstSchemas(t *testing.T) {
 		if resultBody["isError"] != false {
 			t.Fatalf("%s result example must be a success", base)
 		}
-		structured := asMap(t, resultBody["structuredContent"], "structuredContent")
-		if issues := validateSchemaValue(outputSchema, structured); len(issues) > 0 {
-			t.Fatalf("%s result example fails outputSchema: %v", base, issues)
-		}
 		content := asSlice(t, resultBody["content"], "content")
 		if len(content) != 1 || asMap(t, content[0], "content[0]")["type"] != "text" {
 			t.Fatalf("%s result example content shape", base)
 		}
 		text := asMap(t, content[0], "content[0]")["text"].(string)
-		var parsed any
-		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
-			t.Fatalf("%s result example text is not JSON: %v", base, err)
-		}
-		if !reflect.DeepEqual(parsed, structured) {
-			t.Fatalf("%s result example text does not equal structuredContent", base)
-		}
-		if structured["schema_version"] != "1" {
-			t.Fatalf("%s result example schema_version", base)
-		}
-		if rid, _ := structured["request_id"].(string); !validRequestID(rid) {
-			t.Fatalf("%s result example request_id", base)
+
+		switch name {
+		case "feedstock_get_ingest_guide":
+			// Local read-only guide: raw Markdown, no outputSchema/structuredContent.
+			if _, present := tool["outputSchema"]; present {
+				t.Fatalf("%s must not declare outputSchema", name)
+			}
+			if _, present := resultBody["structuredContent"]; present {
+				t.Fatalf("%s result example must not include structuredContent", name)
+			}
+			if len(resultBody) != 2 {
+				t.Fatalf("%s result example fields: got %v, want content/isError only", name, resultBody)
+			}
+			if text != agentguide.Text() {
+				t.Fatalf("%s result example text must equal agentguide.Text()", name)
+			}
+		case "feedstock_get_ingest_work_root":
+			// Local read-only root: minimal object, no schema_version/request_id.
+			outputSchema := decodeSchema(t, asMap(t, tool["outputSchema"], "outputSchema"))
+			if !reflect.DeepEqual(outputSchema.Required, []string{"work_root"}) {
+				t.Fatalf("%s outputSchema.required must be exactly [work_root], got %v", name, outputSchema.Required)
+			}
+			if len(outputSchema.Properties) != 1 || outputSchema.Properties["work_root"] == nil {
+				t.Fatalf("%s outputSchema.properties must only declare work_root", name)
+			}
+			structured := asMap(t, resultBody["structuredContent"], "structuredContent")
+			if issues := validateSchemaValue(outputSchema, structured); len(issues) > 0 {
+				t.Fatalf("%s result example fails outputSchema: %v", name, issues)
+			}
+			var parsed any
+			if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+				t.Fatalf("%s result example text is not JSON: %v", name, err)
+			}
+			if !reflect.DeepEqual(parsed, structured) {
+				t.Fatalf("%s result example text does not equal structuredContent", name)
+			}
+			if len(structured) != 1 {
+				t.Fatalf("%s result example must only contain work_root, got %v", name, structured)
+			}
+			for _, forbidden := range []string{"schema_version", "request_id"} {
+				if _, present := structured[forbidden]; present {
+					t.Fatalf("%s result example must not contain %s", name, forbidden)
+				}
+			}
+		default:
+			outputSchema := decodeSchema(t, asMap(t, tool["outputSchema"], "outputSchema"))
+			structured := asMap(t, resultBody["structuredContent"], "structuredContent")
+			if issues := validateSchemaValue(outputSchema, structured); len(issues) > 0 {
+				t.Fatalf("%s result example fails outputSchema: %v", base, issues)
+			}
+			var parsed any
+			if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+				t.Fatalf("%s result example text is not JSON: %v", base, err)
+			}
+			if !reflect.DeepEqual(parsed, structured) {
+				t.Fatalf("%s result example text does not equal structuredContent", base)
+			}
+			if structured["schema_version"] != "1" {
+				t.Fatalf("%s result example schema_version", base)
+			}
+			if rid, _ := structured["request_id"].(string); !validRequestID(rid) {
+				t.Fatalf("%s result example request_id", base)
+			}
 		}
 	}
 
 	// Error examples validate against schemas/tool-error.json and carry no structuredContent.
-	for _, base := range []string{"invalid_arguments", "resource_not_found"} {
+	for _, base := range []string{"invalid_arguments", "resource_not_found", "work_root_unavailable"} {
 		result := asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", base+".result.json")), "result")
 		resultBody := asMap(t, result["result"], "result.result")
 		if resultBody["isError"] != true {
@@ -230,6 +334,22 @@ func TestExamplesValidateAgainstSchemas(t *testing.T) {
 		if issues := validateSchemaValue(parsedErrorSchema, errObject); len(issues) > 0 {
 			t.Fatalf("%s error example fails tool-error schema: %v", base, issues)
 		}
+		if base == "work_root_unavailable" {
+			if errObject["code"] != "mcp.work_root_unavailable" {
+				t.Fatalf("work_root_unavailable example code: got %v", errObject["code"])
+			}
+			if errObject["message"] != safeMessages["mcp.work_root_unavailable"] {
+				t.Fatalf("work_root_unavailable example message: got %v, want %q", errObject["message"], safeMessages["mcp.work_root_unavailable"])
+			}
+		}
+	}
+
+	// errors.json documents the fixed safe message for mcp.work_root_unavailable.
+	errorsDoc := asMap(t, readSpecJSON(t, filepath.Join(dir, "errors.json")), "errors.json")
+	localCodes := asMap(t, errorsDoc["local_tool_codes"], "local_tool_codes")
+	description, _ := localCodes["mcp.work_root_unavailable"].(string)
+	if !strings.Contains(description, safeMessages["mcp.work_root_unavailable"]) {
+		t.Fatalf("errors.json mcp.work_root_unavailable must contain the fixed safe message")
 	}
 }
 
@@ -262,6 +382,69 @@ func TestExamplesRoundTripThroughHandler(t *testing.T) {
 	err := expectToolError(t, env.callTool(invalidParams["name"].(string), invalidParams["arguments"]), expectedErr["code"].(string), expectedErr["message"].(string))
 	if err["request_id"] == "" {
 		t.Fatalf("invalid_arguments example round-trip missing request_id")
+	}
+
+	// get_ingest_guide example: the live result carries agentguide.Text() as raw Markdown.
+	guideReq := asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "get_ingest_guide.request.json")), "request")
+	guideParams := asMap(t, guideReq["params"], "params")
+	guideResultBody := asMap(t, asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "get_ingest_guide.result.json")), "result")["result"], "result.result")
+	guideExampleContent := asSlice(t, guideResultBody["content"], "content")
+	wantGuideText := asMap(t, guideExampleContent[0], "content[0]")["text"].(string)
+	guideEnv := newTestEnv(t)
+	guideGotResult, guideGotText := rawToolResult(t, guideEnv.callTool(guideParams["name"].(string), guideParams["arguments"]))
+	if guideGotText != agentguide.Text() || guideGotText != wantGuideText {
+		t.Fatalf("guide round-trip must return agentguide.Text() and match the example")
+	}
+	if guideGotResult["isError"] != false {
+		t.Fatalf("guide round-trip must succeed")
+	}
+	if _, present := guideGotResult["structuredContent"]; present {
+		t.Fatalf("guide round-trip must not include structuredContent")
+	}
+	if got := guideEnv.center.allRequests(); len(got) != 0 {
+		t.Fatalf("guide must not call the center, got %d calls", len(got))
+	}
+
+	// get_ingest_work_root example: the live result equals the example when env injects /host/data.
+	rootReq := asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "get_ingest_work_root.request.json")), "request")
+	rootParams := asMap(t, rootReq["params"], "params")
+	rootResultBody := asMap(t, asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "get_ingest_work_root.result.json")), "result")["result"], "result.result")
+	rootStructured := asMap(t, rootResultBody["structuredContent"], "structuredContent")
+	rootContent := asSlice(t, rootResultBody["content"], "content")
+	rootWantText := asMap(t, rootContent[0], "content[0]")["text"].(string)
+	rootEnv := newTestEnv(t, func(options *envOptions) { options.workRootEnv = strPtr("/host/data") })
+	rootGotResult, rootGotText := rawToolResult(t, rootEnv.callTool(rootParams["name"].(string), rootParams["arguments"]))
+	if rootGotResult["isError"] != false {
+		t.Fatalf("work root round-trip must succeed")
+	}
+	if rootGotText != rootWantText {
+		t.Fatalf("work root content[0].text: got %q, want %q", rootGotText, rootWantText)
+	}
+	if !reflect.DeepEqual(asMap(t, rootGotResult["structuredContent"], "structuredContent"), rootStructured) {
+		t.Fatalf("work root round-trip structuredContent differs from the example")
+	}
+	if got := rootEnv.center.allRequests(); len(got) != 0 {
+		t.Fatalf("work root must not call the center, got %d calls", len(got))
+	}
+
+	// work_root_unavailable example: container /data without env maps to the same code/message.
+	unavailableReq := asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "work_root_unavailable.request.json")), "request")
+	unavailableParams := asMap(t, unavailableReq["params"], "params")
+	unavailableResultBody := asMap(t, asMap(t, readSpecJSON(t, filepath.Join(dir, "examples", "work_root_unavailable.result.json")), "result")["result"], "result.result")
+	unavailableContent := asSlice(t, unavailableResultBody["content"], "content")
+	var unavailableErr map[string]any
+	if err := json.Unmarshal([]byte(asMap(t, unavailableContent[0], "content[0]")["text"].(string)), &unavailableErr); err != nil {
+		t.Fatalf("work_root_unavailable example text: %v", err)
+	}
+	containerEnv := newContainerEnv(t, nil)
+	unavailableGot := expectToolError(t,
+		containerEnv.callTool(unavailableParams["name"].(string), unavailableParams["arguments"]),
+		unavailableErr["code"].(string), unavailableErr["message"].(string))
+	if unavailableGot["request_id"] == "" {
+		t.Fatalf("work_root_unavailable round-trip missing request_id")
+	}
+	if got := containerEnv.center.allRequests(); len(got) != 0 {
+		t.Fatalf("work_root_unavailable must not call the center, got %d calls", len(got))
 	}
 
 	// resource_not_found example: center problem maps to the same code, message and request_id.

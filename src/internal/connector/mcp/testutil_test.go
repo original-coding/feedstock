@@ -164,7 +164,14 @@ type envOptions struct {
 	handlerOpts     []Option
 	mcpPort         int
 	useConfigCenter bool
+	// workRootEnv sets FEEDSTOCK_CONNECTOR_WORK_ROOT for the test; nil means empty
+	// (the environment is isolated on every newTestEnv call).
+	workRootEnv *string
+	// workRoot injects WithWorkRoot; nil means resolve from env/dataDir.
+	workRoot *string
 }
+
+func strPtr(value string) *string { return &value }
 
 type testEnv struct {
 	t        *testing.T
@@ -231,9 +238,17 @@ func newTestEnv(t *testing.T, opts ...func(*envOptions)) *testEnv {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(logs, nil))
 	}
+	workRootEnv := ""
+	if options.workRootEnv != nil {
+		workRootEnv = *options.workRootEnv
+	}
+	t.Setenv(workRootEnvVar, workRootEnv)
 	handlerOpts := []Option{WithPATFile(patFile)}
 	if center != nil {
 		handlerOpts = append([]Option{WithCenter(center)}, handlerOpts...)
+	}
+	if options.workRoot != nil {
+		handlerOpts = append(handlerOpts, WithWorkRoot(*options.workRoot))
 	}
 	handlerOpts = append(handlerOpts, options.handlerOpts...)
 	handler, err := NewHandler(cfg, dir, logger, handlerOpts...)

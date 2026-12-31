@@ -1050,7 +1050,7 @@ func buildSummary(input summaryInput) string {
 	lines = append(lines, "Setup 完成。")
 	lines = append(lines, fmt.Sprintf("  中心:        %s", input.centerURL))
 	lines = append(lines, fmt.Sprintf("  配置:        %s (0600)", input.layout.configPath))
-	lines = append(lines, fmt.Sprintf("  PAT 文件:    %s (0600) — 使用 --pat-file 或 FEEDSTOCK_PAT_FILE 传给 ingest", input.layout.patOutputFile))
+	lines = append(lines, fmt.Sprintf("  PAT 文件:    %s (0600) — 由 agent CLI 从工作根读取，无需传入命令行", input.layout.patOutputFile))
 	if input.trusted.writeFile {
 		lines = append(lines, fmt.Sprintf("  CA 文件:     %s (0600) — SHA-256 %s", input.layout.caOutputFile, input.trusted.fingerprint))
 	} else {
@@ -1084,11 +1084,16 @@ func buildSummary(input summaryInput) string {
 		lines = append(lines, "  系统信任:    未安装（未执行系统信任检查或安装）")
 	}
 	lines = append(lines, "")
+	workRoot := filepath.Dir(input.layout.configPath)
 	lines = append(lines, "下一步：")
 	lines = append(lines, "  启动连接器服务（setup 不会自动启动）：")
 	lines = append(lines, fmt.Sprintf("    feedstock-connector serve --config \"%s\"", input.layout.configPath))
-	lines = append(lines, "  本机接入（PAT 从文件读取，不进入命令行参数或日志）：")
-	lines = append(lines, fmt.Sprintf("    feedstock-connector-ingest --config \"%s\" --request <request.json> --pat-file \"%s\"", input.layout.configPath, input.layout.patOutputFile))
+	lines = append(lines, "  数据接入（宿主机 agent CLI；--work-root 为数据目录，凭据由 CLI 从工作根自行读取）：")
+	lines = append(lines, fmt.Sprintf("    feedstock-connector-agent --work-root \"%s\" guide", workRoot))
+	lines = append(lines, fmt.Sprintf("    feedstock-connector-agent --work-root \"%s\" validate --request <request.json>", workRoot))
+	lines = append(lines, fmt.Sprintf("    feedstock-connector-agent --work-root \"%s\" ingest --request <request.json>", workRoot))
+	lines = append(lines, "  下载已授权文件（宿主机 agent CLI，使用同一工作根）：")
+	lines = append(lines, fmt.Sprintf("    feedstock-connector-agent --work-root \"%s\" download --project-id <uuid> --file-id <uuid> --out <path>", workRoot))
 	lines = append(lines, "  本地 MCP 客户端配置（HTTP 回环，无需 CA）：")
 	lines = append(lines, "    feedstock-connector mcp config --client")
 	lines = append(lines, "  如需浏览器/HTTPS 客户端信任部署 CA（MCP 不需要）：")

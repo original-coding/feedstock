@@ -324,5 +324,6 @@ TLS 证书:
 
 下一步:
   启动服务: feedstock-connector serve --config <connector.json>
-  本机接入: feedstock-connector-ingest --config <connector.json> --request <request.json> --pat-file <pat.txt>
+  数据接入: feedstock-connector-agent --work-root <数据目录> guide|validate|ingest（凭据由 agent CLI 从工作根读取）
+  下载文件: feedstock-connector-agent --work-root <数据目录> download --project-id <uuid> --file-id <uuid> --out <path>
 `

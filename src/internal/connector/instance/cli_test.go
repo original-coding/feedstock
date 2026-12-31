@@ -17,7 +17,7 @@ func TestHelpAndVersionSurface(t *testing.T) {
 	if res.Code != 0 {
 		t.Fatalf("no args exit = %d, stderr=%s", res.Code, res.Err)
 	}
-	for _, want := range []string{"用法:", "常用示例", "--home", "--json", "ingest --request", "uninstall", "全局参数"} {
+	for _, want := range []string{"用法:", "常用示例", "--home", "--json", "feedstock-connector-agent", "download --project-id", "uninstall", "全局参数"} {
 		if !strings.Contains(res.Out, want) {
 			t.Errorf("total help missing %q", want)
 		}
@@ -26,7 +26,7 @@ func TestHelpAndVersionSurface(t *testing.T) {
 		t.Errorf("total help wrote stderr: %s", res.Err)
 	}
 
-	cmds := []string{"status", "info", "setup", "start", "stop", "restart", "ingest", "download", "mcp", "ca", "logs", "use", "uninstall", "help"}
+	cmds := []string{"status", "info", "setup", "start", "stop", "restart", "mcp", "ca", "logs", "use", "uninstall", "help"}
 	for _, cmd := range cmds {
 		help := runCLIWith(t, opts, "help", cmd)
 		if help.Code != 0 {
@@ -43,9 +43,21 @@ func TestHelpAndVersionSurface(t *testing.T) {
 		}
 	}
 
-	// mcp / ca / download help specifics.
+	// ingest/download are no longer main-CLI commands; help/topics are unknown.
+	for _, legacy := range []string{"ingest", "download"} {
+		res := runCLIWith(t, opts, legacy, "--help")
+		if res.Code != 2 || !strings.Contains(res.Err, "未知命令") {
+			t.Errorf("legacy command %s --help: code=%d out=%q err=%q", legacy, res.Code, res.Out, res.Err)
+		}
+		res = runCLIWith(t, opts, "help", legacy)
+		if res.Code != 2 || !strings.Contains(res.Err, "未知命令") {
+			t.Errorf("help %s: code=%d out=%q err=%q", legacy, res.Code, res.Out, res.Err)
+		}
+	}
+
+	// mcp / ca help specifics.
 	mcpHelp := runCLIWith(t, opts, "mcp", "--help")
-	for _, want := range []string{"mcpServers", "可直接粘贴", "HTTP 回环", "Host", "ca trust", "勿写入日志", "旧 HTTPS /mcp 已移除", "mcp_listen_port"} {
+	for _, want := range []string{"mcpServers", "可直接粘贴", "HTTP 回环", "Host", "ca trust", "勿写入日志", "旧 HTTPS /mcp 已移除", "mcp_listen_port", "feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"} {
 		if !strings.Contains(mcpHelp.Out, want) {
 			t.Errorf("mcp help missing %q", want)
 		}
@@ -54,12 +66,6 @@ func TestHelpAndVersionSurface(t *testing.T) {
 	for _, want := range []string{"ca download", "ca trust", "--force", "--yes", "--json", "退出码:", "manual_command", "不提供 ca status"} {
 		if !strings.Contains(caHelp.Out, want) {
 			t.Errorf("ca help missing %q", want)
-		}
-	}
-	dlHelp := runCLIWith(t, opts, "download", "--help")
-	for _, want := range []string{"--project-id <uuid> --file-id <uuid> --out", "--force", "--json", "示例:", "--home", "连接器正在运行", "不写穿符号链接"} {
-		if !strings.Contains(dlHelp.Out, want) {
-			t.Errorf("download help missing %q", want)
 		}
 	}
 	if strings.Contains(mcpHelp.Out, "mcp_servers") {
@@ -112,6 +118,8 @@ func TestUnknownCommandsAndArgumentErrors(t *testing.T) {
 		wantErr string
 	}{
 		{"unknown command", []string{"frobnicate"}, "未知命令"},
+		{"ingest removed", []string{"--home", fixture.Dir, "ingest", "--request", "/tmp/r.json"}, "未知命令"},
+		{"download removed", []string{"--home", fixture.Dir, "download", "--project-id", "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"}, "未知命令"},
 		{"unknown global flag", []string{"--bogus"}, "--help"},
 		{"help unknown", []string{"help", "frobnicate"}, "未知命令"},
 		{"status unknown arg", []string{"--home", fixture.Dir, "status", "--bogus"}, "参数"},
@@ -122,12 +130,6 @@ func TestUnknownCommandsAndArgumentErrors(t *testing.T) {
 		{"logs missing lines", []string{"--home", fixture.Dir, "logs", "--lines"}, "--lines"},
 		{"logs non-numeric", []string{"--home", fixture.Dir, "logs", "--lines", "abc"}, "非负整数"},
 		{"uninstall unknown", []string{"--home", fixture.Dir, "uninstall", "--bogus"}, "未知参数"},
-		{"ingest no args", []string{"--home", fixture.Dir, "ingest"}, "ingest 需要"},
-		{"download unknown", []string{"--home", fixture.Dir, "download", "--bogus", "x"}, "未知参数"},
-		{"download missing out", []string{"--home", fixture.Dir, "download", "--project-id", "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01", "--file-id", "9c8b7a65-4321-4fed-8cba-0123456789ab"}, "--out"},
-		{"download invalid uuid", []string{"--home", fixture.Dir, "download", "--project-id", "not-a-uuid", "--file-id", "9c8b7a65-4321-4fed-8cba-0123456789ab", "--out", "./x"}, "UUID"},
-		{"download trailing slash", []string{"--home", fixture.Dir, "download", "--project-id", "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01", "--file-id", "9c8b7a65-4321-4fed-8cba-0123456789ab", "--out", "./dir/"}, "文件路径"},
-		{"download positional", []string{"--home", fixture.Dir, "download", "--project-id", "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01", "--file-id", "9c8b7a65-4321-4fed-8cba-0123456789ab", "--out", "./x", "extra"}, "位置参数"},
 		{"mcp missing subcommand", []string{"--home", fixture.Dir, "mcp"}, "config"},
 		{"mcp unknown subcommand", []string{"--home", fixture.Dir, "mcp", "bogus"}, "未知子命令"},
 		{"mcp config extra", []string{"--home", fixture.Dir, "mcp", "config", "extra"}, "未知参数"},
@@ -447,101 +449,27 @@ func TestPointerInvalidDoesNotFallback(t *testing.T) {
 	}
 }
 
-func TestDelegationDownloadIngest(t *testing.T) {
+func TestMainCLINoAgentCommands(t *testing.T) {
 	home := t.TempDir()
 	fixture := newInstall(t, installSpec{})
-	toolDir := filepath.Join(t.TempDir(), "cli")
-	writeAgentStub(t, toolDir, "feedstock-connector-download", 0)
-	writeAgentStub(t, toolDir, "feedstock-connector-ingest", 0)
-	opts := Options{Env: baseTestEnv(t, home), AgentToolDir: toolDir}
+	opts := Options{Env: baseTestEnv(t, home)}
 	pid := "0b6f3c2e-5f0a-4d1e-9a77-2c8f1d4b6e01"
 	fid := "9c8b7a65-4321-4fed-8cba-0123456789ab"
 
-	res := runCLIWith(t, opts, "--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/out file.md", "--force", "--json")
-	if res.Code != 0 {
-		t.Fatalf("download exit=%d err=%s", res.Code, res.Err)
-	}
-	for _, want := range []string{
-		"AGENT_TOOL=feedstock-connector-download",
-		"AGENT_ARG[0]=<--home>",
-		"AGENT_ARG[1]=<" + fixture.Dir + ">",
-		"AGENT_ARG[2]=<--project-id>",
-		"AGENT_ARG[3]=<" + pid + ">",
-		"AGENT_ARG[4]=<--file-id>",
-		"AGENT_ARG[5]=<" + fid + ">",
-		"AGENT_ARG[6]=<--out>",
-		"AGENT_ARG[7]=</tmp/out file.md>",
-		"AGENT_ARG[8]=<--force>",
-		"AGENT_ARG[9]=<--json>",
+	for _, args := range [][]string{
+		{"--home", fixture.Dir, "ingest", "--request", "/tmp/req.json"},
+		{"--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/out.md"},
+		{"--home", fixture.Dir, "--json", "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/out.md"},
 	} {
-		if !strings.Contains(res.Out, want) {
-			t.Errorf("download output missing %q:\n%s", want, res.Out)
+		res := runCLIWith(t, opts, args...)
+		if res.Code != 2 || res.Out != "" || !strings.Contains(res.Err, "未知命令") {
+			t.Errorf("args %v: code=%d out=%q err=%q, want exit 2 unknown command", args, res.Code, res.Out, res.Err)
 		}
-	}
-
-	// Without --json, no --json argument is appended.
-	res = runCLIWith(t, opts, "download", "--project-id="+pid, "--file-id="+fid, "--out="+filepath.Join(t.TempDir(), "eq.md"), "--home", fixture.Dir)
-	if res.Code != 0 {
-		t.Fatalf("download eq exit=%d err=%s", res.Code, res.Err)
-	}
-	if strings.Contains(res.Out, "<--json>") {
-		t.Errorf("download unexpectedly appended --json: %s", res.Out)
-	}
-	if !strings.Contains(res.Out, "AGENT_ARG[2]=<--project-id="+pid+">") {
-		t.Errorf("= form not preserved: %s", res.Out)
-	}
-
-	// Ingest delegation passes --home and args, and supports `ingest -- --request -`.
-	res = runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--request", "/tmp/req file.json")
-	if res.Code != 0 {
-		t.Fatalf("ingest exit=%d err=%s", res.Code, res.Err)
-	}
-	if !strings.Contains(res.Out, "AGENT_TOOL=feedstock-connector-ingest") ||
-		!strings.Contains(res.Out, "AGENT_ARG[0]=<--home>") ||
-		!strings.Contains(res.Out, "AGENT_ARG[1]=<"+fixture.Dir+">") ||
-		!strings.Contains(res.Out, "AGENT_ARG[2]=<--request>") ||
-		!strings.Contains(res.Out, "AGENT_ARG[3]=</tmp/req file.json>") {
-		t.Errorf("ingest delegation wrong:\n%s", res.Out)
-	}
-	res = runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--", "--request", "-")
-	if res.Code != 0 || !strings.Contains(res.Out, "AGENT_ARG[2]=<--request>") || !strings.Contains(res.Out, "AGENT_ARG[3]=<->") {
-		t.Errorf("ingest -- separator failed: code=%d out=%s err=%s", res.Code, res.Out, res.Err)
-	}
-
-	// Exit code passthrough.
-	writeAgentStub(t, toolDir, "feedstock-connector-download", 7)
-	res = runCLIWith(t, opts, "--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/x")
-	if res.Code != 7 {
-		t.Errorf("download exit passthrough = %d, want 7", res.Code)
-	}
-	writeAgentStub(t, toolDir, "feedstock-connector-ingest", 5)
-	res = runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--request", "/tmp/r.json")
-	if res.Code != 5 {
-		t.Errorf("ingest exit passthrough = %d, want 5", res.Code)
-	}
-
-	// Missing tool exits 1.
-	emptyDir := t.TempDir()
-	res = runCLIWith(t, Options{Env: baseTestEnv(t, home), AgentToolDir: emptyDir}, "--home", fixture.Dir, "ingest", "--request", "/tmp/r.json")
-	if res.Code != 1 || !strings.Contains(res.Err, "feedstock-connector-ingest") {
-		t.Errorf("missing ingest tool: code=%d err=%q", res.Code, res.Err)
-	}
-	// Agent override hook receives args after --home.
-	var gotArgs []string
-	var gotInst *Instance
-	res = runCLIWith(t, Options{
-		Env: baseTestEnv(t, home),
-		Download: func(_ context.Context, inst *Instance, args []string, _ IO, _ []string) int {
-			gotInst = inst
-			gotArgs = append([]string{}, args...)
-			return 0
-		},
-	}, "--home", fixture.Dir, "download", "--project-id", pid, "--file-id", fid, "--out", "/tmp/x", "--json")
-	if res.Code != 0 || gotInst == nil || gotInst.Dir != fixture.Dir {
-		t.Errorf("download hook: code=%d inst=%v", res.Code, gotInst)
-	}
-	if strings.Join(gotArgs, "|") != "--project-id|"+pid+"|--file-id|"+fid+"|--out|/tmp/x|--json" {
-		t.Errorf("download hook args = %v", gotArgs)
+		for _, forbidden := range []string{"feedstock-connector-ingest", "feedstock-connector-download", "AGENT_TOOL"} {
+			if strings.Contains(res.Out+res.Err, forbidden) {
+				t.Errorf("removed agent reference %q in output: %q", forbidden, res.Out+res.Err)
+			}
+		}
 	}
 }
 
@@ -646,6 +574,12 @@ func TestMCPConfigOfflineAndPorts(t *testing.T) {
 	if !strings.Contains(res.Out, "fspat_test_pat_0123456789") {
 		t.Errorf("mcp config --json should include PAT by design")
 	}
+	if dc, _ := payload["download_command"].(string); !strings.Contains(dc, "feedstock-connector-agent --work-root") || !strings.Contains(dc, "download --project-id") || strings.Contains(dc, "feedstock-connector-download") {
+		t.Errorf("download_command = %q", dc)
+	}
+	if instr, _ := payload["instructions"].(string); !strings.Contains(instr, "feedstock-connector-agent") || !strings.Contains(instr, "feedstock_get_ingest_guide") || strings.Contains(instr, "feedstock-connector-download") {
+		t.Errorf("instructions = %q", instr)
+	}
 
 	// --client exact shape.
 	res = runCLIWith(t, opts, "--home", fixture.Dir, "mcp", "config", "--client")
@@ -670,7 +604,7 @@ func TestMCPConfigOfflineAndPorts(t *testing.T) {
 
 	// Human output.
 	res = runCLIWith(t, opts, "--home", fixture.Dir, "mcp", "config")
-	for _, want := range []string{"http://127.0.0.1:19778/mcp", "MCP 端口", "Host 白名单", "无需 CA", "feedstock-connector ca trust", "PAT（敏感）", "勿写入日志", "mcpServers 示例", "feedstock_mcp", "feedstock-connector mcp config --client"} {
+	for _, want := range []string{"http://127.0.0.1:19778/mcp", "MCP 端口", "Host 白名单", "无需 CA", "feedstock-connector ca trust", "PAT（敏感）", "勿写入日志", "mcpServers 示例", "feedstock_mcp", "feedstock-connector mcp config --client", "feedstock-connector-agent --work-root <data> download"} {
 		if !strings.Contains(res.Out, want) {
 			t.Errorf("human mcp config missing %q", want)
 		}
@@ -904,22 +838,6 @@ func TestUseRejectsSymlinkPointerWrites(t *testing.T) {
 	res = runCLIWith(t, opts, "use", fixture.Dir)
 	if res.Code != 2 || !strings.Contains(res.Err, "符号链接") {
 		t.Errorf("use with symlink pointer dir: code=%d err=%q", res.Code, res.Err)
-	}
-}
-
-func TestIngestStdinPassthrough(t *testing.T) {
-	home := t.TempDir()
-	fixture := newInstall(t, installSpec{})
-	toolDir := filepath.Join(t.TempDir(), "cli")
-	writeAgentStub(t, toolDir, "feedstock-connector-ingest", 0)
-	opts := Options{
-		Env:          baseTestEnv(t, home, "AGENT_STDIN_ECHO=1"),
-		AgentToolDir: toolDir,
-		IO:           IO{Stdin: strings.NewReader("payload-from-stdin")},
-	}
-	res := runCLIWith(t, opts, "--home", fixture.Dir, "ingest", "--request", "-")
-	if res.Code != 0 || !strings.Contains(res.Out, "payload-from-stdin") {
-		t.Errorf("ingest stdin passthrough: code=%d out=%q err=%q", res.Code, res.Out, res.Err)
 	}
 }
 

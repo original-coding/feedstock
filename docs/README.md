@@ -24,7 +24,7 @@
 - [技术设计（MVP）](design/README.md)：系统划分、技术基线、验收方式与并行开发规则。
 - [语义召回设计](design/semantic-recall.md)：描述符多向量、8 通道加权 RRF、中文词法与 BM25、查询参数、重嵌入与数据生命周期、公开集评测与限制。
 - [功能验收方式](design/acceptance.md)：验收层级、夹具、业务规则追踪与门禁（含 MCP/agent 表面、检索质量、部署安装）。
-- [架构决策记录（ADR）](adr/)（0001–0016）：语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)、混合检索质量见 [ADR-0012](adr/0012-hybrid-retrieval-quality.md)；本地 MCP、agent CLI 与数据接入指南见 [ADR-0016](adr/0016-agent-cli-and-mcp-ingest-guide.md)（当前决策，取代 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](adr/0014-agent-cli-boundary.md)、[ADR-0015](adr/0015-connector-binary-delivery.md) 中关于三工具/旧 agent 工具/独立 SKILL/三二进制的相关决策；[ADR-0010](adr/0010-mcp-surface.md) 为更早被取代的历史决策）；部署 CA 与连接器证书签发见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
+- [架构决策记录（ADR）](adr/)（0001–0016）：语义召回见 [ADR-0009](adr/0009-descriptor-multivector-rrf-recall.md)、混合检索质量见 [ADR-0012](adr/0012-hybrid-retrieval-quality.md)；本地 MCP、agent CLI 与数据接入指南见 [ADR-0016](adr/0016-agent-cli-and-mcp-ingest-guide.md)（当前决策，取代 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](adr/0014-agent-cli-boundary.md)、[ADR-0015](adr/0015-connector-binary-delivery.md) 中关于三工具/旧 agent 工具/独立 SKILL/三二进制→两二进制的相关决策；[ADR-0010](adr/0010-mcp-surface.md) 为更早被取代的历史决策）；部署 CA 与连接器证书签发见 [ADR-0011](adr/0011-deployment-ca-and-connector-enrollment.md)。
 - [系统技术选项与验收](design/systems/README.md)：契约、中心、连接器、Embedding、Web、平台。
 
 ## 方法沉淀（可复用）

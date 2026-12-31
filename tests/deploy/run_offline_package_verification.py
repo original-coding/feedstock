@@ -3,31 +3,36 @@
 
 流程：
   1. 用 scripts/package-center-offline.sh 与 scripts/package-connector-container.sh 从 HEAD 生成离线包；
-  2. 解压并检查中心/连接器容器包内容（连接器包 12 文件：薄 connector.sh、三 Go 二进制、Compose、镜像、
+  2. 解压并检查中心/连接器容器包内容（连接器包 11 文件：薄 connector.sh、两 Go 二进制、Compose、镜像、
      RELEASE-INFO/SHA256SUMS，无 skills/源码/旧 helper；package-info contents；运行镜像无 Node/npm、非 root）；
   3. 在临时安装目录安装中心（离线镜像、自签部署 CA、启用连接器证书签发）；
   4. 创建数据源用户 alice，用隔离 HOME/XDG/CLI 目录安装容器化连接器（setup 在一次性容器内执行、
-     自动签发证书、host 网络、自定义 `--mcp-port`），验证 app/bin 三二进制、install.env/Go 全局 CLI 与
-     agent 工具/当前指针/容器挂载；非交互安装显式跳过宿主系统信任（`--no-trust-system-ca` /
+     自动签发证书、host 网络、自定义 `--mcp-port`），验证 app/bin 两二进制、install.env/Go 全局 CLI 与
+     agent CLI/当前指针/容器挂载；非交互安装显式跳过宿主系统信任（`--no-trust-system-ca` /
      `CONNECTOR_INSTALL_TRUST_CA=0`），升级/fake root 已信任/reinstall 分支安全验证信任状态；
-  5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；
+  5. 经全局 CLI（任意目录 PATH 调用）验证 status/info --json、online 三态、start/stop/restart/logs；验证
+     agent CLI `--help`/`--version`/`guide`/`validate`/`ingest`/`download`（仅 `--work-root` 选择工作根、
+     输出不含自身凭据、旧二进制不存在）；
   6. 本地 MCP 实栈：HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list（与 spec/mcp
-     精确一致、三工具、无下载工具、instructions 指引 CLI 下载与 `ca trust`）、无/错 PAT 401、Origin/方法/
-     媒体类型/协议版本拒绝、Host 白名单、MCP 端口不提供 `/v1/*`/`/health`、旧 HTTPS `/mcp` 404、仅回环监听
-     （host 网络容器；宿主可访问 MCP HTTP、无额外端口映射）；PAT 缺失 503 与轮换即时生效；`mcp config`
-     `--client`（HTTP URL）可直接粘贴并以其 url/headers 驱动 `/mcp`、`--json` 字段/离线（停止时）/人读敏感
-     提示/--home/未 setup；`ca download`（实例/中心获取、--out/--force/--json）与 `ca trust`（非 TTY 退出 2、
-     fake root 已信任/失败退出 1+手工命令、--home/未配置实例、连接器停止时可用、容器不启动）；
-  7. 经全局 CLI ingest（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/重名；宿主文件复制到
-     `.ingest-tmp` 并改写请求、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→ 检索 →
-     ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector download` 真实
-     取数（宿主侧 Go 工具直接原子落盘、不创建已退役的 `.download-tmp`；`--force`/已存在/目录/错误文件/未运行）；
+     精确一致、五工具=3 中心+2 本地只读、无下载工具、instructions 指引 feedstock 数据接入/agent CLI）、
+     本地 guide 原始 Markdown 最小包络、工作根最小 JSON 返回宿主数据目录（非 `/data`）且不调用中心、
+     容器 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 环境变量注入、无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、
+     Host 白名单、MCP 端口不提供 `/v1/*`/`/health`、旧 HTTPS `/mcp` 404、仅回环监听（host 网络容器；宿主
+     可访问 MCP HTTP、无额外端口映射）；PAT 缺失 503 与轮换即时生效；`mcp config` `--client`（HTTP URL）
+     可直接粘贴并以其 url/headers 驱动 `/mcp`、`--json` 字段/离线（停止时）/人读敏感提示/--home/未 setup；
+     `ca download`（实例/中心获取、--out/--force/--json）与 `ca trust`（非 TTY 退出 2、fake root 已信任/
+     失败退出 1+手工命令、--home/未配置实例、连接器停止时可用、容器不启动）；
+  7. 经 agent CLI `--work-root <宿主数据目录> ingest`（`/data` 路径、宿主绝对/相对 local_disk_path、多文件/
+     重名；`validate` 无工作根时 `/data` 仅给非阻断提示、带容器工作根时映射核对 hash；宿主文件复制到
+     `.ingest-tmp` 并改写请求、原请求不变、成功后清理、无 `storage/locks`、无宿主源文件挂载/`--direct`）→
+     检索 → ticket → 直连下载；MCP 搜索/详情/访问申请错误映射与溯源；`feedstock-connector-agent --work-root
+     download` 真实取数（宿主侧原子落盘、不创建已退役的 `.download-tmp`；`--force`/已存在/目录/错误文件/未运行）；
   8. 同目录重跑安装器升级：data/ 与 INSTALLED_AT 保留、旧 skills/.download-tmp 残留清理、服务/检索/MCP 恢复；
   9. 卸载：非交互无 --yes 拒绝；指针指向其他实例时默认卸载保留 data/、全局 CLI 与指针；
      从保留数据重装后 `uninstall --purge-data --yes` 彻底清理数据/CLI/指针；
- 10. 敏感扫描：安装/升级/CLI/ingest/download/MCP/卸载输出、安装日志、install-info/install.env、
+ 10. 敏感扫描：安装/升级/CLI/agent CLI/ingest/download/MCP/卸载输出、安装日志、install-info/install.env、
      connector.json（允许自身连接器凭据）与容器日志不含密码、PAT、连接器凭据、ticket、私钥与原文标记；
-     `mcp config` 输出按设计含 PAT，单独判定且不写入日志文件；
+     agent CLI 输出另做自身凭据/配置/旧命令泄漏扫描；`mcp config` 输出按设计含 PAT，单独判定且不写入日志文件；
  11. 默认清理临时容器、项目镜像、数据目录与工作目录。
 
 本脚本不触碰开发栈（feedstock）、人工验收环境（feedstock-demo）；失败/清理信息不打印密码、PAT、
@@ -61,7 +66,15 @@ sys.path.insert(0, str(HERE.parent / "e2e"))
 
 import deploy_helpers as H  # noqa: E402
 import mcp_checks as M  # noqa: E402
-from e2e_common import Client, FatalError, expect, expect_eq, expect_status  # noqa: E402
+from e2e_common import (  # noqa: E402
+    AGENT_OWN_FORBIDDEN_RE,
+    OLD_CONNECTOR_BINS,
+    Client,
+    FatalError,
+    expect,
+    expect_eq,
+    expect_status,
+)
 
 RESERVED_PORTS = {8443, 8543, 9043, 9044, 9045, 9143, 9243, 9443, 9543, 9643, 9943}
 # 验收栈中心离线阈值与连接器心跳间隔；用于在合理时间内验证 online=false 并保持 true 稳定。
@@ -314,6 +327,7 @@ def main() -> int:
         return env
 
     captures: list[tuple[str, str, str]] = []
+    agent_captures: list[tuple[str, str]] = []
 
     def capture(label: str, text: str, mode: str = "default") -> None:
         captures.append((label, text, mode))
@@ -337,6 +351,37 @@ def main() -> int:
         if capture_output:
             capture_proc(label, proc)
         return proc
+
+    def run_agent(agent_args: list[str], *, label: str, timeout: float = 300,
+                  cwd: Path | None = None, capture_output: bool = True,
+                  overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        """通过 PATH 运行宿主机 agent CLI（隔离 HOME/XDG/CLI，清空旧直跑凭据环境变量）。"""
+        proc = run(["feedstock-connector-agent", *agent_args], cwd=cwd or cwd_elsewhere, timeout=timeout,
+                   check=False, env=conn_env(overrides))
+        combined = f"$ feedstock-connector-agent {' '.join(agent_args)}\n--- stdout ---\n{proc.stdout}\n--- stderr ---\n{proc.stderr}\n"
+        if capture_output:
+            capture_proc(label, proc)
+        agent_captures.append((label, combined))
+        return proc
+
+    def agent_forbidden_paths(root: Path | None = None) -> list[str]:
+        roots = [connector_data] if root is None else [root]
+        paths = [str(connector_config), str(connector_secrets)]
+        for r in roots:
+            paths += [str(r), str(r / "secrets")]
+        return paths
+
+    def assert_agent_output_clean(label: str, proc: subprocess.CompletedProcess, *,
+                                  root: Path | None = None) -> None:
+        """agent CLI 输出不得含自身凭据/配置/秘密路径/旧命令/旧二进制，也不得含已知业务秘密或原文。"""
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        expect(text.strip() != "", f"{label}: agent CLI 输出为空")
+        m = AGENT_OWN_FORBIDDEN_RE.search(text)
+        expect(not m, f"{label}: agent CLI 输出泄露自身凭据/配置/旧命令内容（模式 {m.group(0) if m else ''!r}）")
+        for p in agent_forbidden_paths(root):
+            expect(p not in text, f"{label}: agent CLI 输出不应回显工作根/配置/秘密路径")
+        counts = H.scan_text(text, secrets, H.PATTERNS_DEFAULT)
+        expect(not counts, f"{label}: agent CLI 输出命中已知秘密/模式类别: {sorted(counts)}")
 
     def run_connector_installer(label: str, install_dir: Path, *, port: int, cli_dir_arg: Path | None,
                                 setup_args: list[str], timeout: float = 600,
@@ -547,16 +592,22 @@ def main() -> int:
         expect(not (center_pkg / "go.mod").exists(), "中心离线包不应包含 go.mod")
         expect((center_pkg / "docs" / "center-install.md").is_file(), "中心离线包缺少安装文档")
 
-        # 容器包内容：12 文件（Linux 独立包 9 文件 + Compose + images/manifest.env + images/connector.tar）；
+        # 容器包内容：11 文件（Linux 独立包 8 文件 + Compose + images/manifest.env + images/connector.tar）；
         # 无 skills/源码/旧 helper/实现文档。
         actual_files = {str(p.relative_to(connector_pkg)) for p in connector_pkg.rglob("*") if p.is_file()}
         expected_container_files = set(H.LINUX_STANDALONE_FILES) | set(H.CONTAINER_PACKAGE_EXTRA)
         expect_eq(CONNECTOR_PACKAGE_FILES, expected_container_files,
                   "scripts/connector-container-package-files.txt 与目标容器包清单一致")
-        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（12 文件）")
-        for name in ("install-connector.sh", "connector.sh", "feedstock-connector",
-                     "feedstock-connector-download", "feedstock-connector-ingest"):
+        expect_eq(len(CONNECTOR_PACKAGE_FILES), 11, "目标容器包文件数应为 11")
+        expect_eq(actual_files, CONNECTOR_PACKAGE_FILES, "连接器容器包文件清单（11 文件）")
+        for name in ("install-connector.sh", "connector.sh", "feedstock-connector", "feedstock-connector-agent"):
             expect(os.access(connector_pkg / name, os.X_OK), f"连接器容器包内 {name} 应可执行")
+        for old_bin in (*OLD_CONNECTOR_BINS, "feedstock-connector-download.exe", "feedstock-connector-ingest.exe"):
+            expect(not any(f.endswith(old_bin) for f in actual_files), f"连接器容器包不应包含旧二进制 {old_bin}")
+        # 容器 Compose 必须注入宿主工作根（容器内 /data 的宿主映射）。
+        compose_text = (connector_pkg / "docker" / "connector-compose.yaml").read_text(encoding="utf-8")
+        for token in ("FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}", "CONNECTOR_DATA_DIR:?CONNECTOR_DATA_DIR 未设置}:/data"):
+            expect(token in compose_text, f"容器包 docker/connector-compose.yaml 缺少 {token!r}")
         for old in ("skills", "docs", "src", "tests", "test", "connector-control.sh", "connector-cli.sh",
                     "connector-cli-install.sh", "connector-ca-trust.sh", "BUILD-INFO.json", "package.json",
                     "install-connector-standalone.sh"):
@@ -572,7 +623,7 @@ def main() -> int:
         for forbidden in (".ingest-tmp", ".download-tmp", "cmd_mcp", "cmd_download", "cmd_ca",
                           "connector-ca-trust.sh", "connector-control.sh"):
             expect(forbidden not in ctl_text, f"容器包 connector.sh 不应包含旧 shell 实现 {forbidden!r}")
-        # 包内容门禁（三二进制/ELF/禁止项/SHA256SUMS/RELEASE-INFO/大小）与解压后 sha256sum 校验。
+        # 包内容门禁（两二进制/ELF/禁止项/SHA256SUMS/RELEASE-INFO/大小）与解压后 sha256sum 校验。
         pkg_gate = run(["python3", "scripts/check-connector-package.py", "--archive", str(connector_tar),
                         "--platform", "container", "--require-binaries", "--require-sha256sums"], check=False)
         assert_rc(pkg_gate, 0, "连接器容器包内容门禁")
@@ -620,7 +671,7 @@ def main() -> int:
         expect_eq(center_info.get("pattern"), "offline-images", "中心离线包 RELEASE-INFO pattern")
         expect_eq(center_info.get("image_center"), center_images.get("IMAGE_CENTER_NAME"), "中心离线包 RELEASE-INFO 中心镜像")
         expect_eq(center_info.get("image_embedding"), center_images.get("IMAGE_EMBEDDING_NAME"), "中心离线包 RELEASE-INFO embedding 镜像")
-        # 连接器运行镜像：Go 三二进制、非 root、CA 证书、无 Node/npm、直接二进制 entrypoint、无源码/外置资源。
+        # 连接器运行镜像：Go 两二进制、非 root、CA 证书、无 Node/npm、直接二进制 entrypoint、无源码/外置资源。
         c_image = f"feedstock-connector:{connector_release_version}"
         c_user = run(["docker", "image", "inspect", "-f", "{{.Config.User}}", c_image]).stdout.strip()
         expect_eq(c_user, "10001:10001", "连接器运行镜像默认用户")
@@ -631,14 +682,15 @@ def main() -> int:
         connector_minimal_cmd = (
             "if command -v node >/dev/null 2>&1; then exit 1; fi; "
             "if command -v npm >/dev/null 2>&1; then exit 1; fi; "
-            "test -x /app/bin/feedstock-connector && test -x /app/bin/feedstock-connector-download && "
-            "test -x /app/bin/feedstock-connector-ingest && test -s /etc/ssl/certs/ca-certificates.crt && "
+            "test -x /app/bin/feedstock-connector && test -x /app/bin/feedstock-connector-agent && "
+            "test ! -e /app/bin/feedstock-connector-download && test ! -e /app/bin/feedstock-connector-ingest && "
+            "test -s /etc/ssl/certs/ca-certificates.crt && "
             "test \"$(id -u)\" != \"0\" && test ! -d /app/src && test ! -d /app/dist"
         )
         assert_rc(run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", c_image,
                        "-c", connector_minimal_cmd], check=False), 0,
-                  "连接器运行镜像应无 Node/npm、含三二进制与 CA 证书、非 root 且无源码")
-        ok("连接器容器包布局/门禁/RELEASE-INFO/SHA256SUMS 与镜像（无 Node/非 root/三二进制）通过")
+                  "连接器运行镜像应无 Node/npm、含两二进制与 CA 证书、无旧二进制、非 root 且无源码")
+        ok("连接器容器包布局/门禁/RELEASE-INFO/SHA256SUMS 与镜像（无 Node/非 root/两二进制）通过")
         project_images = [
             f"{center_project}-center:{center_release_version}",
             f"{center_project}-embedding:{center_release_version}",
@@ -772,8 +824,7 @@ def main() -> int:
             ("install.env", 0o644),
             ("install-info.txt", 0o644),
             ("app/bin/feedstock-connector", 0o755),
-            ("app/bin/feedstock-connector-download", 0o755),
-            ("app/bin/feedstock-connector-ingest", 0o755),
+            ("app/bin/feedstock-connector-agent", 0o755),
             ("app/docker/connector-compose.yaml", None),
             ("data/connector.json", 0o600),
             ("data/secrets/pat.txt", 0o600),
@@ -786,9 +837,12 @@ def main() -> int:
             expect(p.exists(), f"容器安装布局缺少 {rel}")
             if want_mode is not None:
                 expect_eq(H.mode_of(p), want_mode, f"{rel} 权限")
-        for name in ("feedstock-connector", "feedstock-connector-download", "feedstock-connector-ingest"):
+        for name in ("feedstock-connector", "feedstock-connector-agent"):
             expect_eq(H.sha256_file(connector_install / "app" / "bin" / name),
                       H.sha256_file(connector_pkg / name), f"app/bin/{name} 应为包内二进制副本")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (connector_install / "app" / "bin" / old_bin).exists(),
+                   f"app/bin 不应安装旧二进制 {old_bin}")
         expect(os.access(connector_install / "connector.sh", os.X_OK), "connector.sh 不可执行")
         expect_eq(H.sha256_file(connector_install / "connector.sh"),
                   H.sha256_file(connector_pkg / "connector.sh"), "connector.sh 应为包内薄模板副本")
@@ -819,14 +873,21 @@ def main() -> int:
                "install-info.txt 缺少安装目录/全局 CLI")
         expect("skills" not in install_info_txt and "技能" not in install_info_txt, "install-info.txt 不应提及技能目录")
         capture("connector:install.env", (connector_install / "install.env").read_text(encoding="utf-8", errors="replace"))
-        # 全局 CLI 与当前指针（Go 二进制 + agent 工具；不再安装 shell marker 模板）
+        # 全局 CLI 与当前指针（Go 两二进制：主 CLI + agent CLI；不再安装 shell marker 模板或旧 agent 工具）
         expect(cli_path.is_file(), "未安装全局 CLI")
         expect(os.access(cli_path, os.X_OK), "全局 CLI 不可执行")
         expect(cli_path.read_bytes()[:4] == b"\x7fELF", "全局 CLI 应为 Go ELF 二进制")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
-            tp = cli_dir / tool
-            expect(tp.is_file() and os.access(tp, os.X_OK), f"CLI 目录缺少可执行 agent 工具 {tool}")
-            expect_eq(H.sha256_file(tp), H.sha256_file(connector_pkg / tool), f"CLI 工具 {tool} 应为包内二进制")
+        agent_cli_path = cli_dir / "feedstock-connector-agent"
+        expect(agent_cli_path.is_file() and os.access(agent_cli_path, os.X_OK),
+               "CLI 目录缺少可执行 feedstock-connector-agent")
+        expect_eq(H.sha256_file(agent_cli_path), H.sha256_file(connector_pkg / "feedstock-connector-agent"),
+                  "CLI 目录 feedstock-connector-agent 应为包内二进制")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (cli_dir / old_bin).exists(), f"CLI 目录不应再安装旧 agent 工具 {old_bin}")
+            expect(shutil.which(old_bin, path=conn_env()["PATH"]) is None,
+                   f"PATH 不应解析到旧 agent 工具 {old_bin}")
+        expect_eq(shutil.which("feedstock-connector-agent", path=conn_env()["PATH"]), str(agent_cli_path),
+                  "PATH 应解析到隔离 agent CLI")
         expect(pointer_path.is_file() and not pointer_path.is_symlink(), "当前实例指针未生成")
         expect_eq(H.mode_of(pointer_path), 0o600, "当前实例指针文件权限")
         expect_eq(H.mode_of(pointer_path.parent), 0o700, "当前实例指针目录权限")
@@ -858,18 +919,80 @@ def main() -> int:
             assert_rc(p, 0, f"feedstock-connector {' '.join(cli_args)}")
         hp = run_cli(["--help"], label="connector:cli-help")
         hout = (hp.stdout or "") + (hp.stderr or "")
-        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例",
-                      "ca download", "ca trust"):
+        for token in ("feedstock-connector", "feedstock-connector-agent", "status", "ingest", "uninstall",
+                      "--home", "--json", "示例", "ca download", "ca trust"):
             expect(token in hout, f"全局 CLI 帮助缺少 {token}")
+        expect("feedstock-connector-ingest" not in hout and "feedstock-connector-download" not in hout,
+               "全局 CLI 帮助不应再出现旧 agent 工具")
         vp = run_cli(["--version"], label="connector:cli-version")
         vtxt = (vp.stdout or "").strip()
         expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
         expect(connector_release_version in vtxt, "全局 CLI --version 未包含发布版本")
-        for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
+        for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"], ["ingest", "--help"],
+                    ["download", "--help"]):
             bp = run_cli(bad, label="connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad))
             assert_rc(bp, 2, f"全局 CLI 非法命令/参数: {' '.join(bad)}")
             bout = (bp.stdout or "") + (bp.stderr or "")
             expect("下一步" in bout or "feedstock-connector" in bout, "非法命令提示应给出下一步或命令")
+            if bad[0] in ("ingest", "download"):
+                expect("未知命令" in bout, f"主 CLI 不再提供 {bad[0]} 子命令（应提示未知命令）")
+
+        # agent CLI：帮助/版本/guide/validate/ingest/download 帮助与用法边界（旧参数/旧工作根/旧二进制不可用）。
+        ap = run_agent(["--help"], label="agent:help")
+        assert_rc(ap, 0, "agent --help")
+        ahelp = (ap.stdout or "") + (ap.stderr or "")
+        for token in ("guide", "validate", "ingest", "download", "--work-root", "--request", "--project-id",
+                      "--file-id", "--out", "--force", "--json", "--version"):
+            expect(token in ahelp, f"agent --help 缺少 {token!r}")
+        for forbidden in ("--config", "--pat-file", "--home", "ca trust",
+                          "feedstock-connector-download", "feedstock-connector-ingest"):
+            expect(forbidden not in ahelp, f"agent --help 不应出现 {forbidden!r}")
+        assert_agent_output_clean("agent:help", ap)
+        av = run_agent(["--version"], label="agent:version")
+        assert_rc(av, 0, "agent --version")
+        expect((av.stdout or "").strip().startswith("feedstock-connector-agent "), "agent --version 输出格式异常")
+        expect(connector_release_version in (av.stdout or ""), "agent --version 未包含发布版本")
+        assert_agent_output_clean("agent:version", av)
+        gp = run_agent(["guide"], label="agent:guide")
+        assert_rc(gp, 0, "agent guide")
+        guide_src = (ROOT / "src" / "internal" / "agentguide" / "guide.md").read_text(encoding="utf-8")
+        expect_eq(gp.stdout, guide_src, "agent guide 输出应与唯一指南源逐字节一致")
+        expect("feedstock 数据接入" in (gp.stdout or ""), "agent guide 应提示 feedstock 数据接入")
+        assert_agent_output_clean("agent:guide", gp)
+        for cmd, tokens in (
+            ("guide", ("--work-root",)),
+            ("validate", ("--work-root", "--request", "预检")),
+            ("ingest", ("--work-root", "--request", "容器", "接入临时目录")),
+            ("download", ("--work-root", "--project-id", "--file-id", "--out", "--force", "--json")),
+        ):
+            cp = run_agent([cmd, "--help"], label=f"agent:help-{cmd}")
+            assert_rc(cp, 0, f"agent {cmd} --help")
+            ctext = (cp.stdout or "") + (cp.stderr or "")
+            for token in tokens:
+                expect(token in ctext, f"agent {cmd} --help 缺少 {token!r}")
+            expect("--config" not in ctext and "--home" not in ctext, f"agent {cmd} --help 不应出现旧参数")
+            assert_agent_output_clean(f"agent:help-{cmd}", cp)
+        empty_req = work / "agent-usage-empty.json"
+        empty_req.write_text("{}\n", encoding="utf-8")
+        no_root = run_agent(["ingest", "--request", str(empty_req)], label="agent:ingest-no-root")
+        assert_rc(no_root, 2, "agent ingest 缺 --work-root")
+        expect("--work-root" in ((no_root.stdout or "") + (no_root.stderr or "")),
+               "缺 --work-root 诊断应说明 --work-root")
+        assert_agent_output_clean("agent:ingest-no-root", no_root)
+        missing_root = work / "no-such-workroot"
+        bad_root = run_agent(["--work-root", str(missing_root), "ingest", "--request", str(empty_req)],
+                             label="agent:ingest-bad-root")
+        assert_rc(bad_root, 2, "agent ingest 无效工作根")
+        broot_out = (bad_root.stdout or "") + (bad_root.stderr or "")
+        expect("当前实例不可用" in broot_out and "运维" in broot_out, "无效工作根应投影为通用实例不可用")
+        expect(str(missing_root) not in broot_out, "无效工作根输出不应回显工作根路径")
+        assert_agent_output_clean("agent:ingest-bad-root", bad_root, root=missing_root)
+        old_flag = run_agent(["--work-root", str(connector_data), "ingest", "--config", "/tmp/ignored",
+                              "--request", str(empty_req)], label="agent:old-flag")
+        assert_rc(old_flag, 2, "agent 旧 --config 参数应退出 2")
+        old_out = (old_flag.stdout or "") + (old_flag.stderr or "")
+        expect("--config" not in old_out and "未知参数" in old_out, "旧参数被拒时不应回显参数名且应提示未知参数")
+        assert_agent_output_clean("agent:old-flag", old_flag)
 
         log("验证 status/info --json、在线三态、start/stop/restart/logs 与容器挂载")
         wait_cli_state(install_dir=connector_install, want_state="running", want_online=True)
@@ -968,6 +1091,32 @@ def main() -> int:
         expect_eq(container_mounts(connector_project, "connector"), ["/data"], "MCP 运行期间连接器仍只挂载 /data")
         loopback_only_verified = True
         log(f"  宿主可访问 http://127.0.0.1:{args.mcp_port}/mcp；仅回环监听（ss=127.0.0.1:{args.mcp_port}）；旧 HTTPS /mcp 404")
+        # 本地只读工具：guide 原始 Markdown（无 structuredContent）；root 最小 JSON = 宿主数据目录（非 /data）；
+        # 两者不调用中心（审计总数不变）；容器 FEEDSTOCK_CONNECTOR_WORK_ROOT 等于宿主数据目录。
+        def audit_total() -> int:
+            rr = admin.call("POST", "/audit/query", query={"page": 1, "page_size": 1})
+            expect_status(rr, 200, label="audit total")
+            return int((rr.data or {}).get("total", 0))
+
+        guide_source = (ROOT / "src" / "internal" / "agentguide" / "guide.md").read_text(encoding="utf-8")
+        audit_before_local = audit_total()
+        guide_res = probe.call_tool("feedstock_get_ingest_guide", {}, req_id=50)
+        M.expect_local_guide(
+            guide_res, label="容器 MCP ingest guide", req_id=50, expected_text=guide_source,
+            forbidden=[alice_pat, connector_credential],
+        )
+        capture("mcp:tool-ingest-guide", guide_res.text)
+        root_res = probe.call_tool("feedstock_get_ingest_work_root", {}, req_id=51)
+        root_data = M.expect_local_work_root(
+            root_res, label="容器 MCP ingest work_root", req_id=51, expected_root=connector_data,
+            forbidden=[alice_pat, connector_credential],
+        )
+        capture("mcp:tool-ingest-work-root", root_res.text)
+        expect_eq(audit_total(), audit_before_local, "本地 guide/root 工具不应调用中心（审计总数应不变）")
+        conn_env_raw = run(["docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", conn_cid_mcp], check=False).stdout
+        expect(f"FEEDSTOCK_CONNECTOR_WORK_ROOT={connector_data}" in conn_env_raw.splitlines(),
+               "容器 FEEDSTOCK_CONNECTOR_WORK_ROOT 应等于宿主数据目录")
+        expect(str(root_data.get("work_root")) != "/data", "MCP 工作根不得返回容器内 /data")
         # PAT 缺失：/mcp 503、mcp config 退出 2 并提示 setup；恢复后正常。
         pat_bytes = connector_pat.read_bytes()
         pat_mode = H.mode_of(connector_pat)
@@ -1031,25 +1180,6 @@ def main() -> int:
             "pat_lifecycle": {"missing_503": True, "rotation_immediate": True, "config_exit_2": True},
         })
         ok("本地 MCP 端点（HTTP 回环/Host 白名单/认证/Origin/方法/媒体类型/协议版本/旧 HTTPS 404/仅回环/PAT 生命周期）通过")
-
-        # 控制入口 ingest 帮助委托给 agent 接入工具；工具帮助说明 /data 与 .ingest-tmp 复制改写，
-        # 不再描述宿主只读挂载或 --direct。
-        ingest_help = run(["bash", str(connector_install / "connector.sh"), "ingest", "--help"], env=conn_env(), check=False)
-        capture_proc("connector:ingest-help", ingest_help)
-        assert_rc(ingest_help, 0, "connector.sh ingest --help")
-        ihelp = (ingest_help.stdout or "") + (ingest_help.stderr or "")
-        for token in ("--request", "feedstock-connector-ingest", "--home"):
-            expect(token in ihelp, f"控制入口 ingest --help 缺少 {token!r}")
-        expect("只读挂载" not in ihelp and "--direct" not in ihelp,
-               "控制入口 ingest --help 不应描述宿主只读挂载或 --direct")
-        agent_help = run(["feedstock-connector-ingest", "--help"], env=conn_env(), check=False)
-        capture_proc("connector:ingest-agent-help", agent_help)
-        assert_rc(agent_help, 0, "feedstock-connector-ingest --help")
-        ahelp = (agent_help.stdout or "") + (agent_help.stderr or "")
-        for token in (".ingest-tmp", "容器", "任务"):
-            expect(token in ahelp, f"feedstock-connector-ingest --help 缺少 {token!r}")
-        expect("只读挂载" not in ahelp and "--direct" not in ahelp,
-               "agent ingest --help 不应描述宿主只读挂载或 --direct")
 
         fixture = connector_data / "fixture" / "hello.txt"
         fixture.parent.mkdir(parents=True, exist_ok=True)
@@ -1126,8 +1256,43 @@ def main() -> int:
         os.chmod(request_path, 0o600)
         request_bytes_before = request_path.read_bytes()
         ingest_root = connector_data / ".ingest-tmp"
-        ingest = run_cli(["ingest", "--request", str(request_path)], label="connector:cli-ingest", timeout=300)
-        assert_rc(ingest, 0, "全局 CLI ingest")
+        # validate（可选 --work-root 语义）：不传工作根时 /data 视图仅给非阻断提示；传容器工作根时映射到宿主
+        # 数据目录并核对 hash；错误 /data hash 阻断且不创建 .ingest-tmp；原请求不变。
+        val_no_root = run_agent(["validate", "--request", str(request_path)],
+                                label="agent:validate-no-root", cwd=cwd_elsewhere)
+        assert_rc(val_no_root, 0, "agent validate（不传工作根）")
+        vnr_out = (val_no_root.stdout or "") + "\n" + (val_no_root.stderr or "")
+        expect("[OK]" in vnr_out and "[INFO]" in vnr_out and "容器视图路径" in vnr_out,
+               "validate 不传工作根时应对 /data 视图路径给非阻断提示并退出 0")
+        expect(not ingest_root.exists(), "validate 不应创建 .ingest-tmp")
+        assert_agent_output_clean("agent:validate-no-root", val_no_root)
+        val_root = run_agent(["--work-root", str(connector_data), "validate", "--request", str(request_path)],
+                             label="agent:validate-with-root", cwd=cwd_elsewhere)
+        assert_rc(val_root, 0, "agent validate（容器工作根）")
+        vr_out = (val_root.stdout or "") + "\n" + (val_root.stderr or "")
+        expect("[OK]" in vr_out and "5 个文件的 content_hash 与本地文件一致" in vr_out,
+               "validate 传容器工作根时应映射 /data 并核对全部 5 个文件 hash")
+        expect("容器视图路径" not in vr_out, "validate 传工作根后不应再有未核对提示")
+        expect(not ingest_root.exists(), "validate 不应创建 .ingest-tmp")
+        assert_agent_output_clean("agent:validate-with-root", val_root)
+        bad_req = work / "ingest-request-bad-data-hash.json"
+        bad_req_obj = json.loads(request_path.read_text(encoding="utf-8"))
+        bad_req_obj["files"][0]["content_hash"] = "0" * 64
+        bad_req.write_text(json.dumps(bad_req_obj, ensure_ascii=False), encoding="utf-8")
+        os.chmod(bad_req, 0o600)
+        val_bad = run_agent(["--work-root", str(connector_data), "validate", "--request", str(bad_req)],
+                            label="agent:validate-bad-data-hash", cwd=cwd_elsewhere)
+        assert_rc(val_bad, 1, "agent validate（/data 视图坏 hash）应退出 1")
+        vb_out = (val_bad.stdout or "") + "\n" + (val_bad.stderr or "")
+        expect("content_hash" in vb_out and "不符" in vb_out, "validate 应报告 /data 映射后的 content_hash 不符")
+        expect(not ingest_root.exists(), "validate 失败不应创建 .ingest-tmp")
+        expect_eq(request_path.read_bytes(), request_bytes_before, "validate 不应修改原始请求文件")
+        assert_agent_output_clean("agent:validate-bad-data-hash", val_bad)
+        # ingest 必须 --work-root；自动预检通过后按容器语义复制宿主文件到 .ingest-tmp 并改写，/data 路径保持不变。
+        ingest = run_agent(["--work-root", str(connector_data), "ingest", "--request", str(request_path)],
+                           label="agent:ingest", cwd=cwd_elsewhere, timeout=300)
+        assert_rc(ingest, 0, "agent ingest")
+        assert_agent_output_clean("agent:ingest", ingest)
         ingest_out = (ingest.stdout or "") + "\n" + (ingest.stderr or "")
         ingest_json = last_json_line(ingest.stdout)
         expect_eq(ingest_json.get("status"), "created", "ingest status")
@@ -1180,7 +1345,7 @@ def main() -> int:
         fetch_and_download("dup-b.txt", dup_b.read_bytes(), dup_b_hash, "dup-b")
         ok("容器 ingest（/data + 宿主绝对/相对 + 多文件/重名）、.ingest-tmp 清理、无 storage/locks 与直连取数通过")
 
-        log("验证 MCP 三工具（真实中心）：搜索/详情/访问申请错误映射、溯源字段、日志脱敏")
+        log("验证 MCP 五工具（3 中心真实调用 + 2 本地只读）：搜索/详情/访问申请错误映射、指南/工作根最小包络、溯源字段、日志脱敏")
         mcp_forbidden = [
             alice_pat, connector_credential, fixture_marker, host_marker, rel_marker,
             dup_a_marker, dup_b_marker, mcp_q_token, mcp_purpose_token,
@@ -1274,11 +1439,13 @@ def main() -> int:
         # 日志：仅安全元数据；不得出现 PAT/凭据/q/tags/purpose/请求体/原文/查询词 uniq_tag。
         mcp_logs = capture_connector_logs("connector:mcp-logs")
         for needle in ('"/mcp"', "request completed", "mcp tool call", "feedstock_search_projects",
-                       "feedstock_get_project", "feedstock_request_access"):
+                       "feedstock_get_project", "feedstock_request_access",
+                       "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"):
             expect(needle in mcp_logs, f"容器连接器日志缺少 MCP 安全元数据 {needle!r}")
         for forbidden in (alice_pat, connector_credential, fixture_marker, host_marker, rel_marker,
                           dup_a_marker, dup_b_marker, mcp_q_token, mcp_tag_token, mcp_purpose_token,
-                          uniq_tag, "Authorization", "Bearer ", "jsonrpc", "purpose"):
+                          uniq_tag, str(connector_data), "本指南由", "feedstock 数据接入指南",
+                          "Authorization", "Bearer ", "jsonrpc", "purpose"):
             expect(forbidden not in mcp_logs, f"容器连接器日志命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
         mcp_report.update({
             "search_ok": True,
@@ -1288,6 +1455,15 @@ def main() -> int:
             "errors": {"not_found": "resource.not_found", "self_request": e_self.get("code"),
                        "manage_grants": "mcp.invalid_arguments"},
             "request_access_pending": "covered_by_e2e_installers_two_user_l2_flow",
+            "local_tools": {
+                "guide_equals_agentguide": True,
+                "guide_has_no_structured_content": True,
+                "work_root": str(connector_data),
+                "work_root_is_host_data_dir": True,
+                "work_root_not_container_data": True,
+                "container_env_work_root": True,
+                "no_center_calls": True,
+            },
             "logs_no_sensitive": True,
         })
         ok("MCP 搜索/详情/访问申请错误映射、溯源字段与日志脱敏通过")
@@ -1434,17 +1610,19 @@ def main() -> int:
         })
         ok("容器 mcp config（--client 可直接粘贴并驱动 /mcp、--json 字段/离线/--home/人读敏感提示/未 setup）通过")
 
-        log("验证宿主侧 download（Go 直连取数/原子落盘，不创建已退役的 .download-tmp；六字段、覆盖/目录/错误文件/未运行）")
+        log("验证宿主侧 agent CLI download（--work-root 直连取数/原子落盘，不创建已退役的 .download-tmp；六字段、覆盖/目录/错误文件/未运行）")
         dl_dir = work / "downloads"
         target = dl_dir / "nested" / "host-download.md"
         expect(not target.parent.exists(), "下载前父目录不应存在（验证父目录由宿主创建）")
-        base_args = ["download", "--project-id", project_id, "--file-id", host_file_id]
+        base_args = ["download", "--work-root", str(connector_data), "--project-id", project_id,
+                     "--file-id", host_file_id]
         download_root = connector_data / ".download-tmp"
         data_before_dl = data_marker(connector_install, [
             "data/connector.json", "data/secrets/pat.txt", f"data/storage/blobs/sha256/{host_hash}",
         ])
-        dl = run_cli([*base_args, "--out", str(target), "--json"], label="connector:download-json", timeout=180)
+        dl = run_agent([*base_args, "--out", str(target), "--json"], label="agent:download-json", timeout=180)
         assert_rc(dl, 0, "宿主侧 download --json 退出码")
+        assert_agent_output_clean("agent:download-json", dl)
         expect_eq((dl.stderr or "").strip(), "", "宿主侧 download --json stderr 应为空")
         ddata = json.loads((dl.stdout or "").strip())
         expect_eq(list(ddata.keys()), DOWNLOAD_JSON_FIELDS, "宿主侧 download --json 字段/顺序")
@@ -1472,8 +1650,9 @@ def main() -> int:
         # 已存在且未 --force：失败、保留旧目标、.download-tmp 清理。
         stale = b"stale-target-should-not-be-overwritten\n"
         target.write_bytes(stale)
-        dl_exists = run_cli([*base_args, "--out", str(target)], label="connector:download-exists", timeout=180)
+        dl_exists = run_agent([*base_args, "--out", str(target)], label="agent:download-exists", timeout=180)
         assert_rc(dl_exists, 1, "宿主侧 download 目标已存在退出码")
+        assert_agent_output_clean("agent:download-exists", dl_exists)
         expect_eq((dl_exists.stdout or "").strip(), "", "宿主侧 download 目标已存在时 stdout 应为空")
         ex_err = dl_exists.stderr or ""
         expect("目标文件已存在" in ex_err and "--force" in ex_err, "已存在诊断应说明目标已存在与 --force")
@@ -1482,10 +1661,11 @@ def main() -> int:
         expect(not download_root.exists(), "失败后不应创建 .download-tmp")
 
         # --force 覆盖并恢复正确内容。
-        dl_force = run_cli(
-            [*base_args, "--out", str(target), "--force", "--json"], label="connector:download-force", timeout=180
+        dl_force = run_agent(
+            [*base_args, "--out", str(target), "--force", "--json"], label="agent:download-force", timeout=180
         )
         assert_rc(dl_force, 0, "宿主侧 download --force 退出码")
+        assert_agent_output_clean("agent:download-force", dl_force)
         fdata = json.loads((dl_force.stdout or "").strip())
         expect_eq(fdata.get("sha256"), host_hash, "宿主侧 download --force sha256")
         expect_eq(target.read_bytes(), host_bytes, "宿主侧 download --force 应恢复正确内容")
@@ -1494,8 +1674,9 @@ def main() -> int:
         # 目标为目录。
         dtarget = dl_dir / "a-directory"
         dtarget.mkdir(parents=True, exist_ok=True)
-        dl_dir_proc = run_cli([*base_args, "--out", str(dtarget)], label="connector:download-directory", timeout=180)
+        dl_dir_proc = run_agent([*base_args, "--out", str(dtarget)], label="agent:download-directory", timeout=180)
         assert_rc(dl_dir_proc, 1, "宿主侧 download 目标为目录退出码")
+        assert_agent_output_clean("agent:download-directory", dl_dir_proc)
         expect("目录" in (dl_dir_proc.stderr or ""), "宿主侧 download 目标为目录诊断应说明目录")
         expect(dtarget.is_dir(), "宿主侧 download 目标为目录失败后不应删除目录")
         expect(not download_root.exists(), "目录失败后不应创建 .download-tmp")
@@ -1503,24 +1684,45 @@ def main() -> int:
         # 错误文件 ID：中心错误映射、不写目标、不回显 ID、.download-tmp 清理。
         wrong_fid = str(uuid.uuid4())
         target_w = dl_dir / "wrong.md"
-        dl_wrong = run_cli(
-            ["download", "--project-id", project_id, "--file-id", wrong_fid, "--out", str(target_w), "--json"],
-            label="connector:download-wrong-file", timeout=180,
+        dl_wrong = run_agent(
+            ["download", "--work-root", str(connector_data), "--project-id", project_id,
+             "--file-id", wrong_fid, "--out", str(target_w), "--json"],
+            label="agent:download-wrong-file", timeout=180,
         )
         assert_rc(dl_wrong, 1, "宿主侧 download 错误文件退出码")
+        assert_agent_output_clean("agent:download-wrong-file", dl_wrong)
         wout = (dl_wrong.stdout or "") + (dl_wrong.stderr or "")
         expect("resource.not_found" in wout, "宿主侧 download 错误文件应透传 resource.not_found")
         expect(wrong_fid not in wout, "宿主侧 download 错误输出不应回显 file_id")
         expect(not target_w.exists(), "宿主侧 download 错误文件不应创建目标")
         expect(not download_root.exists(), "错误文件后不应创建 .download-tmp")
 
+        # 工作根不可用：退出 2、通用实例不可用投影、不回显工作根路径、不创建目标。
+        missing_root = work / f"no-such-download-root-{uuid.uuid4().hex[:8]}"
+        target_mr = dl_dir / "missing-root.md"
+        dl_bad_root = run_agent(
+            ["download", "--work-root", str(missing_root), "--project-id", project_id,
+             "--file-id", host_file_id, "--out", str(target_mr), "--json"],
+            label="agent:download-missing-root", timeout=180,
+        )
+        assert_rc(dl_bad_root, 2, "宿主侧 download 工作根不可用退出码")
+        mrout = (dl_bad_root.stdout or "") + (dl_bad_root.stderr or "")
+        expect("当前实例不可用" in mrout and "运维" in mrout,
+               "工作根不可用时 download 应投影为当前实例不可用并交由运维处理")
+        expect(str(missing_root) not in mrout and "no-such-download-root" not in mrout,
+               "工作根不可用时 download 不应回显工作根路径")
+        expect(not target_mr.exists(), "工作根不可用时 download 不应创建目标")
+        assert_agent_output_clean("agent:download-missing-root", dl_bad_root, root=missing_root)
+        expect(not download_root.exists(), "工作根不可用后不应创建 .download-tmp")
+
         # 连接器未运行：退出 1 + 交由运维处理提示（不给出运维命令）；启动后 MCP/中心检索仍可用。
         dl_stop = run_cli(["stop"], label="connector:download-stop", timeout=180)
         assert_rc(dl_stop, 0, "download 前 stop 退出码")
         wait_cli_state(install_dir=connector_install, want_state="stopped", want_online=False)
         target_s = dl_dir / "stopped.md"
-        dl_stopped = run_cli([*base_args, "--out", str(target_s), "--json"], label="connector:download-stopped", timeout=180)
+        dl_stopped = run_agent([*base_args, "--out", str(target_s), "--json"], label="agent:download-stopped", timeout=180)
         assert_rc(dl_stopped, 1, "连接器未运行时 download 退出码")
+        assert_agent_output_clean("agent:download-stopped", dl_stopped)
         sout = (dl_stopped.stdout or "") + (dl_stopped.stderr or "")
         expect(("连接器" in sout and "运维" in sout) or "无法连接中心服务" in sout,
                "连接器未运行诊断应说明原因并交由运维处理")
@@ -1544,7 +1746,7 @@ def main() -> int:
         expect(any(it.get("project_id") == project_id for it in ((sra.data or {}).get("items") or [])),
                "下载后中心检索仍应命中项目")
         download_report.update({
-            "method": "feedstock-connector download（宿主侧 Go 工具；容器安装实例）",
+            "method": "feedstock-connector-agent --work-root download（宿主侧 agent CLI；容器安装实例）",
             "json_fields": DOWNLOAD_JSON_FIELDS,
             "path_is_host_target": True,
             "bytes": len(host_bytes),
@@ -1558,7 +1760,7 @@ def main() -> int:
             "stopped_connector_fails_with_start_hint": True,
             "mcp_and_center_search_after_download": True,
         })
-        ok("宿主侧 download（Go 直连取数/原子落盘、无 .download-tmp、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
+        ok("宿主侧 agent CLI download（--work-root 直连取数/原子落盘、无 .download-tmp、覆盖/目录/错误/未运行）与下载后 MCP/检索通过")
 
         log("验证容器宿主侧 ca download/ca trust（不调用 Docker、连接器停止时可用、不修改系统信任）")
         ca_dir = work / "ca-cli"
@@ -1743,11 +1945,20 @@ def main() -> int:
         M.expect_mcp_initialize(mcp_probe(alice_pat, label="ca 后"), mcp_spec, label="ca 测试后", req_id=27)
         ok("容器宿主侧 ca download/ca trust（实例/中心、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1+手工命令、容器未启动）通过")
 
-        log("升级路径：同目录重跑安装器并验证 data/ 保留、自定义 MCP 端口保留与旧 skills/.download-tmp 清理")
+        log("升级路径：同目录重跑安装器并验证 data/ 保留、自定义 MCP 端口保留与旧 skills/.download-tmp/旧 agent 工具清理")
         for rel in ("skills/legacy", "data/skills/legacy", "data/.download-tmp/legacy"):
             d = connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
             (d / "LEGACY.txt").write_text("legacy artifact\n", encoding="utf-8")
+        # 预置可确认归属（--version 前缀匹配）的旧 agent 工具；升级应清理，不保留旧命令入口。
+        for old_bin in OLD_CONNECTOR_BINS:
+            lp = cli_dir / old_bin
+            lp.write_text(f"#!/bin/sh\necho '{old_bin} 0.1.0-legacy'\n", encoding="utf-8")
+            os.chmod(lp, 0o755)
+        for helper in ("connector-control.sh", "connector-ca-trust.sh", "connector-cli.sh"):
+            hp = connector_install / helper
+            hp.write_text("#!/bin/sh\n# legacy helper\n", encoding="utf-8")
+            os.chmod(hp, 0o755)
         upgrade_rels = [
             "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt", "data/secrets/tls.crt",
             f"data/storage/blobs/sha256/{fixture_hash}", f"data/storage/blobs/sha256/{host_hash}",
@@ -1790,6 +2001,10 @@ def main() -> int:
                "升级后 .ingest-tmp 不应残留任务目录")
         expect(not (connector_data / ".download-tmp").exists(),
                "升级后旧 data/.download-tmp 残留应清理（宿主侧 Go 下载不再使用该目录）")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (cli_dir / old_bin).exists(), f"升级后旧 agent 工具残留应清理: {old_bin}")
+        for helper in ("connector-control.sh", "connector-ca-trust.sh", "connector-cli.sh"):
+            expect(not (connector_install / helper).exists(), f"升级后旧 helper 残留应清理: {helper}")
         cfg_up = json.loads(connector_config.read_text(encoding="utf-8"))
         expect_eq(cfg_up.get("mcp_listen_port"), args.mcp_port, "升级后 connector.json mcp_listen_port 应保留自定义端口")
         # 升级后 MCP 随新连接器容器恢复：initialize/tools/list/search。
@@ -1841,8 +2056,10 @@ def main() -> int:
         ):
             expect((connector_install / rel).exists(), f"默认卸载应保留 {rel}")
         expect(cli_path.is_file(), "指针指向其他实例时默认卸载不应删除全局 CLI")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
-            expect((cli_dir / tool).is_file(), f"指针指向其他实例时默认卸载不应删除 agent 工具 {tool}")
+        for tool in ("feedstock-connector", "feedstock-connector-agent"):
+            expect((cli_dir / tool).is_file(), f"指针指向其他实例时默认卸载不应删除 CLI/agent 入口 {tool}")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (cli_dir / old_bin).exists(), f"升级安装后不应再出现旧 agent 工具 {old_bin}")
         expect_eq(pointer_path.read_text(encoding="utf-8").strip(), str(other_dir),
                   "指针指向其他实例时默认卸载不应删除/修改当前指针")
         expect_eq(container_id(connector_project, "connector"), "", "卸载应停止并移除连接器容器")
@@ -1899,8 +2116,10 @@ def main() -> int:
         expect("数据目录已删除" in pout, "--purge-data 卸载输出应说明数据删除")
         expect(not connector_install.exists(), "卸载 --purge-data 后安装目录应移除")
         expect(not cli_path.exists(), "指针指向自身卸载后应移除全局 CLI")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
-            expect(not (cli_dir / tool).exists(), f"指针指向自身卸载后应移除 agent 工具 {tool}")
+        for tool in ("feedstock-connector", "feedstock-connector-agent"):
+            expect(not (cli_dir / tool).exists(), f"指针指向自身卸载后应移除 CLI/agent 入口 {tool}")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (cli_dir / old_bin).exists(), f"卸载后不应残留旧 agent 工具 {old_bin}")
         expect(not pointer_path.exists(), "指针指向自身卸载后应移除当前指针")
         expect(other_dir.is_dir(), "卸载不应删除其他实例目录")
         expect_eq(container_id(connector_project, "connector"), "", "彻底卸载后不应残留连接器容器")
@@ -1945,6 +2164,25 @@ def main() -> int:
               f"{sum(len(v) for v in secrets.values())} 条已知秘密 / "
               f"{len(H.TOKEN_PATTERNS)} 类兜底模式 → 0 命中", flush=True)
         ok("敏感扫描通过（输出/日志/安装信息无秘密）")
+
+        # agent CLI 输出自身凭据/配置/秘密路径/旧命令/旧二进制泄漏扫描（覆盖全部 agent CLI 调用输出）。
+        agent_total = len(agent_captures)
+        agent_bad: list[str] = []
+        for label, text in agent_captures:
+            # 捕获首行是测试命令（含 --work-root 参数），自身凭据/路径检查只看命令输出部分。
+            body = text.split("\n", 1)[1] if text.startswith("$ ") and "\n" in text else text
+            if AGENT_OWN_FORBIDDEN_RE.search(body):
+                agent_bad.append(label + ":own-credential-pattern")
+            for p in agent_forbidden_paths():
+                if p in body:
+                    agent_bad.append(label + ":work-root-or-secret-path")
+            acounts = H.scan_text(body, secrets, H.PATTERNS_DEFAULT)
+            if acounts:
+                agent_bad.append(label + ":" + ",".join(sorted(acounts)))
+        expect(agent_total >= 10, f"agent CLI 输出扫描目标数量不足（{agent_total}）")
+        expect(not agent_bad, f"agent CLI 输出命中自身凭据/配置/旧命令/已知秘密: {sorted(set(agent_bad))[:8]}")
+        print(f"  agent CLI: {agent_total} 段输出 → 自身凭据/配置/旧命令/已知秘密 0 命中", flush=True)
+        ok("agent CLI 输出自身凭据边界扫描通过")
 
         print(f"  MCP: endpoint={mcp_report.get('endpoint')} tools={mcp_report.get('tools')} "
               f"https_endpoint={mcp_report.get('https_endpoint')} loopback_only={mcp_report.get('loopback_only')} "

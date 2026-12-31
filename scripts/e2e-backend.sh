@@ -14,11 +14,13 @@
 #   --keep-connector 结束后保留连接器进程（默认停止）。
 #
 # 连接器使用 Go 两二进制：构建 scripts/build-connector-binaries.sh → tmp/connector-binaries/；
-# backend.py 以 `feedstock-connector serve --config <connector.json>` 启动连接器，
-# 以 `feedstock-connector-agent --work-root <数据目录> ...` 执行预检/接入/下载。
+# backend.py 以 `feedstock-connector serve --config <connector-data>/connector.json` 启动连接器
+# （工作根 = tmp/e2e/connector-data，含 connector.json 与 secrets/pat.txt），
+# 以 `feedstock-connector-agent --work-root <工作根> ...` 执行预检/接入/下载。
 #
 # 退出码：0 全绿；1 存在失败用例；2 结构性失败/前置不满足。
-# 产物：tmp/e2e/{e2e-state.json,connector.json,connector.log,scan-secrets.json,report.json,logscan.json}。
+# 产物：tmp/e2e/{e2e-state.json,connector-data/{connector.json,secrets/pat.txt},connector.log,
+#        agent-cli-output.log,scan-secrets.json,report.json,logscan.json}。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

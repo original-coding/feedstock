@@ -2,7 +2,7 @@
 """feedstock 演示环境种子数据脚本。
 
 前置：`scripts/demo-up.sh` 已启动 Compose 栈、生成证书，并准备好 Go 连接器运行时
-（开发工作区为 `tmp/connector-binaries/` 三二进制 + 最小运行镜像；独立部署为快照 Dockerfile
+（开发工作区为 `tmp/connector-binaries/` 两二进制 + 最小运行镜像；独立部署为快照 Dockerfile
 构建的连接器镜像）。
 本脚本只通过公开 API + 连接器本机接入接口工作，不直接改数据库：
   1. 初始化 admin、创建演示用户/用户组/连接器/PAT（固定演示密码）；
@@ -552,7 +552,7 @@ def resolve_connector_runtime(repo_root: Path) -> dict:
 
     返回：
       - binaries：{"mode": "binaries", "bin_dir": Path, "server": Path, "runtime_image": str}
-        开发工作区路径：Go 三二进制挂载进最小运行镜像（host 网络）；
+        开发工作区路径：Go 两二进制挂载进最小运行镜像（host 网络）；
       - image：{"mode": "image", "image": str}
         独立部署路径：快照内 docker/connector.Dockerfile 构建的连接器镜像（不要求宿主机 Go/Node）。
     """
@@ -577,7 +577,7 @@ def resolve_connector_runtime(repo_root: Path) -> dict:
         server = bin_dir / "feedstock-connector"
         if not server.is_file() or not os.access(server, os.X_OK):
             raise RuntimeError(
-                f"未找到连接器 Go 主二进制 {server}；请先执行 bash scripts/demo-up.sh（会自动构建连接器三二进制）"
+                f"未找到连接器 Go 主二进制 {server}；请先执行 bash scripts/demo-up.sh（会自动构建连接器两二进制）"
             )
         runtime_image = os.environ.get("DEMO_CONNECTOR_RUNTIME_IMAGE", "").strip() or "debian:bookworm-slim"
         return {"mode": "binaries", "bin_dir": bin_dir, "server": server, "runtime_image": runtime_image}
@@ -739,10 +739,10 @@ def main(argv: list[str]) -> int:
     # e2e_common 使用模块级 CA_CERT；让 connector_http/connector_download 使用当前证书。
     ec.CA_CERT = ca_cert
 
-    # 连接器运行时：开发工作区为 Go 三二进制 + 最小运行镜像，独立部署为快照 Dockerfile 构建的镜像。
+    # 连接器运行时：开发工作区为 Go 两二进制 + 最小运行镜像，独立部署为快照 Dockerfile 构建的镜像。
     connector_runtime = resolve_connector_runtime(repo_root)
     if connector_runtime["mode"] == "binaries":
-        log(f"演示连接器运行时: Go 三二进制 {connector_runtime['bin_dir']}（运行镜像 {connector_runtime['runtime_image']}）")
+        log(f"演示连接器运行时: Go 两二进制 {connector_runtime['bin_dir']}（运行镜像 {connector_runtime['runtime_image']}）")
     else:
         log(f"演示连接器运行时: 连接器镜像 {connector_runtime['image']}")
 
@@ -1269,7 +1269,7 @@ def main(argv: list[str]) -> int:
 
     if connector_runtime["mode"] == "binaries":
         runtime_summary = (
-            f"Go 三二进制 `{connector_runtime['bin_dir']}`"
+            f"Go 两二进制 `{connector_runtime['bin_dir']}`"
             f"（运行镜像 `{connector_runtime['runtime_image']}`）"
         )
     else:

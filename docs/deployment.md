@@ -2,7 +2,7 @@
 
 > 适用版本：当前版本 · Go 连接器两二进制交付
 > 范围：Docker Compose 本地/验收环境（中心 + embedding + PostgreSQL）、中心 Linux 离线镜像安装/更新包（中心/连接器容器化与持久化数据目录）、部署 CA/连接器证书签发、连接器终端 `setup`、Go 两二进制最小交付包（Linux 容器/独立包与 Windows 安装包）、连接器全局 CLI `feedstock-connector` 与实例控制入口、`health` 健康探测、连接器内嵌本地 MCP（5 工具）、`mcp config`、宿主机 agent CLI `feedstock-connector-agent`（`guide`/`validate`/`ingest`/`download`，仅 `--work-root` 选择实例）与唯一 agent 接入指南、TLS 证书、验收脚本与运维注意事项。
-> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[本地 MCP 使用指南](mcp.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)、[ADR-0016 本地 MCP 五工具与 agent CLI](adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)/[ADR-0014](adr/0014-agent-cli-boundary.md)/[ADR-0015](adr/0015-connector-binary-delivery.md) 中关于三工具/旧 agent 工具/三二进制的相关决策）。
+> 相关文档：[当前业务规则](current.md)、[平台设计](design/systems/platform.md)、[功能验收方式](design/acceptance.md)、[中心 Linux 安装](center-install.md)、[连接器终端配置](connector-setup.md)、[连接器实现说明](connector.md)、[本地 MCP 使用指南](mcp.md)、[Windows 连接器人工验收](windows-connector-acceptance.md)、[语义召回设计](design/semantic-recall.md)、[ADR-0007 部署与验收范围](adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0009 描述符多向量与加权 RRF](adr/0009-descriptor-multivector-rrf-recall.md)、[ADR-0011 部署 CA 与连接器证书签发](adr/0011-deployment-ca-and-connector-enrollment.md)、[ADR-0016 本地 MCP 五工具与 agent CLI](adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0013](adr/0013-connector-hosted-local-mcp.md)/[ADR-0014](adr/0014-agent-cli-boundary.md)/[ADR-0015](adr/0015-connector-binary-delivery.md) 中关于三工具/旧 agent 工具/三二进制→两二进制的相关决策）。
 
 本文面向在 **Linux 本机** 复现完整验收的部署/验收人。MVP 不提供 Kubernetes、高可用、备份恢复与自动数据清理；2026-12-30 三设备验收覆盖的是当时交付的 Windows 安装包（Node 内置运行时实现）的安装、CA 信任、接入与跨节点取数主链路及 TLS 数据链路；当前 Go 两二进制 Windows 包的实机安装/CA 信任/接入/取数，以及其余 Windows 人工清单项（含 `ca` 命令、托盘、PATH/ACL、旧 Node 同目录升级、卸载等）、Linux 真实 root/免密 sudo 的系统信任自动写入成功路径与 NAT/复杂网络验收未完成（见第 13 节）。
 
@@ -463,21 +463,21 @@ bash scripts/e2e-backend.sh --fresh    # 先 dev-down --volumes --purge 再 dev-
 ```
 
 - 入口：`tests/e2e/backend.py`（Python 3 标准库；`ssl` 信任 `tmp/certs/ca.crt`）；`tests/e2e/e2e_common.py` 为公共工具，`tests/e2e/logscan.py` 为日志扫描，`tests/e2e/mint_pat.py` 供打包冒烟签发临时 PAT。
-- 使用真实 Compose 栈、真实 PostgreSQL、真实 embedding（`BAAI/bge-small-zh-v1.5`）与真实连接器（Go 两二进制；`scripts/e2e-backend.sh` 调用 `scripts/build-connector-binaries.sh` 构建到 `tmp/connector-binaries/`，以 `feedstock-connector serve --config` 启动，通过临时工作根 `connector.json` + `secrets/pat.txt` 调用 `feedstock-connector-agent --work-root <数据目录> validate|ingest --request ...` 执行接入/下载；不使用旧 `--config`/`--pat`/`FEEDSTOCK_PAT` 直跑参数）。
+- 使用真实 Compose 栈、真实 PostgreSQL、真实 embedding（`BAAI/bge-small-zh-v1.5`）与真实连接器（Go 两二进制；`scripts/e2e-backend.sh` 调用 `scripts/build-connector-binaries.sh` 构建到 `tmp/connector-binaries/`，以 `feedstock-connector serve --config` 启动，通过工作根 `tmp/e2e/connector-data/`（`connector.json` + `secrets/pat.txt`）调用 `feedstock-connector-agent --work-root <工作根> validate|ingest|download ...` 执行预检、接入与下载（`admin` 账户使用独立工作根夹具）；agent CLI 输出另做自身凭据/配置泄漏扫描；不使用旧 `--config`/`--pat`/`FEEDSTOCK_PAT` 直跑参数）。
 - 覆盖范围：
   1. 初始 admin 登录/强制改密/密码策略/会话失效/重新登录/PKCE（access JWT claims、refresh 轮换、登出）、PAT 生命周期、登录失败审计；改密后当前与其他会话均失效、cookie 清除、旧会话不能 `/auth/me`、`/oauth/authorize`、取数；
   2. 用户/组/连接器/PAT（创建、权限边界、凭据重置/撤销、admin 保护）；
   3. 连接器启动、心跳、online、CORS 预检；
-  4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、CLI 接入、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级；失败后快照/文件/updated_at 与既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
+  4. 接入：created/unchanged/updated、移除/恢复（同一 `file_id` 与授权保留）、agent CLI `--work-root validate/ingest` 接入（含 `admin` 账户经独立工作根夹具提交）、agent CLI 预检阻断（业务凭据形态/坏 `content_hash`/未知字段/缺文件/缺 PAT：不提交、不触达连接器、无 `.ingest-tmp`、不回显匹配内容）、空列表/L3/L4/hash 不匹配/缺文件/重复 path/超 10 标签、凭据组合、非回环来源（主机 IP + 伪造转发头）、中心独立校验（结构/版本/算法/空列表/L3/L4/hash/密级变更/高于项目最高密级；失败后快照/文件/updated_at 与既有 active 授权及 `expires_at` 不变、bob 仍可取 ticket）、中心不可用 503 重试、连接器本地并发冲突、中心协议并发冲突；
   5. 第二项目 `研发知识库`（L1）、`管理员临时库`（admin 所有）、跨 owner/权限对比；
  6. 检索：无 q 排序、keyword/semantic/hybrid、snippet 截断、matched_by、过滤组合（connector_id/tag/classification/project_name/path/updated_from/to/access_status）、分页、非法参数 422、embedding 不可用 503 不静默降级、restricted/hidden 可见性矩阵（含 admin 对 hidden 描述符可见但取数 403、access_status=requestable）；8 通道加权 RRF、元数据词法/向量、`matched_files` 可空与查询参数（`top_k`/`candidate_k`/`rrf_k`/floors/组权重）由中心检索测试覆盖，E2E 保留上述检索回归与查询参数验证；
-  7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=192h`）；
+  7. 授权与取数：申请/待办/审批/拒绝/撤回/撤销（审批自由文本仅落 `decision_reason`，审计 reason 固定机器码）、组授权动态（离组即失效、重入恢复）、管理权（项目级管理权可管理普通授权/改摘要/标签、不可转授、不可改 discoverability、admin 强制撤销；文件级管理权只管理该文件授权、不可改文件摘要）、混合密级项目项目级 view/fetch_raw 422、批量同密级/跨 owner/`fetch_raw` 对 L1、admin 不能自授权/审批自己为受益人/不能读 L2 原文/持授权也不能读 hidden、owner 可取 hidden、ticket 签发/核销/一次性/重放/绑定/并发/过期（`CLOCK_OFFSET=6m`）/隐藏/撤权/停用、连接器离线（`CLOCK_OFFSET=8m` + 停连接器）、待审批 7 天过期（`CLOCK_OFFSET=192h`）；agent CLI `download` 成功/失败（六字段/字节与 SHA-256、已存在无 `--force`、`--force`、目录、错误文件、缺 PAT、无效工作根；不泄露自身凭据/配置）；
   8. 越权拒绝（未授权 L2、hidden、管理端点、越权改摘要）与审计范围（bob/alice/admin）、字段完整、无敏感、只读、无下载回执；
   9. 连接器离线/恢复、重启数据保留、时钟恢复；
   10. 停用/启用（PAT/session/access/refresh 失效、已发 ticket 失败、重新启用后授权恢复）、管理员重置密码与强制改密、admin 不可停用；
-  11. 日志敏感扫描（compose logs + 连接器日志 + 审计事件；仅输出类别/数量）；
-  12. 写出 `tmp/e2e/e2e-state.json`、`tmp/e2e/connector.json`、`tmp/e2e/scan-secrets.json`、`tmp/e2e/report.json`。
-- 产物与权限：`e2e-state.json`、`connector.json`、`scan-secrets.json` 均 `0600`；`e2e-state.json` 含**当前有效**密码/凭据（供 Web E2E 复用），仅限本机验收，勿提交/外传。E2E 结束时连接器被停止，时钟恢复 `0s`，bob 无 active `fetch_raw`、项目均为 `public`（供 Web 自行申请/验证）。
+  11. 日志/输出敏感扫描（compose logs + 连接器日志 + 审计事件 + agent CLI 输出汇总；含自身凭据/配置/旧命令泄漏检查；仅输出类别/数量）；
+  12. 写出 `tmp/e2e/e2e-state.json`、`tmp/e2e/connector-data/{connector.json,secrets/pat.txt}`、`tmp/e2e/scan-secrets.json`、`tmp/e2e/report.json`、`tmp/e2e/agent-cli-output.log`。
+- 产物与权限：`e2e-state.json`、`connector-data/connector.json`、`connector-data/secrets/pat.txt`、`scan-secrets.json`、`agent-cli-output.log` 均 `0600`（`secrets/` 目录 `0700`）；`e2e-state.json` 含**当前有效**密码/凭据（供 Web E2E 复用）与 `connector_config` 路径，仅限本机验收，勿提交/外传。E2E 结束时连接器被停止，时钟恢复 `0s`，bob 无 active `fetch_raw`、项目均为 `public`（供 Web 自行申请/验证）。
 - 离线自检：`python3 tests/e2e/backend.py --self-test`（校验快照 hash 固定向量、PKCE、脱敏、时间解析，不接触栈）。
 
 ### 8.3 Web E2E
@@ -528,7 +528,7 @@ cd web && npm run check                 # typecheck + 单测 + build
 # 本地 MCP/agent CLI：由连接器/agent Go 测试（src/internal/connector/mcp、instance、agentcli、agentguide）与部署实栈门禁覆盖
 
 # 部署与安装：中心离线镜像包 + 连接器独立包/容器包端到端
-bash scripts/e2e-installers.sh          # 先跑连接器分项测试（安装器/Windows 静态/包内容/中心信任）；再构建/复用中心离线镜像包，用独立项目 feedstock-eval-17、端口 9143/9644（MCP 9645）验证中心安装器 + 连接器独立包安装/升级/卸载、MCP HTTP 5 工具、agent CLI、CA 信任与 CLI ca
+bash scripts/e2e-installers.sh          # 先跑连接器分项测试（独立包安装器/容器安装器/Windows 静态/包内容/中心信任）；再构建/复用中心离线镜像包，用独立项目 feedstock-eval-17、端口 9143/9644（MCP 9645）验证中心安装器 + 连接器独立包安装/升级/卸载、MCP HTTP 5 工具（含本地指南/工作根）、agent CLI、CA 信任与 CLI ca
 bash scripts/e2e-offline-packages.sh    # 中心/连接器容器离线包：自动复用当前 HEAD 已有包/镜像；--rebuild 强制重建；覆盖中心离线安装（无 Node/外置 Web、嵌入 Web）与容器包安装/升级/卸载、工作根 env/ingest 任务临时目录、MCP HTTP 回环、CA 信任与 CLI ca
 bash scripts/install-center.sh --help   # 安装器全部参数与默认值
 bash scripts/package-center-offline.sh  # 中心离线镜像安装/更新包 → tmp/center-package-offline/（唯一交付包）
@@ -553,7 +553,8 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 - 所有服务日志写 stdout/stderr（Compose `json-file` 驱动），连接器日志为 JSON lines；不写请求体、Authorization/cookie、密码、PAT、连接器凭据、ticket 明文、原文内容、access/refresh token。
 - 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q` 与查询参数（也不记录响应内容）。
 - 日志扫描（`tests/e2e/logscan.py`）：
-  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
+  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、`tmp/e2e/agent-cli-output.log`（后端 E2E 采集的 agent CLI 输出，经 `--extra-log` 合并）、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
+  - 后端 E2E 另对 agent CLI 输出做自身凭据边界检查（不得出现 PAT/CA/`connector.json`/`secrets` 路径/旧参数/旧二进制或已知秘密；仅输出类别计数）；
  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
   - 兜底模式：`fspat_`/`fsc_`/`fst_` 前缀、通用 JWT 三段模式（`eyJ...`，不依赖已知字面量）、Web 阶段合成密码前缀（`NewPass-`/`ResetPass-`/`BlkPass-`）；
   - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数、来源与扫描类别/模式。

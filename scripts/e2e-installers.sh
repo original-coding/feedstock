@@ -12,12 +12,13 @@
 #                     端口 = 连接器端口 + 1，显式跳过宿主信任）→ Go 全局 CLI 驱动 status/start/stop/restart/
 #                     logs，agent CLI 接入/下载 → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
 #                     `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS /mcp 404/MCP 端口不
-#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心 + 2 本地只读）真实中心调用、无下载
+#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心真实调用 + 2 本地只读指南/
+#                     工作根）、无下载
 #                     工具、instructions 指引 feedstock 数据接入/agent CLI、日志无 q/purpose/tags/原文）→ `mcp config`
 #                     （HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/PAT 缺失/未 setup）、
 #                     `feedstock-connector-agent download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
 #                     退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→ MCP 端口占用启动失败与
-#                     恢复 → 升级与旧 skills/.download-tmp 残留清理（保留默认 MCP 端口；--trust-system-ca
+#                     恢复 → 升级与旧 skills/.download-tmp/旧 agent 工具/旧 helper 残留清理（保留默认 MCP 端口；--trust-system-ca
 #                     fake 失败不误报）→ 第二实例（bob，显式不同 MCP 端口）与 L2 申请（alice 经 MCP 申请
 #                     bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use → 卸载（保留数据、--purge-data、
 #                     其他实例保护）→ 中心同目录重跑（禁用签发，fake root 已信任）→ 组织 CA 切换（环境变量
@@ -386,6 +387,15 @@ connector_pkg_compatible() {
   return 0
 }
 
+# 包必须由当前 HEAD 构建（RELEASE-INFO.commit = HEAD），避免 Linux/Windows 来自不同提交
+# （例如连接器测试仅重建了 Linux 包，留下旧提交的 Windows zip）。
+connector_pkg_at_head() {
+  local commit head
+  commit="$(connector_pkg_commit "$1")"
+  head="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+  [ -n "$commit" ] && [ -n "$head" ] && [ "$commit" = "$head" ]
+}
+
 redact_test_tail() {
   sed -E \
     -e 's/fspat_[A-Za-z0-9_-]+/<redacted>/g' \
@@ -441,22 +451,38 @@ build_center_package() {
   ok "中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}"
 }
 
+# 当前 HEAD 对应的连接器发布版本（<应用版本>-<commit 前 9 位>）；用于精确定位连接器包，
+# 避免 tmp/connector-package 中遗留的旧提交包按字典序被误选。
+connector_release_version() {
+  local ver short
+  ver="$(git -C "$ROOT" show HEAD:src/cmd/feedstock-connector/VERSION 2>/dev/null | tr -d '\r\n' || true)"
+  short="$(git -C "$ROOT" rev-parse --short=9 HEAD 2>/dev/null || true)"
+  [ -n "$ver" ] && [ -n "$short" ] && printf '%s-%s\n' "$ver" "$short"
+}
+
 build_connector_package() {
-  local linux win
-  linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-  win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+  local linux win rel
+  rel="$(connector_release_version || true)"
+  if [ -n "$rel" ]; then
+    linux="$ROOT/tmp/connector-package/feedstock-connector-${rel}-linux-x86_64.tar.gz"
+    win="$ROOT/tmp/connector-package/feedstock-connector-${rel}-windows-x64.zip"
+  else
+    linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+    win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+  fi
   CONNECTOR_LINUX="$linux"
   CONNECTOR_WINDOWS="$win"
   if [ "$NO_BUILD" -eq 1 ]; then
     [ -s "$linux" ] && [ -s "$win" ] || die "--no-build 需要已有 tmp/connector-package/feedstock-connector-<发布版本>-linux-x86_64.tar.gz 与 feedstock-connector-<发布版本>-windows-x64.zip；请先运行 scripts/package-connector.sh"
     connector_pkg_compatible "$linux" || die "--no-build 复用的连接器包与当前 HEAD 的安装相关源码/文档不一致；请先运行 scripts/package-connector.sh 重新构建（或去掉 --no-build）"
-    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（与当前 HEAD 安装相关源码一致）"
+    connector_pkg_at_head "$linux" && connector_pkg_at_head "$win" || die "--no-build 复用的 Linux/Windows 连接器包必须都由当前 HEAD 构建（RELEASE-INFO.commit 与 HEAD 一致）；请先运行 scripts/package-connector.sh --rebuild"
+    log "复用连接器包: Linux=${linux#$ROOT/} Windows=${win#$ROOT/}（当前 HEAD，安装相关源码一致）"
     return 0
   fi
   local need_build=0
   if [ "$REBUILD_CONNECTOR" -eq 1 ] || [ ! -s "$linux" ] || [ ! -s "$win" ]; then
     need_build=1
-  elif ! connector_pkg_compatible "$linux"; then
+  elif ! connector_pkg_compatible "$linux" || ! connector_pkg_at_head "$linux" || ! connector_pkg_at_head "$win"; then
     need_build=1
   fi
   if [ "$need_build" -eq 1 ]; then
@@ -469,6 +495,17 @@ build_connector_package() {
       die "连接器包构建/校验失败: ${tail_txt}"
     fi
     ok "连接器包已构建"
+    # 首次构建前路径为空；构建完成后按当前 HEAD 的发布版本精确刷新产物路径。
+    rel="$(connector_release_version || true)"
+    if [ -n "$rel" ]; then
+      linux="$ROOT/tmp/connector-package/feedstock-connector-${rel}-linux-x86_64.tar.gz"
+      win="$ROOT/tmp/connector-package/feedstock-connector-${rel}-windows-x64.zip"
+    else
+      linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+      win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+    fi
+    CONNECTOR_LINUX="$linux"
+    CONNECTOR_WINDOWS="$win"
   else
     log "复用与当前 HEAD 安装相关源码/脚本一致的连接器包（RELEASE-INFO commit=$(connector_pkg_commit "$linux")）"
   fi

@@ -5,37 +5,41 @@
   1. 从中心离线镜像安装/更新包（scripts/package-center-offline.sh 产物）在独立目录/Compose 项目/端口/
      持久化工作目录安装中心；验证离线包内容（无源码/Node、无外置 web/dist、Web 已嵌入二进制）、健康、
      权限、证书 SAN、CA 指纹、公开 /api/v1/ca、初始密码、CA 私钥只读挂载。
-  2. 预检 Linux 独立包（顶层 9 文件：安装器/薄 connector.sh/三 Go 二进制/config.example.json/README.md/
-     RELEASE-INFO/SHA256SUMS，无 Node/源码/旧 helper）与 Windows 包（20 文件、PE/编码/SHA256SUMS/
-     RELEASE-INFO、薄转发模板）；从 Linux 独立包顶层 install-connector.sh 非交互安装到隔离安装目录
-     （独立 HOME/XDG/CLI 目录）：验证 app/bin 三二进制、data/、connector.sh 薄入口、install.env 布局、
-     Go 全局 CLI/agent 工具与当前指针；经 PATH 在任意目录调用全局 CLI 验证帮助/版本/status/info/
-     start/stop/restart/logs 与 online 三态（true/false/unknown）。
-  3. 经全局 CLI ingest L1 夹具（含宿主绝对 local_disk_path）→ 中心检索/详情 → fetch-ticket →
-     直连连接器下载并校验 SHA-256。
+  2. 预检 Linux 独立包（顶层 8 文件：安装器/薄 connector.sh/两 Go 二进制/config.example.json/README.md/
+     RELEASE-INFO/SHA256SUMS，无 Node/源码/旧 helper/旧二进制）与 Windows 包（19 文件、两 exe、PE/编码/
+     SHA256SUMS/RELEASE-INFO、薄转发模板）；从 Linux 独立包顶层 install-connector.sh 非交互安装到隔离安装
+     目录（独立 HOME/XDG/CLI 目录）：验证 app/bin 两二进制、data/、connector.sh 薄入口、install.env 布局、
+     Go 全局 CLI 与 agent CLI（feedstock-connector-agent）及当前指针；经 PATH 在任意目录调用全局 CLI 验证
+     帮助/版本/status/info/start/stop/restart/logs 与 online 三态（true/false/unknown）；验证 agent CLI
+     帮助/版本/guide 与 `--work-root` 用法边界、旧参数/旧二进制不可用。
+  3. 经 agent CLI `--work-root <数据目录> ingest` 提交 L1 夹具（含宿主绝对 local_disk_path；前置 validate
+     校验与预检阻断）→ 中心检索/详情 → fetch-ticket → 直连连接器下载并校验 SHA-256。
   4. 连接器内嵌本地 MCP 实栈：明文 HTTP 回环 `http://127.0.0.1:<mcp_port>/mcp` 的 initialize/tools/list
-     （与 spec/mcp 精确一致、三工具、无下载工具、instructions 指引 CLI 下载与 `ca trust`）、无/错 PAT 401、
-     Origin/方法/媒体类型/协议版本拒绝、Host 白名单（允许/缺失/其他/重复）、仅回环监听、旧 HTTPS `/mcp` 404、
-     MCP 端口不提供 `/v1/*`/`/health`；三工具真实中心调用（搜索/详情/访问申请与溯源、错误映射、
-     日志无 q/purpose/tags/原文）；MCP 端口占用启动失败与恢复。
+     （与 spec/mcp 精确一致、五工具=3 中心+2 本地只读、无下载工具、instructions 指引 feedstock 数据接入/
+     agent CLI）、本地 guide 原始 Markdown 与 root 最小 JSON（工作根= `<install>/data`，不调用中心）、
+     无/错 PAT 401、Origin/方法/媒体类型/协议版本拒绝、Host 白名单（允许/缺失/其他/重复）、仅回环监听、
+     旧 HTTPS `/mcp` 404、MCP 端口不提供 `/v1/*`/`/health`；三中心工具真实调用（搜索/详情/访问申请与溯源、
+     错误映射、日志无 q/purpose/tags/原文）；MCP 端口占用启动失败与恢复。
   5. 全局 CLI `mcp config`（HTTP 回环 URL；`--json` 9 字段与 CA 字段保留；`--client` 可直接粘贴的完整
      JSON，且用其 url/headers 实际调用 `/mcp`；--home 多实例、离线、旧配置缺 `mcp_listen_port` 时按
-     `listen_port + 1` 推导、非法 MCP 端口退出 2、PAT 缺失/未 setup）、`download`（真实取数、六字段、
-     字节/SHA-256、--force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）、`ca download`/`ca trust`
-     （实例 CA/中心获取、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败退出 1 与手工命令、
-     只落文件不改系统信任；fake root 与 fake sudo 隔离，不触碰宿主信任）；PAT 缺失/轮换对 `/mcp` 即时生效。
-  6. 第二实例（bob 所有，显式不同 MCP 端口）与实例选择、bob 的 L2 项目：alice 经 MCP 搜索/详情/申请
-     L2 原文，申请 pending 与审计/待办可见；同目录重跑独立安装器升级保留 data/、连接器身份与默认 MCP
-     端口、清理旧 skills/.download-tmp 残留、服务与 MCP 恢复；`--trust-system-ca` 在 fake root/fake sudo
-     下失败不误报。
+     `listen_port + 1` 推导、非法 MCP 端口退出 2、PAT 缺失/未 setup）、agent CLI `--work-root download`
+     （真实取数、六字段、字节/SHA-256、--force/已存在/目录/未运行/PAT 缺失、--json 与人读、无敏感输出）、
+     `ca download`/`ca trust`（实例 CA/中心获取、--out/--force/--json、非 TTY 退出 2、fake root 已信任/失败
+     退出 1 与手工命令、只落文件不改系统信任；fake root 与 fake sudo 隔离，不触碰宿主信任）；PAT 缺失/轮换
+     对 `/mcp` 即时生效。
+  6. 第二实例（bob 所有，显式不同 MCP 端口）与实例选择、bob 的 L2 项目（经 B 的工作根 agent CLI 提交）：
+     alice 经 MCP 搜索/详情/申请 L2 原文，申请 pending 与审计/待办可见；同目录重跑独立安装器升级保留
+     data/、连接器身份与默认 MCP 端口、清理旧 skills/.download-tmp 残留、服务与 MCP 恢复；
+     `--trust-system-ca` 在 fake root/fake sudo 下失败不误报。
   7. 卸载：非交互无 --yes 拒绝；默认保留 data/ 且不误删其他实例 CLI/指针；--purge-data --yes 彻底清理。
   8. 同目录重跑中心安装器（禁用签发）：验证持久化工作目录/数据保留、/ca 仍可用、
      不挂载 CA 私钥、签发返回 503 connector.certificate_unavailable。
   9. 切换组织 CA（org-ca）：验证 CA 切换、/ca、禁用签发拒绝、数据保留。
  10. 错误路径：安装端口占用（安装器）、CA 指纹不符（连接器 setup），要求明确退出码与脱敏诊断。
- 11. 敏感扫描：安装器/setup/CLI/ingest/download/MCP/卸载输出与日志、连接器 install.env 与日志、中心
-     install-info/install.env、center.sh 输出、容器日志、connector.json（允许自身连接器凭据）
-     不含密码/PAT/凭据/ticket/私钥/原文标记；`mcp config` 输出按设计含 PAT，不写入日志文件且单独判定。
+ 11. 敏感扫描：安装器/setup/CLI/agent CLI/ingest/download/MCP/卸载输出与日志、连接器 install.env 与日志、
+     中心 install-info/install.env、center.sh 输出、容器日志、connector.json（允许自身连接器凭据）
+     不含密码/PAT/凭据/ticket/私钥/原文标记；agent CLI 输出另做自身凭据/配置/旧命令泄漏扫描；
+     `mcp config` 输出按设计含 PAT，不写入日志文件且单独判定。
 
 本脚本不修改产品实现、不触碰开发栈（feedstock）与人工验收栈（feedstock-demo）；
 清理与残留校验由 scripts/e2e-installers.sh 负责。连接器验证使用工作目录内的隔离 HOME/XDG/CLI
@@ -69,6 +73,8 @@ import deploy_helpers as H  # noqa: E402
 import e2e_common  # noqa: E402
 import mcp_checks as M  # noqa: E402
 from e2e_common import (  # noqa: E402
+    AGENT_OWN_FORBIDDEN_RE,
+    OLD_CONNECTOR_BINS,
     Client,
     FatalError,
     Suite,
@@ -93,7 +99,7 @@ INFO_JSON_FIELDS = [
     "install_format", "install_kind", "install_dir", "config_path",
     "pat_file", "center_url", "control_entry", "source_version", "mcp_url",
 ]
-# `feedstock-connector download --json` 固定字段（按序）。
+# `feedstock-connector-agent --work-root download --json` 固定字段（按序）。
 DOWNLOAD_JSON_FIELDS = ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"]
 # 验收栈将中心离线阈值缩短为 8s（连接器心跳 2s），以便在合理时间内验证 online=false；
 # 默认值 60s 仍由产品配置决定，测试只覆盖该配置项生效后的状态转换。
@@ -602,8 +608,8 @@ def preflight(ctx: DeployCtx) -> None:
         expect_eq(ctx.release_info.get("version"), center_app_version, "RELEASE-INFO 应用版本与 VERSION 一致")
         expect_eq(ctx.release_info.get("release_version"), f"{center_app_version}-{commit[:9]}", "RELEASE-INFO 发布版本与 commit 不一致")
 
-        # 解压 Linux 连接器包：顶层 9 文件（安装器/薄控制入口/三 Go 二进制/config/README/RELEASE-INFO/
-        # SHA256SUMS）；不含 Node/源码/旧 helper/实现文档。包内容由 scripts/check-connector-package.py 复核。
+        # 解压 Linux 连接器包：顶层 8 文件（安装器/薄控制入口/两 Go 二进制/config/README/RELEASE-INFO/
+        # SHA256SUMS）；不含 Node/源码/旧 helper/旧二进制/实现文档。包内容由 scripts/check-connector-package.py 复核。
         ldst = ctx.work / "connector-pkg"
         if ldst.exists():
             shutil.rmtree(ldst)
@@ -617,10 +623,12 @@ def preflight(ctx: DeployCtx) -> None:
             p.relative_to(ctx.connector_pkg_dir).as_posix()
             for p in ctx.connector_pkg_dir.rglob("*") if p.is_file()
         }
-        expect_eq(lfiles, set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层文件清单（9 文件）")
-        for exe in ("install-connector.sh", "connector.sh", "feedstock-connector",
-                    "feedstock-connector-download", "feedstock-connector-ingest"):
+        expect_eq(lfiles, set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层文件清单（8 文件）")
+        expect_eq(len(lfiles), 8, "Linux 独立包文件数应为 8")
+        for exe in ("install-connector.sh", "connector.sh", "feedstock-connector", "feedstock-connector-agent"):
             must(os.access(ctx.connector_pkg_dir / exe, os.X_OK), f"Linux 连接器包 {exe} 不可执行")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_pkg_dir / old_bin).exists(), f"Linux 连接器包不应包含旧二进制 {old_bin}")
         ctx.connector_bin = ctx.connector_pkg_dir / "feedstock-connector"
         pkg_gate = ctx.run(
             "preflight:check-connector-package-linux",
@@ -650,7 +658,8 @@ def preflight(ctx: DeployCtx) -> None:
         ctx.windows_info = H.inspect_zip(ctx.connector_windows, sorted(H.WINDOWS_PACKAGE_FILES))
         win_names = set(ctx.windows_info["names"])
         wroot = ctx.windows_info["root"]
-        expect_eq(len(win_names), len(H.WINDOWS_PACKAGE_FILES), "Windows 包文件数量（20 文件）")
+        expect_eq(len(H.WINDOWS_PACKAGE_FILES), 19, "Windows 包文件数应为 19")
+        expect_eq(len(win_names), len(H.WINDOWS_PACKAGE_FILES), "Windows 包文件数量（19 文件）")
         expect_eq(win_names, {f"{wroot}/{n}" for n in H.WINDOWS_PACKAGE_FILES}, "Windows 包文件清单")
         expect(ctx.windows_info["sha256"] and len(ctx.windows_info["sha256"]) == 64, "Windows 包 sha256 非法")
         win_gate = ctx.run(
@@ -668,9 +677,11 @@ def preflight(ctx: DeployCtx) -> None:
             raise FatalError(f"Windows 连接器包 SHA256SUMS 校验失败: {exc}")
         enc_issues = H.windows_script_encoding_issues(ctx.connector_windows, wroot)
         expect(not enc_issues, f"Windows 包脚本编码问题: {enc_issues[:6]}")
-        for exe in ("feedstock-connector.exe", "feedstock-connector-download.exe", "feedstock-connector-ingest.exe"):
+        for exe in ("feedstock-connector.exe", "feedstock-connector-agent.exe"):
             head = H.zip_entry_bytes(ctx.connector_windows, f"{wroot}/bin/{exe}")[:0x400]
             expect(H.verify_pe_header(head), f"Windows 包 bin/{exe} 不是合法 PE 文件")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(f"{wroot}/bin/{old_bin}.exe" not in win_names, f"Windows 包不应包含旧二进制 {old_bin}.exe")
         win_release = H.read_zip_release_info(ctx.connector_windows, wroot)
         try:
             H.validate_release_info(
@@ -1284,6 +1295,35 @@ def connector_cli(ctx: DeployCtx, label: str, args: list[str], *, timeout: float
     )
 
 
+def assert_agent_output_clean(ctx: DeployCtx, label: str, proc: subprocess.CompletedProcess, *,
+                              root: Path | str | None = None) -> None:
+    """agent CLI 输出不得含自身凭据/配置/秘密路径/旧命令/旧二进制，也不得含已知业务秘密或原文。"""
+    text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    expect(text.strip() != "", f"{label}: agent CLI 输出为空")
+    m = AGENT_OWN_FORBIDDEN_RE.search(text)
+    expect(not m, f"{label}: agent CLI 输出泄露自身凭据/配置/旧命令内容（模式 {m.group(0) if m else ''!r}）")
+    roots = [Path(root)] if root is not None else [ctx.connector_data, ctx.connector_data_b]
+    paths: list[str] = []
+    for r in roots:
+        paths += [str(r), str(r / "secrets"), str(r / "connector.json"), str(r / "secrets" / "pat.txt")]
+    for p in paths:
+        expect(p not in text, f"{label}: agent CLI 输出不应回显工作根/配置/秘密路径")
+    ctx.scan_text_secrets(label, text)
+
+
+def agent_cli(ctx: DeployCtx, label: str, args: list[str], *, timeout: float = 180,
+              cwd: Path | str | None = None, overrides: dict[str, str] | None = None,
+              root: Path | str | None = None) -> subprocess.CompletedProcess:
+    """通过 PATH 调用宿主机 agent CLI（默认在任意目录 cwd 执行）并做自身凭据/秘密输出扫描。"""
+    proc = ctx.run_connector(
+        label, ["feedstock-connector-agent", *args],
+        cwd=ctx.connector_cwd if cwd is None else cwd,
+        timeout=timeout, overrides=overrides,
+    )
+    assert_agent_output_clean(ctx, label, proc, root=root)
+    return proc
+
+
 def mint_pat_via_oauth(ctx: DeployCtx, *, username: str, password: str, name: str) -> str:
     """登录 → PKCE OAuth → /pats/create 签发临时 PAT（仅返回明文给调用方登记为 secret）。"""
     c = Client(ctx.web_origin, ctx.web_origin, ca=str(ctx.ca_path), name=f"mint-{username}")
@@ -1517,7 +1557,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         for rel in ("src/mcp", "src/cmd/feedstock-mcp", "scripts/package-mcp.sh", "scripts/e2e-mcp.sh", "tests/mcp"):
             expect(not (ROOT / rel).exists(), f"旧独立 MCP 资产不应存在: {rel}")
         rel_paths = sorted(str(p.relative_to(pkg)) for p in pkg.rglob("*") if p.is_file())
-        expect_eq(set(rel_paths), set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层 9 文件清单")
+        expect_eq(set(rel_paths), set(H.LINUX_STANDALONE_FILES), "Linux 独立包顶层 8 文件清单")
+        expect_eq(len(rel_paths), 8, "Linux 独立包文件数应为 8")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(old_bin not in rel_paths, f"Linux 独立包不应包含旧二进制 {old_bin}")
         for old in ("feedstock-mcp", "mcp-server.js", "dist/", "runtime/", "BUILD-INFO",
                     "connector-control.sh", "connector-cli.sh", "connector-cli-install.sh",
                     "connector-ca-trust.sh", "package.json", "node_modules"):
@@ -1526,7 +1569,8 @@ def phase_connector(ctx: DeployCtx) -> None:
                "连接器 Linux 包不应包含 JS/TS 文件")
         win_names = set(ctx.windows_info["names"])
         wroot = ctx.windows_info["root"]
-        expect_eq(win_names, {f"{wroot}/{n}" for n in H.WINDOWS_PACKAGE_FILES}, "Windows 包 20 文件清单")
+        expect_eq(len(H.WINDOWS_PACKAGE_FILES), 19, "Windows 包文件数应为 19")
+        expect_eq(win_names, {f"{wroot}/{n}" for n in H.WINDOWS_PACKAGE_FILES}, "Windows 包 19 文件清单")
         expect(not any("feedstock-mcp" in n.lower() for n in win_names), "Windows 包不应包含旧独立 MCP 文件")
         with zipfile.ZipFile(ctx.connector_windows) as zf:
             win_connector_ps1 = zf.read(f"{wroot}/connector.ps1").decode("utf-8-sig", "replace")
@@ -1545,11 +1589,12 @@ def phase_connector(ctx: DeployCtx) -> None:
             ("feedstock-connector.ps1", win_main_ps1,
              ("feedstock-connector.exe", "$LASTEXITCODE")),
             ("install-connector-windows.ps1", win_installer,
-             ("RELEASE-INFO", "SHA256SUMS", "feedstock-connector.exe", "feedstock-connector-download.exe",
-              "feedstock-connector-ingest.exe", "feedstock-connector-cli.exe", "feedstock-connector-tray.ps1",
+             ("RELEASE-INFO", "SHA256SUMS", "feedstock-connector.exe", "feedstock-connector-agent.exe",
+              "feedstock-connector-cli.exe", "feedstock-connector-tray.ps1", "LegacyAgentNames",
               "TrustSystemCa", "NoTrustSystemCa", "PurgeData")),
             ("uninstall-connector-windows.ps1", win_uninstaller,
-             ("PurgeData", "-Yes", "feedstock-connector-cli.exe")),
+             ("PurgeData", "-Yes", "feedstock-connector-cli.exe", "feedstock-connector-agent.exe",
+              "LegacyAgentNames", "Test-ManagedAgentTool")),
             ("feedstock-connector-tray.ps1", win_tray,
              ("feedstock-connector", "feedstock-connector-tray")),
         ):
@@ -1575,12 +1620,18 @@ def phase_connector(ctx: DeployCtx) -> None:
         for token in ("--install-dir", "--cli-dir", "--force-cli", "--non-interactive", "feedstock-connector", "uninstall",
                       "--reconfigure", "--mcp-port", "--trust-system-ca", "--no-trust-system-ca"):
             expect(token in ihelp, f"install-connector.sh --help 缺少 {token}")
-        expect("skills" not in ihelp and "技能" not in ihelp, "install-connector.sh --help 不应提及技能目录")
+        expect("安装技能" not in ihelp and "技能包" not in ihelp and "SKILL" not in ihelp
+               and "skills/" not in ihelp,
+               "install-connector.sh --help 不应安装/宣传技能包（仅允许说明清理旧 skills 残留）")
+        for token in ("feedstock-connector-agent", "--work-root"):
+            expect(token in ihelp, f"install-connector.sh --help 应说明 agent CLI 与 --work-root（缺少 {token!r}）")
         ctx.scan_text_secrets("connector:installer-help", ihelp)
         hp = run_wrapper(ctx, "connector:package-help", ["--help"])
         expect_eq(hp.returncode, 0, "连接器包 --help 退出码")
-        for word in ("setup", "serve", "ingest"):
+        for word in ("setup", "serve", "feedstock-connector-agent", "ingest", "download"):
             expect(word in (hp.stdout + hp.stderr), f"连接器包 --help 未列出 {word}")
+        for old_word in ("feedstock-connector-ingest", "feedstock-connector-download"):
+            expect(old_word not in (hp.stdout + hp.stderr), f"连接器包 --help 不应再出现旧工具 {old_word}")
         vp = run_wrapper(ctx, "connector:package-version", ["--version"])
         expect_eq(vp.returncode, 0, "连接器包 --version 退出码")
         expect_eq((vp.stdout + vp.stderr).strip(), f"feedstock-connector {ctx.connector_release.get('release_version', '')}",
@@ -1670,10 +1721,15 @@ def phase_connector(ctx: DeployCtx) -> None:
                "安装输出应说明系统信任跳过来源（--no-install-system-ca / --no-trust-system-ca）")
         expect("ca trust" in out, "跳过系统信任时应提示可运行 feedstock-connector ca trust")
         expect(f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp" in out, "安装输出应显示 MCP HTTP 地址")
+        expect("feedstock-connector-agent" in out and "--work-root" in out,
+               "安装输出下一步应提示 agent CLI（feedstock-connector-agent --work-root）")
+        expect("guide" in out and "validate" in out and "ingest" in out and "download" in out,
+               "安装输出下一步应列出 agent CLI 的 guide/validate/ingest/download")
+        expect("feedstock-connector-ingest" not in out and "feedstock-connector-download" not in out,
+               "安装输出不应再提示旧 agent 工具")
         for rel, want_mode in (
             ("app/bin/feedstock-connector", 0o755),
-            ("app/bin/feedstock-connector-download", 0o755),
-            ("app/bin/feedstock-connector-ingest", 0o755),
+            ("app/bin/feedstock-connector-agent", 0o755),
             ("connector.sh", 0o755),
             ("install.env", 0o644),
         ):
@@ -1692,6 +1748,9 @@ def phase_connector(ctx: DeployCtx) -> None:
                     "app/README.md", "connector-ca-trust.sh", "connector-control.sh", "connector-cli.sh",
                     "connector-cli-install.sh"):
             expect(not (ctx.connector_install / rel).exists(), f"安装目录不应包含旧/非交付文件 {rel}")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_install / "app" / "bin" / old_bin).exists(),
+                   f"app/bin 不应安装旧二进制 {old_bin}")
         state = H.load_env_file(ctx.connector_install / "install.env")
         ctx.connector_state = state
         expect_eq(state.get("INSTALL_FORMAT"), "1", "install.env INSTALL_FORMAT")
@@ -1714,11 +1773,19 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(state.get("GLOBAL_CLI_PATH"), str(ctx.cli_path), "install.env GLOBAL_CLI_PATH")
         expect(ctx.cli_path.is_file(), "未安装全局 CLI")
         expect(os.access(ctx.cli_path, os.X_OK), "全局 CLI 不可执行")
-        # 全局 CLI 与 agent 工具为 Go 二进制（不再安装 shell marker 模板）。
+        # 全局 CLI 与 agent CLI 为 Go 二进制（不再安装 shell marker 模板或旧 agent 工具）。
         expect(ctx.cli_path.read_bytes()[:4] == b"\x7fELF", "全局 CLI 应为 Go ELF 二进制")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
-            tp = ctx.connector_cli_dir / tool
-            expect(tp.is_file() and os.access(tp, os.X_OK), f"CLI 目录缺少可执行 agent 工具 {tool}")
+        agent_path = ctx.connector_cli_dir / "feedstock-connector-agent"
+        expect(agent_path.is_file() and os.access(agent_path, os.X_OK),
+               "CLI 目录缺少可执行 feedstock-connector-agent")
+        expect_eq(H.sha256_file(agent_path), H.sha256_file(pkg / "feedstock-connector-agent"),
+                  "CLI 目录 feedstock-connector-agent 应为包内二进制")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_cli_dir / old_bin).exists(), f"CLI 目录不应安装旧 agent 工具 {old_bin}")
+            expect(shutil.which(old_bin, path=ctx.connector_env()["PATH"]) is None,
+                   f"PATH 不应解析到旧 agent 工具 {old_bin}")
+        expect_eq(shutil.which("feedstock-connector-agent", path=ctx.connector_env()["PATH"]), str(agent_path),
+                  "PATH 应解析到隔离 agent CLI")
         expect(not (ctx.connector_cli_dir / "feedstock-connector.cmd").exists(),
                "Linux 独立安装不应写出 Windows .cmd 模板")
         expect(ctx.connector_pointer.is_file() and not ctx.connector_pointer.is_symlink(), "当前实例指针未生成")
@@ -1738,19 +1805,24 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect_eq(p.returncode, 0, f"feedstock-connector {' '.join(cli_args)} 退出码")
         hp = connector_cli(ctx, "connector:cli-help", ["--help"])
         hout = (hp.stdout or "") + (hp.stderr or "")
-        for token in ("feedstock-connector", "status", "ingest", "uninstall", "--home", "--json", "示例",
-                      "ca download", "ca trust"):
+        for token in ("feedstock-connector", "feedstock-connector-agent", "status", "ingest", "uninstall",
+                      "--home", "--json", "示例", "ca download", "ca trust"):
             expect(token in hout, f"全局 CLI 帮助缺少 {token}")
+        expect("feedstock-connector-ingest" not in hout and "feedstock-connector-download" not in hout,
+               "全局 CLI 帮助不应再出现旧 agent 工具")
         vp = connector_cli(ctx, "connector:cli-version", ["--version"])
         expect_eq(vp.returncode, 0, "全局 CLI --version 退出码")
         vtxt = (vp.stdout or "").strip()
         expect(vtxt.startswith("feedstock-connector "), "全局 CLI --version 输出格式异常")
         expect(ctx.connector_release.get("release_version", "") in vtxt, "全局 CLI --version 未包含发布版本")
-        for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"]):
+        for bad in (["no-such-command"], ["status", "--bad-option"], ["start", "--bad"], ["ingest", "--help"],
+                    ["download", "--help"]):
             bp = connector_cli(ctx, "connector:cli-bad-" + "-".join(a.replace("--", "") for a in bad), bad)
             expect_eq(bp.returncode, 2, f"全局 CLI 非法命令/参数应退出 2: {' '.join(bad)}")
             bout = (bp.stdout or "") + (bp.stderr or "")
             expect("下一步" in bout or "feedstock-connector" in bout, "非法命令提示应给出下一步或命令")
+            if bad[0] in ("ingest", "download"):
+                expect("未知命令" in bout, f"主 CLI 不再提供 {bad[0]} 子命令（应提示未知命令）")
             ctx.scan_text_secrets("connector:cli-bad", bout)
         # setup 产物、权限与秘密边界
         for path, want in (
@@ -1846,6 +1918,68 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq((r_me.data or {}).get("username"), "alice", "alice PAT 账户")
         ctx.alice_pat_client = patc
 
+    with ctx.suite.case("2.3b", "agent CLI 命令面：帮助/版本/guide、仅 --work-root 选实例、拒绝旧参数/旧二进制、输出不含自身凭据或旧命令"):
+        ap = agent_cli(ctx, "agent:help", ["--help"])
+        expect_eq(ap.returncode, 0, "agent --help 退出码")
+        ahelp = (ap.stdout or "") + (ap.stderr or "")
+        for token in ("guide", "validate", "ingest", "download", "--work-root", "--request", "--project-id",
+                      "--file-id", "--out", "--force", "--json", "--version"):
+            expect(token in ahelp, f"agent --help 缺少 {token!r}")
+        for forbidden in ("--config", "--pat-file", "--home", "ca trust",
+                          "feedstock-connector-download", "feedstock-connector-ingest"):
+            expect(forbidden not in ahelp, f"agent --help 不应出现 {forbidden!r}")
+        av = agent_cli(ctx, "agent:version", ["--version"])
+        expect_eq(av.returncode, 0, "agent --version 退出码")
+        expect((av.stdout or "").strip().startswith("feedstock-connector-agent "), "agent --version 输出格式异常")
+        expect(ctx.connector_release.get("release_version", "") in (av.stdout or ""),
+               "agent --version 未包含发布版本")
+        gp = agent_cli(ctx, "agent:guide", ["guide"])
+        expect_eq(gp.returncode, 0, "agent guide 退出码")
+        guide_src = (ROOT / "src" / "internal" / "agentguide" / "guide.md").read_text(encoding="utf-8")
+        expect_eq(gp.stdout, guide_src, "agent guide 输出应与唯一指南源逐字节一致")
+        expect("feedstock 数据接入" in (gp.stdout or ""), "agent guide 应提示 feedstock 数据接入")
+        for cmd, tokens in (
+            ("guide", ("--work-root",)),
+            ("validate", ("--work-root", "--request", "预检")),
+            ("ingest", ("--work-root", "--request", "容器", "接入临时目录")),
+            ("download", ("--work-root", "--project-id", "--file-id", "--out", "--force", "--json")),
+        ):
+            cp = agent_cli(ctx, f"agent:help-{cmd}", [cmd, "--help"])
+            expect_eq(cp.returncode, 0, f"agent {cmd} --help 退出码")
+            ctext = (cp.stdout or "") + (cp.stderr or "")
+            for token in tokens:
+                expect(token in ctext, f"agent {cmd} --help 缺少 {token!r}")
+            expect("--config" not in ctext and "--home" not in ctext, f"agent {cmd} --help 不应出现旧参数")
+        empty_req = ctx.work / "agent-usage-empty.json"
+        empty_req.write_text("{}\n", encoding="utf-8")
+        os.chmod(empty_req, 0o600)
+        no_root = agent_cli(ctx, "agent:ingest-no-root", ["ingest", "--request", str(empty_req)])
+        expect_eq(no_root.returncode, 2, "agent ingest 缺 --work-root 退出码")
+        expect("--work-root" in ((no_root.stdout or "") + (no_root.stderr or "")),
+               "缺 --work-root 诊断应说明 --work-root")
+        missing_root = ctx.work / f"no-such-workroot-{ctx.run_id}"
+        bad_root = agent_cli(ctx, "agent:ingest-bad-root",
+                             ["--work-root", str(missing_root), "ingest", "--request", str(empty_req)],
+                             root=missing_root)
+        expect_eq(bad_root.returncode, 2, "agent ingest 无效工作根退出码")
+        broot_out = (bad_root.stdout or "") + (bad_root.stderr or "")
+        expect("当前实例不可用" in broot_out and "运维" in broot_out, "无效工作根应投影为通用实例不可用")
+        expect(str(missing_root) not in broot_out, "无效工作根输出不应回显工作根路径")
+        old_flag = agent_cli(ctx, "agent:old-flag",
+                             ["--work-root", str(ctx.connector_data), "ingest", "--config", "/tmp/ignored",
+                              "--request", str(empty_req)])
+        expect_eq(old_flag.returncode, 2, "agent 旧 --config 参数应退出 2")
+        old_out = (old_flag.stdout or "") + (old_flag.stderr or "")
+        expect("--config" not in old_out and "未知参数" in old_out,
+               "旧参数被拒时不应回显参数名且应提示未知参数")
+        dl_bad = agent_cli(ctx, "agent:download-bad-usage",
+                           ["download", "--work-root", str(ctx.connector_data), "--project-id", "not-a-uuid",
+                            "--file-id", "not-a-uuid", "--out", str(ctx.work / "never-written")])
+        expect_eq(dl_bad.returncode, 2, "agent download 非法 UUID 退出码")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_cli_dir / old_bin).exists(),
+                   f"CLI 目录不应存在旧 agent 工具 {old_bin}")
+
     with ctx.suite.case("2.4", "全局 CLI status/info 固定字段与无秘密；online true/false/unknown；start/stop/restart/logs"):
         wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="running", want_online=True, timeout=45)
         assert_status_json(ctx, "connector:status-running", install_dir=ctx.connector_install,
@@ -1939,7 +2073,7 @@ def phase_connector(ctx: DeployCtx) -> None:
             "failed_cleanly": True, "https_listener_closed": True, "recovered": True,
         }
 
-    with ctx.suite.case("2.5", "全局 CLI ingest（宿主绝对 local_disk_path）：created；检索、详情、ticket 与直连下载"):
+    with ctx.suite.case("2.5", "agent CLI --work-root validate/ingest（宿主绝对 local_disk_path）：created；不建 .ingest-tmp；检索、详情、ticket 与直连下载"):
         fixture_dir = ctx.work / "fixtures" / "ingest"
         fixture_dir.mkdir(parents=True, exist_ok=True)
         fixture_text = (
@@ -1972,10 +2106,21 @@ def phase_connector(ctx: DeployCtx) -> None:
         req_path = ctx.work / "fixtures" / "ingest-request.json"
         req_path.write_text(json.dumps(request, ensure_ascii=False, indent=2), encoding="utf-8")
         os.chmod(req_path, 0o600)
-        proc = connector_cli(ctx, "connector:cli-ingest", ["ingest", "--request", str(req_path)], timeout=180)
+        request_bytes_before = req_path.read_bytes()
+        # validate：不传工作根与传工作根均可离线通过（独立包按宿主路径核对 hash）；不创建 .ingest-tmp。
+        for tag, extra in (("no-root", []), ("with-root", ["--work-root", str(ctx.connector_data)])):
+            vp = agent_cli(ctx, f"agent:validate-{tag}", ["validate", "--request", str(req_path), *extra])
+            expect_eq(vp.returncode, 0, f"agent validate（{tag}）退出码")
+            vout = (vp.stdout or "") + (vp.stderr or "")
+            expect("[OK]" in vout and "content_hash" in vout, f"agent validate（{tag}）应输出 [OK] 与 hash 核对")
+        expect(not (ctx.connector_data / ".ingest-tmp").exists(), "独立包 validate 不应创建 .ingest-tmp")
+        proc = agent_cli(ctx, "agent:ingest", ["--work-root", str(ctx.connector_data), "ingest", "--request", str(req_path)],
+                         timeout=180)
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        expect_eq(proc.returncode, 0, f"ingest 退出码（{out[:160]}）")
-        ctx.scan_text_secrets("connector:cli-ingest", out)
+        expect_eq(proc.returncode, 0, f"agent ingest 退出码（{out[:160]}）")
+        expect_eq(req_path.read_bytes(), request_bytes_before, "ingest 不应修改用户原始请求文件")
+        expect(not (ctx.connector_data / ".ingest-tmp").exists(),
+               "独立包 ingest 不应创建 .ingest-tmp（仅容器形态复制宿主源文件）")
         result = parse_json_object(proc.stdout) or parse_json_object(out)
         expect(result is not None, "ingest 输出不是 JSON 对象")
         expect_eq(result.get("status"), "created", "ingest status")
@@ -2066,6 +2211,31 @@ def phase_connector(ctx: DeployCtx) -> None:
         M.expect_mcp_jsonrpc(r_http, label="A HTTP ping", expect_id=19)
         # 客户端无需 CA：使用 --client 输出直接调用（在 2.13 详细断言）；此处确认 http:// URL 无 TLS。
         expect(probe_a.url.startswith("http://127.0.0.1:"), "MCP 客户端 URL 应为 HTTP 回环")
+
+        # 本地只读工具：guide 原始 Markdown（无 structuredContent）；root 最小 JSON = 独立包宿主数据目录
+        # （`<install>/data`，非 `/data`）；两者不调用中心（审计总数不变）。
+        def audit_total_deploy() -> int:
+            rq = ctx.admin_client.call("POST", "/audit/query", query={"page": 1, "page_size": 1})
+            expect_status(rq, 200, label="audit total")
+            return int((rq.data or {}).get("total", 0))
+
+        guide_src = (ROOT / "src" / "internal" / "agentguide" / "guide.md").read_text(encoding="utf-8")
+        audit_before_local = audit_total_deploy()
+        guide_res = probe_a.call_tool("feedstock_get_ingest_guide", {}, req_id=17)
+        M.expect_local_guide(
+            guide_res, label="A MCP ingest guide", req_id=17, expected_text=guide_src,
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.ticket],
+        )
+        ctx.capture("mcp:tool-ingest-guide", guide_res.text)
+        root_res = probe_a.call_tool("feedstock_get_ingest_work_root", {}, req_id=18)
+        root_data = M.expect_local_work_root(
+            root_res, label="A MCP ingest work_root", req_id=18, expected_root=ctx.connector_data,
+            forbidden=[ctx.alice_pat, ctx.connector_credential, ctx.ticket],
+        )
+        ctx.capture("mcp:tool-ingest-work-root", root_res.text)
+        expect_eq(audit_total_deploy(), audit_before_local, "本地 guide/root 工具不应调用中心（审计总数应不变）")
+        expect(str(root_data.get("work_root")) != "/data", "独立包工作根不得为容器内 /data")
+
         ctx.mcp_report = {
             "endpoint": f"http://127.0.0.1:{ctx.connector_mcp_port}/mcp",
             "mcp_port": ctx.connector_mcp_port,
@@ -2074,7 +2244,16 @@ def phase_connector(ctx: DeployCtx) -> None:
             "tools": mcp_summary.get("tools"),
             "download_tool_present": False,
             "instructions_has_download": True,
-            "instructions_has_ca_trust_hint": True,
+            "instructions_has_agent_cli": True,
+            "instructions_forbids_own_credentials": True,
+            "local_tools": {
+                "guide_equals_agentguide": True,
+                "guide_has_no_structured_content": True,
+                "work_root": str(ctx.connector_data),
+                "work_root_is_host_data_dir": True,
+                "work_root_not_container_data": True,
+                "no_center_calls": True,
+            },
             "host_allowlist": {
                 "allowed": [f"127.0.0.1:{ctx.connector_mcp_port}", f"localhost:{ctx.connector_mcp_port}",
                             f"LOCALHOST:{ctx.connector_mcp_port}", f"[::1]:{ctx.connector_mcp_port}"],
@@ -2094,7 +2273,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         }
         ctx.capture("mcp:endpoint-summary", json.dumps(ctx.mcp_report, ensure_ascii=False, indent=2))
 
-    with ctx.suite.case("2.8", "MCP 三工具真实中心调用：搜索/详情/申请错误映射、溯源字段、无下载、日志无 q/purpose/tags/原文"):
+    with ctx.suite.case("2.8", "MCP 五工具（3 中心真实调用 + 2 本地只读）：搜索/详情/申请错误映射、溯源字段、无下载、日志无 q/purpose/tags/原文/指南/工作根"):
         probe_a = connector_mcp_probe(ctx, which="a")
         # 项目标签 mcp_tag_token 是项目元数据，合法出现在搜索/详情响应中；只在连接器日志里禁止。
         base_forbidden = [
@@ -2203,10 +2382,12 @@ def phase_connector(ctx: DeployCtx) -> None:
         logs = connector_logs_for_tag(ctx, "a-mcp")
         expect(logs.strip() != "", "未采集到 A 连接器日志")
         for needle in ('"/mcp"', "request completed", "mcp tool call", "feedstock_search_projects",
-                       "feedstock_get_project", "feedstock_request_access"):
+                       "feedstock_get_project", "feedstock_request_access",
+                       "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"):
             expect(needle in logs, f"A 连接器日志缺少 MCP 安全元数据 {needle!r}")
         for forbidden in (ctx.alice_pat, ctx.connector_credential, ctx.raw_marker, ctx.mcp_q_token,
                           ctx.mcp_tag_token, ctx.mcp_purpose_token, ctx.run_id,
+                          str(ctx.connector_data), "本指南由", "feedstock 数据接入指南",
                           "Authorization", "Bearer ", "jsonrpc", "purpose"):
             expect(forbidden not in logs, f"A 连接器日志命中禁止内容（长度 {len(forbidden)} 的探针/字段）")
         ctx.mcp_report.update({
@@ -2219,14 +2400,15 @@ def phase_connector(ctx: DeployCtx) -> None:
             "logs_no_sensitive": True,
         })
 
-    with ctx.suite.case("2.9", "全局 CLI download 实栈：真实取数/六字段/字节与 SHA-256、--force/已存在/目录/错误文件/未运行、无敏感输出"):
+    with ctx.suite.case("2.9", "agent CLI --work-root download 实栈：真实取数/六字段/字节与 SHA-256、--force/已存在/目录/错误文件/未运行、无敏感输出"):
         probe_a = connector_mcp_probe(ctx, which="a")
         dl_dir = ctx.work / "downloads"
         target = dl_dir / "nested" / "deploy-note.md"
         expect(not target.parent.exists(), "下载前父目录不应存在（验证自动创建）")
-        base_args = ["download", "--project-id", ctx.project_id, "--file-id", ctx.file_id]
-        proc = connector_cli(
-            ctx, "connector:download-json", [*base_args, "--out", str(target), "--json"], timeout=120
+        base_args = ["download", "--work-root", str(ctx.connector_data), "--project-id", ctx.project_id,
+                     "--file-id", ctx.file_id]
+        proc = agent_cli(
+            ctx, "agent:download-json", [*base_args, "--out", str(target), "--json"], timeout=120
         )
         expect_eq(proc.returncode, 0, "download --json 退出码")
         expect_eq((proc.stderr or "").strip(), "", "download --json stderr 应为空")
@@ -2250,7 +2432,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         # 已存在且未 --force：失败、保留旧目标、不产生临时文件。
         stale = b"stale-target-should-not-be-overwritten\n"
         target.write_bytes(stale)
-        proc = connector_cli(ctx, "connector:download-exists", [*base_args, "--out", str(target)], timeout=120)
+        proc = agent_cli(ctx, "agent:download-exists", [*base_args, "--out", str(target)], timeout=120)
         expect_eq(proc.returncode, 1, "download 目标已存在退出码")
         expect_eq((proc.stdout or "").strip(), "", "download 目标已存在时 stdout 应为空")
         eout = (proc.stderr or "")
@@ -2260,8 +2442,8 @@ def phase_connector(ctx: DeployCtx) -> None:
         ctx.scan_text_secrets("connector:download-exists", eout)
 
         # --force 覆盖并恢复正确内容。
-        proc = connector_cli(
-            ctx, "connector:download-force", [*base_args, "--out", str(target), "--force", "--json"], timeout=120
+        proc = agent_cli(
+            ctx, "agent:download-force", [*base_args, "--out", str(target), "--force", "--json"], timeout=120
         )
         expect_eq(proc.returncode, 0, "download --force 退出码")
         fdata = parse_json_stdout(proc, "download --force --json")
@@ -2273,7 +2455,7 @@ def phase_connector(ctx: DeployCtx) -> None:
 
         # 人读输出：中文摘要，不含 PAT/凭据/ticket。
         target_h = dl_dir / "human.md"
-        proc = connector_cli(ctx, "connector:download-human", [*base_args, "--out", str(target_h)], timeout=120)
+        proc = agent_cli(ctx, "agent:download-human", [*base_args, "--out", str(target_h)], timeout=120)
         expect_eq(proc.returncode, 0, "download 人读退出码")
         expect_eq((proc.stderr or "").strip(), "", "download 人读 stderr 应为空")
         hout = proc.stdout or ""
@@ -2287,7 +2469,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         # 目标为目录：失败且不破坏目录。
         dtarget = dl_dir / "a-directory"
         dtarget.mkdir(parents=True, exist_ok=True)
-        proc = connector_cli(ctx, "connector:download-dir", [*base_args, "--out", str(dtarget)], timeout=120)
+        proc = agent_cli(ctx, "agent:download-dir", [*base_args, "--out", str(dtarget)], timeout=120)
         expect_eq(proc.returncode, 1, "download 目标为目录退出码")
         dout = proc.stderr or ""
         expect("目录" in dout, "download 目标为目录诊断应说明目录")
@@ -2298,9 +2480,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         # 错误文件 ID：中心错误映射（不请求 ticket、不写目标、不回显 ID）。
         wrong_fid = str(uuid.uuid4())
         target_w = dl_dir / "wrong.md"
-        proc = connector_cli(
-            ctx, "connector:download-wrong-file",
-            ["download", "--project-id", ctx.project_id, "--file-id", wrong_fid, "--out", str(target_w), "--json"],
+        proc = agent_cli(
+            ctx, "agent:download-wrong-file",
+            ["download", "--work-root", str(ctx.connector_data), "--project-id", ctx.project_id,
+             "--file-id", wrong_fid, "--out", str(target_w), "--json"],
             timeout=120,
         )
         expect_eq(proc.returncode, 1, "download 错误文件退出码")
@@ -2316,7 +2499,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect_eq(sp.returncode, 0, "download 前 stop 退出码")
         wait_connector_state(ctx, install_dir=ctx.connector_install, want_state="stopped", want_online=False, timeout=45)
         target_s = dl_dir / "stopped.md"
-        proc = connector_cli(ctx, "connector:download-stopped", [*base_args, "--out", str(target_s), "--json"], timeout=120)
+        proc = agent_cli(ctx, "agent:download-stopped", [*base_args, "--out", str(target_s), "--json"], timeout=120)
         expect_eq(proc.returncode, 1, "连接器未运行时 download 退出码")
         sout = (proc.stdout or "") + (proc.stderr or "")
         expect(("连接器" in sout and "运维" in sout) or "无法连接中心服务" in sout,
@@ -2342,7 +2525,7 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(any(it.get("project_id") == ctx.project_id for it in ((sra.data or {}).get("items") or [])),
                "下载后中心检索仍应命中项目")
         ctx.download_report = {
-            "method": "feedstock-connector download",
+            "method": "feedstock-connector-agent --work-root download",
             "json_fields": DOWNLOAD_JSON_FIELDS,
             "path_is_host_target": True,
             "bytes": len(ctx.fixture_bytes),
@@ -2383,18 +2566,31 @@ def phase_connector(ctx: DeployCtx) -> None:
             expect("PAT" in mccerr and "setup" in mccerr, "PAT 缺失时 mcp config --client 应提示 PAT 与 setup")
             expect("fspat_" not in mccerr, "PAT 缺失 --client 错误不应包含 PAT 字面量")
             ctx.scan_text_secrets("connector:mcp-config-no-pat-client", mccerr)
+            # PAT 缺失时 agent CLI ingest 同样在加载工作根阶段退出 2，通用投影且不触达连接器。
+            ing_np = agent_cli(
+                ctx, "agent:ingest-no-pat",
+                ["--work-root", str(ctx.connector_data), "ingest", "--request", str(req_path)],
+            )
+            expect_eq(ing_np.returncode, 2, "PAT 缺失时 ingest 退出码")
+            ing_np_out = (ing_np.stdout or "") + (ing_np.stderr or "")
+            expect("当前实例不可用" in ing_np_out and "运维" in ing_np_out,
+                   "PAT 缺失时 ingest 应通用投影并交由运维处理")
+            expect("PAT" not in ing_np_out and "pat.txt" not in ing_np_out,
+                   "PAT 缺失时 ingest 不得泄露 PAT/秘密路径")
+            expect_eq((ing_np.stdout or "").strip(), "", "PAT 缺失时 ingest stdout 应为空（无结果 JSON）")
             no_pat_target = ctx.work / "downloads" / "no-pat.md"
-            dl = connector_cli(
-                ctx, "connector:download-no-pat",
-                ["--home", str(ctx.connector_install), "download", "--project-id", ctx.project_id,
+            dl = agent_cli(
+                ctx, "agent:download-no-pat",
+                ["download", "--work-root", str(ctx.connector_data), "--project-id", ctx.project_id,
                  "--file-id", ctx.file_id, "--out", str(no_pat_target), "--json"],
             )
             expect_eq(dl.returncode, 2, "PAT 缺失时 download 退出码")
+            expect_eq((dl.stdout or "").strip(), "", "PAT 缺失时 download stdout 应为空")
             dlerr = dl.stderr or ""
-            expect("PAT" in dlerr and "运维" in dlerr, "PAT 缺失时 download 应提示 PAT 并交由运维处理")
+            expect("当前实例不可用" in dlerr and "运维" in dlerr, "PAT 缺失时 download 应通用投影并交由运维处理")
+            expect("PAT" not in dlerr and "pat.txt" not in dlerr, "PAT 缺失时 download 不得泄露 PAT/秘密路径")
             expect("feedstock-connector setup" not in dlerr, "PAT 缺失时 download 不应给出运维命令")
             expect(not no_pat_target.exists(), "PAT 缺失时 download 不应创建目标")
-            ctx.scan_text_secrets("connector:download-no-pat", (dl.stdout or "") + dlerr)
         finally:
             os.replace(hidden, ctx.connector_pat)
             os.chmod(ctx.connector_pat, pat_mode)
@@ -2421,11 +2617,20 @@ def phase_connector(ctx: DeployCtx) -> None:
         ctx.mcp_report.update({"pat_lifecycle": {"missing_503": True, "rotation_immediate": True,
                                                  "config_and_download_exit_2": True}})
 
-    with ctx.suite.case("2.11", "同目录升级：data/ 与连接器身份保留、旧 skills/.download-tmp 残留清理、服务/检索/MCP 仍可用"):
+    with ctx.suite.case("2.11", "同目录升级：data/ 与连接器身份保留、旧 skills/.download-tmp 与旧 agent 工具残留清理、服务/检索/MCP 仍可用"):
         for rel in ("skills/legacy", "data/skills/legacy", "data/.download-tmp/legacy"):
             d = ctx.connector_install / rel
             d.mkdir(parents=True, exist_ok=True)
             (d / "LEGACY.txt").write_text("legacy artifact\n", encoding="utf-8")
+        # 预置可确认归属（--version 前缀匹配）的旧 agent 工具；升级应清理，不保留旧命令入口。
+        for old_bin in OLD_CONNECTOR_BINS:
+            lp = ctx.connector_cli_dir / old_bin
+            lp.write_text(f"#!/bin/sh\necho '{old_bin} 0.1.0-legacy'\n", encoding="utf-8")
+            os.chmod(lp, 0o755)
+        for helper in ("connector-control.sh", "connector-ca-trust.sh", "connector-cli.sh"):
+            hp = ctx.connector_install / helper
+            hp.write_text("#!/bin/sh\n# legacy helper\n", encoding="utf-8")
+            os.chmod(hp, 0o755)
         upgrade_rels = [
             "data/connector.json", "data/secrets/pat.txt", "data/secrets/ca.crt",
             "data/secrets/tls.crt", "data/secrets/tls.key",
@@ -2458,6 +2663,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect(not (ctx.connector_install / "data" / "skills").exists(), "升级后 data/skills 应清理")
         expect(not (ctx.connector_install / "data" / ".download-tmp").exists(),
                "升级后旧 data/.download-tmp 残留应清理（宿主侧 Go 下载不再使用该目录）")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_cli_dir / old_bin).exists(), f"升级后旧 agent 工具残留应清理: {old_bin}")
+        for helper in ("connector-control.sh", "connector-ca-trust.sh", "connector-cli.sh"):
+            expect(not (ctx.connector_install / helper).exists(), f"升级后旧 helper 残留应清理: {helper}")
         state = H.load_env_file(ctx.connector_install / "install.env")
         expect_eq(state.get("INSTALLED_AT"), installed_at, "升级应保留 INSTALLED_AT")
         expect_eq(state.get("MCP_PORT"), str(ctx.connector_mcp_port), "升级未传 --mcp-port 应保留默认 MCP 端口")
@@ -2589,13 +2798,14 @@ def phase_connector(ctx: DeployCtx) -> None:
             }],
         }, ensure_ascii=False, indent=2), encoding="utf-8")
         os.chmod(bob_req_path, 0o600)
-        ins = connector_cli(
-            ctx, "connector:bob-ingest",
-            ["--home", str(ctx.connector_install_b), "ingest", "--request", str(bob_req_path)], timeout=180,
+        # B 实例（bob 所有）经其工作根提交；A 的当前指针不影响显式 --work-root。
+        ins = agent_cli(
+            ctx, "agent:bob-ingest",
+            ["--work-root", str(ctx.connector_data_b), "ingest", "--request", str(bob_req_path)],
+            timeout=180, root=ctx.connector_data_b,
         )
         expect_eq(ins.returncode, 0, f"bob 的 L2 项目 ingest 退出码（{(ins.stderr or '')[:160]}）")
         iout = (ins.stdout or "") + "\n" + (ins.stderr or "")
-        ctx.scan_text_secrets("connector:bob-ingest", iout)
         ires = parse_json_object(ins.stdout) or parse_json_object(iout)
         expect(ires is not None and ires.get("status") == "created", "bob L2 项目 ingest 应 created")
         ctx.bob_project_id = ires.get("project_id") or ""
@@ -3198,8 +3408,10 @@ def phase_connector(ctx: DeployCtx) -> None:
         ):
             expect((ctx.connector_install / rel).exists(), f"卸载 A 默认应保留 {rel}")
         expect(ctx.cli_path.is_file(), "指针指向 B 时卸载 A 不应删除全局 CLI")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
-            expect((ctx.connector_cli_dir / tool).is_file(), f"指针指向 B 时卸载 A 不应删除 agent 工具 {tool}")
+        for tool in ("feedstock-connector", "feedstock-connector-agent"):
+            expect((ctx.connector_cli_dir / tool).is_file(), f"指针指向 B 时卸载 A 不应删除 CLI/agent 入口 {tool}")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_cli_dir / old_bin).exists(), f"不该存在旧 agent 工具 {old_bin}")
         expect_eq(ctx.connector_pointer.read_text(encoding="utf-8").strip(), str(ctx.connector_install_b),
                   "指针指向 B 时卸载 A 不应删除当前指针")
         assert_status_json(ctx, "connector:status-b-after-a-uninstall", install_dir=ctx.connector_install_b,
@@ -3214,9 +3426,11 @@ def phase_connector(ctx: DeployCtx) -> None:
         expect("数据目录已删除" in bout, "卸载 B 输出应说明数据删除")
         expect(not ctx.connector_install_b.exists(), "卸载 B 后安装目录应移除")
         expect(not ctx.cli_path.exists(), "卸载 B（指针指向自身）应移除全局 CLI")
-        for tool in ("feedstock-connector-download", "feedstock-connector-ingest"):
+        for tool in ("feedstock-connector", "feedstock-connector-agent"):
             expect(not (ctx.connector_cli_dir / tool).exists(),
-                   f"卸载 B（指针指向自身）应移除 agent 工具 {tool}")
+                   f"卸载 B（指针指向自身）应移除 CLI/agent 入口 {tool}")
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(not (ctx.connector_cli_dir / old_bin).exists(), f"卸载后不应残留旧 agent 工具 {old_bin}")
         expect(not ctx.connector_pointer.exists(), "卸载 B（指针指向自身）应移除当前指针")
         expect((ctx.connector_install / "data" / "connector.json").is_file(), "卸载 B 不应删除其他实例保留的数据")
         expect(H.port_is_free(ctx.b_mcp_port), "卸载 B 后 B 的自定义 MCP 端口应释放")
@@ -3504,6 +3718,25 @@ def phase_scan(ctx: DeployCtx) -> None:
                 for k, v in counts.items():
                     total[k] = total.get(k, 0) + v
 
+        # agent CLI 输出（标签以 agent: 开头）不得含自身凭据/配置/秘密路径/旧命令模式。
+        agent_own_bad: list[str] = []
+        agent_capture_count = 0
+        for label, text, mode in ctx.captures:
+            if not label.startswith("agent:"):
+                continue
+            agent_capture_count += 1
+            # 捕获首行是测试命令（含 --work-root 参数），自身凭据/路径检查只看命令输出部分。
+            body = text.split("\n", 1)[1] if text.startswith("$ ") and "\n" in text else text
+            if AGENT_OWN_FORBIDDEN_RE.search(body):
+                agent_own_bad.append(label)
+            for p in (str(ctx.connector_data), str(ctx.connector_data / "secrets"),
+                      str(ctx.connector_data_b), str(ctx.connector_data_b / "secrets")):
+                if p in body:
+                    agent_own_bad.append(label + ":path")
+        expect(agent_capture_count >= 10, f"agent CLI 捕获目标数量不足（{agent_capture_count}）")
+        expect(not agent_own_bad,
+               f"agent CLI 输出命中自身凭据/配置/旧命令/秘密路径模式: {sorted(set(agent_own_bad))[:8]}")
+
         # `mcp config` 输出按设计含 PAT：内存捕获参与契约断言，但落盘捕获副本必须已脱敏；
         # 任何捕获/日志文件都不得出现 PAT 明文或私钥标记。
         mcp_config_targets = sum(1 for _, _, mode in ctx.captures if mode == "mcp_config")
@@ -3527,6 +3760,8 @@ def phase_scan(ctx: DeployCtx) -> None:
         ctx.scan_targets_count = len(ctx.captures)
         ctx.scan_result = {
             "targets": len(ctx.captures),
+            "agent_cli_targets": agent_capture_count,
+            "agent_cli_own_credential_leak": False,
             "mcp_config_targets_excluded_for_pat_only": mcp_config_targets,
             "secret_categories": {k: len(v) for k, v in sorted(secrets_map.items())},
             "patterns": sorted(H.TOKEN_PATTERNS.keys()),

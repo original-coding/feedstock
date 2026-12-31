@@ -10,12 +10,12 @@
 #                     独立 Compose 项目/网络/端口/持久化数据目录中真实安装中心（显式 --no-trust-system-ca
 #                     跳过宿主信任）；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP
 #                     端口 = 连接器端口 + 1，显式跳过宿主信任）→ Go 全局 CLI 驱动 status/start/stop/restart/
-#                     logs/ingest → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
+#                     logs，agent CLI 接入/下载 → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
 #                     `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS /mcp 404/MCP 端口不
 #                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心 + 2 本地只读）真实中心调用、无下载
 #                     工具、instructions 指引 feedstock 数据接入/agent CLI、日志无 q/purpose/tags/原文）→ `mcp config`
 #                     （HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/PAT 缺失/未 setup）、
-#                     `download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
+#                     `feedstock-connector-agent download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
 #                     退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→ MCP 端口占用启动失败与
 #                     恢复 → 升级与旧 skills/.download-tmp 残留清理（保留默认 MCP 端口；--trust-system-ca
 #                     fake 失败不误报）→ 第二实例（bob，显式不同 MCP 端口）与 L2 申请（alice 经 MCP 申请

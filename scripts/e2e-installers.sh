@@ -451,10 +451,25 @@ build_center_package() {
   ok "中心离线镜像包: ${CENTER_PACKAGE#$ROOT/}"
 }
 
+# 当前 HEAD 对应的连接器发布版本（<应用版本>-<commit 前 9 位>）；用于精确定位连接器包，
+# 避免 tmp/connector-package 中遗留的旧提交包按字典序被误选。
+connector_release_version() {
+  local ver short
+  ver="$(git -C "$ROOT" show HEAD:src/cmd/feedstock-connector/VERSION 2>/dev/null | tr -d '\r\n' || true)"
+  short="$(git -C "$ROOT" rev-parse --short=9 HEAD 2>/dev/null || true)"
+  [ -n "$ver" ] && [ -n "$short" ] && printf '%s-%s\n' "$ver" "$short"
+}
+
 build_connector_package() {
-  local linux win
-  linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-  win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+  local linux win rel
+  rel="$(connector_release_version || true)"
+  if [ -n "$rel" ]; then
+    linux="$ROOT/tmp/connector-package/feedstock-connector-${rel}-linux-x86_64.tar.gz"
+    win="$ROOT/tmp/connector-package/feedstock-connector-${rel}-windows-x64.zip"
+  else
+    linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+    win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+  fi
   CONNECTOR_LINUX="$linux"
   CONNECTOR_WINDOWS="$win"
   if [ "$NO_BUILD" -eq 1 ]; then
@@ -480,9 +495,15 @@ build_connector_package() {
       die "连接器包构建/校验失败: ${tail_txt}"
     fi
     ok "连接器包已构建"
-    # 首次构建前 find 为空；构建完成后必须重新定位产物，否则后续检查会误报缺少包。
-    linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
-    win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+    # 首次构建前路径为空；构建完成后按当前 HEAD 的发布版本精确刷新产物路径。
+    rel="$(connector_release_version || true)"
+    if [ -n "$rel" ]; then
+      linux="$ROOT/tmp/connector-package/feedstock-connector-${rel}-linux-x86_64.tar.gz"
+      win="$ROOT/tmp/connector-package/feedstock-connector-${rel}-windows-x64.zip"
+    else
+      linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+      win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+    fi
     CONNECTOR_LINUX="$linux"
     CONNECTOR_WINDOWS="$win"
   else

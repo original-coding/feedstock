@@ -1,6 +1,6 @@
 # Agent CLI 合并与 MCP 数据接入指引
 
-> 状态：待实施（本文件与 `issues/` 为规划，尚未改代码）
+> 状态：**已实施**于集成分支 `engineering/binary-delivery`。任务 01–08 已完成并合并；最终门禁与证据见 `docs/acceptance-record.md` 第 0.1 节与 `issues/08-final-review-and-commit.md`。本文件保留范围、接口、依赖和验收口径；各任务交付记录见 `issues/` 的 `## Comments`。
 > 日期：2026-12-31
 > 分支：`engineering/binary-delivery`（worktree `.worktrees/engineering-binary-delivery`）
 > 基线：HEAD `5ddc9c7`；`main` 保持 `7afe3cb`，不得提交到 `main`

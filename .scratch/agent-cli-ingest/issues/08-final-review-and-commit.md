@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: integration
 Blocked by: 07
@@ -66,4 +66,18 @@ bash scripts/e2e.sh --with-gates    # 全量；会重置开发栈数据卷，隔
 
 ## Comments
 
-（实施后追加：最终 commit、门禁结果、混合验证摘要、人工项、分支/远端、验收环境处理、遗留。）
+## Comments
+
+- **收尾提交**：包含本记录与工单状态的提交（基线 `c28d0d8`；其前为 01–07 合并与代码审查修复）。实现代码/测试基线为 `c28d0d8`（`merge: 合入代码审查修复`）；本提交仅追加 `docs/acceptance-record.md`、`spec` 状态与工单状态/Comments。
+- **合并与复核**：01–07 全部合入 `engineering/binary-delivery`（`46683ed`）；对 `2b1b71d..46683ed` 做 Standards/Spec 双轴审查，Spec 无实质缺口；Standards 硬发现（E2E 工作根 `connector-data` 路径、`spec/mcp` 工作根环境变量/永不返回 `/data` 规则、agent CLI 配置校验复用 `config.Parse`、卸载 `<data>/skills` 文档口径）已由 fresh implementer 修复并合入（`c28d0d8`）；判断项（参数循环/数据组合/测试断言去重）记录为可选后续重构，未扩围。
+- **门禁结果**（Linux 本机：Docker 29.7.2 / Compose v5.5.0 / OpenSSL 3.0.2 / Go 1.23.6 / Python 3.12 / Chrome；`git rev-parse main` = `origin/main` = `7afe3cb`，未动）：
+  - `bash scripts/e2e.sh --with-gates` → **exit 0 全绿**：reset → dev-up → 后端 E2E **63/0**（32.8s）→ 连接器包构建/解压/临时工作根 `validate`+`ingest` 冒烟通过 → Web E2E **16/0**（288s）→ 日志敏感扫描 0 命中 → docs（80 Markdown/893 链接；README 91/120、AGENTS 100/180）、部署静态、Go 集成（`tests/center` 等）、contract-check（254 契约测试+向量）、embedding pytest（69 passed / 5 skipped：真实模型未缓存用例按设计跳过）、Web check（90 单测+typecheck+build）全部通过。
+  - `bash scripts/e2e-installers.sh --center-port 9143 --connector-port 9647` → **exit 0**：5 个连接器分项脚本（中心 CA 信任/独立包/容器安装器/Windows 静态/包内容）通过；部署验证 **30/0**；敏感扫描 188 目标/16 已知秘密/5 类模式 0 命中；清理无残留、开发/人工验收/基线栈健康。默认 9644–9646 被本机其他进程占用，故用非保留端口 9647（MCP 9648）。
+  - `bash scripts/e2e-offline-packages.sh` → **exit 0**：容器离线包 11 文件、`FEEDSTOCK_CONNECTOR_WORK_ROOT`/工作根（非 `/data`）、混合 `/data`+宿主路径 `ingest`/`.ingest-tmp`、MCP 5 工具/本地包络、agent `download`、CA、敏感扫描 102 目标与 agent 输出 21 段 0 命中；清理完成。
+  - 包：Linux 独立包 **8 文件 / 5,844,499 B**、Windows zip **19 文件 / 6,009,615 B**、容器离线包 **11 文件 / 49,332,102 B**；`RELEASE-INFO` 记录 `0.2.0-c28d0d84a`/commit `c28d0d84ad01cc92169f94e4c6448aacea2a6f80`。
+  - 其他：`go test ./src/internal/... ./src/cmd/...`、contract-check、check-docs、check-deploy-static、`git -c core.whitespace=cr-at-eol diff --check 2b1b71d..HEAD` 均通过。
+- **临时混合验证**：ticket 07 已通过并清理（同机独立包+容器、同临时中心；MCP guide/root → 宿主机 agent CLI `validate`/`ingest` → MCP search/get；容器根为宿主数据目录而非 `/data`；缺 env 返回 `mcp.work_root_unavailable`；业务凭据/无效工作根脱敏符合预期）；临时脚本/夹具/日志未提交。
+- **验收环境处理**：全量 E2E 按设计重置开发栈 `feedstock`；重置前确认其为上一阶段自动化 E2E 遗留测试数据并已备份至 `tmp/backup-pree2e-20261231/`（gitignored）；人工验收环境 `tmp/acceptance/feedstock-demo` 与基线栈未触碰；07 临时中心/实例/端口已清理。
+- **未完成/人工项**：Windows 两二进制包实机安装/CA 信任/接入/取数及托盘/全局 CLI PATH/指针 ACL/卸载/旧 Node 同目录升级；Linux 真实 root/免密 sudo 系统信任成功路径；L5 真实业务语料检索验收；embedding 真实模型用例因缓存未命中跳过（核心逻辑由既有测试覆盖）；其余见 `docs/acceptance-record.md` 第 3 节。
+- **分支/远端**：仅提交/推送 `engineering/binary-delivery`；`main`/`origin/main` 未动；无 `.github`/CI/签名/自动更新改动；不强推。
+- **环境备注**：开发栈 `tmp/compose.env` 沿用上一阶段 `APP_COMMIT` 元数据（仅影响 `center --version` 显示），不影响当前源码构建/测试与离线包（包均使用当前 HEAD 提交）。

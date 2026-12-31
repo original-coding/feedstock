@@ -1,6 +1,7 @@
 # Agent CLI 边界：自包含下载/接入工具与统一入口委托
 
 > 状态：已接受 · 2026-12-24
+> 部分取代：[ADR-0016](0016-agent-cli-and-mcp-ingest-guide.md) 取代本文“两个 agent 工具、统一入口委托 `ingest`/`download`、直跑模式、独立 SKILL”的决策（当前为单一 `feedstock-connector-agent`、仅 `--work-root` 选择实例、无独立 SKILL）；业务命令与运维命令分层、不预检连接器状态、不新增 MCP 下载工具等其余决策继续有效。
 > 相关：[ADR-0013](0013-connector-hosted-local-mcp.md) · [docs/connector.md](../connector.md) · [docs/mcp.md](../mcp.md) · [spec/mcp/README.md](../../spec/mcp/README.md) · [spec/errors.md](../../spec/errors.md)
 
 **背景**

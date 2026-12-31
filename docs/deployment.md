@@ -553,7 +553,8 @@ python3 scripts/semantic-recall-eval.py --dir tmp/eval/feedstock-eval --no-sweep
 - 所有服务日志写 stdout/stderr（Compose `json-file` 驱动），连接器日志为 JSON lines；不写请求体、Authorization/cookie、密码、PAT、连接器凭据、ticket 明文、原文内容、access/refresh token。
 - 中心日志包含 request_id，可与错误响应 `request_id`、审计事件关联；`search.execute` 审计只记模式/结果，不记查询词 `q` 与查询参数（也不记录响应内容）。
 - 日志扫描（`tests/e2e/logscan.py`）：
-  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
+  - 扫描 `docker compose logs`（center/embedding/db）、`tmp/e2e/connector.log`、`tmp/e2e/agent-cli-output.log`（后端 E2E 采集的 agent CLI 输出，经 `--extra-log` 合并）、打包冒烟连接器日志、`.browser-tmp/out/*.log`（Web 测试启动的状态/测试连接器日志）与各步骤日志；
+  - 后端 E2E 另对 agent CLI 输出做自身凭据边界检查（不得出现 PAT/CA/`connector.json`/`secrets` 路径/旧参数/旧二进制或已知秘密；仅输出类别计数）；
  - 使用 `tmp/e2e/scan-secrets.json` 中的**实际秘密字面量**（初始/当前/重置密码、PAT、连接器凭据、ticket、access/refresh token、原文样本标记、JWT_SECRET）做精确匹配；存在 `.browser-tmp/out/web-e2e-setup.json` 时自动合并 Web 夹具秘密（测试用户初始密码、夹具文件内容/正文标记、Web 测试连接器配置中的 `credential`），也可用 `--web-setup`/`--extra-secrets` 显式指定；
   - 兜底模式：`fspat_`/`fsc_`/`fst_` 前缀、通用 JWT 三段模式（`eyJ...`，不依赖已知字面量）、Web 阶段合成密码前缀（`NewPass-`/`ResetPass-`/`BlkPass-`）；
   - **只输出类别与命中数量**，不输出秘密本身；命中任何一类即非零退出。`tmp/e2e/logscan.json` 记录计数、来源与扫描类别/模式。

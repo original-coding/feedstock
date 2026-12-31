@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: agent-access
 Blocked by: 01
@@ -73,4 +73,36 @@ bash tests/connector/test-container-install.sh
 
 ## Comments
 
-（实施后追加：工作根解析矩阵、测试结果、容器注入验证、给 05/06/07 的要点。）
+- 实施结果：在 01 的 5 工具契约/唯一指南源上实现两个本地只读 MCP 工具、工作根解析与容器注入；仅改 `src/internal/connector/mcp/**` 与 `docker/connector-compose.yaml`（未改 `instance/serve.go`、`tests/connector/test-container-install.sh`、`spec/mcp/**`、`agentguide`）。
+- 工作根解析（新 `workroot.go`）：
+  - 解析顺序：`WithWorkRoot` 注入（测试/嵌入）→ 非空 `FEEDSTOCK_CONNECTOR_WORK_ROOT` → `dataDir`（非容器 `/data`）→ 不可用；env 非空但非法（相对路径/空/控制字符/NUL）直接不可用，不回退 `dataDir`。
+  - 校验：`filepath.Clean` 后必须为绝对路径且不含控制字符；不检查路径存在性（由宿主机 agent CLI 使用时校验）；不读 `install.env`/实例指针/PAT/CA。`/data/other` 不视为容器根，容器判定仅精确匹配清理后的 `/data`。
+  - 解析矩阵（`TestResolveWorkRootMatrix` 单元 + `TestGetIngestWorkRootResolution` handler）：env 覆盖 standalone；standalone `dataDir`（含尾斜杠清理）；容器 `/data` + env；容器 `/data` 无 env → `mcp.work_root_unavailable` 且结果/日志不含 `/data`；env 相对/控制字符/空白被拒；空/相对 `dataDir` 不可用；`/data/other` 原样返回；`WithWorkRoot` 覆盖 env、空值禁用。
+  - 新增 `mcp.work_root_unavailable` 安全消息 `The ingest work root is unavailable for this instance.`（`contract.go` `safeMessages`，与 `spec/mcp/errors.json` 及 `examples/work_root_unavailable.result.json` 一致）；错误结果仅 `{code,message,request_id}` + `isError:true`。
+- 本地只读工具与包络（`tools.go`/`handler.go`）：
+  - `feedstock_get_ingest_guide`：参数必须 `{}`（任何字段 → `mcp.invalid_arguments`）；成功 `content[0].text = agentguide.Text()`，无 `structuredContent`/`schema_version`/`request_id`，`isError:false`；不依赖工作根；不调用中心。
+  - `feedstock_get_ingest_work_root`：参数必须 `{}`；成功 `content[0].text` 为紧凑 `{"work_root":"..."}`、`structuredContent` 同对象，无 `schema_version`/`request_id`；不可用走上述错误；不调用中心。
+  - `toolOutcome` 增加 `local`/`text` 标志；`handleToolsCall` 增加本地成功渲染分支（guide 原始 Markdown；root content+structuredContent）；中心三工具继续走 `finishOutput` 原包络/请求 ID/日志，行为不变。错误路径抽为 `writeToolErrorOutcome`，本地工具错误同样走 `normalizeToolError` + 安全消息，仅记 `code`。
+  - 本地工具仍受既有 PAT/loopback/Host/Origin/Content-Type/请求大小检查；未知工具（旧 `feedstock_download_file`、`feedstock_download`、`feedstock_connector_ingest`、`feedstock_ingest` 及任意未知名）仍 `-32602 Unknown tool`。日志仅 `request_id/tool/duration_ms` 与错误 `code`，不记录指南正文、工作根路径、PAT。
+- 容器注入：`docker/connector-compose.yaml` 的 `connector` 服务新增 `environment: - FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`；保留 host 网络、`/data` 挂载、healthcheck 与重启策略；未改 `install.env` 字段（`CONNECTOR_DATA_DIR` 仍由 `connector.env` 提供）。
+- 测试：
+  - `contract_test.go`：5 工具/顺序/镜像；`initialize` 断言改为“feedstock 数据接入”/guide+root/`feedstock-connector-agent` 的 `guide`/`validate`/`ingest`/`download`/检索与访问申请，并禁止旧 PAT/CA/`ca trust`/旧下载命令/secrets 文案；示例校验区分中心工具（原 envelope）与本地工具（guide 原始 Markdown == `agentguide.Text()` 且无 `outputSchema`/`structuredContent`；root minimal JSON、`structuredContent` 相同、`required` 仅 `work_root`）；新增 `work_root_unavailable` 错误示例与 `errors.json` 安全消息校验；新增 guide/root/`work_root_unavailable` 的 handler 往返校验。
+  - `handler_test.go`：tools/list 5 工具；PAT 认证用例覆盖两个本地工具。
+  - `protocol_test.go`：tools/list 5 工具；本地工具参数非空 → HTTP 200 工具错误 `mcp.invalid_arguments`；扩展未知/旧下载工具名拒绝；`TestLoggingHygiene` 增加本地工具调用并断言日志不含指南正文/工作根/配置目录。
+  - `testutil_test.go`：`envOptions` 增加 `workRootEnv`（每个 `newTestEnv` 用 `t.Setenv` 隔离，不污染宿主）与 `workRoot`（`WithWorkRoot`）；新增 `strPtr` 辅助。
+  - 新 `workroot_test.go`：解析单元矩阵；guide/root 结果形状与参数校验；工作根解析矩阵；本地工具 PAT/loopback/Host/Origin 校验；未知工具拒绝；本地工具日志安全与中心调用计数 0；guide 不含自身凭据模式且不等于工作根。
+  - `tools_test.go` 未改：原三中心工具映射/投影/错误/请求 ID 用例保持不变并全部通过；本地工具形状、中心零调用与安全日志在新 `workroot_test.go` 覆盖。
+- 验证结果：
+  - `bash scripts/run.sh go test ./src/internal/connector/mcp/... -count=1`：通过（ok）。
+  - `bash scripts/run.sh go test ./src/internal/connector/... -count=1`：通过（ok，含 instance/setup/server 等）。
+  - `bash scripts/run.sh go test ./src/internal/agentguide/... -count=1`：通过（ok）。
+  - `bash scripts/run.sh gofmt -l src/internal/connector/mcp/`：无输出；`bash scripts/run.sh go vet ./src/internal/connector/mcp/...`：通过。
+  - `bash scripts/contract-check.sh`：全部通过（254 个 Python 契约测试、SDK 无漂移/TS 类型/Go 编译、canonical 与连接器/agentcli Go 测试）。
+  - `bash scripts/check-docs.sh`：通过（82 个 Markdown / 851 条相对链接）。
+  - `docker/connector-compose.yaml`：PyYAML 解析确认 `connector.environment == ["FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}"]`，volumes/healthcheck 保持；未在无 `CONNECTOR_DATA_DIR`/`CONNECTOR_IMAGE`/`CONNECTOR_UID`/`HOST_GID` 下运行 `docker compose config`。
+  - `cmp spec/mcp/tools.json src/internal/connector/mcp/contract/tools.json`、`cmp spec/mcp/server.json src/internal/connector/mcp/contract/server.json`：通过（镜像未改动）。
+  - 已知延期：`python3 scripts/check-deploy-static.py` 失败于 `spec/mcp/server.json initialize_result.instructions 缺少 feedstock-connector-download 命令`（脚本仍断言旧 instructions/旧下载命令，属 06 范围，未修复）；容器安装/打包测试属 05/06/07，未运行。
+- 给后续 issue：
+  - 05：compose 已注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`；`tests/connector/test-container-install.sh` 可增加该 env 断言与容器内 MCP root 返回宿主数据目录（非 `/data`）。
+  - 06：`scripts/check-deploy-static.py` 仍断言旧 instructions/下载命令（当前直接失败点）；`tests/deploy/mcp_checks.py` 等按 5 工具、本地工具最小包络、工作根与认证更新；`docs/mcp.md` 等文档同步。
+  - 07：混合验证时确认容器 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 等于宿主数据目录；缺 env 时 root 工具返回 `mcp.work_root_unavailable`，guide 与三中心工具仍可用。

@@ -290,8 +290,8 @@ func TestToolsListAndCallStructure(t *testing.T) {
 		}
 		body := expectRPC(t, env.postMCP(payload), http.StatusOK)
 		result := asMap(t, body["result"], "result")
-		if len(asSlice(t, result["tools"], "tools")) != 3 {
-			t.Fatalf("tools/list must return 3 tools")
+		if len(asSlice(t, result["tools"], "tools")) != 5 {
+			t.Fatalf("tools/list must return 5 tools")
 		}
 	}
 	for _, testCase := range []struct {
@@ -320,6 +320,9 @@ func TestToolsListAndCallStructure(t *testing.T) {
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": 5}}, "name must be a string"},
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "nope"}}, "Unknown tool: nope"},
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_download_file", "arguments": map[string]any{}}}, "Unknown tool: feedstock_download_file"},
+		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_download", "arguments": map[string]any{}}}, "Unknown tool: feedstock_download"},
+		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_connector_ingest", "arguments": map[string]any{}}}, "Unknown tool: feedstock_connector_ingest"},
+		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_ingest", "arguments": map[string]any{}}}, "Unknown tool: feedstock_ingest"},
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_get_project", "arguments": []any{}}}, "arguments must be an object"},
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_search_projects", "extra": 1}}, "unexpected field: extra"},
 		{map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_search_projects", "_meta": 1}}, "_meta must be an object"},
@@ -349,16 +352,25 @@ func TestToolsListAndCallStructure(t *testing.T) {
 		"params": map[string]any{"name": "feedstock_search_projects", "arguments": map[string]any{"rrf_k": 7}},
 	})
 	expectToolError(t, bad, "mcp.invalid_arguments", "invalid arguments: rrf_k: unknown argument")
+	for _, name := range []string{"feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"} {
+		bad := env.callTool(name, map[string]any{"extra": "x"})
+		expectToolError(t, bad, "mcp.invalid_arguments", "invalid arguments: extra: unknown argument")
+	}
 
-	// Unknown tool names never call the center.
+	// Unknown tool names (including removed download tools) never call the center.
 	before := len(env.center.allRequests())
-	rec := env.postMCP(map[string]any{
-		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-		"params": map[string]any{"name": "feedstock_download_file", "arguments": map[string]any{"file_id": testFileID, "project_id": testProjectID}},
-	})
-	expectRPCError(t, rec, http.StatusOK, rpcInvalidParams)
+	for _, name := range []string{
+		"feedstock_download_file", "feedstock_download", "feedstock_connector_ingest",
+		"feedstock_ingest", "feedstock_search",
+	} {
+		rec := env.callTool(name, map[string]any{"file_id": testFileID, "project_id": testProjectID})
+		body := expectRPCError(t, rec, http.StatusOK, rpcInvalidParams)
+		if got := asMap(t, body["error"], "error")["message"]; got != "Unknown tool: "+name {
+			t.Fatalf("unknown tool %q: got message %v", name, got)
+		}
+	}
 	if len(env.center.allRequests()) != before {
-		t.Fatalf("unknown tool must not call the center")
+		t.Fatalf("unknown tools must not call the center")
 	}
 }
 
@@ -386,6 +398,9 @@ func TestLoggingHygiene(t *testing.T) {
 	env.callTool("feedstock_request_access", map[string]any{
 		"resource_type": "file", "resource_id": testFileID, "action": "fetch_raw", "purpose": purposeMarker,
 	})
+	// local read-only tools (guide text and work root path must not be logged)
+	env.callTool("feedstock_get_ingest_guide", map[string]any{})
+	env.callTool("feedstock_get_ingest_work_root", map[string]any{})
 	// auth failure
 	request := env.newRequest(http.MethodPost, Path, []byte(`{"jsonrpc":"2.0","id":10,"method":"ping"}`))
 	request.Header.Set("Authorization", "Bearer "+wrongPAT)
@@ -396,7 +411,7 @@ func TestLoggingHygiene(t *testing.T) {
 	env.serve(request)
 
 	logs := env.logs.String()
-	for _, secret := range []string{testPAT, wrongPAT, qMarker, tagMarker, purposeMarker, "Bearer ", "Authorization", "injected"} {
+	for _, secret := range []string{testPAT, wrongPAT, qMarker, tagMarker, purposeMarker, "Bearer ", "Authorization", "injected", "## 1. 范围", "content_hash", env.dir} {
 		if strings.Contains(logs, secret) {
 			t.Fatalf("MCP logs must not contain %q:\n%s", secret, logs)
 		}
@@ -448,8 +463,8 @@ func TestLoggingHygiene(t *testing.T) {
 			invalidArgLogs++
 		}
 	}
-	if toolLogs < 3 || invalidArgLogs < 1 {
-		t.Fatalf("expected tool logs (>=3) and invalid argument code logs (>=1), got %d/%d", toolLogs, invalidArgLogs)
+	if toolLogs < 5 || invalidArgLogs < 1 {
+		t.Fatalf("expected tool logs (>=5) and invalid argument code logs (>=1), got %d/%d", toolLogs, invalidArgLogs)
 	}
 
 	// A valid client-supplied request id is echoed and logged.

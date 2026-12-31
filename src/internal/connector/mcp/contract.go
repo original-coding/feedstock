@@ -124,6 +124,7 @@ var safeMessages = map[string]string{
 	"mcp.center_unreachable":      "The center service could not be reached.",
 	"mcp.center_invalid_response": "The center returned an invalid response.",
 	"mcp.internal_error":          "An internal error occurred while executing the tool.",
+	"mcp.work_root_unavailable":   "The ingest work root is unavailable for this instance.",
 	"mcp.method_not_allowed":      "The HTTP method is not allowed for this endpoint.",
 	"mcp.not_acceptable":          "The Accept header does not allow an application/json response.",
 	"mcp.request_too_large":       "The request body exceeds the maximum allowed size.",

@@ -301,10 +301,12 @@ func TestPATAuthAndWWWAuthenticate(t *testing.T) {
 		}
 	}
 
-	// tools/list and tools/call require auth too.
+	// tools/list and tools/call require auth too, including the local read-only tools.
 	for _, payload := range []any{
 		map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
 		map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": map[string]any{"name": "feedstock_search_projects", "arguments": map[string]any{}}},
+		map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": map[string]any{"name": "feedstock_get_ingest_guide", "arguments": map[string]any{}}},
+		map[string]any{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": map[string]any{"name": "feedstock_get_ingest_work_root", "arguments": map[string]any{}}},
 	} {
 		body, _ := json.Marshal(payload)
 		request := env.newRequest(http.MethodPost, Path, body)
@@ -547,8 +549,8 @@ func TestRequestIDRulesAndNoSessionHeaders(t *testing.T) {
 	body := expectRPC(t, rec, http.StatusOK)
 	expectHeader(t, rec, "Mcp-Session-Id", "")
 	result := asMap(t, body["result"], "result")
-	if len(asSlice(t, result["tools"], "tools")) != 3 {
-		t.Fatalf("tools/list must return 3 tools")
+	if len(asSlice(t, result["tools"], "tools")) != 5 {
+		t.Fatalf("tools/list must return 5 tools")
 	}
 }
 

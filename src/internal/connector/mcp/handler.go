@@ -24,11 +24,13 @@ import (
 // the handler still enforces loopback peer, Host allowlist, Origin rejection and
 // connector PAT authentication on every request.
 type Handler struct {
-	mcpPort int
-	patFile string
-	logger  *slog.Logger
-	center  CenterClient
-	version string
+	mcpPort    int
+	patFile    string
+	logger     *slog.Logger
+	center     CenterClient
+	version    string
+	workRoot   string
+	workRootOK bool
 }
 
 type handlerOptions struct {
@@ -36,6 +38,7 @@ type handlerOptions struct {
 	center        CenterClient
 	version       string
 	centerTimeout time.Duration
+	workRoot      *string
 }
 
 // Option customizes a Handler (mainly for embedding and tests).
@@ -60,6 +63,13 @@ func WithVersion(version string) Option {
 // WithCenterTimeout overrides the default 15 second total center request deadline.
 func WithCenterTimeout(timeout time.Duration) Option {
 	return func(options *handlerOptions) { options.centerTimeout = timeout }
+}
+
+// WithWorkRoot injects the resolved host ingest work root, bypassing the
+// FEEDSTOCK_CONNECTOR_WORK_ROOT / dataDir resolution. It is intended for
+// embedding and tests; the value is still validated as an absolute path.
+func WithWorkRoot(root string) Option {
+	return func(options *handlerOptions) { options.workRoot = &root }
 }
 
 // NewHandler builds the local MCP HTTP handler. dataDir is the connector data
@@ -111,12 +121,15 @@ func NewHandler(cfg *config.Config, dataDir string, logger *slog.Logger, opts ..
 	if version == "" {
 		version = embeddedServer.InitializeResult.ServerInfo.Version
 	}
+	workRoot, workRootOK := resolveWorkRoot(dataDir, options.workRoot)
 	return &Handler{
-		mcpPort: port,
-		patFile: patFile,
-		logger:  logger,
-		center:  center,
-		version: version,
+		mcpPort:    port,
+		patFile:    patFile,
+		logger:     logger,
+		center:     center,
+		version:    version,
+		workRoot:   workRoot,
+		workRootOK: workRootOK,
 	}, nil
 }
 
@@ -369,7 +382,7 @@ func (h *Handler) handleToolsCall(sw *statusWriter, r *http.Request, rid string,
 				outcome = internalOutcome(rid)
 			}
 		}()
-		outcome = executeTool(r.Context(), h.center, pat, name, args, rid)
+		outcome = executeTool(r.Context(), h.center, pat, name, args, rid, h.workRoot, h.workRootOK)
 	}()
 	duration := time.Since(started)
 
@@ -381,31 +394,21 @@ func (h *Handler) handleToolsCall(sw *statusWriter, r *http.Request, rid string,
 	}
 
 	if outcome.err != nil {
-		code, safeMessage, effective := normalizeToolError(outcome.err, outcome.requestID)
-		h.logger.Info("mcp tool call", "request_id", effective, "tool", name, "code", code, "duration_ms", durationMillis(duration))
-		errorText, err := marshalJSON(map[string]any{"code": code, "message": safeMessage, "request_id": effective})
-		if err != nil {
-			h.sendRPCError(sw, rid, http.StatusOK, rpcID, &rpcError{Code: rpcInternalError, Message: "Internal error"})
-			return
-		}
-		result := map[string]any{
-			"content": []any{map[string]any{"type": "text", "text": string(errorText)}},
-			"isError": true,
-		}
-		h.sendRPC(sw, rid, http.StatusOK, rpcID, result, nil)
+		h.writeToolErrorOutcome(sw, rid, rpcID, name, outcome, duration)
+		return
+	}
+
+	// Local read-only tools (guide, work root) do not use the center envelope:
+	// guide is raw Markdown text; the work root is a minimal object without
+	// schema_version/request_id.
+	if outcome.local {
+		h.writeLocalToolOutcome(sw, rid, rpcID, name, outcome, duration)
 		return
 	}
 
 	structuredJSON, err := marshalJSON(outcome.structured)
 	if err != nil {
-		code, safeMessage, effective := normalizeToolError(&toolError{Code: "mcp.internal_error", RequestID: outcome.requestID}, outcome.requestID)
-		h.logger.Info("mcp tool call", "request_id", effective, "tool", name, "code", code, "duration_ms", durationMillis(duration))
-		errorText, _ := marshalJSON(map[string]any{"code": code, "message": safeMessage, "request_id": effective})
-		result := map[string]any{
-			"content": []any{map[string]any{"type": "text", "text": string(errorText)}},
-			"isError": true,
-		}
-		h.sendRPC(sw, rid, http.StatusOK, rpcID, result, nil)
+		h.writeToolErrorOutcome(sw, rid, rpcID, name, internalOutcome(outcome.requestID), duration)
 		return
 	}
 	h.logger.Info("mcp tool call", "request_id", outcome.requestID, "tool", name, "duration_ms", durationMillis(duration))
@@ -413,6 +416,53 @@ func (h *Handler) handleToolsCall(sw *statusWriter, r *http.Request, rid string,
 		"content":           []any{map[string]any{"type": "text", "text": string(structuredJSON)}},
 		"structuredContent": json.RawMessage(structuredJSON),
 		"isError":           false,
+	}
+	h.sendRPC(sw, rid, http.StatusOK, rpcID, result, nil)
+}
+
+// writeToolErrorOutcome renders a safe tool error ({code,message,request_id},
+// isError:true) and logs only safe metadata.
+func (h *Handler) writeToolErrorOutcome(sw *statusWriter, rid string, rpcID any, name string, outcome toolOutcome, duration time.Duration) {
+	code, safeMessage, effective := normalizeToolError(outcome.err, outcome.requestID)
+	h.logger.Info("mcp tool call", "request_id", effective, "tool", name, "code", code, "duration_ms", durationMillis(duration))
+	errorText, err := marshalJSON(map[string]any{"code": code, "message": safeMessage, "request_id": effective})
+	if err != nil {
+		h.sendRPCError(sw, rid, http.StatusOK, rpcID, &rpcError{Code: rpcInternalError, Message: "Internal error"})
+		return
+	}
+	result := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": string(errorText)}},
+		"isError": true,
+	}
+	h.sendRPC(sw, rid, http.StatusOK, rpcID, result, nil)
+}
+
+// writeLocalToolOutcome renders a successful local read-only tool result: raw
+// text content for guide, or content + structuredContent for the work root.
+// Neither carries schema_version/request_id, and no content is logged.
+func (h *Handler) writeLocalToolOutcome(sw *statusWriter, rid string, rpcID any, name string, outcome toolOutcome, duration time.Duration) {
+	text := outcome.text
+	var structuredJSON []byte
+	if text == "" {
+		if outcome.structured == nil {
+			h.writeToolErrorOutcome(sw, rid, rpcID, name, internalOutcome(outcome.requestID), duration)
+			return
+		}
+		data, err := marshalJSON(outcome.structured)
+		if err != nil {
+			h.writeToolErrorOutcome(sw, rid, rpcID, name, internalOutcome(outcome.requestID), duration)
+			return
+		}
+		structuredJSON = data
+		text = string(data)
+	}
+	h.logger.Info("mcp tool call", "request_id", outcome.requestID, "tool", name, "duration_ms", durationMillis(duration))
+	result := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": text}},
+		"isError": false,
+	}
+	if structuredJSON != nil {
+		result["structuredContent"] = json.RawMessage(structuredJSON)
 	}
 	h.sendRPC(sw, rid, http.StatusOK, rpcID, result, nil)
 }

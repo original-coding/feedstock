@@ -17,9 +17,10 @@ const (
 )
 
 // validateWorkRootPath validates a candidate host work root. It must be a
-// non-empty absolute path without control characters; the cleaned path is
-// returned. Existence is not checked: the MCP process may not need to read the
-// host directory itself, and the agent CLI validates it when it runs.
+// non-empty absolute path without control characters that does not clean to the
+// in-container /data directory; the cleaned path is returned. Existence is not
+// checked: the MCP process may not need to read the host directory itself, and
+// the agent CLI validates it when it runs.
 func validateWorkRootPath(raw string) (string, bool) {
 	if raw == "" {
 		return "", false
@@ -30,7 +31,7 @@ func validateWorkRootPath(raw string) (string, bool) {
 		}
 	}
 	cleaned := filepath.Clean(raw)
-	if !filepath.IsAbs(cleaned) {
+	if !filepath.IsAbs(cleaned) || cleaned == containerDataDir {
 		return "", false
 	}
 	return cleaned, true
@@ -39,8 +40,10 @@ func validateWorkRootPath(raw string) (string, bool) {
 // resolveWorkRoot determines the host ingest work root for this instance. It
 // reads only the explicit override, FEEDSTOCK_CONNECTOR_WORK_ROOT and dataDir;
 // it never reads install.env, instance pointers, the PAT or the CA. The bool is
-// false when the work root is unavailable: the override/env value is invalid, or
-// dataDir is the in-container /data directory without an env override.
+// false when the work root is unavailable: the override/env value is invalid
+// (including one that cleans to /data), or dataDir is the in-container /data
+// directory without an env override. An invalid non-empty env value never falls
+// back to dataDir.
 func resolveWorkRoot(dataDir string, override *string) (string, bool) {
 	if override != nil {
 		return validateWorkRootPath(*override)

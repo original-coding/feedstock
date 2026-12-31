@@ -89,10 +89,11 @@
 ### 3.4 工作根（宿主数据目录）解析
 
 - **定义**：工作根是连接器的宿主机数据目录（含 `connector.json` 与 `secrets/pat.txt`）：独立包/Windows 为 `<install>/data`，容器为容器内 `/data` 在宿主侧的数据目录映射，演示 raw `serve` 为宿主配置目录。宿主机 `feedstock-connector-agent` 通过 `--work-root <工作根>` 选择实例，不读取指针、`install.env` 或默认实例。
-- **`feedstock_get_ingest_work_root` 解析规则**（只读、本地，不调用中心；不读取 `install.env`/指针/PAT/CA）：
-  1. 环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时，返回该宿主数据目录（容器实例必须由 Compose 注入）；
-  2. 否则，若 MCP 数据目录（`connector.json` 所在目录，即 `dataDir`）不是容器 `/data`，返回该数据目录（独立包/Windows 安装的 `<install>/data`、演示宿主配置目录）；
-  3. 否则（MCP 数据目录为 `/data` 且未注入环境变量），**不得**返回 `/data`，返回工具错误 `mcp.work_root_unavailable`。
+- **`feedstock_get_ingest_work_root` 解析规则**（只读、本地，不调用中心；不读取 `install.env`/指针/PAT/CA；候选路径返回前先做路径清理）：
+  1. 环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时，其值必须为绝对路径、不含控制字符（含 NUL），且清理后不得恰为 `/data`；合法时返回清理后的宿主数据目录（容器实例必须由 Compose 注入），非法时**不返回路径、不回退**到数据目录，直接返回工具错误 `mcp.work_root_unavailable`；
+  2. 否则，若 MCP 数据目录（`connector.json` 所在目录，即 `dataDir`）清理后不是容器 `/data` 且为合法绝对路径，返回清理后的该数据目录（独立包/Windows 安装的 `<install>/data`、`/data/other` 等非容器根目录、演示宿主配置目录）；
+  3. 否则（MCP 数据目录为 `/data` 且未注入环境变量，或候选路径非法），**不得**返回 `/data`，返回工具错误 `mcp.work_root_unavailable`。
+- **永不返回 `/data`**：任何候选工作根（环境变量、数据目录或显式注入值）清理后恰为 `/data` 均视为不可用；`/data/other` 不是容器根目录，仍可作为宿主工作根返回。工作根只做路径语法校验，不检查存在性（由宿主机 `feedstock-connector-agent` 使用时校验）。
 - **容器注入**：`docker/connector-compose.yaml` 的 `connector` 服务注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`；`CONNECTOR_DATA_DIR` 已由 `connector.env`（安装器写入）提供。独立包/Windows 不需要该环境变量。
 - **同设备多实例**：每个连接器 MCP 的 guide/root 只对应自身实例；调用方通过 `--work-root` 选择 agent CLI 实例，不再依赖当前实例指针或默认实例。
 - `feedstock_get_ingest_guide` 不依赖工作根；工作根不可用不影响 guide 或其余三个中心工具。
@@ -311,7 +312,7 @@ MCP-Protocol-Version: 2025-11-25
 | `mcp.center_unreachable` | 调中心时未收到完整 HTTP 响应 |
 | `mcp.center_invalid_response` | 中心响应非法、重定向、缺字段或字段不符合输出 schema |
 | `mcp.internal_error` | 工具执行期间未预期的内部错误 |
-| `mcp.work_root_unavailable` | 本地工作根工具无法取得宿主工作根（容器实例未注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 或工作根不可用）；不得返回 `/data` |
+| `mcp.work_root_unavailable` | 本地工作根工具无法取得宿主工作根（容器实例未注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT`、环境变量非法且不回退、数据目录为 `/data` 或候选工作根不可用）；不得返回 `/data` |
 
 - `mcp.work_root_unavailable` 的固定安全消息为 `The ingest work root is unavailable for this instance.`；不返回容器内 `/data`、具体路径或凭据。
 - 参数校验不通过时不发起任何中心请求；`request_id` 为本次工具调用使用的 ID。
@@ -437,7 +438,7 @@ MCP-Protocol-Version: 2025-11-25
 
 **输出**：`content[0].text` 为紧凑 JSON `{"work_root":"<宿主数据目录>"}`，`structuredContent` 为同一对象；`outputSchema` 仅含字符串字段 `work_root` 且 `required` 仅 `work_root`；无 `schema_version`/`request_id`；`isError:false`。结果用于宿主机 `feedstock-connector-agent --work-root <work_root> validate/ingest/download`。
 
-**解析规则**：见 §3.4（环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 优先；否则数据目录不是 `/data` 时返回该目录；容器 `/data` 且无环境变量时返回 `mcp.work_root_unavailable`，不得返回 `/data`）。不读取 `install.env`、当前实例指针、PAT 或 CA。
+**解析规则**：见 §3.4。环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时优先，其值必须为绝对路径、不含控制字符且清理后不得恰为 `/data`，非法值不回退数据目录而直接返回 `mcp.work_root_unavailable`；否则数据目录清理后不是 `/data` 时返回该目录；容器 `/data` 且无环境变量时返回 `mcp.work_root_unavailable`。任何候选工作根清理后恰为 `/data` 均不得返回；`/data/other` 仍允许。不读取 `install.env`、当前实例指针、PAT 或 CA。
 
 **调用**：只读、本地执行，不调用中心、不产生业务查询/审计；仍受 `/mcp` 端点认证与 loopback/Host/Origin 限制。与 `feedstock_get_ingest_guide` 配合：先阅读指南，再取工作根。
 
@@ -488,6 +489,6 @@ feedstock-connector-agent --work-root <work_root> download --project-id <uuid> -
 5. 端点：`http://127.0.0.1:<mcp_port>/mcp` loopback 允许；非 loopback 对端 `403 access.denied`；`Host` 白名单（大小写不敏感、端口精确）允许 `127.0.0.1:<mcp_port>`/`localhost:<mcp_port>`/`[::1]:<mcp_port>`，`Host` 存在但为空/其他/非法 `403 access.denied`；`Host` 缺失/重复等 HTTP/1.1 畸形请求由 Go HTTP 服务器协议层直接 `400`（仍被拒绝，安全边界不变）；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` 与 MCP 端口上其他路径 `404`；连接器 HTTPS 端口 `/mcp` 为 `404`；MCP 端口不提供 `/v1/*`、`/health` 与 CORS；`mcp_listen_port` 默认 `listen_port + 1`、不得与 `listen_port` 相同、端口不可绑定时启动失败。
 6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读（含悬空/目录符号链接）、为空或格式非法 `503 service.unavailable`；指向可读普通文件的符号链接可用；自定义 `storage_dir` 时仍按 `connector.json` 目录读取 `<data>/secrets/pat.txt`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
 7. 协议：`Accept`/`Content-Type`/`Content-Encoding` 与大小/媒体类型顺序；不支持或缺失 `MCP-Protocol-Version` → `400` + `-32602` + `data.supported`；通知 → `202`；工具错误为 HTTP `200` + `isError:true`；所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`、无 SSE、无 CORS 头。
-8. 工具：三个中心工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；两个本地只读工具结果形状（guide 原始 Markdown、root 最小 `work_root`）、指南文本与 `agentguide.Text()` 一致、工作根解析矩阵（env / 非 `/data` 数据目录 / 容器 `/data` 无 env 返回 `mcp.work_root_unavailable` 且不返回 `/data`）、中心调用计数为 0、仍要求 PAT 与 loopback/Host/Origin 认证、参数必须为空对象；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
+8. 工具：三个中心工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；两个本地只读工具结果形状（guide 原始 Markdown、root 最小 `work_root`）、指南文本与 `agentguide.Text()` 一致、工作根解析矩阵（env 合法/非法不回退、env 或显式覆盖值清理为 `/data` 时不可用、非 `/data` 数据目录含 `/data/other`、容器 `/data` 无 env 返回 `mcp.work_root_unavailable` 且不返回 `/data`）、中心调用计数为 0、仍要求 PAT 与 loopback/Host/Origin 认证、参数必须为空对象；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
 9. 敏感信息扫描：日志与错误文本中不出现 PAT、`Authorization`、`q`、`purpose`、`tags`、请求/响应体、原文标记与 `connector_url`；指南、工具描述/结果与 `instructions` 不出现当前实例的凭据/CA/配置/secrets 路径或已移除命令（业务凭据/敏感信息治理规则必须保留在指南与校验错误中），`mcp.work_root_unavailable` 不泄露路径或凭据。
 10. 连接器既有 `/v1/projects/ingest`、`/v1/files/content` 行为不回归；连接器 MCP 测试位于 `src/internal/connector/mcp`（`bash scripts/run.sh go test ./src/internal/connector/mcp/... -count=1`，或作为连接器 Go 测试套件的一部分运行）。

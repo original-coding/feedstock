@@ -17,7 +17,7 @@ MCP 由本机运行中的 **feedstock 连接器**在独立的明文 HTTP 回环�
 - **连接器 PAT 认证**：每个请求（含 `initialize` 与 `tools/list`）都必须携带 `Authorization: Bearer <PAT>`；PAT 即连接器 `<data>/secrets/pat.txt` 中的同一数据源账户 PAT（`<data>` 为 `connector.json` 所在目录），不另设 MCP PAT。运维方用 `feedstock-connector mcp config` 从实例读取该 PAT 生成客户端配置；agent 不接触该文件。
 - **五个工具**（顺序固定）：`feedstock_search_projects`（检索）、`feedstock_get_project`（项目详情）、`feedstock_request_access`（以当前用户身份提交访问申请）、`feedstock_get_ingest_guide`（feedstock 数据接入指南）、`feedstock_get_ingest_work_root`（当前实例宿主工作根）。前三个调用中心并由服务端裁决；后两个在连接器本地只读执行，不调用中心。
 - **接入闭环**：先调用 `feedstock_get_ingest_guide` 阅读唯一 agent 指南（与 `feedstock-connector-agent guide` 同一文本，源 `src/internal/agentguide/guide.md`），再调用 `feedstock_get_ingest_work_root` 取得工作根，然后在宿主机执行 `feedstock-connector-agent --work-root <work_root> validate|ingest --request <file>`；`download` 使用同一工作根。
-- **工作根解析**：`feedstock_get_ingest_work_root` 返回当前实例的宿主数据目录（含 `connector.json` 与 `secrets/pat.txt`）。独立包/Windows 为 `<install>/data`，演示 raw `serve` 为宿主配置目录；容器实例由 Compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`，返回该宿主数据目录，未注入时返回工具错误 `mcp.work_root_unavailable`（不返回 `/data`）。
+- **工作根解析**：`feedstock_get_ingest_work_root` 返回当前实例的宿主数据目录（含 `connector.json` 与 `secrets/pat.txt`）。独立包/Windows 为 `<install>/data`，演示 raw `serve` 为宿主配置目录；容器实例由 Compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`，返回该宿主数据目录，未注入时返回工具错误 `mcp.work_root_unavailable`（不返回 `/data`）。环境变量非空但非法（非绝对路径、含控制字符或清理后为 `/data`）时直接不可用、不回退数据目录；任何候选工作根清理后恰为 `/data` 均不可用，`/data/other` 仍允许。
 - **最小披露与溯源**：结果只返回摘要、路径、hash、更新时间/在线状态、密级、可见性与访问状态，不返回原文；日志不记录 PAT、查询词、用途、请求/响应体或原文。两个本地只读工具不产生业务查询、审计或写操作。
 - **下载走 agent CLI**：需要原文时在连接器主机执行 `feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out <路径>`；下载按中心签发的一次性 ticket 直连连接器，校验 SHA-256 后原子写入宿主机目标文件。
 
@@ -300,10 +300,10 @@ curl -sS http://127.0.0.1:9045/mcp \
 - **结果**：`content[0].text` 为紧凑 JSON `{"work_root":"<宿主数据目录>"}`，`structuredContent` 为同一对象；`outputSchema` 仅字符串字段 `work_root`（`required` 仅 `work_root`）；无 `schema_version`/`request_id`；`isError:false`。
 - **用途**：将返回的 `work_root` 作为宿主机 `feedstock-connector-agent --work-root <work_root> validate|ingest|download` 的实例选择；工作根是包含 `connector.json` 与 `secrets/pat.txt` 的宿主数据目录。
 - **解析规则**：
-  1. 环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时返回该宿主数据目录（容器实例由 Compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`）；
-  2. 否则，若 MCP 数据目录（`connector.json` 所在目录）不是容器 `/data`，返回该数据目录（独立包/Windows 的 `<install>/data`、演示宿主配置目录）；
-  3. 否则（容器 `/data` 且未注入环境变量）返回工具错误 `mcp.work_root_unavailable`，**不得返回 `/data`**。
-- **校验**：解析结果必须是绝对路径且不含控制字符；`FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空但非法（相对路径/含控制字符等）时直接不可用，不回退数据目录；不检查路径是否存在（由宿主机 agent CLI 使用时校验）。
+  1. 环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时，其值必须为绝对路径、不含控制字符（含 NUL），且清理后不得恰为 `/data`；合法时返回清理后的宿主数据目录（容器实例由 Compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`），非法时不回退数据目录而直接返回工具错误 `mcp.work_root_unavailable`；
+  2. 否则，若 MCP 数据目录（`connector.json` 所在目录）清理后不是容器 `/data` 且为合法绝对路径，返回清理后的该数据目录（独立包/Windows 的 `<install>/data`、`/data/other` 等非容器根目录、演示宿主配置目录）；
+  3. 否则（容器 `/data` 且未注入环境变量，或候选路径非法）返回工具错误 `mcp.work_root_unavailable`，**不得返回 `/data`**。
+- **校验**：任何候选工作根（环境变量、数据目录或显式注入值）清理后恰为 `/data` 均不可用，`/data/other` 仍允许；不检查路径是否存在（由宿主机 agent CLI 使用时校验）。
 - **只读**：不调用中心、不产生业务查询/审计、不读取 `install.env`/当前实例指针/PAT/CA；仍受 `/mcp` 端点认证与 loopback/Host/Origin 限制。
 
 请求示例：
@@ -360,7 +360,7 @@ curl -sS http://127.0.0.1:9045/mcp \
 - `request_id` 规则：传输响应头始终是本次 HTTP 请求的 ID（合法客户端 `X-Request-Id` 回显，否则 `req_<32 位十六进制>`）；中心工具调用给每次中心请求发送当前 ID，默认以传输 ID 作为工具结果 `request_id`；若中心 problem 的 `request_id` 或响应头 `X-Request-Id` 合法，则以其为准（`feedstock_request_access` 会把 `/auth/me` 返回的 ID 传给 `/grants/create`），此时工具结果 `request_id` 可能与传输响应头不同。本地只读工具成功结果不带 `request_id`（最小包络）；其错误仍带 `request_id`。
 - 参数校验在发起中心请求前完成；方法/信封/协议层错误使用 JSON-RPC error（`-32700`、`-32600`、`-32601`、`-32602`、`-32603`）。
 - 中心请求使用 15 秒总超时（从发出到读完响应；慢滴流响应同样按总时限中止并映射 `mcp.center_unreachable`）；客户端断开连接时取消进行中的中心请求，不写 JSON-RPC 响应。
-- 常见处理：`resource.not_found` 检查项目/文件可见性与 `project_id`；`access.denied`/`grant.*` 按 `access_status` 申请并等待审批；`connector.offline` 检查连接器状态；`auth.*` 检查 PAT 是否过期/撤销；`mcp.center_unreachable` 检查连接器到中心的可达性、`center_url` 与 CA；`mcp.work_root_unavailable` 由运维确认容器实例是否注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`（独立包/Windows 确认数据目录可推导）。
+- 常见处理：`resource.not_found` 检查项目/文件可见性与 `project_id`；`access.denied`/`grant.*` 按 `access_status` 申请并等待审批；`connector.offline` 检查连接器状态；`auth.*` 检查 PAT 是否过期/撤销；`mcp.center_unreachable` 检查连接器到中心的可达性、`center_url` 与 CA；`mcp.work_root_unavailable` 由运维确认容器实例是否注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`（值为绝对路径且不得为 `/data`）；独立包/Windows 确认数据目录可推导。
 
 ## 7. 下载闭环：`feedstock-connector-agent download`
 

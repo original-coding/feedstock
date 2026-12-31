@@ -3,6 +3,7 @@ package agentcli
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -50,6 +51,38 @@ func TestLoadWorkRootDefaultLocalAPIURL(t *testing.T) {
 	}
 	if loaded.Config.LocalAPIURL != "https://127.0.0.1:19044" {
 		t.Errorf("default local_api_url = %q", loaded.Config.LocalAPIURL)
+	}
+}
+
+func TestLoadWorkRootAcceptsFullConfig(t *testing.T) {
+	isolateEnv(t)
+	root := newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) {
+		m["mcp_listen_port"] = 19045
+		m["external_ip"] = "192.0.2.10"
+		m["extra_sans"] = []string{"dns:connector.example.test", "ip:192.0.2.11"}
+		m["allowed_origins"] = []string{"https://web.example.test/", "http://127.0.0.1:3000"}
+		m["heartbeat_interval_ms"] = 2000
+	}})
+	loaded, fail := loadWorkRootConfig(root.Root)
+	if fail != nil {
+		t.Fatalf("loadWorkRootConfig: %v", fail)
+	}
+	if loaded.Container {
+		t.Fatal("full standalone config must not be detected as container")
+	}
+	cfg := loaded.Config
+	if cfg.ConnectorID != "33333333-3333-4333-8333-333333333333" ||
+		cfg.Credential != testCredential || cfg.CenterURL != "https://127.0.0.1:19443" ||
+		cfg.ListenHost != "127.0.0.1" || cfg.ListenPort != 9044 || cfg.MCPListenPort != 19045 ||
+		cfg.ExternalIP != "192.0.2.10" || cfg.HeartbeatIntervalMS != 2000 ||
+		!reflect.DeepEqual(cfg.ExtraSANs, []string{"dns:connector.example.test", "ip:192.0.2.11"}) ||
+		!reflect.DeepEqual(cfg.AllowedOrigins, []string{"https://web.example.test", "http://127.0.0.1:3000"}) {
+		t.Errorf("parsed full config = %+v", cfg)
+	}
+	if cfg.TLSCertFile != filepath.Join(root.Root, "secrets", "tls.crt") ||
+		cfg.TLSKeyFile != filepath.Join(root.Root, "secrets", "tls.key") ||
+		cfg.StorageDir != root.StorageDir {
+		t.Errorf("resolved paths = %+v", cfg)
 	}
 }
 
@@ -123,6 +156,23 @@ func TestLoadWorkRootContainerMappingPaths(t *testing.T) {
 				}
 				if loaded.Config.CACertFile != "/datafake/ca.pem" {
 					t.Errorf("host path was remapped: %q", loaded.Config.CACertFile)
+				}
+			},
+		},
+		{
+			name: "data-traversal-normalized-to-host-path",
+			mutate: func(m map[string]any) {
+				m["storage_dir"] = "/data/../escape"
+			},
+			check: func(t *testing.T, root string, loaded *workRootConfig) {
+				// config.Parse canonicalizes paths like the connector does, so
+				// /data/../escape is no longer a /data view: it is kept as the
+				// cleaned host path instead of being mapped into the work root.
+				if loaded.Container {
+					t.Fatal("cleaned /data/.. path must not be treated as container view")
+				}
+				if loaded.Config.StorageDir != "/escape" {
+					t.Errorf("storage_dir = %q, want cleaned host path /escape", loaded.Config.StorageDir)
 				}
 			},
 		},
@@ -208,8 +258,38 @@ func TestLoadWorkRootFailuresAreGeneric(t *testing.T) {
 		{"non-https local api", func(t *testing.T) string {
 			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["local_api_url"] = "http://127.0.0.1:19444" }}).Root
 		}},
-		{"container path traversal", func(t *testing.T) string {
-			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["storage_dir"] = "/data/../escape" }}).Root
+		{"unknown config field", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["unknown_field"] = "secret-marker" }}).Root
+		}},
+		{"bad connector_id", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["connector_id"] = "not-a-uuid" }}).Root
+		}},
+		{"bad credential", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["credential"] = "not-a-connector-credential" }}).Root
+		}},
+		{"non-https public fetch origin", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["public_fetch_origin"] = "http://127.0.0.1:19444" }}).Root
+		}},
+		{"public fetch origin with path", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["public_fetch_origin"] = "https://127.0.0.1:19444/path" }}).Root
+		}},
+		{"invalid allowed origin", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["allowed_origins"] = []string{"https://example.test/path"} }}).Root
+		}},
+		{"missing tls_cert_file", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { delete(m, "tls_cert_file") }}).Root
+		}},
+		{"missing tls_key_file", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { delete(m, "tls_key_file") }}).Root
+		}},
+		{"empty ca_cert_file", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["ca_cert_file"] = "" }}).Root
+		}},
+		{"mcp listen port equals listen port", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["mcp_listen_port"] = 9044 }}).Root
+		}},
+		{"invalid mcp listen port", func(t *testing.T) string {
+			return newTestWorkRoot(t, workRootOptions{configMutate: func(m map[string]any) { m["mcp_listen_port"] = 70000 }}).Root
 		}},
 		{"missing PAT", func(t *testing.T) string {
 			return newTestWorkRoot(t, workRootOptions{omitPAT: true}).Root
@@ -234,7 +314,7 @@ func TestLoadWorkRootFailuresAreGeneric(t *testing.T) {
 			if fail.Exit != 2 || !strings.Contains(fail.Message, "当前实例不可用") {
 				t.Errorf("failure = %+v, want generic exit 2 instance error", fail)
 			}
-			for _, leak := range []string{root, "connector.json", "secrets", "ca_cert_file", "missing-ca", testPAT, "bad pat", "install.env", "PAT"} {
+			for _, leak := range []string{root, "connector.json", "secrets", "ca_cert_file", "missing-ca", testPAT, "bad pat", "install.env", "PAT", "secret-marker", "not-a-uuid", "not-a-connector-credential"} {
 				if leak == string(filepath.Separator) {
 					continue
 				}

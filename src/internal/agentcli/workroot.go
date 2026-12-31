@@ -1,15 +1,15 @@
 package agentcli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/original-coding/feedstock/src/internal/connector/config"
 )
 
 var (
@@ -22,27 +22,6 @@ const (
 	maxConnectorConfigBytes = 4 * 1024 * 1024
 	maxConnectorPATBytes    = 8192
 )
-
-// ConnectorConfig is the validated subset of an instance's connector.json that
-// the agent CLI needs to talk to the instance and the center. Every field is
-// read from the work root; no flag, environment variable or install metadata
-// can override credentials.
-type ConnectorConfig struct {
-	ConnectorID         string   `json:"connector_id"`
-	Credential          string   `json:"credential"`
-	CenterURL           string   `json:"center_url"`
-	CACertFile          string   `json:"ca_cert_file"`
-	ListenHost          string   `json:"listen_host"`
-	ListenPort          int      `json:"listen_port"`
-	TLSCertFile         string   `json:"tls_cert_file"`
-	TLSKeyFile          string   `json:"tls_key_file"`
-	PublicFetchOrigin   string   `json:"public_fetch_origin"`
-	LocalAPIURL         string   `json:"local_api_url"`
-	StorageDir          string   `json:"storage_dir"`
-	AllowedOrigins      []string `json:"allowed_origins"`
-	SoftwareVersion     string   `json:"software_version"`
-	HeartbeatIntervalMS int      `json:"heartbeat_interval_ms"`
-}
 
 // WorkRoot is a loaded agent work root: the host-side data directory of one
 // connector instance (independent/Windows install data dir, or the host mapping
@@ -57,7 +36,7 @@ type WorkRoot struct {
 	// view. It is derived solely from the configured paths, never from
 	// install.env.
 	Container bool
-	Config    ConnectorConfig
+	Config    config.Config
 	PAT       string
 	CAPEM     []byte
 }
@@ -68,7 +47,7 @@ type WorkRoot struct {
 type workRootConfig struct {
 	Dir       string
 	Container bool
-	Config    ConnectorConfig
+	Config    config.Config
 }
 
 // loadWorkRoot validates and loads a work root, including PAT and CA material.
@@ -131,20 +110,24 @@ func loadWorkRootConfig(raw string) (*workRootConfig, *Failure) {
 	if fail != nil {
 		return nil, fail
 	}
-	var cfg ConnectorConfig
-	if err := json.Unmarshal(rawConfig, &cfg); err != nil {
+	// Single-core configuration validation: reuse the connector's parser so the
+	// agent CLI enforces the same strict schema, required fields, URL/origin and
+	// port rules as the connector itself. Relative file paths resolve against
+	// the work root.
+	parsed, configErr := config.Parse(rawConfig, resolved)
+	if configErr != nil {
 		return nil, instanceUnavailableFailure()
 	}
 
-	// Container form is detected from the config's /data path view only. The
-	// container's connector.json is generated inside the container, so its
+	// Container form is detected from the parsed config's /data path view only.
+	// The container's connector.json is generated inside the container, so its
 	// deployment paths use the /data view; the agent CLI runs on the host and
 	// must map them back to the work root. Host absolute/relative paths (from
 	// independent/Windows installs and demo raw serve) are never remapped.
-	container := isContainerDataPath(cfg.CACertFile) || isContainerDataPath(cfg.TLSCertFile) ||
-		isContainerDataPath(cfg.TLSKeyFile) || isContainerDataPath(cfg.StorageDir)
+	container := isContainerDataPath(parsed.CACertFile) || isContainerDataPath(parsed.TLSCertFile) ||
+		isContainerDataPath(parsed.TLSKeyFile) || isContainerDataPath(parsed.StorageDir)
 	if container {
-		for _, field := range []*string{&cfg.CACertFile, &cfg.TLSCertFile, &cfg.TLSKeyFile, &cfg.StorageDir} {
+		for _, field := range []*string{&parsed.CACertFile, &parsed.TLSCertFile, &parsed.TLSKeyFile, &parsed.StorageDir} {
 			mapped, mapErr := mapContainerDataPath(resolved, *field)
 			if mapErr != nil {
 				return nil, instanceUnavailableFailure()
@@ -152,23 +135,7 @@ func loadWorkRootConfig(raw string) (*workRootConfig, *Failure) {
 			*field = mapped
 		}
 	}
-	if cfg.CACertFile != "" && !filepath.IsAbs(cfg.CACertFile) {
-		cfg.CACertFile = filepath.Join(resolved, cfg.CACertFile)
-	}
-	if cfg.LocalAPIURL == "" {
-		cfg.LocalAPIURL = fmt.Sprintf("https://127.0.0.1:%d", cfg.ListenPort)
-	}
-	if cfg.ConnectorID == "" || cfg.Credential == "" || cfg.CenterURL == "" ||
-		cfg.ListenPort < 1 || cfg.ListenPort > 65535 || cfg.PublicFetchOrigin == "" ||
-		cfg.StorageDir == "" || cfg.SoftwareVersion == "" {
-		return nil, instanceUnavailableFailure()
-	}
-	// Credentials are only ever sent over HTTPS; reject non-https, userinfo or
-	// host-less URLs.
-	if !isHTTPSURL(cfg.CenterURL) || !isHTTPSURL(cfg.LocalAPIURL) {
-		return nil, instanceUnavailableFailure()
-	}
-	return &workRootConfig{Dir: resolved, Container: container, Config: cfg}, nil
+	return &workRootConfig{Dir: resolved, Container: container, Config: *parsed}, nil
 }
 
 // readWorkRootFile reads a bounded regular file under/for the work root. Errors
@@ -204,14 +171,6 @@ func mapContainerDataPath(workRoot, raw string) (string, error) {
 		return "", fmt.Errorf("部署路径越出工作根")
 	}
 	return host, nil
-}
-
-func isHTTPSURL(raw string) bool {
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
-		return false
-	}
-	return true
 }
 
 // readConnectorPAT reads and validates <work-root>/secrets/pat.txt. Returned

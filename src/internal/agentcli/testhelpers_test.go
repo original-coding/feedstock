@@ -157,7 +157,6 @@ func newTestWorkRoot(t *testing.T, opts workRootOptions) *testWorkRoot {
 		"connector_id":          "33333333-3333-4333-8333-333333333333",
 		"credential":            testCredential,
 		"center_url":            centerURL,
-		"ca_cert_file":          caConfig,
 		"listen_host":           "127.0.0.1",
 		"listen_port":           9044,
 		"tls_cert_file":         tlsCert,
@@ -168,6 +167,11 @@ func newTestWorkRoot(t *testing.T, opts workRootOptions) *testWorkRoot {
 		"allowed_origins":       []string{},
 		"software_version":      "test",
 		"heartbeat_interval_ms": 15000,
+	}
+	// ca_cert_file is optional (system-trust mode omits it); when present it
+	// must be a non-empty path, so the fixture omits it rather than writing "".
+	if caConfig != "" {
+		cfg["ca_cert_file"] = caConfig
 	}
 	if opts.configMutate != nil {
 		opts.configMutate(cfg)

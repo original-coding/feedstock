@@ -21,7 +21,7 @@
 
 整体解决方案中的数据质量评估、流程编排、模型网关、Agent 资产管理和其他业务系统接入不在本轮范围。
 
-当前版本包含连接器内嵌本地 MCP（5 工具：检索/详情/申请 + 只读接入指南/工作根）、宿主机 agent CLI `feedstock-connector-agent`（`guide`/`validate`/`ingest`/`download`，仅 `--work-root` 选择实例）与唯一 agent 接入指南、中心 Linux 离线镜像安装/更新包（Web 嵌入中心二进制；运行镜像无 Node）、部署 CA 与连接器证书签发、连接器终端 `setup`、连接器 Go 两二进制与 Linux 容器/独立包及 Windows 安装包（含全局 CLI、实例控制入口与卸载、旧 agent 工具/skills 残留清理）、Windows 连接器托盘后台应用；不含独立 SKILL 包、检索 CLI、治理写操作（MCP 仅提供只读接入指引与工作根）、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0016](../adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](../adr/0014-agent-cli-boundary.md)、[ADR-0015](../adr/0015-connector-binary-delivery.md) 的相关决策）、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
+当前版本包含连接器内嵌本地 MCP（5 工具：检索/详情/申请 + 只读接入指南/工作根）、宿主机 agent CLI `feedstock-connector-agent`（`guide`/`validate`/`ingest`/`download`，仅 `--work-root` 选择实例）与唯一 agent 接入指南、中心 Linux 离线镜像安装/更新包（Web 嵌入中心二进制；运行镜像无 Node）、部署 CA 与连接器证书签发、连接器终端 `setup`、连接器 Go 两二进制与 Linux 容器/独立包及 Windows 安装包（含全局 CLI、实例控制入口与卸载、升级清理旧 `skills`（含 `<data>/skills`）、卸载清理 `<install>/skills` 与旧 agent 工具残留）、Windows 连接器托盘后台应用；不含独立 SKILL 包、检索 CLI、治理写操作（MCP 仅提供只读接入指引与工作根）、systemd/Windows Service、备份恢复、登录失败锁定、CRL/OCSP、L3/L4 与 L5 真实语料验收。具体边界见 [ADR-0007](../adr/0007-mvp-deployment-and-verification-scope.md)、[ADR-0016](../adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0013](../adr/0013-connector-hosted-local-mcp.md)、[ADR-0014](../adr/0014-agent-cli-boundary.md)、[ADR-0015](../adr/0015-connector-binary-delivery.md) 的相关决策）、[ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md) 与 [docs/current.md](../current.md)。
 
 ## 2. 系统划分与依赖
 
@@ -69,7 +69,7 @@ flowchart LR
 | Agent CLI 边界 | 单一宿主机 `feedstock-connector-agent`（`guide`/`validate`/`ingest`/`download`）；仅 `--work-root <数据目录>` 选择实例（不读 `install.env`/指针/环境变量，无默认实例、无直跑模式）；`guide`/`validate` 可选工作根、`ingest`/`download` 必填；`validate` 离线预检，`ingest` 自动预检；容器 ingest 写 `<work-root>/.ingest-tmp` 并改写请求；无运维命令、无 Docker/Node 依赖；主 CLI 不再提供 `ingest`/`download`；唯一指南由 CLI 与 MCP 共用 | [ADR-0016](../adr/0016-agent-cli-and-mcp-ingest-guide.md)（取代 [ADR-0014](../adr/0014-agent-cli-boundary.md) 的相关决策） |
 | 部署 CA 与证书签发 | 自签部署 CA 或组织 CA；中心受认证签发连接器短期 TLS 证书；公开 `GET /api/v1/ca` 与指纹核对；SAN 受限策略；无 CRL/OCSP | [ADR-0011](../adr/0011-deployment-ca-and-connector-enrollment.md)、[中心安装](../center-install.md) |
 | 中心二进制交付 | 中心 Web 产物嵌入 Go 二进制；运行镜像为 `debian:bookworm-slim` + `ca-certificates`（无 Node、无外置 `web/dist`）；删除源码包，正式安装仅离线镜像包 | [中心安装](../center-install.md)、[部署手册](../deployment.md) |
-| 连接器二进制交付 | 连接器改用 Go 两二进制交付（`feedstock-connector`、`feedstock-connector-agent`），包只含两二进制、必要引导脚本、最小说明、配置示例与 `RELEASE-INFO`/`SHA256SUMS`；无 Node 运行时/可读 JS 源码/实现文档/旧 helper；旧 Node 实现不保留双运行/双打包/回退路径；同目录升级保留 `data/`；不独立分发 SKILL 包；升级/卸载清理旧 agent 工具与旧 `skills` 残留 | [ADR-0016](../adr/0016-agent-cli-and-mcp-ingest-guide.md)、[ADR-0015](../adr/0015-connector-binary-delivery.md)（Go 交付基础） |
+| 连接器二进制交付 | 连接器改用 Go 两二进制交付（`feedstock-connector`、`feedstock-connector-agent`），包只含两二进制、必要引导脚本、最小说明、配置示例与 `RELEASE-INFO`/`SHA256SUMS`；无 Node 运行时/可读 JS 源码/实现文档/旧 helper；旧 Node 实现不保留双运行/双打包/回退路径；同目录升级保留 `data/`；不独立分发 SKILL 包；升级清理旧 agent 工具与旧 `skills` 残留（含 `<data>/skills`），卸载清理 `<install>/skills` 与旧 agent 工具残留 | [ADR-0016](../adr/0016-agent-cli-and-mcp-ingest-guide.md)、[ADR-0015](../adr/0015-connector-binary-delivery.md)（Go 交付基础） |
 
 ## 4. 尚未定稿的技术事项
 

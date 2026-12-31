@@ -43,8 +43,15 @@ func TestResolveWorkRootMatrix(t *testing.T) {
 		{name: "empty dataDir is unavailable", dataDir: "", env: "", want: "", wantOK: false},
 		{name: "relative dataDir is unavailable", dataDir: "relative/data", env: "", want: "", wantOK: false},
 		{name: "dataDir under container path is not the container root", dataDir: "/data/other", env: "", want: "/data/other", wantOK: true},
+		{name: "env /data is never returned", dataDir: standalone, env: "/data", want: "", wantOK: false},
+		{name: "env /data/ is never returned", dataDir: standalone, env: "/data/", want: "", wantOK: false},
+		{name: "env cleaning to /data is never returned", dataDir: standalone, env: "/data/.", want: "", wantOK: false},
+		{name: "env under /data is not the container root", dataDir: standalone, env: "/data/other", want: "/data/other", wantOK: true},
 		{name: "override wins over env and container dataDir", dataDir: container, env: "/host/env", override: strPtr("/host/injected"), want: "/host/injected", wantOK: true},
 		{name: "invalid override is unavailable", dataDir: container, env: "/host/env", override: strPtr("relative"), want: "", wantOK: false},
+		{name: "override /data is never returned", dataDir: container, env: "/host/env", override: strPtr("/data"), want: "", wantOK: false},
+		{name: "override cleaning to /data is never returned", dataDir: standalone, env: "/host/env", override: strPtr("/data/."), want: "", wantOK: false},
+		{name: "override under /data is not the container root", dataDir: container, env: "/host/env", override: strPtr("/data/other"), want: "/data/other", wantOK: true},
 		{name: "empty override is unavailable", dataDir: standalone, env: "/host/env", override: strPtr(""), want: "", wantOK: false},
 	}
 	for _, testCase := range cases {
@@ -60,13 +67,13 @@ func TestResolveWorkRootMatrix(t *testing.T) {
 }
 
 func TestValidateWorkRootPath(t *testing.T) {
-	for _, raw := range []string{"/host/data", "/host/data/", "/a/./b/../c"} {
+	for _, raw := range []string{"/host/data", "/host/data/", "/a/./b/../c", "/data/other", "/data/other/"} {
 		got, ok := validateWorkRootPath(raw)
 		if !ok || !filepath.IsAbs(got) {
 			t.Fatalf("validateWorkRootPath(%q) = (%q, %v); want absolute", raw, got, ok)
 		}
 	}
-	for _, raw := range []string{"", "relative", " ", "/host/data\x00", "/host/data\n", "/host/data\x7f", "./data"} {
+	for _, raw := range []string{"", "relative", " ", "/host/data\x00", "/host/data\n", "/host/data\x7f", "./data", "/data", "/data/", "/data/.", "/data/../data"} {
 		if got, ok := validateWorkRootPath(raw); ok {
 			t.Fatalf("validateWorkRootPath(%q) = (%q, true); want invalid", raw, got)
 		}
@@ -214,6 +221,30 @@ func TestGetIngestWorkRootResolution(t *testing.T) {
 		assertWorkRootUnavailable(t, env)
 	})
 
+	t.Run("env /data is rejected without fallback", func(t *testing.T) {
+		env := newTestEnv(t, func(options *envOptions) {
+			options.dir = t.TempDir()
+			options.workRootEnv = strPtr("/data")
+		})
+		assertWorkRootUnavailable(t, env)
+	})
+
+	t.Run("env cleaning to /data is rejected without fallback", func(t *testing.T) {
+		env := newTestEnv(t, func(options *envOptions) {
+			options.dir = t.TempDir()
+			options.workRootEnv = strPtr("/data/.")
+		})
+		assertWorkRootUnavailable(t, env)
+	})
+
+	t.Run("env under /data is not the container root", func(t *testing.T) {
+		env := newTestEnv(t, func(options *envOptions) {
+			options.dir = t.TempDir()
+			options.workRootEnv = strPtr("/data/other")
+		})
+		assertWorkRootSuccess(t, env, "/data/other")
+	})
+
 	t.Run("WithWorkRoot overrides env", func(t *testing.T) {
 		env := newContainerEnv(t, strPtr("/host/env"), func(options *envOptions) {
 			options.workRoot = strPtr("/host/injected")
@@ -225,6 +256,13 @@ func TestGetIngestWorkRootResolution(t *testing.T) {
 		env := newTestEnv(t, func(options *envOptions) {
 			options.dir = t.TempDir()
 			options.workRoot = strPtr("")
+		})
+		assertWorkRootUnavailable(t, env)
+	})
+
+	t.Run("WithWorkRoot /data is rejected", func(t *testing.T) {
+		env := newContainerEnv(t, strPtr("/host/env"), func(options *envOptions) {
+			options.workRoot = strPtr("/data")
 		})
 		assertWorkRootUnavailable(t, env)
 	})

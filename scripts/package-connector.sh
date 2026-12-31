@@ -8,7 +8,8 @@
 #               产物写入 tmp/connector-package/。
 #   --platform  目标平台：all（默认）、linux 或 windows。单平台构建不要求另一个平台的产物。
 #   --rebuild   忽略已有兼容产物，强制重新构建所选平台。
-#   --smoke     额外用解压后的 Linux 包启动连接器，并准备临时工作根（connector.json + secrets/pat.txt）调用
+#   --smoke     额外用解压后的 Linux 包启动连接器，并准备临时工作根（connector.json + secrets/pat.txt；源配置取自
+#               tmp/e2e/connector-data/connector.json）调用
 #               feedstock-connector-agent validate/ingest 提交一次真实接入冒烟（需已运行 tests/e2e/scripts/e2e-backend.sh
 #               与 scripts/e2e.sh 完成后的开发栈；会临时占用连接器端口并在结束时停止；需要 Linux 包）。
 #   --out-dir   输出目录（默认 tmp/connector-package）。
@@ -383,8 +384,9 @@ verify_windows_archive() {
 # ---------------------------------------------------------------------------
 smoke_linux() {
   local archive="$1"
+  local e2e_connector_cfg="$E2E_DIR/connector-data/connector.json"
   [ -f "$STATE_FILE" ] || die "缺少 $STATE_FILE；请先运行 scripts/e2e-backend.sh 或 scripts/e2e.sh"
-  [ -f "$E2E_DIR/connector.json" ] || die "缺少 $E2E_DIR/connector.json"
+  [ -f "$e2e_connector_cfg" ] || die "缺少 $e2e_connector_cfg"
   command -v curl >/dev/null 2>&1 || die "缺少 curl，无法执行 --smoke"
   wait_center_health 5 || die "中心未健康；请先启动开发栈"
 
@@ -398,7 +400,7 @@ smoke_linux() {
   top="$(find "$unpack" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   [ -n "$top" ] || die "解压后未找到包顶层目录"
   local connector_id
-  connector_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connector_id"])' "$E2E_DIR/connector.json")"
+  connector_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["connector_id"])' "$e2e_connector_cfg")"
 
   SMOKE_TMP="$(mktemp -d "$OUT_DIR/.smoke.XXXXXX")"
   local admin_pat_file="$SMOKE_TMP/admin-pat.txt"
@@ -415,7 +417,7 @@ smoke_linux() {
   chmod 600 "$work_root/secrets/pat.txt" || die "设置临时工作根 PAT 权限失败"
   local smoke_storage="$SMOKE_TMP/storage"
   local smoke_cfg="$work_root/connector.json"
-  python3 - "$E2E_DIR/connector.json" "$smoke_cfg" "$smoke_storage" <<'PY'
+  python3 - "$e2e_connector_cfg" "$smoke_cfg" "$smoke_storage" <<'PY'
 import json, os, socket, sys
 src, dst, storage = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(src, "r", encoding="utf-8") as f:

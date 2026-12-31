@@ -2,9 +2,9 @@
 # feedstock 连接器 Windows 卸载脚本（当前用户安装）。
 # 交互模式先确认卸载，再询问是否同时清除数据目录（默认否）；非交互必须显式 -Yes；
 # -PurgeData 在非交互下配合 -Yes 删除安装目录内的 data\；交互模式仍会询问是否清除数据。
-# 清理动作交给 Go 二进制（停止托盘/连接器、清理 app\、入口、日志、旧 skills、全局 CLI/agent 工具、
-# 指针、PATH 项、快捷方式与卸载注册项）；本脚本负责确认、参数映射、运行临时副本（避免运行中的
-# app 二进制无法删除自身）、清理 helper exe 与自删除提示。默认保留 data\。
+# 清理动作交给 Go 二进制（停止托盘/连接器、清理 app\、入口、日志、旧 skills、全局 CLI/agent CLI、
+# 旧版 agent 工具残留、指针、PATH 项、快捷方式与卸载注册项）；本脚本负责确认、参数映射、运行临时副本
+# （避免运行中的 app 二进制无法删除自身）、清理 helper exe/agent CLI 兜底与自删除提示。默认保留 data\。
 # 编码：UTF-8（带 BOM）+ CRLF，供 Windows PowerShell 5.1 正确解析中文。
 [CmdletBinding()]
 param(
@@ -16,8 +16,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $GlobalCliHelperName = 'feedstock-connector-cli.ps1'
 $GlobalCliBinaryName = 'feedstock-connector-cli.exe'
-$AgentDownloadName = 'feedstock-connector-download.exe'
-$AgentIngestName = 'feedstock-connector-ingest.exe'
+$AgentName = 'feedstock-connector-agent.exe'
+# 旧版 agent 工具仅用于卸载兜底清理，不安装、不提供命令入口。
+$LegacyAgentNames = @('feedstock-connector-download.exe', 'feedstock-connector-ingest.exe')
 
 function Write-ErrorLine {
   param([string]$Message)
@@ -51,6 +52,34 @@ function Get-ItemIfExists {
   param([string]$Path)
   if ([string]::IsNullOrEmpty($Path)) { return $null }
   try { return (Get-Item -LiteralPath $Path -Force -ErrorAction Stop) } catch { return $null }
+}
+
+function Get-VersionLine {
+  param([string]$Path)
+  try {
+    $out = & $Path --version 2>$null
+    if ($null -eq $out) { return '' }
+    if ($LASTEXITCODE -ne 0) { return '' }
+    $lines = @($out)
+    if ($lines.Count -eq 0) { return '' }
+    return ([string]$lines[0]).Trim()
+  } catch {
+    return ''
+  }
+}
+
+function Test-ManagedAgentTool {
+  param([string]$Path, [string]$Name)
+  $item = Get-ItemIfExists $Path
+  if ($null -eq $item -or $item.PSIsContainer) { return $false }
+  if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+  $prefix = [System.IO.Path]::GetFileNameWithoutExtension($Name) + ' '
+  if ((Get-VersionLine $Path).StartsWith($prefix, [System.StringComparison]::Ordinal)) { return $true }
+  try {
+    $text = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
+    if ($text.IndexOf('feedstock-connector-managed: v1', [System.StringComparison]::Ordinal) -ge 0) { return $true }
+  } catch {}
+  return $false
 }
 
 function Test-IsReparsePoint {
@@ -226,7 +255,8 @@ try {
       exit $rc
     }
 
-    # Go 卸载仅在指针指向本安装时删除受管 .cmd/.ps1；若主入口 .cmd 已被移除，清理 helper exe 与 agent 工具残留。
+    # Go 卸载仅在指针指向本安装时删除受管 .cmd/.ps1 与 agent CLI；若主入口 .cmd 已被移除，
+    # 兜底清理 helper exe、agent CLI 与旧版 agent 工具残留（仅移除可确认属于本项目的文件）。
     $cmdStillExists = ($globalCliPath.Length -gt 0) -and (Test-Path -LiteralPath $globalCliPath -PathType Leaf)
     if ((-not $cmdStillExists) -and $globalCliBinary.Length -gt 0 -and (Test-Path -LiteralPath $globalCliBinary -PathType Leaf)) {
       for ($attempt = 0; $attempt -lt 10; $attempt++) {
@@ -234,8 +264,9 @@ try {
       }
     }
     if ((-not $cmdStillExists) -and $cliDir.Length -gt 0) {
-      foreach ($toolPath in @((Join-Path $cliDir $AgentDownloadName), (Join-Path $cliDir $AgentIngestName))) {
-        if (Test-Path -LiteralPath $toolPath -PathType Leaf) {
+      foreach ($toolName in @($AgentName) + $LegacyAgentNames) {
+        $toolPath = Join-Path $cliDir $toolName
+        if ((Test-Path -LiteralPath $toolPath -PathType Leaf) -and (Test-ManagedAgentTool -Path $toolPath -Name $toolName)) {
           try { Remove-Item -LiteralPath $toolPath -Force -ErrorAction Stop } catch {}
         }
       }

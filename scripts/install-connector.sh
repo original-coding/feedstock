@@ -8,8 +8,8 @@
 #
 # 行为概要：
 #   - 校验 RELEASE-INFO、SHA256SUMS 与必需文件；不依赖 Node/npm/Go。
-#   - 首次安装：写入 app/（三 Go 二进制与必要文件）、connector.sh、install.env、data/，运行 setup 配置连接器，
-#     由宿主侧处理部署 CA 系统信任，启动连接器并等待就绪；安装全局 CLI、两 agent 工具与当前实例指针。
+#   - 首次安装：写入 app/（两 Go 二进制与必要文件）、connector.sh、install.env、data/，运行 setup 配置连接器，
+#     由宿主侧处理部署 CA 系统信任，启动连接器并等待就绪；安装全局 CLI、feedstock-connector-agent 与当前实例指针。
 #   - 升级：保留 data/（connector.json、secrets/、storage/）、连接器身份/PAT/证书/CA 与安装时间，替换 app/
 #     与入口即可；默认不重跑 setup，`--reconfigure` 才重新运行（默认沿用已有配置）。
 #   - 容器形态使用 host 网络；数据目录挂载到 /data；镜像内以非 root 运行；setup 通过一次性容器执行。
@@ -31,7 +31,7 @@
 #   --reconfigure           已有安装上停止服务并重新运行 setup（保留 data/，默认沿用已有配置）
 #   --non-interactive       非交互模式；setup 也以非交互运行
 #   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin）
-#   --force-cli             全局 CLI/agent 工具目标为其他程序文件时显式覆盖（不询问）
+#   --force-cli             全局 CLI/agent CLI 命令目标为其他程序文件时显式覆盖（不询问）
 #   --                      其后的参数原样传给连接器 setup
 #   -h, --help              显示本帮助
 #
@@ -72,7 +72,7 @@ feedstock 连接器 Linux 安装器（独立包 / 容器离线包统一入口；
 包类型自动识别:
   - 包内包含 images/connector.tar、images/manifest.env 与 docker/connector-compose.yaml → 容器离线包
     （需要 Docker 与 Compose 插件；数据目录挂载到容器 /data；非 root 运行；不发布端口）。
-  - 否则 → 独立包（不依赖 Docker，不注册 systemd；app/bin 三二进制后台运行）。
+  - 否则 → 独立包（不依赖 Docker，不注册 systemd；app/bin 两二进制后台运行）。
 
 安装选项:
   --install-dir <目录>    安装目录（默认 $HOME/.local/share/feedstock-connector；环境变量 CONNECTOR_INSTALL_DIR）
@@ -87,7 +87,7 @@ feedstock 连接器 Linux 安装器（独立包 / 容器离线包统一入口；
   --non-interactive       非交互模式（环境变量 CONNECTOR_INSTALL_NON_INTERACTIVE=1）；setup 也以非交互运行
   --cli-dir <目录>        全局 CLI 安装目录（默认 root: /usr/local/bin；普通用户: $HOME/.local/bin；
                           环境变量 CONNECTOR_INSTALL_CLI_DIR）
-  --force-cli             全局 CLI/agent 工具目标为其他程序文件时显式覆盖（不询问；环境变量 CONNECTOR_INSTALL_FORCE_CLI=1）
+  --force-cli             全局 CLI/agent CLI 命令目标为其他程序文件时显式覆盖（不询问；环境变量 CONNECTOR_INSTALL_FORCE_CLI=1）
   --                      其后的参数原样传给连接器 setup
   -h, --help              显示本帮助
 
@@ -111,7 +111,7 @@ setup 参数（放在 `--` 之后，原样透传）:
 
 安装布局:
   <安装目录>/
-    app/bin/                     feedstock-connector、feedstock-connector-download、feedstock-connector-ingest
+    app/bin/                     feedstock-connector、feedstock-connector-agent
     app/docker/connector-compose.yaml   仅容器包
     data/                        connector.json、secrets/、storage/（容器包挂载到 /data）
     connector.sh                 实例控制入口（薄包装，转发到 app/bin/feedstock-connector）
@@ -119,7 +119,8 @@ setup 参数（放在 `--` 之后，原样透传）:
     install.env                  安装状态（非秘密）
     logs/、.run/                 日志与 pid（按需创建）
   ~/.config/feedstock-connector/current  当前实例指针（或 $XDG_CONFIG_HOME 下的同名路径）
-  <cli-dir>/feedstock-connector          全局 CLI（Go 二进制）+ 两个 agent 工具
+  <cli-dir>/feedstock-connector          全局 CLI（Go 二进制；运行时/运维/实例控制/CA）
+  <cli-dir>/feedstock-connector-agent    宿主机 agent CLI（guide/validate/ingest/download；仅 --work-root 选择实例）
 
 首次安装与升级:
   - 首次安装：确认后运行 setup 配置连接器，随后启动服务并等待就绪。
@@ -131,15 +132,16 @@ setup 参数（放在 `--` 之后，原样透传）:
 
 全局 CLI 与卸载:
   - 安装完成后可在任意目录运行：feedstock-connector status / start / stop / restart / logs /
-    setup / ingest / download / mcp config / ca / uninstall。
-  - 全局 CLI/agent 工具目标已存在非本项目文件时：交互模式询问是否清空并替换（默认取消）；非交互模式拒绝并
+    setup / mcp config / ca / uninstall；数据接入与下载使用 feedstock-connector-agent（仅 --work-root 选择实例）：
+    feedstock-connector-agent --work-root <数据目录> guide | validate | ingest | download。
+  - 全局 CLI/agent CLI 命令目标已存在非本项目文件时：交互模式询问是否清空并替换（默认取消）；非交互模式拒绝并
     退出码 3（提示改用 --cli-dir 或 --force-cli）。目标为目录或符号链接时不会静默覆盖。
   - 不在 PATH 时只打印 shell 配置命令，不自动修改 profile。
   - 卸载默认保留 data/；交互模式会询问是否同时清除数据（默认否）；自动化需显式 --yes，删除数据再加 --purge-data：
       feedstock-connector uninstall --yes
       feedstock-connector uninstall --purge-data --yes
-    卸载仅删除本项目全局 CLI/agent 工具（旧 marker 或 Go 二进制/工具 `--version` 归属判定）与指向本实例的指针；
-    当前指针指向其他安装时不会删除全局 CLI 或指针。
+    卸载仅删除本项目全局 CLI 与 feedstock-connector-agent（旧 marker 或 Go 二进制/工具 `--version` 归属判定）与指向本实例的指针；
+    当前指针指向其他安装时不会删除全局 CLI 或指针。升级/卸载会清理旧版 agent 工具、旧 skills 与 .download-tmp 残留，不提供旧命令别名。
 
 常用示例:
   # 首次安装（交互式确认，setup 交互询问）
@@ -479,11 +481,11 @@ release_get() {
 
 verify_package() {
   detect_package_kind
-  [ -n "$PACKAGE_KIND" ] || die "不是完整的连接器发布包（缺少 RELEASE-INFO/三二进制或容器镜像清单）：$SOURCE_ROOT" \
+  [ -n "$PACKAGE_KIND" ] || die "不是完整的连接器发布包（缺少 RELEASE-INFO/两二进制或容器镜像清单）：$SOURCE_ROOT" \
     "请解压完整发布包后，在包目录内运行 install-connector.sh；或运行 bash install-connector.sh --help 查看用法。"
 
   local -a required=()
-  required=(RELEASE-INFO SHA256SUMS install-connector.sh connector.sh feedstock-connector feedstock-connector-download feedstock-connector-ingest config.example.json README.md)
+  required=(RELEASE-INFO SHA256SUMS install-connector.sh connector.sh feedstock-connector feedstock-connector-agent config.example.json README.md)
   if [ "$PACKAGE_KIND" = "container" ]; then
     required+=(docker/connector-compose.yaml images/manifest.env images/connector.tar)
   fi
@@ -494,7 +496,7 @@ verify_package() {
   if [ "${#missing[@]}" -gt 0 ]; then
     die "不是完整的连接器发布包（缺少：${missing[*]}）：$SOURCE_ROOT" "请重新解压完整发布包后重试。"
   fi
-  for path in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for path in feedstock-connector feedstock-connector-agent; do
     [ -x "$SOURCE_ROOT/$path" ] || die "发布包内的连接器二进制不可执行: $SOURCE_ROOT/$path" "请检查发布包解压权限，或重新解压完整发布包。"
   done
 
@@ -1000,14 +1002,14 @@ cli_target_state() { # target kind tool-name
 
 cli_conflict_noninteractive() {
   local target="$1"
-  printf '错误：全局 CLI/agent 工具目标位置存在非本项目文件: %s\n' "$target" >&2
+  printf '错误：全局 CLI/agent CLI 命令目标位置存在非本项目文件: %s\n' "$target" >&2
   printf '      为避免覆盖未知文件，已停止安装。\n' >&2
   printf '下一步：改用其他目录（--cli-dir <目录>），或确认覆盖后加 --force-cli 重试。\n' >&2
 }
 
 cli_prompt_replace() {
   local target="$1" ans=""
-  printf '以下同名文件不是本项目生成的全局 CLI/agent 工具：%s\n' "$target" >&2
+  printf '以下同名文件不是本项目生成的全局 CLI/agent CLI 命令：%s\n' "$target" >&2
   printf '是否清空并替换？选择否则不改动 [y/N]: ' >&2
   IFS= read -r ans || return 1
   case "${ans:-n}" in
@@ -1022,8 +1024,7 @@ preflight_cli() {
   cli_resolve_dir "$CLI_DIR_RAW"
   local -a targets=(
     "$CLI_DIR/feedstock-connector|main|feedstock-connector"
-    "$CLI_DIR/feedstock-connector-download|tool|feedstock-connector-download"
-    "$CLI_DIR/feedstock-connector-ingest|tool|feedstock-connector-ingest"
+    "$CLI_DIR/feedstock-connector-agent|tool|feedstock-connector-agent"
   )
   local item path kind tool
   for item in "${targets[@]}"; do
@@ -1141,14 +1142,31 @@ install_binary_atomic() { # source destination
   return 0
 }
 
+# 清理旧版 agent 工具残留：仅移除可确认属于本项目的旧工具（版本输出匹配旧名称），
+# 不删除未知文件、目录或符号链接，也不提供旧命令别名。
+cleanup_legacy_cli_tools() {
+  local dir="$1" name target ver removed=0
+  for name in feedstock-connector-download feedstock-connector-ingest; do
+    target="$dir/$name"
+    [ -f "$target" ] || continue
+    [ -L "$target" ] && continue
+    [ -x "$target" ] || continue
+    ver="$("$target" --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
+    case "$ver" in
+      "$name "*) rm -f -- "$target" 2>/dev/null && removed=1 ;;
+    esac
+  done
+  if [ "$removed" -eq 1 ]; then ok "已清理旧版 agent 工具残留"; fi
+}
+
 install_global_cli() {
-  local target="$CLI_DIR/feedstock-connector" download_target="$CLI_DIR/feedstock-connector-download" ingest_target="$CLI_DIR/feedstock-connector-ingest"
+  local target="$CLI_DIR/feedstock-connector" agent_target="$CLI_DIR/feedstock-connector-agent"
   mkdir -p "$CLI_DIR" 2>/dev/null || die "无法创建 CLI 目录: $CLI_DIR" "请检查目录权限后重试。"
   cli_target_state "$target" main feedstock-connector
   local was_managed="$CLI_STATE"
   install_binary_atomic "$SOURCE_ROOT/feedstock-connector" "$target" || die "安装全局 CLI 失败: $target" "请检查 CLI 目录权限与磁盘空间后重试。"
-  install_binary_atomic "$SOURCE_ROOT/feedstock-connector-download" "$download_target" || die "安装 agent 下载工具失败: $download_target" "请检查 CLI 目录权限与磁盘空间后重试。"
-  install_binary_atomic "$SOURCE_ROOT/feedstock-connector-ingest" "$ingest_target" || die "安装 agent 接入工具失败: $ingest_target" "请检查 CLI 目录权限与磁盘空间后重试。"
+  install_binary_atomic "$SOURCE_ROOT/feedstock-connector-agent" "$agent_target" || die "安装 agent CLI 失败: $agent_target" "请检查 CLI 目录权限与磁盘空间后重试。"
+  cleanup_legacy_cli_tools "$CLI_DIR"
   CLI_PATH="$target"
   if [ "$(env_file_get "$STATE_FILE" GLOBAL_CLI_PATH)" != "$target" ]; then
     env_file_set "$STATE_FILE" GLOBAL_CLI_PATH "$target" || die "全局 CLI 已安装到 $target，但更新 install.env 失败: $STATE_FILE" "请检查安装目录权限后重试。"
@@ -1161,6 +1179,7 @@ install_global_cli() {
   else
     ok "全局 CLI 已安装: $target"
   fi
+  ok "全局 CLI 配套 agent CLI 已安装: $agent_target"
   ok "当前实例指针: $POINTER_PATH"
   cli_path_hint "$CLI_DIR" || true
 }
@@ -1248,7 +1267,7 @@ stage_app() {
   STAGE_APP="$stage"
   rm -rf -- "$stage" 2>/dev/null || true
   mkdir -p "$stage/bin" || die "无法创建临时 app 目录: $stage" "请检查安装目录权限与磁盘空间后重试。"
-  for d in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+  for d in feedstock-connector feedstock-connector-agent; do
     cp -f "$src/$d" "$stage/bin/$d" || die "复制运行时失败: $d" "请检查磁盘空间与目录权限后重试。"
     chmod 0755 "$stage/bin/$d" || die "设置运行时权限失败: $d" "请检查磁盘空间与目录权限后重试。"
   done
@@ -1594,10 +1613,11 @@ MCP 地址:       http://127.0.0.1:$EFFECTIVE_MCP_PORT/mcp（HTTP 回环，仅 1
 镜像:           $CONNECTOR_IMAGE
 数据目录:       $DATA_DIR（挂载到容器 /data；升级保留）
 配置:           $DATA_DIR/connector.json（容器内 /data/connector.json）
-实例控制入口:   $TARGET/connector.sh（status|info|start|stop|restart|logs|setup|ingest|download|mcp|ca|uninstall|help）
+实例控制入口:   $TARGET/connector.sh（status|info|start|stop|restart|logs|setup|mcp|ca|uninstall|help）
 全局 CLI:       $CLI_PATH
 当前实例指针:   $POINTER_PATH
-常用命令:       feedstock-connector status | start | stop | restart | logs | ingest --request <文件>
+常用命令:       feedstock-connector status | start | stop | restart | logs
+agent CLI:      feedstock-connector-agent --work-root $DATA_DIR guide | validate | ingest --request <文件> | download --project-id <uuid> --file-id <uuid> --out <文件>
 升级:           解压新发布包后对原安装目录重跑 install-connector.sh；data/ 与连接器身份保留。
 卸载:           $TARGET/connector.sh uninstall [--purge-data] [--yes]（默认保留 data/；不删除卷与已加载镜像）
 注意:           首次安装/重新配置使用 setup；不打印 PAT、连接器凭据或私钥。
@@ -1623,11 +1643,13 @@ print_summary() {
   printf '  MCP 地址   http://127.0.0.1:%s/mcp（HTTP 回环，仅 127.0.0.1；无需 CA）\n' "$EFFECTIVE_MCP_PORT" >&2
   printf '  系统信任   %s\n' "$CA_TRUST_SUMMARY" >&2
   printf '  全局 CLI   %s\n' "$CLI_PATH" >&2
+  printf '  agent CLI  %s/feedstock-connector-agent\n' "$CLI_DIR" >&2
   printf '  实例指针   %s\n' "$POINTER_PATH" >&2
   printf '  控制入口   %s/connector.sh\n' "$TARGET" >&2
   printf '下一步：\n' >&2
   printf '  feedstock-connector status\n' >&2
   printf '  feedstock-connector logs --lines 100\n' >&2
+  printf '  feedstock-connector-agent --work-root %s guide\n' "$DATA_DIR" >&2
   printf '  卸载（默认保留 data/）：feedstock-connector uninstall\n' >&2
 }
 

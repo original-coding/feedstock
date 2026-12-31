@@ -4,16 +4,16 @@
 # 用法：
 #   bash scripts/e2e-installers.sh [选项]
 #
-#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：中心 CA 信任分支/SKILL 包/独立包
-#                     安装器/容器安装器/Windows 静态/包内容门禁，共 6 个）；从 HEAD 构建中心离线镜像安装/更新包；
-#                     复用/构建连接器 Linux+Windows 包（Go 三二进制，RELEASE-INFO+SHA256SUMS）；在临时目录、
+#   （默认）          先运行仓库根连接器测试（tests/connector/test-*.sh：中心 CA 信任分支/独立包
+#                     安装器/容器安装器/Windows 静态/包内容门禁，共 5 个）；从 HEAD 构建中心离线镜像安装/更新包；
+#                     复用/构建连接器 Linux+Windows 包（Go 两二进制，RELEASE-INFO+SHA256SUMS）；在临时目录、
 #                     独立 Compose 项目/网络/端口/持久化数据目录中真实安装中心（显式 --no-trust-system-ca
 #                     跳过宿主信任）；从 Linux 独立包顶层安装器安装连接器（隔离 HOME/XDG/CLI 目录；默认 MCP
 #                     端口 = 连接器端口 + 1，显式跳过宿主信任）→ Go 全局 CLI 驱动 status/start/stop/restart/
 #                     logs/ingest → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
 #                     `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS /mcp 404/MCP 端口不
-#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、三工具真实中心调用、无下载
-#                     工具、instructions 指引 CLI 下载与 ca trust、日志无 q/purpose/tags/原文）→ `mcp config`
+#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心 + 2 本地只读）真实中心调用、无下载
+#                     工具、instructions 指引 feedstock 数据接入/agent CLI、日志无 q/purpose/tags/原文）→ `mcp config`
 #                     （HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/PAT 缺失/未 setup）、
 #                     `download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
 #                     退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→ MCP 端口占用启动失败与
@@ -94,10 +94,10 @@ CONNECTOR_PKG_PATHS=(
   go.sum
   src/connector
   src/cmd/feedstock-connector
-  src/cmd/feedstock-connector-download
-  src/cmd/feedstock-connector-ingest
+  src/cmd/feedstock-connector-agent
   src/internal/connector
   src/internal/agentcli
+  src/internal/agentguide
   scripts/build-connector-binaries.sh
   scripts/install-connector.sh
   scripts/install-connector-standalone.sh
@@ -109,7 +109,6 @@ CONNECTOR_PKG_PATHS=(
 # 连接器分项测试（与 tests/connector 目标布局一致；旧 Node/shell 实现测试已退役）。
 CONNECTOR_TEST_SCRIPTS=(
   tests/connector/test-center-ca-trust.sh
-  tests/connector/test-skill-package.sh
   tests/connector/test-standalone-install.sh
   tests/connector/test-container-install.sh
   tests/connector/test-windows-files.sh
@@ -461,7 +460,7 @@ build_connector_package() {
     need_build=1
   fi
   if [ "$need_build" -eq 1 ]; then
-    log "构建连接器 Linux/Windows 包（Go 三二进制 + RELEASE-INFO + SHA256SUMS）..."
+    log "构建连接器 Linux/Windows 包（Go 两二进制 + RELEASE-INFO + SHA256SUMS）..."
     local -a pkg_args=()
     [ "$REBUILD_CONNECTOR" -eq 1 ] && pkg_args+=(--rebuild)
     if ! bash "$ROOT/scripts/package-connector.sh" "${pkg_args[@]}" >"$WORK_DIR/logs/package-connector.log" 2>&1; then

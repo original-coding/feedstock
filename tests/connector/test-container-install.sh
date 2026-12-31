@@ -3,10 +3,11 @@
 #
 # 使用已构建容器离线包（缺省或与 HEAD 不一致时自动重建）+ tests/connector/fake_center.py；
 # 独立 Compose 项目、临时 HOME/XDG/安装目录/端口；不触碰开发栈、人工验收环境、宿主系统信任。
-# 覆盖：首次安装（一次性容器 bootstrap setup、app/bin、Compose、connector.env 0600、data 挂载到 /data、
-# 非 root、host 网络、install.env/install-info.txt、全局 CLI/指针、status/info/mcp config/logs）、
-# 升级保留 data/（复用镜像）、--reconfigure 换端口重建容器、未 --reconfigure 变更端口拒绝、
-# stop/start、卸载（compose down/不删卷/不删镜像/保留 data/CLI 归属清理）、无旧 helper/Node 残留。
+# 覆盖：首次安装（一次性容器 bootstrap setup、app/bin 两二进制、Compose、connector.env 0600、data 挂载到 /data、
+# 非 root、host 网络、FEEDSTOCK_CONNECTOR_WORK_ROOT 注入、MCP 五工具/guide/宿主工作根、install.env/install-info.txt、
+# 全局 CLI 与 agent CLI/指针、status/info/mcp config/logs）、升级保留 data/（复用镜像）、
+# --reconfigure 换端口重建容器、未 --reconfigure 变更端口拒绝、stop/start、卸载（compose down/不删卷/
+# 不删镜像/保留 data/CLI 归属清理）、无旧 helper/Node/旧二进制残留。
 #
 # 用法：bash tests/connector/test-container-install.sh
 set -u -o pipefail
@@ -165,6 +166,81 @@ wait_online() { # cli timeout
   return 1
 }
 
+# 校验本地 MCP：五工具、initialize.instructions、guide 与容器实例的宿主工作根（不打印 PAT/指南全文）。
+assert_mcp_surface() { # install-dir mcp-port pat-file spec-file
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import http.client, json, os, sys
+install_dir, port, pat_file, spec_file = sys.argv[1:5]
+port = int(port)
+pat = open(pat_file, encoding="utf-8").read().strip()
+base = os.path.dirname(spec_file)
+server_spec = json.load(open(spec_file, encoding="utf-8"))
+tools_spec = json.load(open(os.path.join(base, "tools.json"), encoding="utf-8"))
+
+def rpc(payload):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer " + pat,
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+    try:
+        conn.request("POST", "/mcp", body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200:
+            raise SystemExit(f"MCP HTTP {resp.status} for {payload.get('method')}")
+        return json.loads(raw.decode("utf-8"))
+    finally:
+        conn.close()
+
+init = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "container-test", "version": "1.0"}}})
+result = init.get("result") or {}
+instructions = result.get("instructions", "")
+if instructions != server_spec["initialize_result"]["instructions"]:
+    raise SystemExit("MCP initialize.instructions 与 spec/mcp/server.json 不一致")
+for token in ("feedstock 数据接入", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root", "feedstock-connector-agent"):
+    if token not in instructions:
+        raise SystemExit(f"MCP instructions 缺少 {token}")
+for bad in ("feedstock-connector-download", "feedstock-connector-ingest", "ca trust", "FEEDSTOCK_PAT", "--pat-file"):
+    if bad in instructions:
+        raise SystemExit(f"MCP instructions 含禁止内容 {bad}")
+
+tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+names = [t.get("name") for t in (tools.get("result") or {}).get("tools", [])]
+want = [t["name"] for t in tools_spec["tools"]]
+if names != want:
+    raise SystemExit(f"MCP 工具不符: {names} != {want}")
+
+guide = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "feedstock_get_ingest_guide", "arguments": {}}})
+gtext = ((guide.get("result") or {}).get("content") or [{}])[0].get("text", "")
+if "feedstock 数据接入" not in gtext:
+    raise SystemExit("MCP guide 缺少 feedstock 数据接入")
+if pat in gtext or pat in json.dumps(guide, ensure_ascii=False):
+    raise SystemExit("MCP guide 泄露自身 PAT")
+if "secrets/pat.txt" in gtext or "connector.json" in gtext or "/data" in gtext:
+    raise SystemExit("MCP guide 泄露自身配置/凭据路径或容器内路径")
+
+root = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "feedstock_get_ingest_work_root", "arguments": {}}})
+rres = root.get("result") or {}
+rtext = (rres.get("content") or [{}])[0].get("text", "")
+rdata = json.loads(rtext)
+want_root = os.path.realpath(os.path.join(install_dir, "data"))
+got_root = os.path.realpath(str(rdata.get("work_root", "")))
+if got_root != want_root:
+    raise SystemExit(f"MCP work_root 不符: {got_root!r} != {want_root!r}")
+if got_root == "/data" or got_root.startswith("/data/"):
+    raise SystemExit("MCP work_root 不应返回容器内 /data")
+if "work_root" not in (rres.get("structuredContent") or {}):
+    raise SystemExit("MCP work_root 缺少 structuredContent")
+if pat in json.dumps(root, ensure_ascii=False):
+    raise SystemExit("MCP work_root 泄露 PAT")
+print("mcp-ok")
+PY
+}
+
 data_hash() { ( cd "$1/data" && find . -type f ! -path './.ingest-tmp/*' -printf '%P\n' | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done ); }
 
 # ---------------------------------------------------------------------------
@@ -180,8 +256,9 @@ assert_contains "安装完成" "$WORK/install.log" "安装摘要"
 
 # 布局/权限
 assert_exec "$INSTALL/app/bin/feedstock-connector" "app/bin/feedstock-connector 可执行"
-assert_exec "$INSTALL/app/bin/feedstock-connector-download" "app/bin/feedstock-connector-download 可执行"
-assert_exec "$INSTALL/app/bin/feedstock-connector-ingest" "app/bin/feedstock-connector-ingest 可执行"
+assert_exec "$INSTALL/app/bin/feedstock-connector-agent" "app/bin/feedstock-connector-agent 可执行"
+assert_absent "$INSTALL/app/bin/feedstock-connector-download" "app/bin 不安装旧 feedstock-connector-download"
+assert_absent "$INSTALL/app/bin/feedstock-connector-ingest" "app/bin 不安装旧 feedstock-connector-ingest"
 assert_file "$INSTALL/app/docker/connector-compose.yaml" "app/docker/connector-compose.yaml 存在"
 assert_exec "$INSTALL/connector.sh" "connector.sh 可执行"
 assert_file "$INSTALL/connector.env" "connector.env 存在"
@@ -222,6 +299,7 @@ else
   assert_eq "$(id -u)" "$(env_get "$INSTALL/connector.env" CONNECTOR_UID)" "connector.env CONNECTOR_UID（非 root 安装为当前用户）"
 fi
 assert_eq "$(id -g)" "$(env_get "$INSTALL/connector.env" HOST_GID)" "connector.env HOST_GID"
+assert_contains 'FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}' "$INSTALL/app/docker/connector-compose.yaml" "Compose 注入 FEEDSTOCK_CONNECTOR_WORK_ROOT"
 
 # 容器内配置为 /data 视图
 python3 - "$INSTALL/data/connector.json" <<'PY' && ok "connector.json 路径为容器 /data 视图" || fail "connector.json 路径不是容器 /data 视图"
@@ -238,9 +316,13 @@ container_mcp="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))[
 assert_eq "$PORT" "$container_listen" "容器配置 listen_port"
 assert_eq "$MPORT" "$container_mcp" "容器配置 mcp_listen_port"
 
-# 全局 CLI / 指针
+# 全局 CLI / agent CLI / 指针
 assert_exec "$CLI_DIR/feedstock-connector" "全局 CLI 已安装"
+assert_exec "$CLI_DIR/feedstock-connector-agent" "agent CLI 已安装"
+assert_absent "$CLI_DIR/feedstock-connector-download" "CLI 目录不安装旧 feedstock-connector-download"
+assert_absent "$CLI_DIR/feedstock-connector-ingest" "CLI 目录不安装旧 feedstock-connector-ingest"
 assert_eq "feedstock-connector $RELEASE_VERSION" "$("$CLI_DIR/feedstock-connector" --version | head -n1)" "全局 CLI --version"
+assert_eq "feedstock-connector-agent $RELEASE_VERSION" "$("$CLI_DIR/feedstock-connector-agent" --version | head -n1)" "agent CLI --version"
 assert_eq "$INSTALL" "$(cat "$XDG_CONFIG_HOME/feedstock-connector/current" 2>/dev/null)" "指针指向安装目录"
 assert_mode 600 "$XDG_CONFIG_HOME/feedstock-connector/current" "指针权限 0600"
 
@@ -254,12 +336,17 @@ uid_in_container="$(docker exec "$CID1" id -u 2>/dev/null || true)"
 [ -n "$uid_in_container" ] && [ "$uid_in_container" != "0" ] && ok "容器以非 root 运行（uid=$uid_in_container）" || fail "容器以 root 运行或无法检查（uid=${uid_in_container:-未知}）"
 mounts="$(docker inspect -f '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$CID1" 2>/dev/null || true)"
 if printf '%s' "$mounts" | grep -qF "$INSTALL/data:/data"; then ok "data/ 挂载到容器 /data"; else fail "容器挂载不符合预期（$mounts）"; fi
-if docker exec "$CID1" sh -c 'test -x /app/bin/feedstock-connector && test -x /app/bin/feedstock-connector-download && test -x /app/bin/feedstock-connector-ingest && ! command -v node >/dev/null 2>&1 && ! command -v npm >/dev/null 2>&1 && test -s /etc/ssl/certs/ca-certificates.crt' >/dev/null 2>&1; then
-  ok "容器内三二进制/无 Node/CA 证书检查通过"
+if docker exec "$CID1" sh -c 'test -x /app/bin/feedstock-connector && test -x /app/bin/feedstock-connector-agent && ! test -e /app/bin/feedstock-connector-download && ! test -e /app/bin/feedstock-connector-ingest && ! command -v node >/dev/null 2>&1 && ! command -v npm >/dev/null 2>&1 && test -s /etc/ssl/certs/ca-certificates.crt' >/dev/null 2>&1; then
+  ok "容器内两二进制/无旧二进制/无 Node/CA 证书检查通过"
 else
-  fail "容器内三二进制/无 Node/CA 证书检查失败"
+  fail "容器内两二进制/无旧二进制/无 Node/CA 证书检查失败"
 fi
+container_agent_ver="$(docker exec "$CID1" /app/bin/feedstock-connector-agent --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
+assert_eq "feedstock-connector-agent $RELEASE_VERSION" "$container_agent_ver" "容器内 agent CLI --version"
+container_work_root="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CID1" 2>/dev/null | sed -n 's/^FEEDSTOCK_CONNECTOR_WORK_ROOT=//p' | head -n1)"
+assert_eq "$INSTALL/data" "$container_work_root" "容器环境变量 FEEDSTOCK_CONNECTOR_WORK_ROOT 为宿主数据目录"
 wait_online "$CLI_DIR/feedstock-connector" 10 && ok "status online=true（中心收到容器心跳）" || fail "容器未在中心在线"
+mcp_out="$(assert_mcp_surface "$INSTALL" "$MPORT" "$INSTALL/data/secrets/pat.txt" "$ROOT/spec/mcp/server.json" 2>&1)" && ok "MCP 五工具/instructions/guide/宿主 work_root 符合契约（容器实例）" || fail "MCP 契约检查失败: $(printf '%s' "$mcp_out" | head -c 300)"
 
 "$CLI_DIR/feedstock-connector" --home "$INSTALL" status --json >"$WORK/status.json" 2>/dev/null
 python3 - "$WORK/status.json" "$INSTALL" <<'PY' && ok "status --json 固定 8 字段（container/running/online）" || fail "status --json 不符"
@@ -312,6 +399,8 @@ assert_eq "$RELEASE_VERSION" "$(env_get "$INSTALL/install.env" SOURCE_VERSION)" 
 assert_eq "$connector_id_before" "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["connector_id"])' "$INSTALL/data/connector.json")" "升级保留连接器身份"
 assert_eq "$(cat "$WORK/pat-before.txt")" "$(cat "$INSTALL/data/secrets/pat.txt")" "升级保留 PAT"
 assert_eq "$data_before" "$(data_hash "$INSTALL")" "升级保留 data/ 全部文件"
+assert_exec "$CLI_DIR/feedstock-connector-agent" "升级保留 agent CLI"
+assert_exec "$INSTALL/app/bin/feedstock-connector-agent" "升级保留 app/bin agent CLI"
 wait_container_healthy "$INSTALL" 60 && ok "升级后容器健康" || fail "升级后容器未健康"
 wait_online "$CLI_DIR/feedstock-connector" 10 && ok "升级后仍在线" || fail "升级后未在线"
 
@@ -365,6 +454,9 @@ assert_absent "$INSTALL/connector.env" "卸载移除 connector.env"
 assert_absent "$INSTALL/install.env" "卸载移除 install.env"
 assert_absent "$INSTALL/install-info.txt" "卸载移除 install-info.txt"
 assert_absent "$CLI_DIR/feedstock-connector" "卸载移除全局 CLI"
+assert_absent "$CLI_DIR/feedstock-connector-agent" "卸载移除 agent CLI"
+assert_absent "$CLI_DIR/feedstock-connector-download" "卸载不残留旧下载工具"
+assert_absent "$CLI_DIR/feedstock-connector-ingest" "卸载不残留旧接入工具"
 assert_absent "$XDG_CONFIG_HOME/feedstock-connector/current" "卸载移除指针"
 if docker image inspect "$IMAGE_REF" >/dev/null 2>&1; then ok "卸载不删除已加载镜像（$IMAGE_REF）"; else fail "卸载删除了镜像 $IMAGE_REF"; fi
 

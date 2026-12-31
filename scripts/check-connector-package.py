@@ -8,7 +8,7 @@ Usage:
                              [--require-binaries] [--require-sha256sums] [--max-bytes N]
 
 The check is about delivery contents, not about repository build logs or docs:
-three Go binaries, thin bootstrap/entry scripts, minimal README/config example,
+two Go binaries, thin bootstrap/entry scripts, minimal README/config example,
 RELEASE-INFO and SHA256SUMS. It rejects Node/JS/TS runtime or source artifacts,
 tests/build scripts, implementation docs, legacy helper scripts, secrets and
 build-machine paths, and validates archive layout, script encodings, PE/ELF
@@ -31,7 +31,7 @@ import zipfile
 from pathlib import Path
 
 NAME = "feedstock-connector"
-BINARIES = ("feedstock-connector", "feedstock-connector-download", "feedstock-connector-ingest")
+BINARIES = ("feedstock-connector", "feedstock-connector-agent")
 WINDOWS_BINARIES = tuple(name + ".exe" for name in BINARIES)
 
 FORBIDDEN_SEGMENTS = {
@@ -57,21 +57,22 @@ ALLOWED_WINDOWS_ROOT = {
 }
 LINUX_REQUIRED = {
     "install-connector.sh", "connector.sh",
-    "feedstock-connector", "feedstock-connector-download", "feedstock-connector-ingest",
+    "feedstock-connector", "feedstock-connector-agent",
     "config.example.json", "README.md", "RELEASE-INFO", "SHA256SUMS",
 }
 CONTAINER_EXTRA = {
     "docker/connector-compose.yaml", "images/manifest.env", "images/connector.tar",
 }
 WINDOWS_REQUIRED = set(ALLOWED_WINDOWS_ROOT) | {
-    "bin/feedstock-connector.exe", "bin/feedstock-connector-download.exe",
-    "bin/feedstock-connector-ingest.exe",
+    "bin/feedstock-connector.exe", "bin/feedstock-connector-agent.exe",
     "config.example.json", "README.md", "RELEASE-INFO", "SHA256SUMS",
 }
 WINDOWS_BIN_REQUIRED = {
-    "bin/feedstock-connector.exe", "bin/feedstock-connector-download.exe",
-    "bin/feedstock-connector-ingest.exe",
+    "bin/feedstock-connector.exe", "bin/feedstock-connector-agent.exe",
 }
+
+# Exact delivery file counts (Linux standalone 8, container 11, Windows 19).
+EXPECTED_FILE_COUNTS = {"linux": 8, "container": 11, "windows": 19}
 
 # Default size ceilings (bytes) per platform; overridable with --max-bytes.
 DEFAULT_MAX_BYTES = {
@@ -649,10 +650,15 @@ def validate_windows_scripts(entries: dict[str, Entry], violations: list[str]) -
     require("uninstall-connector-windows.cmd", ["uninstall-connector-windows.ps1", "%*", "ERRORLEVEL"])
     require("install-connector-windows.ps1", [
         "FEEDSTOCK_CONNECTOR_BOOTSTRAP", "--no-install-system-ca", "ca", "trust",
-        "SHA256SUMS", "GLOBAL_CLI_BINARY", "feedstock-connector-cli.exe", "New-Shortcut",
-        "PurgeData", "-Status",
+        "SHA256SUMS", "GLOBAL_CLI_BINARY", "feedstock-connector-cli.exe", "feedstock-connector-agent.exe",
+        "New-Shortcut", "PurgeData", "-Status",
+        # Legacy cleanup must remain so upgrades remove old agent tools.
+        "feedstock-connector-download.exe", "feedstock-connector-ingest.exe",
     ])
-    require("uninstall-connector-windows.ps1", ["-PurgeData", "-Yes", "uninstall", "feedstock-connector-cli.exe"])
+    require("uninstall-connector-windows.ps1", [
+        "-PurgeData", "-Yes", "uninstall", "feedstock-connector-cli.exe", "feedstock-connector-agent.exe",
+        "feedstock-connector-download.exe", "feedstock-connector-ingest.exe",
+    ])
     # Thin wrappers must not reference Node runtime/process handling.
     for name in (
         "connector.ps1", "connector.cmd", "feedstock-connector.ps1", "feedstock-connector.cmd",
@@ -673,7 +679,7 @@ def validate_linux_scripts(entries: dict[str, Entry], platform: str, violations:
     report = entries.get("install-connector.sh")
     if report is not None:
         text = report.path.read_text(encoding="utf-8", errors="replace")
-        for needle in ("FEEDSTOCK_CONNECTOR_BOOTSTRAP", "SHA256SUMS", "RELEASE-INFO", "--no-install-system-ca", "ca", "trust"):
+        for needle in ("FEEDSTOCK_CONNECTOR_BOOTSTRAP", "SHA256SUMS", "RELEASE-INFO", "--no-install-system-ca", "ca", "trust", "feedstock-connector-agent"):
             if needle not in text:
                 violations.append(f"install-connector.sh missing expected content: {needle}")
     connector = entries.get("connector.sh")
@@ -702,6 +708,11 @@ def validate_package(root: Path, platform_arg: str | None, args: argparse.Namesp
     for rel in sorted(required):
         if rel not in entries:
             violations.append(f"missing required file: {rel}")
+    for rel in sorted(set(entries) - required):
+        violations.append(f"unexpected file in {platform} package: {rel}")
+    expected_count = EXPECTED_FILE_COUNTS[platform]
+    if len(entries) != expected_count:
+        violations.append(f"{platform} package must contain exactly {expected_count} files, got {len(entries)}")
 
     release = validate_release_info(root, platform, violations)
     validate_sha256sums(root, entries, violations)
@@ -737,7 +748,7 @@ def main(argv: list[str]) -> int:
     source.add_argument("--dir", type=Path, help="unpacked package root directory")
     source.add_argument("--archive", type=Path, help="package archive (.tar.gz/.tgz/.zip)")
     parser.add_argument("--platform", choices=("linux", "container", "windows"), help="expected package platform (auto-detected by default)")
-    parser.add_argument("--require-binaries", action="store_true", help="require the three connector binaries (always validated)")
+    parser.add_argument("--require-binaries", action="store_true", help="require the two connector binaries (always validated)")
     parser.add_argument("--require-sha256sums", action="store_true", help="require and validate SHA256SUMS (always validated)")
     parser.add_argument("--max-bytes", type=int, default=None, help="package size ceiling in bytes (default per platform)")
     args = parser.parse_args(argv)

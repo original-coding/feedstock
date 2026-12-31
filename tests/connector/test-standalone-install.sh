@@ -3,10 +3,10 @@
 #
 # 使用真实 Linux 独立包（从已提交快照构建）+ 本地 fake 中心（tests/connector/fake_center.py）与
 # 独立临时 HOME/XDG/安装目录/端口；不触碰开发栈、人工验收环境或宿主系统信任（CA 信任用 fake root/命令）。
-# 覆盖：参数与包完整性预检、首次安装布局/权限/全局 CLI/指针、status/info/mcp config/logs、
-# 升级保留 data/身份/PAT、--reconfigure 换端口、未 --reconfigure 变更端口拒绝、CLI 冲突/旧 marker/
-# --force-cli、旧 Node 布局升级与进程停止、宿主系统信任（跳过/安装/失败继续）、卸载保留数据/
-# 多实例/--purge-data、无旧 helper/Node 残留。
+# 覆盖：参数与包完整性预检、首次安装布局/权限/全局 CLI 与 agent CLI/指针、status/info/mcp config/logs、
+# 升级保留 data/身份/PAT 并清理旧版 agent 工具残留、--reconfigure 换端口、未 --reconfigure 变更端口拒绝、
+# CLI 冲突/旧 marker/--force-cli、旧 Node 布局升级与进程停止、宿主系统信任（跳过/安装/失败继续）、
+# 卸载保留数据/多实例/--purge-data、MCP 五工具/指南/工作根、无旧 helper/Node/旧二进制残留。
 #
 # 用法：bash tests/connector/test-standalone-install.sh
 set -u -o pipefail
@@ -175,6 +175,92 @@ wait_port_closed() { # port timeout
   return 1
 }
 
+make_owned_tool() { # path version-line
+  local path="$1" ver="$2"
+  cat >"$path" <<EOF
+#!/usr/bin/env bash
+if [ "\${1:-}" = "--version" ]; then printf '%s\\n' "$ver"; exit 0; fi
+exit 0
+EOF
+  chmod 0755 "$path"
+}
+
+# 校验本地 MCP：五工具、initialize.instructions、guide 与 work_root（不打印 PAT/指南全文）。
+assert_mcp_surface() { # install-dir mcp-port pat-file spec-file
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import http.client, json, os, sys
+install_dir, port, pat_file, spec_file = sys.argv[1:5]
+port = int(port)
+pat = open(pat_file, encoding="utf-8").read().strip()
+# spec_file 指向 spec/mcp/server.json；tools.json 从同目录读取。
+base = os.path.dirname(spec_file)
+server_spec = json.load(open(spec_file, encoding="utf-8"))
+tools_spec = json.load(open(os.path.join(base, "tools.json"), encoding="utf-8"))
+
+def rpc(payload):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer " + pat,
+        "MCP-Protocol-Version": "2025-11-25",
+    }
+    try:
+        conn.request("POST", "/mcp", body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200:
+            raise SystemExit(f"MCP HTTP {resp.status} for {payload.get('method')}")
+        return json.loads(raw.decode("utf-8"))
+    finally:
+        conn.close()
+
+init = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "standalone-test", "version": "1.0"}}})
+result = init.get("result") or {}
+instructions = result.get("instructions", "")
+if instructions != server_spec["initialize_result"]["instructions"]:
+    raise SystemExit("MCP initialize.instructions 与 spec/mcp/server.json 不一致")
+for token in ("feedstock 数据接入", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root", "feedstock-connector-agent"):
+    if token not in instructions:
+        raise SystemExit(f"MCP instructions 缺少 {token}")
+for bad in ("feedstock-connector-download", "feedstock-connector-ingest", "ca trust", "FEEDSTOCK_PAT", "--pat-file"):
+    if bad in instructions:
+        raise SystemExit(f"MCP instructions 含禁止内容 {bad}")
+    if bad in json.dumps(result, ensure_ascii=False):
+        raise SystemExit(f"MCP initialize 结果含禁止内容 {bad}")
+
+tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+names = [t.get("name") for t in (tools.get("result") or {}).get("tools", [])]
+want = [t["name"] for t in tools_spec["tools"]]
+if names != want:
+    raise SystemExit(f"MCP 工具不符: {names} != {want}")
+
+guide = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "feedstock_get_ingest_guide", "arguments": {}}})
+gtext = ((guide.get("result") or {}).get("content") or [{}])[0].get("text", "")
+if "feedstock 数据接入" not in gtext:
+    raise SystemExit("MCP guide 缺少 feedstock 数据接入")
+if pat in gtext or pat in json.dumps(guide, ensure_ascii=False):
+    raise SystemExit("MCP guide 泄露自身 PAT")
+if "secrets/pat.txt" in gtext or "connector.json" in gtext:
+    raise SystemExit("MCP guide 泄露自身配置/凭据路径")
+
+root = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "feedstock_get_ingest_work_root", "arguments": {}}})
+rres = root.get("result") or {}
+rtext = (rres.get("content") or [{}])[0].get("text", "")
+rdata = json.loads(rtext)
+want_root = os.path.realpath(os.path.join(install_dir, "data"))
+got_root = os.path.realpath(str(rdata.get("work_root", "")))
+if got_root != want_root:
+    raise SystemExit(f"MCP work_root 不符: {got_root!r} != {want_root!r}")
+if "work_root" not in (rres.get("structuredContent") or {}):
+    raise SystemExit("MCP work_root 缺少 structuredContent")
+if pat in json.dumps(root, ensure_ascii=False):
+    raise SystemExit("MCP work_root 泄露 PAT")
+print("mcp-ok")
+PY
+}
+
 install_primary() { # install-dir cli-dir port mcp-port extra-cli-args...
   local dir="$1" cli="$2" port="$3" mcp="$4"; shift 4
   run_installer "$PKG" --non-interactive --install-dir "$dir" --port "$port" --mcp-port "$mcp" --no-trust-system-ca --cli-dir "$cli" "$@" -- \
@@ -191,6 +277,10 @@ printf '%s' "$help_out" >"$WORK/help.txt"
 assert_contains "安装选项" "$WORK/help.txt" "帮助包含安装选项"
 assert_contains "--project-name" "$WORK/help.txt" "帮助包含 --project-name"
 assert_contains "--reconfigure" "$WORK/help.txt" "帮助包含 --reconfigure"
+assert_contains "feedstock-connector-agent" "$WORK/help.txt" "帮助包含 agent CLI"
+assert_not_contains "feedstock-connector-download" "$WORK/help.txt" "帮助不宣传旧下载工具"
+assert_not_contains "feedstock-connector-ingest" "$WORK/help.txt" "帮助不宣传旧接入工具"
+assert_not_contains "install / download / mcp config" "$WORK/help.txt" "帮助不把 ingest/download 列为全局 CLI 子命令"
 
 run_installer "$PKG" --bogus >"$WORK/out.log" 2>&1; rc=$?
 assert_rc 2 "$rc" "未知选项退出 2"
@@ -239,8 +329,9 @@ assert_contains "安装完成" "$WORK/install.log" "安装摘要"
 
 # 布局与权限
 assert_exec "$INSTALL/app/bin/feedstock-connector" "app/bin/feedstock-connector 可执行"
-assert_exec "$INSTALL/app/bin/feedstock-connector-download" "app/bin/feedstock-connector-download 可执行"
-assert_exec "$INSTALL/app/bin/feedstock-connector-ingest" "app/bin/feedstock-connector-ingest 可执行"
+assert_exec "$INSTALL/app/bin/feedstock-connector-agent" "app/bin/feedstock-connector-agent 可执行"
+assert_absent "$INSTALL/app/bin/feedstock-connector-download" "app/bin 不安装旧 feedstock-connector-download"
+assert_absent "$INSTALL/app/bin/feedstock-connector-ingest" "app/bin 不安装旧 feedstock-connector-ingest"
 assert_exec "$INSTALL/connector.sh" "connector.sh 可执行"
 assert_file "$INSTALL/install.env" "install.env 存在"
 assert_file "$INSTALL/data/connector.json" "connector.json 存在"
@@ -275,11 +366,12 @@ installed_at="$(env_get "$INSTALL/install.env" INSTALLED_AT)"
 
 # 全局 CLI / agent / 指针
 assert_exec "$CLI_MAIN/feedstock-connector" "全局 CLI 已安装且可执行"
-assert_exec "$CLI_MAIN/feedstock-connector-download" "agent 下载工具已安装"
-assert_exec "$CLI_MAIN/feedstock-connector-ingest" "agent 接入工具已安装"
+assert_exec "$CLI_MAIN/feedstock-connector-agent" "agent CLI 已安装且可执行"
+assert_absent "$CLI_MAIN/feedstock-connector-download" "CLI 目录不安装旧 feedstock-connector-download"
+assert_absent "$CLI_MAIN/feedstock-connector-ingest" "CLI 目录不安装旧 feedstock-connector-ingest"
 assert_eq "feedstock-connector $RELEASE_VERSION" "$("$CLI_MAIN/feedstock-connector" --version | head -n1)" "全局 CLI --version 输出发布版本"
-assert_eq "feedstock-connector-download $RELEASE_VERSION" "$("$CLI_MAIN/feedstock-connector-download" --version | head -n1)" "下载工具 --version"
-assert_eq "feedstock-connector-ingest $RELEASE_VERSION" "$("$CLI_MAIN/feedstock-connector-ingest" --version | head -n1)" "接入工具 --version"
+assert_eq "feedstock-connector-agent $RELEASE_VERSION" "$("$CLI_MAIN/feedstock-connector-agent" --version | head -n1)" "agent CLI --version 输出发布版本"
+assert_eq "feedstock-connector-agent $RELEASE_VERSION" "$("$INSTALL/app/bin/feedstock-connector-agent" --version | head -n1)" "app/bin agent CLI --version 输出发布版本"
 POINTER="$XDG_CONFIG_HOME/feedstock-connector/current"
 assert_file "$POINTER" "当前实例指针存在"
 assert_eq "$INSTALL" "$(cat "$POINTER")" "指针指向安装目录"
@@ -334,9 +426,18 @@ for key in ("transport", "url", "headers", "ca_file", "ca_fingerprint", "data_di
         print("missing", key, file=sys.stderr); sys.exit(1)
 if data["transport"] != "streamable-http" or data["data_dir"] != sys.argv[2]:
     print("values:", data.get("transport"), data.get("data_dir"), file=sys.stderr); sys.exit(1)
-if "feedstock-connector-download" not in data["download_command"]:
+want_cmd = "feedstock-connector-agent --work-root <data> download --project-id <uuid> --file-id <uuid> --out <path>"
+if data["download_command"] != want_cmd:
     print("download_command:", data["download_command"], file=sys.stderr); sys.exit(1)
+for token in ("feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root", "guide/validate/ingest/download"):
+    if token not in data["instructions"]:
+        print("instructions missing:", token, file=sys.stderr); sys.exit(1)
+for bad in ("feedstock-connector-download", "feedstock-connector-ingest", "feedstock-connector ingest", "feedstock-connector download"):
+    if bad in data["instructions"]:
+        print("instructions legacy:", bad, file=sys.stderr); sys.exit(1)
 PY
+mcp_out="$(assert_mcp_surface "$INSTALL" "$MPORT" "$INSTALL/data/secrets/pat.txt" "$ROOT/spec/mcp/server.json" 2>&1)" && ok "MCP 五工具/instructions/guide/work_root 符合契约（独立包）" || fail "MCP 契约检查失败: $(printf '%s' "$mcp_out" | head -c 300)"
+
 "$CLI_MAIN/feedstock-connector" --home "$INSTALL" logs --lines 5 >"$WORK/logs.out" 2>"$WORK/logs.err"; rc=$?
 assert_rc 0 "$rc" "logs --lines 5 退出码"
 assert_contains "connector" "$WORK/logs.out" "logs 输出包含连接器日志"
@@ -351,10 +452,17 @@ data_before="$(data_hash "$INSTALL")"
 # ---------------------------------------------------------------------------
 section "C. 升级（保留 data/）与 --reconfigure 换端口"
 # ---------------------------------------------------------------------------
+# 旧版 agent 工具残留：升级时应清理本项目旧工具（版本输出匹配旧名称）。
+make_owned_tool "$CLI_MAIN/feedstock-connector-download" "feedstock-connector-download 0.0.9-legacy"
+make_owned_tool "$CLI_MAIN/feedstock-connector-ingest" "feedstock-connector-ingest 0.0.9-legacy"
 install_primary "$INSTALL" "$CLI_MAIN" "$PORT" "$MPORT" >"$WORK/upgrade.log" 2>&1; rc=$?
 assert_rc 0 "$rc" "同目录重跑安装器（升级）退出码"
 if [ "$rc" -ne 0 ]; then tail -n 30 "$WORK/upgrade.log" >&2; fi
 assert_contains "复用已有配置" "$WORK/upgrade.log" "升级跳过 setup 并复用配置"
+assert_absent "$CLI_MAIN/feedstock-connector-download" "升级清理旧 feedstock-connector-download 残留"
+assert_absent "$CLI_MAIN/feedstock-connector-ingest" "升级清理旧 feedstock-connector-ingest 残留"
+assert_exec "$CLI_MAIN/feedstock-connector-agent" "升级保留/更新 agent CLI"
+assert_contains "已清理旧版 agent 工具残留" "$WORK/upgrade.log" "升级日志提示旧残留清理（不打印旧工具名）"
 assert_eq "$installed_at" "$(env_get "$INSTALL/install.env" INSTALLED_AT)" "升级保留 INSTALLED_AT"
 assert_eq "$RELEASE_VERSION" "$(env_get "$INSTALL/install.env" SOURCE_VERSION)" "升级后版本一致"
 assert_eq "$connector_id_before" "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["connector_id"])' "$INSTALL/data/connector.json")" "升级保留连接器身份"
@@ -465,6 +573,8 @@ cat >"$LEGACY_CLI/feedstock-connector" <<'EOF'
 echo legacy-node-cli
 EOF
 chmod 0755 "$LEGACY_CLI/feedstock-connector"
+make_owned_tool "$LEGACY_CLI/feedstock-connector-download" "feedstock-connector-download 0.0.9-legacy"
+make_owned_tool "$LEGACY_CLI/feedstock-connector-ingest" "feedstock-connector-ingest 0.0.9-legacy"
 cat >"$LEGACY/install.env" <<EOF
 INSTALL_FORMAT=1
 INSTALL_KIND=standalone
@@ -501,6 +611,10 @@ assert_absent "$LEGACY/skills" "升级后旧 skills/ 已清理"
 assert_absent "$LEGACY/data/skills" "升级后 data/skills 已清理"
 assert_absent "$LEGACY/data/.download-tmp" "升级后旧 .download-tmp 已清理"
 assert_exec "$LEGACY/app/bin/feedstock-connector" "升级后 app/bin 新二进制就绪"
+assert_exec "$LEGACY/app/bin/feedstock-connector-agent" "升级后 app/bin agent CLI 就绪"
+assert_absent "$LEGACY_CLI/feedstock-connector-download" "旧布局升级清理旧下载工具"
+assert_absent "$LEGACY_CLI/feedstock-connector-ingest" "旧布局升级清理旧接入工具"
+assert_exec "$LEGACY_CLI/feedstock-connector-agent" "旧布局升级安装 agent CLI"
 assert_eq "feedstock-connector $RELEASE_VERSION" "$("$LEGACY_CLI/feedstock-connector" --version | head -n1)" "旧 marker CLI 升级为 Go CLI"
 assert_eq "$RELEASE_VERSION" "$(env_get "$LEGACY/install.env" SOURCE_VERSION)" "升级后 install.env 版本更新"
 assert_eq "2026-01-01T00:00:00Z" "$(env_get "$LEGACY/install.env" INSTALLED_AT)" "旧 INSTALLED_AT 保留"
@@ -592,8 +706,9 @@ assert_absent "$INSTALL/connector.sh" "卸载移除 connector.sh"
 assert_absent "$INSTALL/install.env" "卸载移除 install.env"
 assert_absent "$INSTALL/logs" "卸载移除 logs/"
 assert_absent "$CLI_MAIN/feedstock-connector" "卸载（指针 self）移除全局 CLI"
-assert_absent "$CLI_MAIN/feedstock-connector-download" "卸载移除 agent 下载工具"
-assert_absent "$CLI_MAIN/feedstock-connector-ingest" "卸载移除 agent 接入工具"
+assert_absent "$CLI_MAIN/feedstock-connector-agent" "卸载移除 agent CLI"
+assert_absent "$CLI_MAIN/feedstock-connector-download" "卸载不残留旧下载工具"
+assert_absent "$CLI_MAIN/feedstock-connector-ingest" "卸载不残留旧接入工具"
 assert_absent "$XDG_CONFIG_HOME/feedstock-connector/current" "卸载移除当前实例指针"
 
 # 多实例共享 CLI：卸载非当前指针实例不删 CLI/指针/其他实例
@@ -610,6 +725,7 @@ assert_rc 0 "$rc" "非当前指针实例 A 卸载退出码"
 assert_absent "$INST_A/app" "实例 A 已卸载"
 assert_dir "$INST_A/data" "实例 A data/ 保留"
 assert_exec "$CLI_SHARED/feedstock-connector" "卸载实例 A 后共享 CLI 保留"
+assert_exec "$CLI_SHARED/feedstock-connector-agent" "卸载实例 A 后共享 agent CLI 保留"
 assert_eq "$INST_B" "$(cat "$XDG_CONFIG_HOME/feedstock-connector/current")" "卸载实例 A 后指针仍指向 B"
 assert_contains "保留全局 CLI" "$WORK/uninstall-a.log" "指针非 self 时提示保留 CLI"
 wait_service_up "$INST_B" 10 && ok "实例 B 仍运行" || fail "实例 B 受实例 A 卸载影响"
@@ -618,6 +734,7 @@ assert_rc 0 "$rc" "实例 B --purge-data --yes 卸载退出码"
 assert_absent "$INST_B/data" "实例 B --purge-data 删除 data/"
 assert_absent "$INST_B" "实例 B 安装目录已移除"
 assert_absent "$CLI_SHARED/feedstock-connector" "实例 B 卸载移除共享 CLI"
+assert_absent "$CLI_SHARED/feedstock-connector-agent" "实例 B 卸载移除共享 agent CLI"
 assert_absent "$XDG_CONFIG_HOME/feedstock-connector/current" "实例 B 卸载移除指针"
 
 # ---------------------------------------------------------------------------

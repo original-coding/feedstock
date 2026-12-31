@@ -11,7 +11,7 @@
 #   - 默认构建 center/embedding 镜像；--no-build 使用已有镜像（更快）。
 #   - 演示连接器以 Go 二进制运行在 Docker 容器中（host 网络、挂载当前代码/部署根目录同路径，
 #     使配置中的证书/存储绝对路径可直接使用；日志用 docker logs <容器名> 查看）：
-#       * 开发工作区（默认）：调用 scripts/build-connector-binaries.sh 构建 Go 三二进制到
+#       * 开发工作区（默认）：调用 scripts/build-connector-binaries.sh 构建 Go 两二进制到
 #         tmp/connector-binaries/，用最小运行镜像（RUNTIME_IMAGE，默认 debian:bookworm-slim）启动；
 #       * 独立部署（FEEDSTOCK_DEPLOYED=1 或存在 ../deploy.env）：用快照内 docker/connector.Dockerfile
 #         构建连接器镜像（默认 <project>-connector:<短提交>，可用 CONNECTOR_IMAGE 覆盖），
@@ -111,23 +111,23 @@ resolve_connector_mode() {
   esac
 }
 
-# 开发工作区：用 Go 工具链构建三二进制（scripts/build-connector-binaries.sh → CONNECTOR_BIN_DIR）。
+# 开发工作区：用 Go 工具链构建两二进制（scripts/build-connector-binaries.sh → CONNECTOR_BIN_DIR）。
 prepare_connector_binaries() {
   if [ "$BUILD_CONNECTOR" -eq 0 ]; then
     if connector_built; then
-      ok "复用已有连接器 Go 三二进制: ${CONNECTOR_BIN_DIR#$ROOT/}"
+      ok "复用已有连接器 Go 两二进制: ${CONNECTOR_BIN_DIR#$ROOT/}"
       return 0
     fi
-    die "指定了 --skip-connector-build，但未找到连接器三二进制（${CONNECTOR_BIN_DIR#$ROOT/}/）；请去掉该选项以自动构建，或先运行 bash scripts/build-connector-binaries.sh"
+    die "指定了 --skip-connector-build，但未找到连接器两二进制（${CONNECTOR_BIN_DIR#$ROOT/}/）；请去掉该选项以自动构建，或先运行 bash scripts/build-connector-binaries.sh"
   fi
   if connector_binaries_up_to_date; then
-    ok "复用已有连接器 Go 三二进制: ${CONNECTOR_BIN_DIR#$ROOT/}"
+    ok "复用已有连接器 Go 两二进制: ${CONNECTOR_BIN_DIR#$ROOT/}"
     return 0
   fi
-  log "构建连接器 Go 三二进制（scripts/build-connector-binaries.sh → ${CONNECTOR_BIN_DIR#$ROOT/}）..."
+  log "构建连接器 Go 两二进制（scripts/build-connector-binaries.sh → ${CONNECTOR_BIN_DIR#$ROOT/}）..."
   build_connector_binaries || die "连接器 Go 二进制构建失败；请先运行 bash scripts/setup-env.sh 准备 Go 工具链"
-  connector_built || die "连接器构建后仍缺少 feedstock-connector / feedstock-connector-download / feedstock-connector-ingest（${CONNECTOR_BIN_DIR#$ROOT/}）"
-  ok "连接器 Go 三二进制已构建"
+  connector_built || die "连接器构建后仍缺少 feedstock-connector / feedstock-connector-agent（${CONNECTOR_BIN_DIR#$ROOT/}）"
+  ok "连接器 Go 两二进制已构建"
 }
 
 # 独立部署：从快照内 docker/connector.Dockerfile 构建 Go 连接器镜像（多阶段构建，不要求宿主机 Go/Node）。
@@ -212,7 +212,7 @@ else
   bash "$SCRIPT_DIR/dev-up.sh" --no-build
 fi
 
-# 2) 准备演示连接器运行时（开发工作区：Go 三二进制；独立部署：快照 Dockerfile 构建的镜像）。
+# 2) 准备演示连接器运行时（开发工作区：Go 两二进制；独立部署：快照 Dockerfile 构建的镜像）。
 CONNECTOR_MODE="$(resolve_connector_mode)"
 export DEMO_CONNECTOR_MODE="$CONNECTOR_MODE"
 if [ "$CONNECTOR_MODE" = "binaries" ]; then
@@ -240,7 +240,7 @@ project="$(compose_project_name)"
 if [ "$CONNECTOR_MODE" = "image" ]; then
   connector_runtime_hint="Go 连接器镜像 ${CONNECTOR_IMAGE:-（未记录）}"
 else
-  connector_runtime_hint="Go 三二进制 ${CONNECTOR_BIN_DIR#$ROOT/}（运行镜像 ${DEMO_CONNECTOR_RUNTIME_IMAGE:-debian:bookworm-slim}）"
+  connector_runtime_hint="Go 两二进制 ${CONNECTOR_BIN_DIR#$ROOT/}（运行镜像 ${DEMO_CONNECTOR_RUNTIME_IMAGE:-debian:bookworm-slim}）"
 fi
 if [ -f "$ROOT/../deploy.env" ] || [ "${FEEDSTOCK_DEPLOYED:-0}" = "1" ]; then
   reset_hint="$(cd "$ROOT/.." && pwd)/demo.sh up"

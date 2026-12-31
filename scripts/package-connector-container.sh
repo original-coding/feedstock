@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# 构建连接器 Linux 容器离线安装/更新包：安装器 + Compose + 预构建 Go 连接器镜像 + 宿主三二进制。
+# 构建连接器 Linux 容器离线安装/更新包：安装器 + Compose + 预构建 Go 连接器镜像 + 宿主两二进制。
 #
 # 用法：
 #   bash scripts/package-connector-container.sh [--ref <git-ref>] [--out-dir <目录>] [--rebuild]
 #
 # 行为：
 #   - 从已提交 git 快照（默认 HEAD）构建 Go 多阶段连接器镜像（无 Node），docker save 到 images/connector.tar；
-#   - 从同一快照构建宿主三二进制（feedstock-connector / -download / -ingest）放入包顶层；
-#   - 组装包：install-connector.sh、connector.sh、三宿主二进制、docker/connector-compose.yaml、
+#   - 从同一快照构建宿主两二进制（feedstock-connector / feedstock-connector-agent）放入包顶层；
+#   - 组装包：install-connector.sh、connector.sh、两宿主二进制、docker/connector-compose.yaml、
 #     config.example.json、README.md、RELEASE-INFO、SHA256SUMS、images/manifest.env、images/connector.tar；
 #     不含源码、Node、docs、旧 helper 或 SKILL；包内文件清单见 scripts/connector-container-package-files.txt；
 #   - 校验：包内容门禁（check-connector-package.py）、清单精确一致、sha256sum -c、安装器语法/帮助、
-#     镜像内无 Node/非 root/三二进制/CA 证书与 --version；
+#     镜像内无 Node/非 root/两二进制/CA 证书与 --version；
 #   - 产物：tmp/connector-container-package/feedstock-connector-<发布版本>-linux-<arch>.tar.gz。
 # 自动检查当前版本（HEAD）的最终离线包/镜像：已存在且与当前 HEAD 一致则复用并跳过构建；--rebuild 强制重建镜像与离线包。
 set -euo pipefail
@@ -173,13 +173,13 @@ PKG="$WORK/package/$TOP"
 mkdir -p "$PKG/docker" "$PKG/images"
 docker save -o "$PKG/images/connector.tar" "$IMAGE_REF" || die "docker save 连接器镜像失败"
 
-log "构建宿主三二进制（linux/${ARCH}）..."
+log "构建宿主两二进制（linux/${ARCH}）..."
 bash "$BUILD_SRC/scripts/build-connector-binaries.sh" \
   --out-dir "$PKG" --goos linux --goarch "$ARCH" \
   --version "$VERSION" --commit "$COMMIT" >&2 \
-  || die "宿主三二进制构建失败"
-for tool in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
-  [ -x "$PKG/$tool" ] || die "宿主三二进制构建失败: $tool"
+  || die "宿主两二进制构建失败"
+for tool in feedstock-connector feedstock-connector-agent; do
+  [ -x "$PKG/$tool" ] || die "宿主两二进制构建失败: $tool"
   chmod 0755 "$PKG/$tool"
 done
 
@@ -257,16 +257,18 @@ for s in install-connector.sh connector.sh; do
 done
 help_out="$(bash "$VTOP/install-connector.sh" --help 2>&1)" || die "包内 install-connector.sh --help 失败: ${help_out:0:300}"
 printf '%s' "$help_out" | grep -q '安装选项' || die "包内 install-connector.sh --help 缺少安装选项说明"
-for tool in feedstock-connector feedstock-connector-download feedstock-connector-ingest; do
+for tool in feedstock-connector feedstock-connector-agent; do
   ver="$("$VTOP/$tool" --version | head -n1 | tr -d '\r' || true)"
   [ "$ver" = "$tool $VERSION" ] || die "包内 $tool --version 不匹配（期望 \"$tool $VERSION\"，实际 \"$ver\"）"
 done
 
-log "校验镜像内容（无 Node/npm、非 root、三二进制、CA 证书、--version）..."
+log "校验镜像内容（无 Node/npm、非 root、两二进制、CA 证书、--version）..."
 img_ver="$(docker run --rm --network none "$IMAGE_REF" --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
 [ "$img_ver" = "feedstock-connector $VERSION" ] || die "镜像内 feedstock-connector --version 不匹配（期望 \"feedstock-connector $VERSION\"，实际 \"$img_ver\"）"
-if ! docker run --rm --network none --entrypoint /bin/sh "$IMAGE_REF" -c 'set -e; ! command -v node >/dev/null 2>&1; ! command -v npm >/dev/null 2>&1; test -x /app/bin/feedstock-connector; test -x /app/bin/feedstock-connector-download; test -x /app/bin/feedstock-connector-ingest; test -s /etc/ssl/certs/ca-certificates.crt; test "$(id -u)" != "0"; test ! -d /app/src; test ! -d /app/dist' >/dev/null 2>&1; then
-  die "镜像内容检查失败：必须无 Node/npm、非 root、三二进制存在且可执行、含 CA 证书、无源码/dist"
+img_agent_ver="$(docker run --rm --network none --entrypoint /app/bin/feedstock-connector-agent "$IMAGE_REF" --version 2>/dev/null | head -n1 | tr -d '\r' || true)"
+[ "$img_agent_ver" = "feedstock-connector-agent $VERSION" ] || die "镜像内 feedstock-connector-agent --version 不匹配（期望 \"feedstock-connector-agent $VERSION\"，实际 \"$img_agent_ver\"）"
+if ! docker run --rm --network none --entrypoint /bin/sh "$IMAGE_REF" -c 'set -e; ! command -v node >/dev/null 2>&1; ! command -v npm >/dev/null 2>&1; test -x /app/bin/feedstock-connector; test -x /app/bin/feedstock-connector-agent; test -s /etc/ssl/certs/ca-certificates.crt; test "$(id -u)" != "0"; test ! -d /app/src; test ! -d /app/dist' >/dev/null 2>&1; then
+  die "镜像内容检查失败：必须无 Node/npm、非 root、两二进制存在且可执行、含 CA 证书、无源码/dist"
 fi
 ok "镜像内容检查通过"
 

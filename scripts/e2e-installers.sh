@@ -470,6 +470,11 @@ build_connector_package() {
       die "连接器包构建/校验失败: ${tail_txt}"
     fi
     ok "连接器包已构建"
+    # 首次构建前 find 为空；构建完成后必须重新定位产物，否则后续检查会误报缺少包。
+    linux="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-linux-x86_64.tar.gz' 2>/dev/null | sort | tail -n1 || true)"
+    win="$(find "$ROOT/tmp/connector-package" -maxdepth 1 -type f -name 'feedstock-connector-*-windows-x64.zip' 2>/dev/null | sort | tail -n1 || true)"
+    CONNECTOR_LINUX="$linux"
+    CONNECTOR_WINDOWS="$win"
   else
     log "复用与当前 HEAD 安装相关源码/脚本一致的连接器包（RELEASE-INFO commit=$(connector_pkg_commit "$linux")）"
   fi

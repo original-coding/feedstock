@@ -439,7 +439,7 @@ setup 参数原样透传给 setup 实现；如需传递以 -- 开头的参数并
 选项:
   --home <安装目录>   仅本次调用临时选择实例，不修改当前实例指针
   --                 其后参数原样透传给 setup
-  --json             仅 status、info、download、mcp config 与 ca 支持（setup 不支持）
+  --json             仅 status、info、mcp config 与 ca 支持（setup 不支持）
 
 示例:
   feedstock-connector setup

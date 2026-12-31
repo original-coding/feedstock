@@ -309,31 +309,6 @@ func spawnScript(t *testing.T, script string, args ...string) int {
 	return pid
 }
 
-// writeAgentStub writes an agent tool stub that echoes its arguments and exits
-// with AGENT_EXIT (default 0).
-func writeAgentStub(t *testing.T, dir, tool string, exitCode int) string {
-	t.Helper()
-	path := filepath.Join(dir, tool)
-	script := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "--version" ]; then
-  echo "%s 9.9.9"
-  exit 0
-fi
-echo "AGENT_TOOL=%s"
-i=0
-for a in "$@"; do
-  echo "AGENT_ARG[$i]=<$a>"
-  i=$((i+1))
-done
-if [ -n "${AGENT_STDIN_ECHO:-}" ]; then
-  cat
-fi
-exit %d
-`, tool, tool, exitCode)
-	writeTestFile(t, path, script, 0o755)
-	return path
-}
-
 // writeFakeDocker writes a fake docker/compose executable driven by files in
 // the FAKE_DOCKER_STATE directory:
 //

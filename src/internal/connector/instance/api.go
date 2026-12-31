@@ -1,7 +1,9 @@
 // Package instance implements the connector global CLI and instance control entry:
 // instance selection (--home / FEEDSTOCK_CONNECTOR_HOME / current pointer / default),
 // status/info/start/stop/restart/logs/use/uninstall, offline `mcp config`, the
-// foreground `serve` command, and dispatch to the setup/CA package and agent tools.
+// foreground `serve` command, and dispatch to the setup/CA package. Data ingest
+// and authorized downloads are provided by the separate feedstock-connector-agent
+// binary; this CLI no longer offers ingest/download subcommands.
 //
 // The same binary serves both the global CLI and the per-installation control
 // entry (`<install-dir>/connector.sh` or `<install-dir>\connector.cmd`). Control
@@ -73,11 +75,6 @@ type CAFunc func(ctx context.Context, req CARequest) int
 // ServeFunc optionally overrides the foreground `serve` implementation.
 type ServeFunc func(ctx context.Context, args []string, io IO) int
 
-// AgentFunc optionally overrides delegation of `download` / `ingest`. Args are
-// the arguments that would follow `--home <instance>` (download already has
-// --json appended when requested).
-type AgentFunc func(ctx context.Context, inst *Instance, args []string, io IO, env []string) int
-
 // HostTrustRequest is passed to the optional HostTrust hook used after a
 // container setup. Mode is "auto", "yes" or "no".
 type HostTrustRequest struct {
@@ -112,8 +109,6 @@ type Options struct {
 	Now func() time.Time
 	// ConnectorBinary overrides the serve binary started by standalone `start`.
 	ConnectorBinary string
-	// AgentToolDir overrides the directory searched for agent tools (tests).
-	AgentToolDir string
 	// DockerBinary overrides the docker executable name (default "docker").
 	DockerBinary string
 	// OnlineTimeout bounds the center online query (default 5s).
@@ -124,8 +119,6 @@ type Options struct {
 	ContainerSetup ContainerSetupFunc
 	CA             CAFunc
 	Serve          ServeFunc
-	Download       AgentFunc
-	Ingest         AgentFunc
 	HostTrust      HostTrustFunc
 }
 

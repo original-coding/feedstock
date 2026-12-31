@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	downloadCommand       = "feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>"
-	instructionsBase      = "本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请走 MCP；下载请在本机运行 feedstock-connector-download；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。"
-	instructionsContainer = instructionsBase + "容器内数据目录为 /data。"
+	downloadCommand       = "feedstock-connector-agent --work-root <data> download --project-id <uuid> --file-id <uuid> --out <path>"
+	instructionsBase      = "本地 MCP（HTTP 回环，无需 CA）：检索/详情/申请以及 feedstock 数据接入指南/工作根走 MCP（feedstock_get_ingest_guide、feedstock_get_ingest_work_root）；数据接入与下载请在宿主机运行 feedstock-connector-agent（guide/validate/ingest/download，以 --work-root <工作根> 选择当前实例）；如需浏览器/HTTPS 客户端信任部署 CA，可运行 feedstock-connector ca trust；仅同主机本地使用。"
+	instructionsContainer = instructionsBase + "容器实例请通过 feedstock_get_ingest_work_root 获取宿主工作根（容器内数据目录为 /data）。"
 )
 
 func setupHint() string {

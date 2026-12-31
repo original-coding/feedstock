@@ -2,12 +2,9 @@ package instance
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -20,8 +17,6 @@ type runContext struct {
 	controlMode bool
 	fixedDir    string
 }
-
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func newRunContext(ctx context.Context, opts Options, controlMode bool) *runContext {
 	if ctx == nil {
@@ -47,7 +42,7 @@ func (c *runContext) bootstrapMode() bool {
 
 func (c *runContext) isKnownCommand(cmd string) bool {
 	switch cmd {
-	case "status", "info", "setup", "start", "stop", "restart", "ingest", "download", "mcp", "ca", "logs", "uninstall", "help":
+	case "status", "info", "setup", "start", "stop", "restart", "mcp", "ca", "logs", "uninstall", "help":
 		return true
 	case "use", "serve":
 		return !c.controlMode
@@ -59,14 +54,14 @@ func (c *runContext) isKnownCommand(cmd string) bool {
 
 func jsonAllowed(cmd string) bool {
 	switch cmd {
-	case "status", "info", "download", "mcp", "ca":
+	case "status", "info", "mcp", "ca":
 		return true
 	}
 	return false
 }
 
 func (c *runContext) jsonNotAllowedError() *CLIError {
-	return usageErr("--json 仅适用于 status、info、download、mcp config 与 ca 命令", "请去掉 --json，或运行 feedstock-connector --help 查看用法")
+	return usageErr("--json 仅适用于 status、info、mcp config 与 ca 命令", "请去掉 --json，或运行 feedstock-connector --help 查看用法")
 }
 
 // versionFor returns the version printed by --version. The embedded release
@@ -428,8 +423,6 @@ type preparedCommand struct {
 	mcpClient      bool
 	timeout        time.Duration
 	setupArgs      []string
-	downloadArgs   []string
-	ingestArgs     []string
 	caArgs         []string
 }
 
@@ -470,11 +463,6 @@ func (c *runContext) prepareCommand(cmd string, args []string, jsonFlag, control
 		}
 		prepared.uninstallPurge = purge
 		prepared.uninstallYes = yes
-	case "download":
-		if err := validateDownloadArgs(args); err != nil {
-			return nil, err
-		}
-		prepared.downloadArgs = args
 	case "mcp":
 		client, err := validateMCPArgs(args, jsonFlag)
 		if err != nil {
@@ -488,15 +476,6 @@ func (c *runContext) prepareCommand(cmd string, args []string, jsonFlag, control
 		prepared.caArgs = args
 	case "setup":
 		prepared.setupArgs = args
-	case "ingest":
-		trimmed := args
-		if len(trimmed) > 0 && trimmed[0] == "--" {
-			trimmed = trimmed[1:]
-		}
-		if len(trimmed) == 0 {
-			return nil, usageErr("ingest 需要参数（--request <文件>）", "例如: feedstock-connector ingest --request ./ingest-request.json")
-		}
-		prepared.ingestArgs = trimmed
 	default:
 		return nil, unknownCommandError(cmd)
 	}
@@ -563,10 +542,6 @@ func (c *runContext) executeCommand(cmd string, inst *Instance, prepared *prepar
 			args = append(args, "--json")
 		}
 		return c.runCA(c.ctx, inst, args)
-	case "download":
-		return c.delegateAgent("download", inst, prepared.downloadArgs, jsonFlag)
-	case "ingest":
-		return c.delegateAgent("ingest", inst, prepared.ingestArgs, false)
 	}
 	return c.fail(unknownCommandError(cmd))
 }
@@ -783,81 +758,6 @@ func validateUninstallArgs(args []string) (bool, bool, *CLIError) {
 	return purge, yes, nil
 }
 
-func validateDownloadArgs(args []string) *CLIError {
-	sawPID, sawFID, sawOut := false, false, false
-	pid, fid, out := "", "", ""
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		switch {
-		case arg == "--project-id":
-			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
-				return usageErr("download --project-id 需要一个 UUID", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			pid = args[i+1]
-			sawPID = true
-			i++
-		case strings.HasPrefix(arg, "--project-id="):
-			pid = strings.TrimPrefix(arg, "--project-id=")
-			if pid == "" {
-				return usageErr("download --project-id 不能为空", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			sawPID = true
-		case arg == "--file-id":
-			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
-				return usageErr("download --file-id 需要一个 UUID", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			fid = args[i+1]
-			sawFID = true
-			i++
-		case strings.HasPrefix(arg, "--file-id="):
-			fid = strings.TrimPrefix(arg, "--file-id=")
-			if fid == "" {
-				return usageErr("download --file-id 不能为空", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			sawFID = true
-		case arg == "--out":
-			if i+1 >= len(args) || args[i+1] == "" || strings.HasPrefix(args[i+1], "--") {
-				return usageErr("download --out 需要一个文件路径", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			out = args[i+1]
-			sawOut = true
-			i++
-		case strings.HasPrefix(arg, "--out="):
-			out = strings.TrimPrefix(arg, "--out=")
-			if out == "" {
-				return usageErr("download --out 必须是非空文件路径", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-			}
-			sawOut = true
-		case arg == "--force":
-			// accepted
-		case arg == "--":
-			return usageErr("download 未知参数: --", "运行 feedstock-connector download --help 查看用法")
-		case strings.HasPrefix(arg, "-"):
-			return usageErr("download 未知参数: "+arg, "运行 feedstock-connector download --help 查看用法")
-		default:
-			return usageErr("download 不接受位置参数: "+arg, "运行 feedstock-connector download --help 查看用法")
-		}
-	}
-	if !sawPID {
-		return usageErr("download 需要 --project-id <uuid>", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-	}
-	if !sawFID {
-		return usageErr("download 需要 --file-id <uuid>", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-	}
-	if !sawOut {
-		return usageErr("download 需要 --out <目标文件路径>", "示例: feedstock-connector download --project-id <uuid> --file-id <uuid> --out ./report.md")
-	}
-	for _, value := range []string{pid, fid} {
-		if !uuidPattern.MatchString(value) {
-			return usageErr("download 的项目/文件 ID 必须是 UUID: "+value, "请传入合法的 UUID 后重试: feedstock-connector download --help")
-		}
-	}
-	if err := validateOutputFilePath("download", out); err != nil {
-		return err
-	}
-	return nil
-}
-
 func validateOutputFilePath(cmd, out string) *CLIError {
 	for _, r := range out {
 		if r < 0x20 || r == 0x7f {
@@ -954,115 +854,4 @@ func validateCAArgs(args []string) *CLIError {
 	default:
 		return usageErr("ca 未知子命令: "+args[0], "示例: feedstock-connector ca download [--out <文件>] [--force] [--json] | feedstock-connector ca trust [--yes] [--json]")
 	}
-}
-
-// delegateAgent finds the sibling agent tool and runs it with --home <resolved
-// instance>. A configured Download/Ingest hook overrides the subprocess.
-func (c *runContext) delegateAgent(kind string, inst *Instance, args []string, jsonFlag bool) int {
-	toolName := "feedstock-connector-" + kind
-	fullArgs := append([]string{}, args...)
-	if kind == "download" && jsonFlag {
-		fullArgs = append(fullArgs, "--json")
-	}
-	if kind == "download" && c.opts.Download != nil {
-		return c.opts.Download(c.ctx, inst, fullArgs, c.io(), c.baseEnv())
-	}
-	if kind == "ingest" && c.opts.Ingest != nil {
-		return c.opts.Ingest(c.ctx, inst, fullArgs, c.io(), c.baseEnv())
-	}
-	toolPath := c.findAgentTool(toolName)
-	if toolPath == "" {
-		return c.fail(runtimeErr("缺少 agent "+agentKindLabel(kind)+"工具："+toolName, "请重新安装连接器以安装该工具。"))
-	}
-	argv := append([]string{"--home", inst.Dir}, fullArgs...)
-	cmd := exec.CommandContext(c.ctx, toolPath, argv...)
-	cmd.Env = c.childEnv()
-	cmd.Stdin = c.opts.Stdin
-	cmd.Stdout = c.opts.Stdout
-	cmd.Stderr = c.opts.Stderr
-	err := cmd.Run()
-	if err == nil {
-		return 0
-	}
-	if c.ctx.Err() != nil {
-		return 130
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		code := exitErr.ExitCode()
-		if code == 0 {
-			return 1
-		}
-		return code
-	}
-	return c.fail(runtimeErr("无法执行 agent "+agentKindLabel(kind)+"工具："+err.Error(), "请重新安装连接器以安装该工具。"))
-}
-
-func agentKindLabel(kind string) string {
-	if kind == "download" {
-		return "下载"
-	}
-	return "接入"
-}
-
-func (c *runContext) findAgentTool(name string) string {
-	suffixes := []string{"", ".exe"}
-	if isWindows() {
-		suffixes = []string{".exe", ""}
-	}
-	var dirs []string
-	if c.opts.AgentToolDir != "" {
-		dirs = []string{c.opts.AgentToolDir}
-	} else {
-		if exe, err := os.Executable(); err == nil {
-			dirs = append(dirs, filepath.Dir(exe))
-		}
-		if c.fixedDir != "" {
-			dirs = append(dirs, c.fixedDir)
-		}
-	}
-	// The recorded global CLI directory is a reliable location when the binary
-	// is invoked from the install directory (for example via a control wrapper).
-	if c.fixedDir != "" || c.opts.AgentToolDir == "" {
-		if inst, err := resolveInstance(c.env, c.cwd, "", false); err == nil && inst.GlobalCLIPath != "" {
-			if dir := filepath.Dir(inst.GlobalCLIPath); dir != "" {
-				dirs = append(dirs, dir)
-			}
-		}
-	}
-	seen := map[string]struct{}{}
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
-		}
-		if _, dup := seen[dir]; dup {
-			continue
-		}
-		seen[dir] = struct{}{}
-		for _, suffix := range suffixes {
-			candidate := filepath.Join(dir, name+suffix)
-			if c.isExecutableFile(candidate) {
-				return candidate
-			}
-		}
-	}
-	if c.opts.AgentToolDir == "" {
-		for _, suffix := range suffixes {
-			if path, ok := c.lookPath(name + suffix); ok && c.isExecutableFile(path) {
-				return path
-			}
-		}
-	}
-	return ""
-}
-
-func (c *runContext) isExecutableFile(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
-	}
-	if isWindows() {
-		return true
-	}
-	return info.Mode().Perm()&0o111 != 0
 }

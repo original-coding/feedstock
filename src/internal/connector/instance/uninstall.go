@@ -87,6 +87,7 @@ func (c *runContext) runUninstall(ctx context.Context, inst *Instance, purge, ye
 
 	// Remove installation files; every target is validated to stay inside the
 	// install directory and symlinks are unlinked without being followed.
+	dataInsideInstall, _ := dataDirInsideInstall(inst)
 	removeTargets := []string{
 		inst.AppDir,
 		inst.LogDir,
@@ -106,14 +107,23 @@ func (c *runContext) runUninstall(ctx context.Context, inst *Instance, purge, ye
 			filepath.Join(inst.Dir, "uninstall-connector-windows.ps1"),
 		)
 	}
+	if dataInsideInstall {
+		// Legacy agent task directories are temporary state; remove leftovers even
+		// when the data directory itself is preserved.
+		removeTargets = append(removeTargets,
+			filepath.Join(inst.DataDir, ".download-tmp"),
+			filepath.Join(inst.DataDir, ".ingest-tmp"),
+		)
+	}
 	for _, target := range removeTargets {
 		if err := safeRemoveInstallPath(inst.Dir, target); err != nil {
 			return printCLIError(c.opts.Stderr, runtimeErr("无法移除安装文件："+target+"（"+err.Error()+"）", "请检查文件权限后重试：feedstock-connector uninstall --yes"))
 		}
 	}
 
-	// Global CLI, agent tools, pointer and Windows-specific artifacts are only
-	// touched when the current pointer points at this installation.
+	// Global CLI, agent CLI (plus legacy agent-tool leftovers), pointer and
+	// Windows-specific artifacts are only touched when the current pointer points
+	// at this installation.
 	c.removeSharedArtifacts(ctx, inst, relation, ptrPath, detail)
 	if inst.Kind == KindWindows {
 		// Remove <InstallDir>\bin only if the installer-created fallback CLI
@@ -259,7 +269,18 @@ func (c *runContext) removeSharedArtifacts(ctx context.Context, inst *Instance, 
 		return
 	}
 
-	// Pointer points at this installation.
+	// Pointer points at this installation. Clean agent tools (including legacy
+	// leftovers) per unique CLI directory first so they are still removed when
+	// the main CLI binary is already missing or owned by someone else.
+	seenDirs := map[string]struct{}{}
+	for _, candidate := range c.globalCLICandidates(inst) {
+		dir := filepath.Dir(candidate)
+		if _, dup := seenDirs[dir]; dup {
+			continue
+		}
+		seenDirs[dir] = struct{}{}
+		c.removeAgentTools(inst, dir)
+	}
 	for _, candidate := range c.globalCLICandidates(inst) {
 		info, err := os.Lstat(candidate)
 		if err != nil {
@@ -290,30 +311,7 @@ func (c *runContext) removeSharedArtifacts(ctx context.Context, inst *Instance, 
 				}
 			}
 		}
-		for _, toolName := range []string{"feedstock-connector-download", "feedstock-connector-ingest"} {
-			for _, suffix := range toolSuffixes() {
-				toolPath := filepath.Join(cliDir, toolName+suffix)
-				toolInfo, terr := os.Lstat(toolPath)
-				if terr != nil {
-					continue
-				}
-				if toolInfo.Mode()&os.ModeSymlink != 0 || !toolInfo.Mode().IsRegular() {
-					fmt.Fprintf(c.opts.Stdout, "保留非本项目生成的 agent 工具：%s\n", toolPath)
-					continue
-				}
-				if c.isManagedAgentTool(toolPath, toolName) {
-					if err := os.Remove(toolPath); err == nil {
-						fmt.Fprintf(c.opts.Stdout, "已移除 agent 工具：%s\n", toolPath)
-					}
-				} else {
-					fmt.Fprintf(c.opts.Stdout, "保留非本项目生成的 agent 工具：%s\n", toolPath)
-				}
-			}
-		}
-		// Remove an empty CLI directory only when it is inside the install dir.
-		if rel, relErr := filepath.Rel(canonicalPath(inst.Dir), canonicalPath(cliDir)); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			_ = os.Remove(cliDir)
-		}
+		c.removeEmptyCLIDir(inst, cliDir)
 	}
 
 	// Windows-specific artifacts (shortcuts, uninstall registry entry, PATH).
@@ -332,6 +330,56 @@ func (c *runContext) removeSharedArtifacts(ctx context.Context, inst *Instance, 
 			_ = os.Remove(ptrDir)
 		}
 	}
+}
+
+// removeAgentTools removes feedstock-connector-agent and cleans legacy
+// feedstock-connector-download / feedstock-connector-ingest leftovers from
+// cliDir. Legacy entries are never executable aliases; files are removed only
+// when they are recognizably this project's tools.
+func (c *runContext) removeAgentTools(inst *Instance, cliDir string) {
+	agentTools := []struct {
+		name   string
+		legacy bool
+	}{
+		{name: "feedstock-connector-agent"},
+		{name: "feedstock-connector-download", legacy: true},
+		{name: "feedstock-connector-ingest", legacy: true},
+	}
+	for _, tool := range agentTools {
+		for _, suffix := range toolSuffixes() {
+			toolPath := filepath.Join(cliDir, tool.name+suffix)
+			toolInfo, terr := os.Lstat(toolPath)
+			if terr != nil {
+				continue
+			}
+			if toolInfo.Mode()&os.ModeSymlink != 0 || !toolInfo.Mode().IsRegular() {
+				fmt.Fprintf(c.opts.Stdout, "保留非本项目生成的 agent 工具：%s\n", toolPath)
+				continue
+			}
+			if c.isManagedAgentTool(toolPath, tool.name) {
+				if err := os.Remove(toolPath); err == nil {
+					if tool.legacy {
+						fmt.Fprintf(c.opts.Stdout, "已清理旧 agent 工具残留：%s\n", toolPath)
+					} else {
+						fmt.Fprintf(c.opts.Stdout, "已移除 agent 工具：%s\n", toolPath)
+					}
+				}
+			} else {
+				fmt.Fprintf(c.opts.Stdout, "保留非本项目生成的 agent 工具：%s\n", toolPath)
+			}
+		}
+	}
+	c.removeEmptyCLIDir(inst, cliDir)
+}
+
+// removeEmptyCLIDir removes cliDir only when it is empty and lives inside the
+// installation directory (never a shared system bin directory).
+func (c *runContext) removeEmptyCLIDir(inst *Instance, cliDir string) {
+	rel, relErr := filepath.Rel(canonicalPath(inst.Dir), canonicalPath(cliDir))
+	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return
+	}
+	_ = os.Remove(cliDir)
 }
 
 func displayCLIPath(inst *Instance) string {
@@ -413,6 +461,9 @@ func (c *runContext) isManagedAgentTool(path, toolName string) bool {
 	}
 	if !isWindows() && info.Mode().Perm()&0o111 == 0 {
 		return false
+	}
+	if c.fileHasMarker(path) {
+		return true
 	}
 	version, ok := c.versionOutput(path)
 	if !ok {

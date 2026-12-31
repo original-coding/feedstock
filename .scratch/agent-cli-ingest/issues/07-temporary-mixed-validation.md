@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: validation
 Blocked by: 05, 06
@@ -64,4 +64,30 @@ Write scope: `tmp/agent-cli-mixed/**`（临时、gitignored；不得提交到仓
 
 ## Comments
 
-（实施后追加：环境/端口、MCP guide/root 结果摘要、独立包/容器接入与查询、失败/修复、清理校验；明确“临时验证、未提交长期测试”。）
+- **性质**：一次性临时混合部署验证，**未提交任何长期测试/脚本/夹具**；临时脚本、日志、夹具仅放在 `tmp/agent-cli-mixed/`（gitignored），验证后已整体删除；`tests/**`、`src/**`、CI 均未改动。分支 `agent-cli/07-temporary-mixed-validation`，验证基于当前 HEAD `a06fc11`（`a06fc11425…`），未发现需要修改源码的实现缺陷。
+- **构建与包**（均从当前 HEAD 构建并核对 `RELEASE-INFO.commit == a06fc11425b83088849346636e7bf1fa7baeb768`）：
+  - 中心离线包 `0.2.0-a06fc1142`（sha256 `2597f61b…`，`offline-images`）；
+  - 连接器 Linux 独立包 `0.2.0-a06fc1142`（sha256 `bdcbbd75…`，8 文件）；
+  - 连接器容器离线包 `0.2.0-a06fc1142`（sha256 `c42cffe0…`，11 文件，镜像 `feedstock-connector:0.2.0-a06fc1142`）。
+  - 包构建产物保留在工作树 `tmp/`（gitignored，未提交），供 08 复用或重建。
+- **临时环境（端口/项目/用户，已清理）**：临时中心 Compose 项目 `feedstock-mixed-center` @ `https://127.0.0.1:9343`（离线镜像、自签部署 CA、启用签发、`--no-trust-system-ca`，`CA_TRUST_STATE=skipped`）；用户 `alice`（`343b5399-…`，独立包）与 `bob`（`3b1eb936-…`，容器）。隔离 `HOME`/`XDG_*` 位于 `tmp/agent-cli-mixed/`，CLI dir 分设 `cli-standalone`/`cli-container`；未触碰 `feedstock`（8443/9443）、`feedstock-demo`（`tmp/acceptance/feedstock-demo`）、`feedstock-baseline`（8643）。
+- **独立包实例**：`feedstock-mixed standalone`，install `tmp/agent-cli-mixed/standalone`，端口 9744 / MCP 9745，`--non-interactive --no-trust-system-ca --cli-dir …/cli-standalone`；`status --json` = running/online，`INSTALL_KIND=standalone`，数据目录 = 宿主 `…/standalone/data`；PAT 文件 0600；进程不依赖 `FEEDSTOCK_CONNECTOR_WORK_ROOT`；connector_id `4f3003ca-670c-45e9-84af-f2c337c562aa`。
+- **容器实例**：Compose 项目 `feedstock-mixed-container`，install `tmp/agent-cli-mixed/container`，端口 9746 / MCP 9747，`--non-interactive --no-trust-system-ca --project-name feedstock-mixed-container --cli-dir …/cli-container`；`status --json` = running/online，容器 `healthy`，`INSTALL_KIND=container`，宿主数据目录 = `…/container/data`（`CONNECTOR_DATA_DIR` 一致）；容器 `host` 网络、仅挂载 `<data>:/data`；`connector.env` 的 `CONNECTOR_DATA_DIR` 与 compose 注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}` 一致，`docker inspect` 实际 env 为 `FEEDSTOCK_CONNECTOR_WORK_ROOT=<宿主数据目录>`（**不是 `/data`**）；`connector.json` 的 `ca_cert_file`/`tls_*`/`storage_dir` 为 `/data/...` 视图；connector_id `bf53cdaf-f963-48da-9e32-8e10b13435f2`。
+- **MCP 能力检查（每实例）**：
+  - `initialize`/`tools/list` 通过完整端点契约断言：server `feedstock_mcp` 0.2.0；工具精确 5 个且顺序为 `feedstock_search_projects` → `feedstock_get_project` → `feedstock_request_access` → `feedstock_get_ingest_guide` → `feedstock_get_ingest_work_root`；无下载工具；缺失/错误/非 Bearer PAT 均 401（`authorization_missing`/`pat_mismatch`）；Host 白名单、仅回环、Origin/方法/媒体类型/协议版本拒绝等与契约一致。
+  - `feedstock_get_ingest_guide`：原始 Markdown（7340 B，无 `structuredContent`/`schema_version`/`request_id`），与 `src/internal/agentguide/guide.md` 及该实例 `feedstock-connector-agent guide` 输出逐字节一致；含“feedstock 数据接入”标题、`feedstock_get_ingest_work_root`、`feedstock-connector-agent`、`validate`、`ingest`；不含自身 PAT/连接器凭据/CA/配置/secrets/旧命令。
+  - `feedstock_get_ingest_work_root`：最小 `{"work_root":"..."}`，`structuredContent` 与 `text` 相同，无 `schema_version`/`request_id`；独立包 = `…/standalone/data`，容器 = `…/container/data`（**非 `/data`**），两值不同；`/auth/me` 证实两实例 PAT 分别归属 alice/bob。
+  - 本地只读工具不触达中心：guide/root 调用前后管理员 `/audit/query` 总数不变（两实例增量均为 0）。
+- **工作根 → 宿主机 agent CLI validate/ingest**：
+  - 独立包（合成 L1 项目“混合验证独立包项目-09e1c268”，宿主绝对路径源文件在 data 目录外）：`validate --work-root <MCP root>` exit 0（`[OK]` + hash 一致），`ingest` exit 0，结果 `status=created`、`project_id=4c1f7cb9-98eb-4f1f-a295-ffd0cc6dd3c6`、`snapshot_hash=579c09ae…`；未创建 `.ingest-tmp`（直读宿主源文件，请求与源文件字节不变）。
+  - 容器（合成 L1 项目“混合验证容器项目-f0c93fc1”，**混合 `/data/fixtures/data-…md` + 宿主绝对路径 `fixtures/host-…md`**）：`validate` 不传工作根 exit 0 且对 `/data` 视图给非阻断 `[INFO]`；传容器工作根 exit 0（2 个文件 hash 均核对）；`ingest` exit 0，`status=created`、`project_id=6f69e4ed-f7ea-4c01-b5b7-0e99d29a8d01`、`snapshot_hash=8f6c0c2a…`；轮询观测到 `.ingest-tmp` 任务目录出现（任务目录 `0700`、复制文件 `0600`，最多 1 个任务目录），结束后任务目录与复制文件已清理（空根目录可保留），请求/源文件字节不变；宿主绝对路径成功提交证明容器映射与 `.ingest-tmp` 复制+改写生效。
+  - 输出/日志脱敏：两实例 validate/ingest/guide 的 stdout/stderr 均不含自身 PAT/连接器凭据/CA/配置/secrets/工作根路径/原文标记，`--work-root` 未出现在错误文本；独立包与容器连接器日志、中心日志扫描均为 0 命中（自身秘密/模式/原文标记）。
+- **MCP 查询（每实例）**：`feedstock_search_projects`（`q=<唯一后缀>` + `tags=[唯一标签]` + keyword）命中刚接入项目；卡片 owner 分别为 alice/bob、`connector_id` 与本实例一致、`connector_online=true`、`project_max_classification=L1`、`access_summary=direct`、`matched_files` 含全部夹具路径与 hash；`feedstock_get_project` 返回 `project_id/name/owner/connector_id/connector_online/L1`，独立包 1 个文件、容器 2 个文件，`access_status=owner`、`classification=L1`、`content_hash` 与源文件一致、file_id 非空；搜索/详情的 `request_id` 与传输头一致、`schema_version=1`。
+- **失败/脱敏抽检**：
+  - 无效工作根（独立包 agent CLI）：`missing`、`empty`、`unreadable`（chmod 000）→ validate/ingest 均 exit 2 且输出“当前实例不可用，请交由运维处理。”，不回显工作根路径、不含 `/data`、无自身凭据/秘密模式；`config_without_pat`（仅 config+CA、无 PAT）→ validate 离线通过 exit 0（设计如此：validate 不读 PAT），ingest exit 2 同一通用错误且无路径/凭据泄漏。
+  - 合成业务凭据模式（描述符 summary 中放入合成“云访问密钥形态”探针，非真实凭据）：容器实例 validate 与 ingest 均 exit 1，仅提示“疑似包含云访问密钥形态…不显示匹配内容”；匹配内容未回显、无 `.ingest-tmp` 任务/复制文件、中心审计总数不变、项目未出现在中心检索（未提交、未触达连接器）；输出无自身凭据。
+  - 当前实例指针指向独立包：容器 MCP `work_root` 仍返回容器宿主数据目录，容器 agent CLI 显式 `--work-root` validate 仍 exit 0（指针不干扰显式选择与容器 MCP）。
+  - 容器缺 `FEEDSTOCK_CONNECTOR_WORK_ROOT`：停止工作容器后，用同一镜像/同一数据目录/同一用户、不注入该 env 的一次性容器（`--network host`）验证：`feedstock_get_ingest_work_root` 返回 `isError=true`、`code=mcp.work_root_unavailable`、安全消息 `The ingest work root is unavailable for this instance.`，结果不含 `/data`；`feedstock_get_ingest_guide` 仍正常；`feedstock_search_projects` 仍命中已接入项目（三中心工具可用）。随后移除一次性容器并 `feedstock-connector --home … start` 恢复工作容器：running/healthy/online，`work_root` 恢复为容器宿主数据目录。
+- **清理校验**：两实例 uninstall（`--purge-data --yes`）/容器移除、临时中心 `center.sh down --volumes`；项目容器/网络/卷/项目镜像及本次 `0.2.0-a06fc1142` 基础镜像（未被占用）全部移除；`tmp/agent-cli-mixed` 已删除；9343/9744–9747 均空闲；无 `feedstock-mixed-*` 容器/网络/卷/镜像与残留连接器进程；`feedstock`、`feedstock-demo`、`feedstock-baseline` 各容器状态与验证前一致且健康（8443/8543/8643 `/health` 均 200）；`git status` 干净。
+- **过程说明**：临时脚本首两次运行仅因脚本自身断言过严失败（①`config_without_pat` 的 validate 按设计离线通过、不应要求 exit 2；②成功 ingest 后允许保留空 `.ingest-tmp` 根目录，业务凭据阻断只需无任务目录/复制文件），修正临时脚本后一次完整重跑通过；非产品缺陷，未改源码/测试。Windows 实机、Linux 真实 root/sudo 系统信任等人工项不在本次范围。
+- **遗留**：无 ticket 07 范围内未完成项；本次为一次性临时验证，不作为长期测试/CI 门禁提交。

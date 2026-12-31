@@ -3,9 +3,9 @@
 
 供 `run_deploy_verification.py`（独立包）与 `run_offline_package_verification.py`（容器离线包）复用：
 通过真实明文 HTTP 访问已安装连接器的 `POST http://127.0.0.1:<MCP_PORT>/mcp`（无需 CA），按
-`spec/mcp/` 机器可读契约断言 initialize / tools/list / 三工具 / loopback / Host 白名单 / PAT /
-Origin / 方法 / 媒体类型 / 协议版本 / 下载工具不存在等行为；并断言 HTTPS 端口 `/mcp` 已移除、
-MCP 端口不提供 `/v1/*` 与 `/health`、监听地址仅为回环。
+`spec/mcp/` 机器可读契约断言 initialize / tools/list / 五工具（3 中心 + 2 本地只读）/ 本地工具最小包络 /
+loopback / Host 白名单 / PAT / Origin / 方法 / 媒体类型 / 协议版本 / 下载工具不存在等行为；并断言
+HTTPS 端口 `/mcp` 已移除、MCP 端口不提供 `/v1/*` 与 `/health`、监听地址仅为回环。
 
 只做断言与响应解析；不打印请求体、PAT 或 secret，不写日志文件。需要精确控制 `Host` 头
 （缺失/重复/白名单外）的用例使用原始 socket 请求，不经过 urllib 的 Host 规范化。
@@ -25,21 +25,39 @@ from e2e_common import Res, http_request, expect, expect_eq
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 _SERVER_SPEC = json.loads((ROOT / "spec" / "mcp" / "server.json").read_text(encoding="utf-8"))
-_DOWNLOAD_COMMAND_MATCH = re.search(
-    r"feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <[^>\s]+>",
-    _SERVER_SPEC["initialize_result"]["instructions"],
+# `mcp config` 与帮助文本中的 agent CLI 下载命令（与 src/internal/connector/instance/configutil.go
+# 及 scripts/check-deploy-static.py 一致）；MCP 工具/initialize 只说明使用 agent CLI download。
+MCP_DOWNLOAD_COMMAND = (
+    "feedstock-connector-agent --work-root <data> download --project-id <uuid> --file-id <uuid> --out <path>"
 )
-if not _DOWNLOAD_COMMAND_MATCH:
-    raise RuntimeError("spec/mcp/server.json initialize_result.instructions 缺少 feedstock-connector-download 命令")
-MCP_DOWNLOAD_COMMAND = _DOWNLOAD_COMMAND_MATCH.group(0)
+_INSTRUCTIONS = _SERVER_SPEC["initialize_result"]["instructions"]
+if "feedstock-connector-agent" not in _INSTRUCTIONS or "download" not in _INSTRUCTIONS:
+    raise RuntimeError("spec/mcp/server.json initialize_result.instructions 未指向 feedstock-connector-agent download")
+if re.search(r"feedstock-connector-(?:download|ingest)|feedstock-connector (?:ingest|download)(?!-agent)", _INSTRUCTIONS):
+    raise RuntimeError("spec/mcp/server.json initialize_result.instructions 仍引用旧 agent 工具/旧主 CLI 命令")
+MCP_GUIDE_MD = ROOT / "src" / "internal" / "agentguide" / "guide.md"
 
 PROTOCOL_DEFAULT = "2025-11-25"
 PROTOCOL_OTHER = "2025-06-18"
 PROTOCOL_UNSUPPORTED = "2026-07-28"
-TOOL_ORDER = ["feedstock_search_projects", "feedstock_get_project", "feedstock_request_access"]
+TOOL_ORDER = [
+    "feedstock_search_projects",
+    "feedstock_get_project",
+    "feedstock_request_access",
+    "feedstock_get_ingest_guide",
+    "feedstock_get_ingest_work_root",
+]
+LOCAL_TOOL_NAMES = ["feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"]
+CENTER_TOOL_NAMES = TOOL_ORDER[:3]
 TRANSPORT_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 DOWNLOAD_TOOL_NAME = "feedstock_download_file"
 REQUEST_ID_HEADER = "X-Request-Id"
+# initialize.instructions 禁止出现的自身凭据/运维/旧命令内容（与 spec/mcp 与静态门禁一致）。
+INSTRUCTIONS_FORBIDDEN_RE = re.compile(
+    r"feedstock-connector-(?:download|ingest)|feedstock-connector (?:ingest|download)(?!-agent)|"
+    r"ca trust|FEEDSTOCK_PAT|secrets/pat\.txt|connector\.json|install\.env|ca_cert_file|tls\.key|"
+    r"--pat-file|--pat\b|--config\b|--home\b|\bPAT\b|\bCA\b|无需\s*(?:部署\s*)?CA"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -463,7 +481,7 @@ def expect_mcp_initialize(
 
 
 def expect_mcp_tools_list(probe: McpProbe, spec: dict, *, label: str, req_id=5, forbidden=()) -> dict:
-    """`tools/list` 结果应与 `spec/mcp/tools.json` 完全一致（三工具、固定顺序、无下载工具）。"""
+    """`tools/list` 结果应与 `spec/mcp/tools.json` 完全一致（五工具、固定顺序、无下载工具）。"""
     res = probe.tools_list(req_id=req_id)
     doc = expect_mcp_jsonrpc(res, label=f"{label} tools/list", expect_id=req_id)
     result = doc.get("result")
@@ -499,10 +517,15 @@ def expect_mcp_endpoint_contract(
     expect_eq((init.get("serverInfo") or {}).get("name"), "feedstock_mcp", f"{label} serverInfo.name")
     expect_eq((init.get("serverInfo") or {}).get("version"), expected_ver, f"{label} serverInfo.version 应跟随连接器版本")
     instructions = init.get("instructions") or ""
-    for token in ("feedstock_search_projects", "feedstock_get_project", "feedstock_request_access",
-                  MCP_DOWNLOAD_COMMAND, "本地 MCP", "HTTP 回环", "无需部署 CA", "feedstock-connector ca trust"):
+    for token in ("feedstock 数据接入", "feedstock_search_projects", "feedstock_get_project",
+                  "feedstock_request_access", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root",
+                  "feedstock-connector-agent", "guide", "validate", "ingest", "download",
+                  "本地 MCP", "HTTP 回环"):
         expect(token in instructions, f"{label} initialize.instructions 缺少 {token!r}")
+    # 必须指向新 agent CLI 下载；不得出现自身凭据/CA/旧命令/旧下载工具。
     expect("feedstock_download_file" not in instructions, f"{label} instructions 不应提及下载工具")
+    bad_instr = INSTRUCTIONS_FORBIDDEN_RE.search(instructions)
+    expect(not bad_instr, f"{label} initialize.instructions 含禁止的自身凭据/运维/旧命令内容（{bad_instr.group(0) if bad_instr else ''!r}）")
 
     # 2) 协议版本协商：受支持版本原样回显；不支持版本回退到默认版本；不支持的头部 400 -32602。
     other = expect_mcp_initialize(probe, spec, label=label, protocol_version=PROTOCOL_OTHER, req_id=2)
@@ -515,7 +538,7 @@ def expect_mcp_endpoint_contract(
         data={"supported": supported, "requested": PROTOCOL_UNSUPPORTED}, status=400,
     )
 
-    # 3) tools/list：精确三工具且无下载工具。
+    # 3) tools/list：精确五工具（3 中心 + 2 本地只读）且无下载工具。
     expect_mcp_tools_list(probe, spec, label=label, req_id=5, forbidden=forbidden)
 
     # 4) ping / 通知（无会话、202 空体）。
@@ -624,7 +647,13 @@ def expect_mcp_endpoint_contract(
         forbidden=list(forbidden) + ["should-not-be-sent"],
     )
 
-    return {"server": init.get("serverInfo"), "tools": list(TOOL_ORDER), "instructions_has_download": True}
+    return {
+        "server": init.get("serverInfo"),
+        "tools": list(TOOL_ORDER),
+        "local_tools": list(LOCAL_TOOL_NAMES),
+        "instructions_has_download": True,
+        "instructions_has_ingest_guide": True,
+    }
 
 
 def expect_mcp_host_allowlist(port: int, pat: str, spec: dict, *, label: str = "mcp") -> None:
@@ -763,6 +792,108 @@ def expect_tool_error(
 
 
 # ---------------------------------------------------------------------------
+# 本地只读工具（feedstock_get_ingest_guide / feedstock_get_ingest_work_root）最小包络
+# ---------------------------------------------------------------------------
+WORK_ROOT_UNAVAILABLE_CODE = "mcp.work_root_unavailable"
+WORK_ROOT_UNAVAILABLE_MESSAGE = "The ingest work root is unavailable for this instance."
+# 指南正文禁用的自身凭据/配置/旧命令内容（业务凭据治理提示保留，不在此列）。
+LOCAL_GUIDE_FORBIDDEN_RE = re.compile(
+    r"secrets/pat\.txt|connector\.json|install\.env|--pat-file|--pat\b|--config\b|--home\b|"
+    r"FEEDSTOCK_PAT|ca trust|ca_cert_file|tls\.key|\bPAT\b|\bCA\b|"
+    r"feedstock-connector-(?:download|ingest)|feedstock-connector (?:ingest|download)(?!-agent)"
+)
+AGENT_GUIDE_TITLE = "# feedstock 数据接入指南"
+
+
+def guide_text() -> str:
+    """唯一 agent 指南源文本（MCP guide 与 agent CLI guide 必须逐字节一致）。"""
+    return MCP_GUIDE_MD.read_text(encoding="utf-8")
+
+
+def expect_local_guide(
+    res: Res,
+    *,
+    label: str,
+    req_id: int,
+    forbidden: list[str] | tuple[str, ...] = (),
+    expected_text: str | None = None,
+) -> str:
+    """断言 `feedstock_get_ingest_guide`：原始 Markdown、无 structuredContent、无 schema/request_id。"""
+    doc = expect_mcp_jsonrpc(res, label=label, expect_id=req_id)
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} 缺少 result")
+    expect_eq(result.get("isError"), False, f"{label} isError")
+    expect("structuredContent" not in result, f"{label} 本地 guide 不应带 structuredContent")
+    expect("schema_version" not in result and "request_id" not in result,
+           f"{label} 本地 guide 结果不应带 schema_version/request_id")
+    content = result.get("content")
+    expect(isinstance(content, list) and len(content) == 1, f"{label} content 应恰有 1 项")
+    expect_eq(content[0].get("type"), "text", f"{label} content[0].type")
+    text = content[0].get("text") or ""
+    expect(isinstance(text, str) and text.strip() != "", f"{label} guide 正文为空")
+    expected = guide_text() if expected_text is None else expected_text
+    expect_eq(text, expected, f"{label} 指南正文应与 src/internal/agentguide/guide.md 逐字节一致")
+    expect(text.startswith(AGENT_GUIDE_TITLE), f"{label} 指南应含“feedstock 数据接入”标题")
+    bad = LOCAL_GUIDE_FORBIDDEN_RE.search(text)
+    expect(not bad, f"{label} 指南含禁止的自身凭据/配置/旧命令内容（{bad.group(0) if bad else ''!r}）")
+    assert_no_forbidden(res, forbidden, label)
+    return text
+
+
+def expect_local_work_root(
+    res: Res,
+    *,
+    label: str,
+    req_id: int,
+    expected_root: Path | str | None = None,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """断言 `feedstock_get_ingest_work_root`：最小 JSON `{work_root}`、无 schema_version/request_id。"""
+    doc = expect_mcp_jsonrpc(res, label=label, expect_id=req_id)
+    result = doc.get("result")
+    expect(isinstance(result, dict), f"{label} 缺少 result")
+    expect_eq(result.get("isError"), False, f"{label} isError")
+    expect("schema_version" not in result and "request_id" not in result,
+           f"{label} 本地工作根结果不应带 schema_version/request_id")
+    content = result.get("content")
+    expect(isinstance(content, list) and len(content) == 1, f"{label} content 应恰有 1 项")
+    expect_eq(content[0].get("type"), "text", f"{label} content[0].type")
+    try:
+        parsed = json.loads(content[0].get("text") or "")
+    except Exception:  # noqa: BLE001
+        raise AssertionError(f"{label} content[0].text 不是合法 JSON")
+    expect(isinstance(parsed, dict), f"{label} 工作根结果应为 JSON 对象")
+    expect_eq(list(parsed.keys()), ["work_root"], f"{label} 工作根字段应仅 work_root")
+    structured = result.get("structuredContent")
+    expect(isinstance(structured, dict), f"{label} 缺少 structuredContent 对象")
+    expect_json_equal(parsed, structured, f"{label} content[0].text 应等于 structuredContent")
+    expect_eq(list(structured.keys()), ["work_root"], f"{label} structuredContent 字段应仅 work_root")
+    root = parsed.get("work_root")
+    expect(isinstance(root, str) and root != "" and root.startswith("/"), f"{label} work_root 应为非空绝对路径")
+    expect(root != "/data" and not root.rstrip("/") == "/data", f"{label} work_root 不得返回容器内 /data")
+    if expected_root is not None:
+        expect_eq(root, str(expected_root), f"{label} work_root 应为宿主数据目录")
+    assert_no_forbidden(res, forbidden, label)
+    return parsed
+
+
+def expect_local_work_root_unavailable(
+    res: Res,
+    *,
+    label: str,
+    req_id: int,
+    forbidden: list[str] | tuple[str, ...] = (),
+) -> dict:
+    """断言工作根不可用错误：`mcp.work_root_unavailable` 安全消息，且不泄露 `/data`。"""
+    err = expect_tool_error(
+        res, label=label, req_id=req_id, code=WORK_ROOT_UNAVAILABLE_CODE,
+        forbidden=[*forbidden, "/data"],
+    )
+    expect_eq(err.get("message"), WORK_ROOT_UNAVAILABLE_MESSAGE, f"{label} 工作根不可用安全消息")
+    return err
+
+
+# ---------------------------------------------------------------------------
 # `feedstock-connector mcp config` 契约（--json 完整诊断 / --client 可直接粘贴）
 # ---------------------------------------------------------------------------
 MCP_CONFIG_JSON_FIELDS = [
@@ -820,11 +951,18 @@ def assert_mcp_config_data(
     )
     expect_eq(data.get("data_dir"), str(data_dir), f"{label} data_dir")
     expect_eq(data.get("download_command"), MCP_DOWNLOAD_COMMAND, f"{label} download_command")
+    expect(not re.search(r"feedstock-connector-(?:download|ingest)|feedstock-connector (?:ingest|download)(?!-agent)",
+                         str(data.get("download_command") or "")),
+           f"{label} download_command 仍指向旧 agent 工具/旧主 CLI")
     instr = data.get("instructions") or ""
-    for token in ("feedstock-connector-download", "仅同主机", "HTTP 回环", "无需 CA", "ca trust",
+    for token in ("feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root",
+                  "guide/validate/ingest/download", "仅同主机", "HTTP 回环", "无需 CA", "ca trust",
                   "检索", "详情", "申请"):
         expect(token in instr, f"{label} instructions 缺少 {token!r}")
     expect("https://" not in instr, f"{label} instructions 不应再提示 HTTPS MCP")
+    for forbidden in ("feedstock-connector-download", "feedstock-connector-ingest",
+                      "feedstock-connector ingest", "feedstock-connector download"):
+        expect(forbidden not in instr, f"{label} instructions 不应再指向旧命令 {forbidden!r}")
     if install_kind == "container":
         expect("/data" in instr, f"{label} 容器 instructions 应说明容器内数据目录 /data")
     else:

@@ -3,16 +3,18 @@
 
 覆盖 docs/design/acceptance.md 与 docs/current.md 第 2–12 章的核心场景，并写出：
   - tmp/e2e/e2e-state.json     供 Web E2E 复用（含当前有效密码/凭据；0600）
-  - tmp/e2e/connector.json      连接器配置（含凭据；0600）
-  - tmp/e2e/scan-secrets.json   日志扫描用的秘密清单（0600；不打印）
-  - tmp/e2e/report.json         脱敏运行报告（用例通过/失败、耗时、日志扫描结果）
-  - tmp/e2e/connector.log       连接器 JSON 日志
+  - tmp/e2e/connector-data/      工作根夹具（`connector.json` + `secrets/pat.txt`；0600/0700）
+  - tmp/e2e/scan-secrets.json     日志扫描用的秘密清单（0600；不打印）
+  - tmp/e2e/report.json           脱敏运行报告（用例通过/失败、耗时、日志扫描结果）
+  - tmp/e2e/connector.log         连接器 JSON 日志
+  - tmp/e2e/agent-cli-output.log  agent CLI 输出汇总（仅用于敏感输出扫描；0600）
 
 前置：
   - 已执行 `scripts/dev-up.sh` 启动栈（推荐 `scripts/e2e.sh` 或 `scripts/e2e-backend.sh --fresh` 保证干净状态）；
-  - 连接器 Go 三二进制已构建在 `tmp/connector-binaries/`（`scripts/e2e-backend.sh` 会自动运行
+  - 连接器 Go 两二进制已构建在 `tmp/connector-binaries/`（`scripts/e2e-backend.sh` 会自动运行
     `scripts/build-connector-binaries.sh`；也可手工构建）。连接器以 `feedstock-connector serve --config` 启动，
-  CLI 接入使用 `feedstock-connector-ingest --config ... --request ...`。
+  接入/下载使用 `feedstock-connector-agent --work-root <工作根> ingest|download ...`；agent CLI 自行从
+  工作根读取配置与 PAT，命令与输出均不含自身凭据。
 
 约束：
   - 不打印密码、PAT、连接器凭据、ticket、access/refresh token、原文内容；失败诊断只打印状态码/code/request_id。
@@ -39,12 +41,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import logscan  # noqa: E402
 from e2e_common import (  # noqa: E402
+    AGENT_OWN_FORBIDDEN_RE,
     CA_CERT,
     CERT_DIR,
     COMPOSE_FILE,
-    CONNECTOR_DOWNLOAD_BIN,
-    CONNECTOR_INGEST_BIN,
+    CONNECTOR_AGENT_BIN,
     CONNECTOR_SERVE_BIN,
+    OLD_CONNECTOR_BINS,
+    prepare_work_root,
+    write_work_root_pat,
     E2E_DIR,
     ENV_FILE,
     ROOT,
@@ -83,6 +88,7 @@ WEAK_PASSWORDS = ["abcdefgh", "12345678", "abc1", "short1"]
 RAW_MARKER_PREFIX = "FEEDSTOCK-RAW-SAMPLE"
 
 
+
 def write_json(path: str, obj, mode: int = 0o600) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + f".tmp.{os.getpid()}"
@@ -111,8 +117,14 @@ class Ctx:
         self.input_dir = os.path.join(self.e2e, "input")
         self.req_dir = os.path.join(self.e2e, "requests")
         self.storage = os.path.join(self.e2e, "storage")
-        self.connector_config = os.path.join(self.e2e, "connector.json")
+        # 工作根：raw serve 的宿主数据目录（含 connector.json 与 secrets/pat.txt）。连接器 serve 的
+        # dataDir 即 dirname(connector.json)，因此 PAT/CA 与 agent CLI 读取的是同一份工作根夹具。
+        self.work_root = os.path.join(self.e2e, "connector-data")
+        self.connector_config = os.path.join(self.work_root, "connector.json")
+        self.connector_cfg: dict | None = None
         self.connector_log = os.path.join(self.e2e, "connector.log")
+        self.agent_output_log = os.path.join(self.e2e, "agent-cli-output.log")
+        self.agent_outputs: list[tuple[str, str]] = []
         self.connector = ConnectorProc(self.connector_config, self.connector_log)
         self.state_path = os.path.join(self.e2e, "e2e-state.json")
         self.scan_secrets_path = os.path.join(self.e2e, "scan-secrets.json")
@@ -148,6 +160,7 @@ class Ctx:
         self.raw_contents: dict[str, bytes] = {}
         self.non_loopback_ip: str | None = None
         self.compose_log_scan: dict | None = None
+        self.agent_output_scan: dict | None = None
 
         os.makedirs(self.input_dir, exist_ok=True)
         os.makedirs(self.req_dir, exist_ok=True)
@@ -320,6 +333,61 @@ class Ctx:
         return scan
 
 
+    # -- agent CLI（feedstock-connector-agent --work-root ...） -----------------
+    def assert_agent_output_clean(self, label: str, text: str, *, work_root: str | None = None) -> None:
+        """断言 agent CLI 输出不含自身凭据/配置/旧命令/旧二进制，也不含已知业务秘密或原文。"""
+        expect(bool(text.strip()), f"{label}: agent CLI 输出为空（预期有诊断或结果）")
+        sm = registered_secrets()
+        hits = logscan.scan_text(text, sm)
+        expect(not hits, f"{label}: agent CLI 输出命中已知秘密/模式类别: {sorted(hits)}")
+        m = AGENT_OWN_FORBIDDEN_RE.search(text)
+        expect(not m, f"{label}: agent CLI 输出泄露自身凭据/配置/旧命令内容（匹配模式 {m.group(0) if m else ''!r}）")
+        forbidden_paths = [self.connector_config, os.path.join(self.work_root, "secrets")]
+        if work_root:
+            forbidden_paths += [os.path.abspath(work_root), os.path.join(os.path.abspath(work_root), "secrets")]
+        for p in forbidden_paths:
+            expect(p not in text, f"{label}: agent CLI 输出不应回显工作根/配置/秘密路径")
+
+    def run_agent_cli(
+        self,
+        label: str,
+        args: list[str],
+        *,
+        work_root: str | None = None,
+        timeout: float = 180,
+        check_clean: bool = True,
+    ) -> subprocess.CompletedProcess:
+        """运行 agent CLI（不继承旧直跑凭据环境变量），登记输出并做自身凭据泄漏扫描。"""
+        agent = CONNECTOR_AGENT_BIN
+        if not os.path.isfile(agent) or not os.access(agent, os.X_OK):
+            raise FatalError(
+                f"未找到 agent CLI {agent}；请先运行 bash scripts/build-connector-binaries.sh（scripts/e2e-backend.sh 会自动构建）"
+            )
+        env = os.environ.copy()
+        for k in ("FEEDSTOCK_PAT", "FEEDSTOCK_PAT_FILE", "FEEDSTOCK_CONNECTOR_HOME", "FEEDSTOCK_USERNAME"):
+            env.pop(k, None)
+        proc = subprocess.run(
+            [agent, *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=timeout
+        )
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        self.agent_outputs.append((label, combined))
+        if check_clean:
+            self.assert_agent_output_clean(label, combined, work_root=work_root)
+        return proc
+
+    def work_root_for_pat(self, pat: str) -> str:
+        """按 PAT 选择/准备 agent CLI 工作根：alice 用主工作根；其他账户（如 admin）用独立工作根夹具。
+
+        主工作根同时被运行中的连接器 serve 读取（MCP/心跳），因此不能临时替换其 secrets/pat.txt；
+        其他账户使用同一 connector.json 副本 + 各自 PAT 的工作根目录，保持“只由 --work-root 选择实例”。
+        """
+        if pat == self.pat.get("alice"):
+            return self.work_root
+        expect(self.connector_cfg is not None, "connector.json 尚未写入，无法准备其他账户工作根")
+        root = os.path.join(self.e2e, "workroots", "pat-" + sha256_hex(pat.encode("utf-8"))[:12])
+        prepare_work_root(root, config=self.connector_cfg, pat=pat)
+        return root
+
 # ---------------------------------------------------------------------------
 # 登录 / 改密 / PKCE / PAT 辅助
 # ---------------------------------------------------------------------------
@@ -401,24 +469,18 @@ def decode_jwt_payload(token: str) -> dict:
 
 
 def cli_ingest(ctx: Ctx, name: str, body: dict, pat: str, timeout: float = 180):
+    """用 agent CLI 经工作根提交接入请求（`feedstock-connector-agent --work-root <root> ingest --request ...`）。
+
+    PAT 只写入工作根 `secrets/pat.txt`（0600），不出现在命令行、请求 JSON 或日志中；预检由 agent CLI
+    自动执行，失败时不会创建 `.ingest-tmp`，也不会触达连接器。
+    """
     req_path = os.path.join(ctx.req_dir, name + ".json")
     write_json(req_path, body, 0o600)
-    ingest = CONNECTOR_INGEST_BIN
-    if not os.path.isfile(ingest) or not os.access(ingest, os.X_OK):
-        raise FatalError(
-            f"未找到连接器接入工具 {ingest}；请先运行 bash scripts/build-connector-binaries.sh（scripts/e2e-backend.sh 会自动构建）"
-        )
-    env = os.environ.copy()
-    env["FEEDSTOCK_PAT"] = pat
-    # 直跑模式凭证优先级：--pat > --pat-file > FEEDSTOCK_PAT > FEEDSTOCK_PAT_FILE；
-    # 清掉可能继承的 FEEDSTOCK_PAT_FILE，避免误用环境中的其他文件。
-    env.pop("FEEDSTOCK_PAT_FILE", None)
-    proc = subprocess.run(
-        [ingest, "--config", ctx.connector_config, "--request", req_path],
-        cwd=ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
+    root = ctx.work_root_for_pat(pat)
+    proc = ctx.run_agent_cli(
+        f"agent:ingest:{name}",
+        ["--work-root", root, "ingest", "--request", req_path],
+        work_root=root,
         timeout=timeout,
     )
     return proc, req_path
@@ -572,15 +634,20 @@ def run(ctx: Ctx) -> int:
         ctx.admin_initial_pw = pw
         register_secret("passwords", pw)
 
-        # 连接器 Go 三二进制（缺失或过期时由 e2e-backend.sh 运行 scripts/build-connector-binaries.sh；这里只检查）。
+        # 连接器 Go 两二进制：主 CLI（serve/运维/全局 CLI）与 agent CLI（guide/validate/ingest/download）。
+        # 旧 `feedstock-connector-download`/`feedstock-connector-ingest` 已退役，不得再被构建或使用。
         for label, path in (
             ("feedstock-connector", CONNECTOR_SERVE_BIN),
-            ("feedstock-connector-download", CONNECTOR_DOWNLOAD_BIN),
-            ("feedstock-connector-ingest", CONNECTOR_INGEST_BIN),
+            ("feedstock-connector-agent", CONNECTOR_AGENT_BIN),
         ):
             expect(
                 os.path.isfile(path) and os.access(path, os.X_OK),
                 f"缺少连接器 Go 二进制 {label}（{path}）；请先运行 bash scripts/build-connector-binaries.sh（e2e-backend.sh 会自动构建）",
+            )
+        for old_bin in OLD_CONNECTOR_BINS:
+            expect(
+                not os.path.exists(os.path.join(os.path.dirname(CONNECTOR_SERVE_BIN), old_bin)),
+                f"连接器二进制目录不应再有旧工具 {old_bin}（两二进制模型）",
             )
         # 连接器端口未被占用（残留进程）。
         import socket
@@ -590,6 +657,64 @@ def run(ctx: Ctx) -> int:
         busy = s.connect_ex(("127.0.0.1", ctx.connector_port)) == 0
         s.close()
         expect(not busy, "9443 已被占用（可能有残留连接器进程）；先运行 scripts/dev-down.sh 或结束占用进程")
+
+    with suite.case("0.2", "agent CLI 命令面：--help/--version/guide/退出码/拒绝旧参数；输出不含自身凭据或旧二进制"):
+        req_empty = os.path.join(ctx.req_dir, "agent-usage-empty.json")
+        write_json(req_empty, {}, 0o600)
+        ap = ctx.run_agent_cli("agent:help", ["--help"])
+        expect_eq(ap.returncode, 0, "agent --help 退出码")
+        ahelp = (ap.stdout or "") + (ap.stderr or "")
+        for token in ("guide", "validate", "ingest", "download", "--work-root", "--request",
+                      "--project-id", "--file-id", "--out", "--force", "--json", "--version"):
+            expect(token in ahelp, f"agent --help 缺少 {token!r}")
+        for forbidden in ("--config", "--pat-file", "--home", "ca trust",
+                          "feedstock-connector-download", "feedstock-connector-ingest"):
+            expect(forbidden not in ahelp, f"agent --help 不应出现 {forbidden!r}")
+        av = ctx.run_agent_cli("agent:version", ["--version"])
+        expect_eq(av.returncode, 0, "agent --version 退出码")
+        expect((av.stdout or "").strip().startswith("feedstock-connector-agent "), "agent --version 输出格式异常")
+        gp = ctx.run_agent_cli("agent:guide", ["guide"])
+        expect_eq(gp.returncode, 0, "agent guide 退出码")
+        with open(os.path.join(ROOT, "src", "internal", "agentguide", "guide.md"), "r", encoding="utf-8") as f:
+            guide_src = f.read()
+        expect_eq(gp.stdout, guide_src, "agent guide 输出应与唯一指南源逐字节一致")
+        expect("feedstock 数据接入" in (gp.stdout or ""), "agent guide 应提示 feedstock 数据接入")
+        # 必填/非法用法与旧参数：退出 2；旧参数名不回显；无效工作根投影为通用实例不可用。
+        no_root = ctx.run_agent_cli("agent:ingest-no-root", ["ingest", "--request", req_empty])
+        expect_eq(no_root.returncode, 2, "agent ingest 缺 --work-root 退出码")
+        expect("--work-root" in ((no_root.stdout or "") + (no_root.stderr or "")),
+               "缺 --work-root 诊断应说明 --work-root")
+        missing_root = os.path.join(ctx.e2e, f"no-such-workroot-{rid}")
+        bad_root = ctx.run_agent_cli(
+            "agent:ingest-bad-root", ["--work-root", missing_root, "ingest", "--request", req_empty],
+            work_root=missing_root, check_clean=False,
+        )
+        expect_eq(bad_root.returncode, 2, "agent ingest 无效工作根退出码")
+        broot_out = (bad_root.stdout or "") + (bad_root.stderr or "")
+        expect("当前实例不可用" in broot_out and "运维" in broot_out,
+               "无效工作根应投影为通用实例不可用并交由运维")
+        expect("no-such-workroot" not in broot_out, "无效工作根输出不应回显工作根路径")
+        ctx.assert_agent_output_clean("agent:ingest-bad-root", broot_out, work_root=missing_root)
+        old_flag = ctx.run_agent_cli(
+            "agent:old-flag",
+            ["ingest", "--work-root", ctx.work_root, "--config", "/tmp/ignored", "--request", req_empty],
+            work_root=ctx.work_root,
+        )
+        expect_eq(old_flag.returncode, 2, "agent 旧 --config 参数应退出 2")
+        old_out = (old_flag.stdout or "") + (old_flag.stderr or "")
+        expect("--config" not in old_out, "旧参数被拒时不应回显 --config")
+        expect("未知参数" in old_out, "旧参数被拒诊断应说明未知参数")
+        dl_bad = ctx.run_agent_cli(
+            "agent:download-bad-usage",
+            ["download", "--work-root", ctx.work_root, "--project-id", "not-a-uuid",
+             "--file-id", "not-a-uuid", "--out", "/tmp/never-written"],
+            work_root=ctx.work_root,
+        )
+        expect_eq(dl_bad.returncode, 2, "download 非法 UUID 退出码")
+        vp = ctx.run_agent_cli("agent:validate-empty", ["validate", "--request", req_empty])
+        expect_eq(vp.returncode, 1, "validate 空请求退出码")
+        vout = (vp.stdout or "") + (vp.stderr or "")
+        expect("[FAIL]" in vout and ("schema_version" in vout or "files" in vout), "validate 空请求应列出字段问题")
 
     # ======================================================================
     # 1. 管理员初始化、首次改密、密码策略、会话失效、重新登录
@@ -997,7 +1122,7 @@ def run(ctx: Ctx) -> int:
     # ======================================================================
     # 3. 启动连接器并等待在线
     # ======================================================================
-    with suite.case("3.1", "写入 tmp/e2e/connector.json 并启动本机连接器（9443），中心显示 online 且心跳字段完整"):
+    with suite.case("3.1", "写入工作根 tmp/e2e/connector-data/{connector.json,secrets/pat.txt} 并启动本机连接器（9443），中心显示 online 且心跳字段完整"):
         alice_conn = ctx.connectors["alice"]
         cfg = {
             "connector_id": alice_conn["connector_id"],
@@ -1017,7 +1142,9 @@ def run(ctx: Ctx) -> int:
             "software_version": "0.1.0-e2e",
             "heartbeat_interval_ms": 2000,
         }
-        write_json(ctx.connector_config, cfg, 0o600)
+        ctx.connector_cfg = cfg
+        # 工作根夹具：connector.json（0600）+ secrets/pat.txt（0600，目录 0700）；PAT 来自当前 alice 账户。
+        prepare_work_root(ctx.work_root, config=cfg, pat=ctx.pat["alice"])
         # 清空旧日志/存储，保证本次运行产物干净。
         if os.path.isdir(ctx.storage):
             shutil.rmtree(ctx.storage)
@@ -1513,6 +1640,112 @@ def run(ctx: Ctx) -> int:
                     ctx.c["alice"].call("POST", "/grants/revoke", query={"grant_id": grant_id})
                 except Exception:  # noqa: BLE001
                     pass
+
+    with suite.case("4.9", "agent CLI 预检阻断（业务凭据/坏 hash/未知字段/缺文件/缺 PAT）：退出 1/2、不触达连接器、不建 .ingest-tmp、不回显匹配内容"):
+        def ingest_audit_n() -> int:
+            return len(ctx.audit_all(ctx.c["admin"], action="ingest.submit"))
+
+        def assert_not_submitted(label: str, proc, names: list[str]) -> str:
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            expect_eq(proc.returncode, 1, f"{label} 退出码应为 1（预检失败）")
+            expect(cli_ingest_result(proc) is None, f"{label} 预检失败不应输出 ingest result JSON")
+            expect("[FAIL]" in out, f"{label} 应输出 [FAIL] 问题列表")
+            for name in names:
+                sres = ctx.search(ctx.c["alice"], q=name, search_mode="keyword")
+                expect_status(sres, 200, label=f"{label} search")
+                expect(not any(it.get("project_name") == name for it in (sres.data or {}).get("items", [])),
+                       f"{label} 预检失败不应在中心创建项目 {name}")
+            return out
+
+        audit_before = ingest_audit_n()
+
+        def connector_ingest_requests() -> int:
+            """连接器日志中 `/v1/projects/ingest` 请求完成条数（用于断言预检失败不触达连接器）。"""
+            if not os.path.isfile(ctx.connector_log):
+                return 0
+            with open(ctx.connector_log, "r", encoding="utf-8", errors="replace") as f:
+                return f.read().count('"/v1/projects/ingest"')
+
+        connector_before = connector_ingest_requests()
+        # 有效请求：validate 离线通过（不传/传工作根均可），不提交、不创建临时目录。
+        valid_req = build_weekly_request(["plan"], WEEKLY_SUMMARY, ["项目"])
+        valid_path = os.path.join(ctx.req_dir, "preflight-valid.json")
+        write_json(valid_path, valid_req, 0o600)
+        for tag, extra in (("no-root", []), ("with-root", ["--work-root", ctx.work_root])):
+            vp = ctx.run_agent_cli(
+                f"agent:validate-valid-{tag}", ["validate", "--request", valid_path, *extra],
+                work_root=ctx.work_root,
+            )
+            expect_eq(vp.returncode, 0, f"validate 有效请求（{tag}）退出码")
+            vout = (vp.stdout or "") + (vp.stderr or "")
+            expect("[OK]" in vout and "content_hash" in vout, f"validate 有效请求（{tag}）应输出 [OK] 与 hash 核对")
+            expect("预检阻断" not in vout, "validate 不应输出项目名以外的请求正文")
+
+        # 1) 坏 hash：content_hash 与本地源文件不符。
+        bad_hash = build_weekly_request(["plan"], WEEKLY_SUMMARY, ["项目"])
+        bad_hash["project"]["name"] = "预检阻断-哈希"
+        bad_hash["files"][0]["content_hash"] = "0" * 64
+        proc, _ = cli_ingest(ctx, "preflight-bad-hash", bad_hash, ctx.pat["alice"])
+        out = assert_not_submitted("坏 hash", proc, ["预检阻断-哈希"])
+        expect("content_hash" in out and "不符" in out, "坏 hash 预检应提示 content_hash 与本地文件不符")
+        expect("0" * 64 not in out, "坏 hash 预检输出不应回显错误 hash 值")
+
+        # 2) 业务凭据形态（云访问密钥）：仅提示类别、不回显匹配内容。
+        biz_token = "AKIA" + "ABCDEFGHIJKLMNOP"
+        register_secret("business_credentials", biz_token)
+        bad_biz = build_weekly_request(["plan"], WEEKLY_SUMMARY, ["项目"])
+        bad_biz["project"]["name"] = "预检阻断-凭据"
+        bad_biz["project"]["summary"] = bad_biz["project"]["summary"] + f"（联系人凭据 {biz_token}）"
+        proc, _ = cli_ingest(ctx, "preflight-biz-credential", bad_biz, ctx.pat["alice"])
+        out = assert_not_submitted("业务凭据", proc, ["预检阻断-凭据"])
+        expect("疑似包含" in out and "云访问密钥形态" in out, "业务凭据预检应提示类别（云访问密钥形态）")
+        expect(biz_token not in out, "业务凭据预检输出不得回显匹配内容")
+
+        # 3) 顶层未知字段。
+        bad_field = build_weekly_request(["plan"], WEEKLY_SUMMARY, ["项目"])
+        bad_field["project"]["name"] = "预检阻断-字段"
+        bad_field["unknown_field_x"] = "值"
+        proc, _ = cli_ingest(ctx, "preflight-unknown-field", bad_field, ctx.pat["alice"])
+        out = assert_not_submitted("未知字段", proc, ["预检阻断-字段"])
+        expect("未知字段" in out and "unknown_field_x" in out, "未知字段预检应指出字段名（安全显示）")
+
+        # 4) 本地源文件缺失。
+        bad_missing = build_weekly_request(["plan"], WEEKLY_SUMMARY, ["项目"])
+        bad_missing["project"]["name"] = "预检阻断-缺失"
+        bad_missing["files"][0]["local_disk_path"] = os.path.join(ctx.input_dir, "does-not-exist-preflight.md")
+        proc, _ = cli_ingest(ctx, "preflight-missing-file", bad_missing, ctx.pat["alice"])
+        out = assert_not_submitted("缺文件", proc, ["预检阻断-缺失"])
+        expect("不存在或不可读" in out, "缺文件预检应提示 local_disk_path 不存在或不可读")
+
+        # 5) 工作根缺 PAT：实例错误退出 2、通用投影、不触达连接器；请求与输出均不含自身凭据。
+        no_pat_root = os.path.join(ctx.e2e, "workroots", "preflight-no-pat")
+        prepare_work_root(no_pat_root, config=ctx.connector_cfg)  # 仅配置，不写 secrets/pat.txt
+        req_nopat = os.path.join(ctx.req_dir, "preflight-no-pat.json")
+        write_json(req_nopat, valid_req, 0o600)
+        np = ctx.run_agent_cli(
+            "agent:ingest-no-pat",
+            ["--work-root", no_pat_root, "ingest", "--request", req_nopat],
+            work_root=no_pat_root, check_clean=False,
+        )
+        expect_eq(np.returncode, 2, "工作根缺 PAT 时 ingest 退出码")
+        np_out = (np.stdout or "") + "\n" + (np.stderr or "")
+        expect("当前实例不可用" in np_out and "运维" in np_out, "工作根缺 PAT 应投影为当前实例不可用")
+        expect(no_pat_root not in np_out and "pat.txt" not in np_out, "缺 PAT 错误不得回显工作根或秘密路径")
+        expect(cli_ingest_result(np) is None, "缺 PAT 不应输出 ingest result JSON")
+        ctx.assert_agent_output_clean("agent:ingest-no-pat", np_out, work_root=no_pat_root)
+
+        # 预检失败全程未触达连接器：无新增 ingest.submit 审计、连接器日志无请求、无 .ingest-tmp。
+        expect_eq(ingest_audit_n(), audit_before, "预检失败/缺 PAT 不应产生 ingest.submit 审计")
+        expect_eq(connector_ingest_requests(), connector_before,
+                  "预检失败/缺 PAT 请求不应触达连接器（/v1/projects/ingest 计数应不变）")
+        clog = ""
+        if os.path.isfile(ctx.connector_log):
+            with open(ctx.connector_log, "r", encoding="utf-8", errors="replace") as f:
+                clog = f.read()
+        for name in ("预检阻断-哈希", "预检阻断-凭据", "预检阻断-字段", "预检阻断-缺失"):
+            expect(name not in clog, f"预检失败请求不应到达连接器（连接器日志出现 {name}）")
+        expect(not os.path.exists(os.path.join(ctx.work_root, ".ingest-tmp")),
+               "独立包/raw serve 工作根不应创建 .ingest-tmp（仅容器形态复制宿主文件）")
 
     # ======================================================================
     # 5. 第二个项目（研发知识库 L1）、管理员项目、中心不可用重试、高于项目最高密级、并发冲突
@@ -2841,6 +3074,138 @@ def run(ctx: Ctx) -> int:
         # 确认数据仍在。
         expect_status(ctx.project_detail("weekly"), 200, label="weekly after 192h clock restore")
 
+    with suite.case("7.14", "agent CLI download（alice 工作根）：真实取数/六字段/字节与 SHA-256、已存在/目录/错误文件/缺 PAT/无效工作根、无敏感输出"):
+        weekly_report_id = ctx.files["weekly"]["report"]["file_id"]
+        weekly_project_id = ctx.projects["weekly"]["project_id"]
+        report_bytes = ctx.raw_contents["weekly_report_v2"]
+        dl_dir = os.path.join(ctx.e2e, "downloads")
+        os.makedirs(dl_dir, exist_ok=True)
+        target = os.path.join(dl_dir, "nested", "weekly-report.md")
+        if os.path.exists(target):
+            os.remove(target)
+        base = [
+            "download", "--work-root", ctx.work_root,
+            "--project-id", weekly_project_id, "--file-id", weekly_report_id,
+        ]
+        # 成功（--json）：六字段/顺序、宿主目标绝对路径、字节与 SHA-256。
+        proc = ctx.run_agent_cli(
+            "agent:download-json", [*base, "--out", target, "--json"], work_root=ctx.work_root
+        )
+        expect_eq(proc.returncode, 0, "agent download --json 退出码")
+        expect_eq((proc.stderr or "").strip(), "", "agent download --json stderr 应为空")
+        data = json.loads((proc.stdout or "").strip())
+        expect_eq(list(data.keys()), ["file_id", "project_id", "path", "bytes", "sha256", "content_hash"],
+                  "agent download --json 字段/顺序")
+        expect_eq(data.get("file_id"), weekly_report_id, "download file_id")
+        expect_eq(data.get("project_id"), weekly_project_id, "download project_id")
+        expect_eq(data.get("path"), os.path.realpath(target), "download path 为宿主绝对目标")
+        expect_eq(data.get("bytes"), len(report_bytes), "download bytes")
+        expect_eq(data.get("sha256"), wx_report_hash2, "download sha256")
+        expect_eq(data.get("content_hash"), wx_report_hash2, "download content_hash")
+        with open(target, "rb") as f:
+            got = f.read()
+        expect_eq(got, report_bytes, "download 目标内容应与原文一致")
+        expect_eq(os.stat(target).st_mode & 0o777, 0o600, "download 目标文件权限应为 0600")
+        expect(not [n for n in os.listdir(os.path.dirname(target)) if n.startswith(".feedstock-download")],
+               "download 后不应残留临时文件")
+        dl_json_out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        for forbidden in (ctx.pat["alice"], ctx.connectors["alice"]["credential"], "fst_"):
+            expect(forbidden not in dl_json_out, "download 输出不应包含 PAT/连接器凭据/ticket")
+
+        # 已存在且未 --force：失败、保留旧内容、不残留临时文件；--force 覆盖。
+        with open(target, "wb") as f:
+            f.write(b"stale-target-should-not-be-overwritten\n")
+        exists = ctx.run_agent_cli(
+            "agent:download-exists", [*base, "--out", target], work_root=ctx.work_root
+        )
+        expect_eq(exists.returncode, 1, "目标已存在时 download 退出码")
+        expect_eq((exists.stdout or "").strip(), "", "目标已存在时 download stdout 应为空")
+        eout = exists.stderr or ""
+        expect("目标文件已存在" in eout and "--force" in eout, "目标已存在诊断应提示 --force")
+        with open(target, "rb") as f:
+            expect_eq(f.read(), b"stale-target-should-not-be-overwritten\n", "未 --force 不应覆盖旧目标")
+        forced = ctx.run_agent_cli(
+            "agent:download-force", [*base, "--out", target, "--force", "--json"], work_root=ctx.work_root
+        )
+        expect_eq(forced.returncode, 0, "download --force 退出码")
+        fdata = json.loads((forced.stdout or "").strip())
+        expect_eq(fdata.get("sha256"), wx_report_hash2, "download --force sha256")
+        with open(target, "rb") as f:
+            expect_eq(f.read(), report_bytes, "download --force 应恢复正确内容")
+
+        # 人读输出：中文摘要与 hash；不含 PAT/凭据/ticket。
+        target_h = os.path.join(dl_dir, "human.md")
+        if os.path.exists(target_h):
+            os.remove(target_h)
+        human = ctx.run_agent_cli(
+            "agent:download-human", [*base, "--out", target_h], work_root=ctx.work_root
+        )
+        expect_eq(human.returncode, 0, "download 人读退出码")
+        hout = human.stdout or ""
+        for token in ("已下载文件到", os.path.realpath(target_h), "SHA-256", wx_report_hash2,
+                      str(len(report_bytes)), "项目 ID", "文件 ID"):
+            expect(token in hout, f"download 人读输出缺少 {token!r}")
+
+        # 目标为目录：退出 1、不破坏目录、不写临时文件。
+        dtarget = os.path.join(dl_dir, "a-directory")
+        os.makedirs(dtarget, exist_ok=True)
+        dproc = ctx.run_agent_cli(
+            "agent:download-dir", [*base, "--out", dtarget], work_root=ctx.work_root
+        )
+        expect_eq(dproc.returncode, 1, "download 目标为目录退出码")
+        expect("目录" in (dproc.stderr or ""), "download 目标为目录诊断应说明目录")
+        expect(os.path.isdir(dtarget), "目标为目录失败后不应删除目录")
+        expect(not os.path.exists(os.path.join(dtarget, ".feedstock-download-temp")),
+               "目标为目录失败不应写入")
+
+        # 错误文件 ID：透传中心 resource.not_found、不回显 file_id、不创建目标。
+        wrong_fid = "00000000-0000-4000-8000-00000000abcd"
+        target_w = os.path.join(dl_dir, "wrong.md")
+        if os.path.exists(target_w):
+            os.remove(target_w)
+        wproc = ctx.run_agent_cli(
+            "agent:download-wrong-file",
+            ["download", "--work-root", ctx.work_root, "--project-id", weekly_project_id,
+             "--file-id", wrong_fid, "--out", target_w, "--json"],
+            work_root=ctx.work_root,
+        )
+        expect_eq(wproc.returncode, 1, "download 错误文件退出码")
+        wout = (wproc.stdout or "") + (wproc.stderr or "")
+        expect("resource.not_found" in wout, "download 错误文件应透传资源不存在错误")
+        expect(wrong_fid not in wout, "download 错误输出不应回显 file_id")
+        expect(not os.path.exists(target_w), "download 错误文件不应创建目标")
+
+        # 工作根缺 PAT / 无效工作根：退出 2、通用实例不可用投影、不回显工作根/秘密路径、不写目标。
+        no_pat_root = os.path.join(ctx.e2e, "workroots", "download-no-pat")
+        prepare_work_root(no_pat_root, config=ctx.connector_cfg)
+        target_np = os.path.join(dl_dir, "no-pat.md")
+        if os.path.exists(target_np):
+            os.remove(target_np)
+        npproc = ctx.run_agent_cli(
+            "agent:download-no-pat",
+            ["download", "--work-root", no_pat_root, "--project-id", weekly_project_id,
+             "--file-id", weekly_report_id, "--out", target_np, "--json"],
+            work_root=no_pat_root, check_clean=False,
+        )
+        expect_eq(npproc.returncode, 2, "工作根缺 PAT 时 download 退出码")
+        npout = (npproc.stdout or "") + "\n" + (npproc.stderr or "")
+        expect("当前实例不可用" in npout and "运维" in npout, "缺 PAT 时 download 应提示当前实例不可用并交由运维")
+        expect(no_pat_root not in npout and "pat.txt" not in npout, "缺 PAT 错误不得回显工作根或秘密路径")
+        expect(not os.path.exists(target_np), "缺 PAT 时 download 不应创建目标")
+        ctx.assert_agent_output_clean("agent:download-no-pat", npout, work_root=no_pat_root)
+        missing_root = os.path.join(ctx.e2e, f"no-such-download-root-{rid}")
+        mbproc = ctx.run_agent_cli(
+            "agent:download-bad-root",
+            ["download", "--work-root", missing_root, "--project-id", weekly_project_id,
+             "--file-id", weekly_report_id, "--out", os.path.join(dl_dir, "bad-root.md"), "--json"],
+            work_root=missing_root, check_clean=False,
+        )
+        expect_eq(mbproc.returncode, 2, "无效工作根 download 退出码")
+        mbout = (mbproc.stdout or "") + (mbproc.stderr or "")
+        expect("当前实例不可用" in mbout and "no-such-download-root" not in mbout,
+               "无效工作根 download 应通用投影且不回显路径")
+        ctx.assert_agent_output_clean("agent:download-bad-root", mbout, work_root=missing_root)
+
     # ======================================================================
     # 8. 越权与审计范围/字段/无敏感/只读
     # ======================================================================
@@ -3195,11 +3560,28 @@ def run(ctx: Ctx) -> int:
     # ======================================================================
     # 11. 日志敏感扫描（停止连接器后扫描 compose logs + 连接器日志 + 审计）
     # ======================================================================
-    with suite.case("11.1", "敏感日志扫描：compose logs + 连接器日志 + 审计事件不含任何密码/PAT/凭据/ticket/token/原文标记"):
+    with suite.case("11.1", "敏感日志/输出扫描：compose logs + 连接器日志 + 审计事件 + agent CLI 输出不含任何密码/PAT/凭据/ticket/token/原文标记（含自身凭据泄漏检查）"):
         # 停止连接器，确保日志刷盘。
         ctx.connector.stop()
         scan = ctx.build_scan_secrets()
         expect("passwords" in scan and "pats" in scan and "connector_credentials" in scan and "tickets" in scan, "秘密清单类别不全")
+        # agent CLI 输出汇总（0600，仅用于敏感扫描）并做自身凭据/类别计数检查。
+        expect(bool(ctx.agent_outputs), "未登记任何 agent CLI 输出（无法做自身凭据泄漏扫描）")
+        with open(ctx.agent_output_log, "w", encoding="utf-8") as f:
+            for label, text in ctx.agent_outputs:
+                f.write(f"=== {label} ===\n{text}\n")
+        os.chmod(ctx.agent_output_log, 0o600)
+        own_counts = logscan.scan_text(
+            "\n".join(text for _, text in ctx.agent_outputs), scan
+        )
+        expect(not own_counts,
+               f"agent CLI 输出命中自身凭据/业务秘密类别: {sorted(own_counts)}（仅类别/数量）")
+        ctx.agent_output_scan = {
+            "outputs": len(ctx.agent_outputs),
+            "counts": own_counts,
+            "own_credential_leak": False,
+            "own_credential_patterns": ["PAT/CA/配置/secrets 路径/旧 flag/旧二进制已禁用词"],
+        }
         cmd = [
             sys.executable,
             os.path.join(os.path.dirname(os.path.abspath(__file__)), "logscan.py"),
@@ -3207,6 +3589,8 @@ def run(ctx: Ctx) -> int:
             ctx.scan_secrets_path,
             "--connector-log",
             ctx.connector_log,
+            "--extra-log",
+            ctx.agent_output_log,
             "--json-out",
             os.path.join(ctx.e2e, "logscan.json"),
         ]
@@ -3224,7 +3608,7 @@ def run(ctx: Ctx) -> int:
     # ======================================================================
     # 12. 写出 E2E 状态与报告（供 Web 复用）
     # ======================================================================
-    with suite.case("12.1", "写出 tmp/e2e/e2e-state.json、connector.json、scan-secrets.json（0600）；字段满足 Web 约定"):
+    with suite.case("12.1", "写出 tmp/e2e/e2e-state.json、connector-data/connector.json、scan-secrets.json（0600）；字段满足 Web 约定"):
         ctx.emit_state()
         expect(os.path.isfile(ctx.state_path), "e2e-state.json 未生成")
         with open(ctx.state_path, "r", encoding="utf-8") as f:
@@ -3284,6 +3668,7 @@ def write_report(ctx: Ctx, fatal: str | None = None) -> None:
         "failed_ids": ctx.suite.failed,
         "fatal": redact_secrets(fatal) if fatal else None,
         "log_scan": ctx.compose_log_scan,
+        "agent_output_scan": ctx.agent_output_scan,
         "base_url": ctx.base_url,
     }
     try:
@@ -3355,6 +3740,10 @@ def main(argv: list[str]) -> int:
     if ctx.compose_log_scan is not None:
         ls = ctx.compose_log_scan
         print(f"日志扫描: {'通过' if ls.get('passed') else '失败'}（命中类别数 {len(ls.get('counts') or {})}）")
+    if ctx.agent_output_scan is not None:
+        ao = ctx.agent_output_scan
+        print(f"agent CLI 输出扫描: {'通过' if not ao.get('counts') else '失败'}"
+              f"（{ao.get('outputs')} 段输出，命中类别数 {len(ao.get('counts') or {})}）")
     print(f"报告: {os.path.relpath(ctx.report_path, ROOT)}")
     print("==============================================")
     if suite.failed_count > 0 or fatal:

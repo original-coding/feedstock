@@ -12,12 +12,13 @@
 #                     端口 = 连接器端口 + 1，显式跳过宿主信任）→ Go 全局 CLI 驱动 status/start/stop/restart/
 #                     logs，agent CLI 接入/下载 → 检索/ticket/直连下载 → 本地 MCP HTTP 回环
 #                     `http://127.0.0.1:<mcp_port>/mcp`（Host 白名单/仅回环监听/旧 HTTPS /mcp 404/MCP 端口不
-#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心 + 2 本地只读）真实中心调用、无下载
+#                     提供 /v1/* 与 /health、PAT/Origin/方法/媒体类型/协议版本、五工具（3 中心真实调用 + 2 本地只读指南/
+#                     工作根）、无下载
 #                     工具、instructions 指引 feedstock 数据接入/agent CLI、日志无 q/purpose/tags/原文）→ `mcp config`
 #                     （HTTP URL、--client/--json/--home/离线/旧配置推导/非法端口/PAT 缺失/未 setup）、
 #                     `feedstock-connector-agent download` 与 `ca download`/`ca trust`（实例/中心获取、--out/--force/--json、非 TTY
 #                     退出 2、fake root 已信任/失败退出 1+手工命令、不写宿主信任）→ MCP 端口占用启动失败与
-#                     恢复 → 升级与旧 skills/.download-tmp 残留清理（保留默认 MCP 端口；--trust-system-ca
+#                     恢复 → 升级与旧 skills/.download-tmp/旧 agent 工具/旧 helper 残留清理（保留默认 MCP 端口；--trust-system-ca
 #                     fake 失败不误报）→ 第二实例（bob，显式不同 MCP 端口）与 L2 申请（alice 经 MCP 申请
 #                     bob 的 L2 原文 pending + 审计/待办）→ 实例选择/use → 卸载（保留数据、--purge-data、
 #                     其他实例保护）→ 中心同目录重跑（禁用签发，fake root 已信任）→ 组织 CA 切换（环境变量

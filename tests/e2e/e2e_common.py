@@ -33,15 +33,26 @@ ENV_FILE = os.path.join(TMP, "compose.env")
 COMPOSE_FILE = os.path.join(ROOT, "docker", "compose.yaml")
 CA_CERT = os.path.join(CERT_DIR, "ca.crt")
 
-# 连接器 Go 三二进制（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
+# 连接器 Go 两二进制（scripts/build-connector-binaries.sh 默认输出；可由环境变量覆盖）。
 # 相对路径按仓库根解析，与 scripts/lib.sh 和 Web E2E 的定位规则一致。
+# `feedstock-connector` 负责 serve/运维/全局 CLI；`feedstock-connector-agent` 负责宿主机
+# guide/validate/ingest/download（仅 --work-root 选择实例）。
 _CONNECTOR_BIN_DIR_RAW = os.environ.get("FEEDSTOCK_CONNECTOR_BIN_DIR") or os.path.join(TMP, "connector-binaries")
 CONNECTOR_BIN_DIR = (
     _CONNECTOR_BIN_DIR_RAW if os.path.isabs(_CONNECTOR_BIN_DIR_RAW) else os.path.join(ROOT, _CONNECTOR_BIN_DIR_RAW)
 )
 CONNECTOR_SERVE_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector")
-CONNECTOR_DOWNLOAD_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector-download")
-CONNECTOR_INGEST_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector-ingest")
+CONNECTOR_AGENT_BIN = os.path.join(CONNECTOR_BIN_DIR, "feedstock-connector-agent")
+# 两二进制模型下已退役的旧 agent 工具（不得再构建/安装/调用；升级卸载仅清理残留）。
+OLD_CONNECTOR_BINS = ("feedstock-connector-download", "feedstock-connector-ingest")
+# agent 可见输出（agent CLI / MCP 本地工具）不得出现的自身凭据/配置/旧命令内容；
+# 业务凭据治理提示（只提示类别、不回显匹配内容）不在此列。
+AGENT_OWN_FORBIDDEN_RE = re.compile(
+    r"secrets/pat\.txt|connector\.json|install\.env|FEEDSTOCK_PAT|--pat-file|"
+    r"(?:^|[\s\"'=])--pat(?:\s|=)|(?:^|[\s\"'=])--config(?:\s|=)|(?:^|[\s\"'=])--home(?:\s|=)|"
+    r"ca trust|ca_cert_file|tls\.key|feedstock-connector-(?:download|ingest)|"
+    r"(?<![A-Za-z])PAT(?![A-Za-z])|(?<![A-Za-z])CA(?![A-Za-z])"
+)
 
 # ---------------------------------------------------------------------------
 # 秘密登记与脱敏（只用于防止诊断输出泄露；绝不打印秘密值）
@@ -69,6 +80,64 @@ def redact_secrets(text: str) -> str:
         if v in out:
             out = out.replace(v, "<redacted>")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Agent CLI 工作根夹具（未安装/直跑 serve 测试用：connector.json + secrets/pat.txt）
+# ---------------------------------------------------------------------------
+def _atomic_write_private(path: str, data: str, mode: int) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + f".tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def prepare_work_root(
+    root: str,
+    *,
+    config: dict | None = None,
+    config_path: str | None = None,
+    pat: str | None = None,
+    root_mode: int = 0o700,
+) -> dict:
+    """准备 agent CLI 工作根夹具：`<root>/connector.json`（0600）+ `<root>/secrets/pat.txt`（0600，目录 0700）。
+
+    - `config`：连接器配置对象；写入 `config_path`（默认 `<root>/connector.json`）。配置中的
+      `ca_cert_file`/`tls_cert_file`/`tls_key_file`/`storage_dir` 应为宿主侧真实路径（或容器 `/data`
+      视图，由 agent CLI 映射到工作根）；相对 `ca_cert_file` 由 agent CLI 按工作根解析。
+    - `pat`：当前实例 PAT；写入 `<root>/secrets/pat.txt`（单行、0600）。
+    - `config_path`：配置文件可放在工作根外（如 raw serve 的 `--config` 路径），但该路径必须可被
+      agent CLI 通过 `<root>/connector.json` 读取；调用方需保证二者一致。
+    返回 `{"root", "config", "pat"}`，不记录/打印凭据。
+    """
+    root = os.path.abspath(root)
+    os.makedirs(root, exist_ok=True)
+    try:
+        os.chmod(root, root_mode)
+    except OSError:
+        pass
+    cfg_file = os.path.abspath(config_path) if config_path else os.path.join(root, "connector.json")
+    if config is not None:
+        _atomic_write_private(cfg_file, json.dumps(config, ensure_ascii=False, indent=2) + "\n", 0o600)
+    secrets_dir = os.path.join(root, "secrets")
+    os.makedirs(secrets_dir, exist_ok=True)
+    os.chmod(secrets_dir, 0o700)
+    pat_file = os.path.join(secrets_dir, "pat.txt")
+    if pat is not None:
+        write_work_root_pat(root, pat)
+    return {"root": root, "config": cfg_file, "pat": pat_file}
+
+
+def write_work_root_pat(root: str, pat: str) -> str:
+    """写入/替换工作根 PAT 文件（单行 token，0600；目录 0700）；不返回、不打印凭据。"""
+    secrets_dir = os.path.join(os.path.abspath(root), "secrets")
+    os.makedirs(secrets_dir, exist_ok=True)
+    os.chmod(secrets_dir, 0o700)
+    pat_file = os.path.join(secrets_dir, "pat.txt")
+    _atomic_write_private(pat_file, pat.strip() + "\n", 0o600)
+    return pat_file
 
 
 # ---------------------------------------------------------------------------

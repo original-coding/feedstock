@@ -591,6 +591,127 @@ def check_connector_binary_delivery() -> None:
     ok("连接器 Go 两二进制包/镜像/薄入口/Windows 模板/安装器/README 与旧引用静态检查通过")
 
 
+def check_tests_and_scripts_migrated() -> None:
+    """E2E/部署验证脚本与连接器测试清单必须保持两二进制/五工具/agent CLI/工作根模型。"""
+
+    def text(path: str) -> str:
+        p = ROOT / path
+        if not p.is_file():
+            fail(f"缺少文件 {path}")
+        return p.read_text(encoding="utf-8")
+
+    def require_all(path: str, needles: tuple[str, ...], label: str) -> None:
+        body = text(path)
+        for needle in needles:
+            if needle not in body:
+                fail(f"{label} 缺少 {needle!r}（{path}）")
+
+    def forbid_all(path: str, needles: tuple[str, ...], label: str) -> None:
+        body = text(path)
+        for needle in needles:
+            if needle in body:
+                fail(f"{label} 仍包含旧模型内容 {needle!r}（{path}）")
+
+    # 部署 helpers：两二进制包路径/文件集合（8/11/19），不再有旧 cmd 目录/旧二进制。
+    require_all(
+        "tests/deploy/deploy_helpers.py",
+        ("src/cmd/feedstock-connector-agent", "src/internal/agentguide",
+         '"feedstock-connector-agent"', "LINUX_STANDALONE_FILES", "WINDOWS_PACKAGE_FILES"),
+        "部署 helpers 包输入/文件集合",
+    )
+    forbid_all(
+        "tests/deploy/deploy_helpers.py",
+        ("src/cmd/feedstock-connector-download", "src/cmd/feedstock-connector-ingest",
+         '    "feedstock-connector-download",', '    "feedstock-connector-ingest",',
+         'bin/feedstock-connector-download.exe', 'bin/feedstock-connector-ingest.exe'),
+        "部署 helpers 包输入/文件集合",
+    )
+
+    # MCP 检查：五工具顺序、本地工具最小包络、agent CLI 下载命令与 instructions 断言。
+    require_all(
+        "tests/deploy/mcp_checks.py",
+        ('"feedstock_search_projects",', '"feedstock_get_project",', '"feedstock_request_access",',
+         '"feedstock_get_ingest_guide",', '"feedstock_get_ingest_work_root",',
+         "MCP_DOWNLOAD_COMMAND =", "feedstock-connector-agent --work-root <data> download",
+         "def expect_local_guide", "def expect_local_work_root", "WORK_ROOT_UNAVAILABLE_CODE",
+         "INSTRUCTIONS_FORBIDDEN_RE"),
+        "MCP 检查脚本",
+    )
+    forbid_all(
+        "tests/deploy/mcp_checks.py",
+        ("feedstock-connector-download --project-id", "feedstock-connector download --project-id"),
+        "MCP 检查脚本",
+    )
+
+    # 部署实栈验证：两/五工具/工作根/agent CLI 下载/本地工具与旧二进制清理断言。
+    for path, label in (
+        ("tests/deploy/run_deploy_verification.py", "独立包部署验证"),
+        ("tests/deploy/run_offline_package_verification.py", "容器离线包部署验证"),
+    ):
+        helper = "agent_cli" if path.endswith("run_deploy_verification.py") else "run_agent"
+        require_all(
+            path,
+            ("feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root",
+             helper, "OLD_CONNECTOR_BINS"),
+            label,
+        )
+        forbid_all(
+            path,
+            ("feedstock-connector-download --project-id", "feedstock-connector download --project-id",
+             "CONNECTOR_INGEST_BIN", "CONNECTOR_DOWNLOAD_BIN"),
+            label,
+        )
+
+    # 后端 E2E：agent CLI + 工作根夹具；不再有旧二进制常量或 FEEDSTOCK_PAT 直跑赋值。
+    require_all(
+        "tests/e2e/e2e_common.py",
+        ("CONNECTOR_AGENT_BIN", "def prepare_work_root", "def write_work_root_pat", "AGENT_OWN_FORBIDDEN_RE"),
+        "e2e 公共工具",
+    )
+    forbid_all(
+        "tests/e2e/e2e_common.py",
+        ("CONNECTOR_INGEST_BIN", "CONNECTOR_DOWNLOAD_BIN"),
+        "e2e 公共工具",
+    )
+    require_all(
+        "tests/e2e/backend.py",
+        ("CONNECTOR_AGENT_BIN", "run_agent_cli", "prepare_work_root", "预检阻断", "agent:download-json"),
+        "后端 E2E",
+    )
+    forbid_all(
+        "tests/e2e/backend.py",
+        ("CONNECTOR_INGEST_BIN", "CONNECTOR_DOWNLOAD_BIN", 'env["FEEDSTOCK_PAT"] = pat',
+         "feedstock-connector-ingest --config"),
+        "后端 E2E",
+    )
+
+    # e2e-installers 测试清单/包输入路径：5 个脚本，无已删 skill 测试，包输入含 agent CLI/agentguide。
+    installers = text("scripts/e2e-installers.sh")
+    for needle in ("CONNECTOR_TEST_SCRIPTS=(", "test-center-ca-trust.sh", "test-standalone-install.sh",
+                   "test-container-install.sh", "test-windows-files.sh", "test-package-content.sh",
+                   "src/cmd/feedstock-connector-agent", "src/internal/agentguide"):
+        if needle not in installers:
+            fail(f"scripts/e2e-installers.sh 缺少 {needle!r}")
+    for forbidden in ("test-skill-package.sh", "src/cmd/feedstock-connector-download", "src/cmd/feedstock-connector-ingest"):
+        if forbidden in installers:
+            fail(f"scripts/e2e-installers.sh 仍引用旧模型内容 {forbidden!r}")
+
+    # 演示种子与 README 当前口径。
+    forbid_all("scripts/seed-demo.py", ("三二进制",), "演示种子脚本")
+    require_all(
+        "tests/connector/README.md",
+        ("feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root"),
+        "连接器测试 README",
+    )
+    require_all(
+        "tests/deploy/README.md",
+        ("feedstock-connector-agent", "feedstock_get_ingest_guide", "feedstock_get_ingest_work_root",
+         "e2e-installers.sh", "e2e-offline-packages.sh"),
+        "部署测试 README",
+    )
+    ok("E2E/部署验证/连接器测试清单与演示脚本已迁移到 agent CLI + 工作根 + 五工具模型")
+
+
 def main() -> int:
     check_mcp_download_command()
     check_package_manifest()
@@ -599,6 +720,7 @@ def main() -> int:
     check_center_script_info()
     check_center_binary_delivery()
     check_connector_binary_delivery()
+    check_tests_and_scripts_migrated()
     print("deploy-static: OK")
     return 0
 

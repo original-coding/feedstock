@@ -59,7 +59,8 @@
     "mcp.invalid_arguments": "工具参数未通过本地 schema 或语义校验（含未知字段、类型/范围/长度错误、manage_grants、缺失必填字段、全零 UUID、空白 purpose、时间范围倒置）。",
     "mcp.center_unreachable": "调用中心时在收到 HTTP 响应前失败（DNS/TCP/TLS/超时/连接中断）；没有中心 problem 可用。",
     "mcp.center_invalid_response": "中心返回重定向、无法解析的非 problem 错误、缺失/非法必需字段、畸形响应或不受支持的 schema_version。",
-    "mcp.internal_error": "工具执行期间发生未预期的内部错误；不返回内部细节。"
+    "mcp.internal_error": "工具执行期间发生未预期的内部错误；不返回内部细节。",
+    "mcp.work_root_unavailable": "本地只读工具无法取得当前实例的宿主工作根（容器实例未注入宿主工作根，或工作根不可用）；不得返回容器内 /data 路径，也不得泄露具体路径或凭据。安全消息固定为 \"The ingest work root is unavailable for this instance.\"，请由运维检查实例工作根配置。"
   },
   "transport_problem": {
     "content_type": "application/problem+json",

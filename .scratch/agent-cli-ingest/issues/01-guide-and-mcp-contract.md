@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 Type: task
 Area: agent-access
 Blocked by: none
@@ -86,4 +86,26 @@ cmp spec/mcp/server.json src/internal/connector/mcp/contract/server.json
 
 ## Comments
 
-（实施后追加：指南行数/大小、契约差异摘要、验证结果、给下游的最小必要信息。）
+- 实施结果：唯一 agent 指南源落地；MCP 契约、spec、示例与内嵌镜像升级为 5 工具与本地只读工具最小包络；未改运行时/CLI/文档（02/03/04/05/06 范围）。
+- 指南：`src/internal/agentguide/guide.md` 为 62 行 / 7,340 字节（≤100 行 / ≤8 KB）；`guide.go` 用 `//go:embed guide.md`，导出 `agentguide.Text()`。CLI `guide` 与 MCP `feedstock_get_ingest_guide` 必须调用同一函数，不得再复制文本。按 spec §3.4 分 7 块（范围、前置/实例、流程、硬约束、命令、错误/停止、自身凭据边界），含全部必需关键词；无自身凭据/配置/CA/旧命令，业务凭据/敏感信息/原文样本规则保留。
+- 内容测试：`src/internal/agentguide/guide_test.go` 断言 embed 文本与 `guide.md` 逐字节一致、7 块标题、必需关键词、行数/字节预算、禁止 pattern（`secrets/pat.txt`/`connector.json`/`install.env`/`--pat*`/`--config`/`--home`/`FEEDSTOCK_PAT*`/`ca trust`/`ca_cert_file`/`tls.key`/`\bPAT\b`/`\bCA\b`/旧二进制等）。02/03 可直接 `import` 该包调 `Text()` 做跨包断言。
+- 工具顺序（`tools.json` 与 `server.json.tool_order`）：`feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`、`feedstock_get_ingest_guide`、`feedstock_get_ingest_work_root`。现有 3 工具仅改描述中的旧下载命令引用，输入/输出 schema 与 annotations 未动；`feedstock_request_access` 描述未改（仍含既有“当前 PAT 所属用户”身份表述，非实例凭据泄露，02/06 扫描请按既有契约处理）。
+- 新工具 schema：guide 无 `outputSchema`；root `outputSchema` 仅 `work_root`（string，`required` 仅 `work_root`）；两者 `inputSchema` 为空对象 + `additionalProperties:false` + `properties:{}`，annotations 为 `readOnlyHint:true`/`destructiveHint:false`/`idempotentHint:true`/`openWorldHint:false`。
+- 包络决定（README §5.6）：guide `content[0].text`=指南 Markdown、无 `structuredContent`、`isError:false`；root `content[0].text`=紧凑 JSON `{"work_root":"..."}` + 同对象 `structuredContent`、无 `schema_version`/`request_id`、`isError:false`；错误统一 `{code,message,request_id}` + `isError:true`。新增 `mcp.work_root_unavailable`，固定安全消息 `The ingest work root is unavailable for this instance.`；补充 `examples/work_root_unavailable.request/result.json`。
+- `initialize.instructions` 重写：强调 feedstock 数据接入；guide → work root → 宿主机 `feedstock-connector-agent` 的 `guide`/`validate`/`ingest`；保留检索/访问申请；下载用 agent CLI `download`；无 PAT/CA/`ca trust`/旧下载命令/配置/secrets。`examples/initialize.result.json` 与 `server.json` 精确同步。
+- 新示例：`get_ingest_guide.request/result.json`（结果为 `guide.md` 全文 Markdown）、`get_ingest_work_root.request/result.json`（`/host/data`，content+structuredContent）、`work_root_unavailable.request/result.json`。
+- 镜像：`src/internal/connector/mcp/contract/{tools,server}.json` 与 `spec/mcp/` 经 `cmp` 字节一致（无生成器，手工同步）。
+- 验证命令与结果：
+  - `python3 -m json.tool` 全部 `spec/mcp/**/*.json`：通过。
+  - `cmp spec/mcp/tools.json src/internal/connector/mcp/contract/tools.json`、`cmp spec/mcp/server.json src/internal/connector/mcp/contract/server.json`：通过。
+  - `bash scripts/run.sh go test ./src/internal/agentguide/... -count=1`：通过（ok）。
+  - 指南扫描：无禁止自身凭据 pattern，必需关键词齐全；`wc -l -c` = 62 行 / 7340 字节。
+  - `bash scripts/check-docs.sh`：通过（82 个 Markdown / 851 条相对链接）。
+  - `bash scripts/run.sh go test ./src/internal/connector/mcp/... -count=1`：**预期失败**（02 待更新测试与运行时）：`TestEmbeddedContractMirrorsSpec`、`TestToolsListMatchesSpecExactly`、`TestInitializeMatchesSpec`、`TestExamplesValidateAgainstSchemas`、`TestRequestIDRulesAndNoSessionHeaders`、`TestToolsListAndCallStructure`（仍断言 3 工具/旧 instructions/旧示例映射）。未改运行时（非 01 范围）。
+- 给 02 的最小必要信息：
+  - guide 返回 `agentguide.Text()` 原始 Markdown；`toolOutcome` 需区分 raw text / minimal structured（root）与既有中心工具 JSON；`finishOutput` 不适用于 guide/root。
+  - root 解析：env 非空 → 值；否则 `dataDir != /data` → `dataDir`；否则 `mcp.work_root_unavailable`（不得返回 `/data`）；安全消息取 `The ingest work root is unavailable for this instance.`。
+  - 更新 `contract_test.go`：5 工具/顺序/镜像；中心工具示例按原 envelope，guide/root 按最小包络；`feedstock_get_ingest_guide` 无 `outputSchema`，遍历示例时不要对其 `structuredContent` 做 schema 校验；新增 `work_root_unavailable` 错误示例校验；删除旧 instructions 断言（`PAT`/`ca trust`/旧下载命令），改为“feedstock 数据接入”/两工具/agent CLI。
+- 给 03 的最小必要信息：`guide` 子命令原样输出 `agentguide.Text()`；help/错误/guide 不要另拷贝指南文本；MCP 契约与示例已移除旧下载命令，03 需同步主 CLI `mcp config` 的 `download_command`/instructions 与 setup 提示（下载命令采用 `feedstock-connector-agent --work-root <data> download ...`）。
+- 给 06 的最小必要信息：`initialize.instructions` 以 `spec/mcp/server.json` 为准（含“feedstock 数据接入”、两工具、`feedstock-connector-agent` 的 `guide/validate/ingest/download`；无 `PAT`/`CA`/`ca trust`/旧下载命令/“无需部署 CA”）；5 工具顺序与 envelope 见上及 README §5.6；`docs/mcp.md`、`tests/deploy/mcp_checks.py`、静态门禁按此对齐。
+- 未改/延后（按 lead 澄清）：未改 `spec/README.md`、`spec/versioning.md`（04/06 负责；仍含三工具/旧二进制/SKILL 引用，如 `spec/README.md` 第 16/77/78/90/104 行、`spec/versioning.md` 第 65/68/69 行）；`spec/errors.md` 第 75 行仍含旧下载命令；未改 `docs/**`、`AGENTS.md`、`README.md`、`scripts/**`、`tests/**`。`spec/mcp/README.md` 已按 5 工具/本地工具/工作根/agent CLI 下载更新，其余大范围文档清理由 06 收尾。

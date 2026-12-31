@@ -1,11 +1,11 @@
 # feedstock 本地 MCP 表面契约 v1
 
-> 状态：连接器内嵌本地 MCP 实现契约 · 2026-12-24
+> 状态：连接器内嵌本地 MCP 实现契约 · 2026-12-31
 > 业务规则：[docs/current.md](../../docs/current.md)（唯一业务规则来源）
 > 基础契约：[spec/README.md](../README.md) · [中心 API](../openapi/center-v1.yaml) · [连接器 API](../openapi/connector-v1.yaml) · [错误模型](../errors.md) · [认证](../auth.md)
 > 架构决策：[docs/adr/0013-connector-hosted-local-mcp.md](../../docs/adr/0013-connector-hosted-local-mcp.md) · [docs/adr/](../../docs/adr/)
 
-本文定义**连接器进程内建的本地 MCP 表面**：连接器在独立的明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 上提供 `POST /mcp`，只接受同一主机上的回环连接与允许的 `Host`，使用连接器保存的数据源账户 PAT 做端点认证，提供检索、项目详情、访问申请三个工具。MCP 不依赖 TLS/部署 CA；连接器既有 HTTPS 端口（`/v1/*` 与浏览器下载）不提供 `/mcp`。文件下载不通过 MCP 提供，由连接器主机上的 agent 工具 `feedstock-connector-download` 完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
+本文定义**连接器进程内建的本地 MCP 表面**：连接器在独立的明文 HTTP 回环端口 `127.0.0.1:<mcp_listen_port>` 上提供 `POST /mcp`，只接受同一主机上的回环连接与允许的 `Host`，使用连接器保存的数据源账户 PAT 做端点认证，提供五个工具：三个受中心服务端裁决的工具（检索、项目详情、访问申请）与两个本地只读的 feedstock 数据接入工具（接入指南、工作根）。MCP 不依赖 TLS/部署 CA；连接器既有 HTTPS 端口（`/v1/*` 与浏览器下载）不提供 `/mcp`。文件下载不通过 MCP 提供，由连接器主机上的 agent CLI `feedstock-connector-agent` 的 `download` 子命令完成；数据接入由同一 agent CLI 的 `guide`/`validate`/`ingest` 配合工作根完成。MCP 只是协议适配表面，不复制业务裁决；检索、可见性、L2 授权、审批、ticket 与审计仍由中心与连接器按现有契约裁决。
 
 本文是规范正文；[server.json](server.json)、[tools.json](tools.json)、[errors.json](errors.json)、[schemas/tool-error.json](schemas/tool-error.json) 与 [examples/](examples/) 是本文的机器可读镜像。工具名称、描述、输入/输出 schema 以 `tools.json` 为准，错误码表以 `errors.json` 为准；两者与本文必须同步更新。
 
@@ -16,17 +16,18 @@
 - **传输**：独立的明文 HTTP 回环端口 `POST http://127.0.0.1:<mcp_listen_port>/mcp`（与连接器 HTTPS 端口分离；仅监听 IPv4 回环，无 TLS、无 CA）；Streamable HTTP，无状态、无会话、无 SSE、无 CORS。
 - **本地限制**：仅接受直接 TCP 对端为 loopback（`127.0.0.1`、`::1`、`::ffff:127.0.0.1`）且 `Host` 属于白名单（`127.0.0.1:<mcp_port>`、`localhost:<mcp_port>`、`[::1]:<mcp_port>`）的请求；不接受任何带 `Origin` 头的请求。
 - **身份**：每个 `/mcp` 请求（包括 `initialize` 与 `tools/list`）必须携带 `Authorization: Bearer <connector PAT>`；PAT 来自连接器 `<data>/secrets/pat.txt`，与连接器数据接入使用的是同一数据源账户 PAT。PAT 所属用户即调用用户。
-- **工具**：`feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`。MCP 不提供下载工具。
-- **下载**：需要原文时由调用方在连接器主机执行 `feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>`；MCP 结果提供 `project_id`、`file_id`、`path`、`access_status` 等选择与溯源信息。
+- **工具**：中心工具 `feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`；本地只读接入工具 `feedstock_get_ingest_guide`（feedstock 数据接入指南）、`feedstock_get_ingest_work_root`（当前实例宿主数据目录/工作根）。MCP 不提供下载工具、不提供治理写操作。
+- **接入指引与工作根**：`feedstock_get_ingest_guide` 返回唯一 agent 指南（Markdown，与 `feedstock-connector-agent guide` 同一文本）；`feedstock_get_ingest_work_root` 返回当前实例的宿主工作根，调用方据此在宿主机执行 `feedstock-connector-agent --work-root <work_root> validate --request <file>` 与 `... ingest --request <file>`。两个工具只读、本地执行，不调用中心。
+- **下载**：需要原文时由调用方在连接器主机执行 `feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out <path>`；MCP 结果提供 `project_id`、`file_id`、`path`、`access_status` 等选择与溯源信息。
 - **溯源**：所有结果保留连接器、路径、hash、更新时间/在线状态、密级、可见性与访问状态。
 
 ### 1.2 明确不做
 
 - **不提供独立 MCP 进程、独立容器/端口映射、stdio 或共享 HTTP 部署**：MCP 随连接器进程启动/停止，由连接器同进程监听独立的 HTTP 回环端口；不读取额外 MCP 配置文件，也不需要 systemd/Windows Service。
 - **不提供远程 MCP、远端文件系统描述或远端文件下载交付**：仅同主机本地 agent/CLI 使用；容器形态依赖 host 网络，宿主 agent 访问 `127.0.0.1:<mcp_listen_port>`，其他网络命名空间、其他主机或其他容器不在支持范围。
-- **不提供下载工具**：MCP 不接收目标路径、不写本地文件、不申请取数 ticket；原文下载由宿主机 CLI 完成。
-- **不做数据治理 MCP**：不提供接入、快照提交、项目/文件更新、discoverability 修改、连接器或用户管理工具。数据治理由连接器接入流程（`ingest`）与数据治理规范/SKILL 承担。
-- **不做检索 CLI 或检索 SKILL**：MCP 不是命令行检索工具。
+- **不提供下载工具**：MCP 不接收目标路径、不写本地文件、不申请取数 ticket；原文下载由宿主机 agent CLI 的 `download` 子命令完成。
+- **不提供治理写操作**：MCP 只提供只读的接入指引与工作根，不提供接入提交、快照提交、项目/文件更新、discoverability 修改、连接器或用户管理工具。写入类数据治理由宿主机 `feedstock-connector-agent` 的 `validate`/`ingest` 完成；完整人类规范见 [docs/data-governance.md](../../docs/data-governance.md)，agent 指南由本 MCP 工具与 `feedstock-connector-agent guide` 提供。
+- **不做检索 CLI**：MCP 不是命令行检索工具。
 - **不代他人操作**：不提供代他人申请、主动给他人/用户组授权、审批、拒绝、撤销或 `manage_grants` 入口；`feedstock_request_access` 的受益人固定为当前 PAT 所属用户。
 - **不接受客户端自报角色或权限**：不接收 role、permissions、owner、actor、subject、user_id 等身份参数；任何权限、密级、可见性与访问状态都由服务端按当前数据裁决。
 - **不新增中心 API、权限、角色或审计动作**：只调用现有中心端点；审计仍由中心按 [audit-actions.md](../audit-actions.md) 记录。
@@ -47,14 +48,14 @@
 | 文件 | 内容 |
 | --- | --- |
 | [server.json](server.json) | 协议版本策略、端点与本地限制、`initialize_result` 模板（`protocolVersion`、`capabilities`、`serverInfo`、`instructions`）、工具顺序 |
-| [tools.json](tools.json) | `tools/list` 结果的精确镜像：三个工具的名称、标题、描述、`inputSchema`、`outputSchema`、annotations |
-| [errors.json](errors.json) | 端点错误（非 loopback、Origin、方法、PAT）、工具错误文本结构、`mcp.*` 本地工具错误码与传输 problem 码 |
+| [tools.json](tools.json) | `tools/list` 结果的精确镜像：五个工具（3 个中心工具 + 2 个本地只读工具）的名称、标题、描述、`inputSchema`、`outputSchema`（`feedstock_get_ingest_guide` 无 `outputSchema`）、annotations |
+| [errors.json](errors.json) | 端点错误（非 loopback、Origin、方法、PAT）、工具错误文本结构、`mcp.*` 本地工具错误码（含 `mcp.work_root_unavailable`）与传输 problem 码 |
 | [schemas/tool-error.json](schemas/tool-error.json) | 工具错误结果 `content[0].text` 中 JSON 对象的 2020-12 Schema |
-| [examples/](examples/) | `initialize` 与三个工具的 JSON-RPC 请求/结果示例，以及参数错误与中心 `resource.not_found` 示例 |
+| [examples/](examples/) | `initialize`、五个工具与错误结果的 JSON-RPC 请求/结果示例（含本地工具最小包络与 `mcp.work_root_unavailable`） |
 
-- `tools.json` 就是 `tools/list` 的 `result`（`{"tools":[...]}`），顺序固定；`tools/list` 不得返回 `nextCursor` 或额外工具，也不包含任何下载工具。
-- 示例中的 `content[0].text` 是 `structuredContent` 的紧凑 JSON 序列化；测试应解析后比较 JSON 值。
-- 示例为合成数据，不含真实 PAT、ticket、密码或项目数据。
+- `tools.json` 就是 `tools/list` 的 `result`（`{"tools":[...]}`），顺序固定；`tools/list` 不得返回 `nextCursor` 或额外工具，也不包含下载工具或治理写工具。
+- 中心工具示例中的 `content[0].text` 是 `structuredContent` 的紧凑 JSON 序列化；测试应解析后比较 JSON 值。本地只读工具例外见 §5.6：`get_ingest_guide` 的 `content[0].text` 是指南 Markdown 且无 `structuredContent`；`get_ingest_work_root` 的 `content[0].text` 是紧凑 JSON 且与 `structuredContent` 相同（无 `schema_version`/`request_id`）。
+- 示例为合成数据，不含真实 PAT、ticket、密码或项目数据；`get_ingest_work_root` 示例中的 `/host/data` 为占位工作根。
 
 ## 3. 端点、认证与运行前提
 
@@ -72,7 +73,7 @@
 ### 3.2 连接器 PAT 认证
 
 - **每个请求都认证**：`/mcp` 的所有请求（含 `initialize`、`tools/list`、`notifications/*`、`ping`）都必须带 `Authorization: Bearer <connector PAT>`。不提供未认证的 `initialize`/`tools/list` 例外。
-- **PAT 来源**：连接器数据目录下的 `<data>/secrets/pat.txt`（与 `connector.json`、`storage/` 同属数据目录；容器内为 `/data/secrets/pat.txt`，Windows/独立包为安装数据目录下的 `secrets\pat.txt`）。`<data>` 是 `connector.json` 所在目录：连接器运行期由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `storage_dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config`、`download` 与实例控制入口读取同一路径。该 PAT 即连接器接入使用的数据源账户 PAT，不另设 MCP 专用 PAT。
+- **PAT 来源**：连接器数据目录下的 `<data>/secrets/pat.txt`（与 `connector.json`、`storage/` 同属数据目录；容器内为 `/data/secrets/pat.txt`，Windows/独立包为安装数据目录下的 `secrets\pat.txt`）。`<data>` 是 `connector.json` 所在目录：连接器运行期由配置文件路径推导（不依赖 `storage_dir` 的父目录，自定义 `storage_dir` 时仍读取 `<data>/secrets/pat.txt`）；`mcp config` 与实例控制入口读取同一路径；宿主机 agent CLI 通过 `--work-root` 指向的数据目录读取同一 PAT（见 §3.4）。该 PAT 即连接器接入使用的数据源账户 PAT，不另设 MCP 专用 PAT。
 - **读取与比较**：每次请求读取 PAT 文件（不缓存），因此 setup 写入或轮换 PAT 后立即生效；PAT 文件跟随符号链接，最终目标必须是可读普通文件（悬空链接、指向目录或不可读文件按未配置处理）。按 UTF-8 读取，去除首尾空白与 CR/LF 后与 Bearer token 做常量时间比较；令牌必须是单个不含空白/控制字符的令牌，且不超过 4096 字节。
 - **错误**：缺少 `Authorization`（或为空白）→ `401 auth.login_required`；`Authorization` 不是合法 `Bearer <token>`（scheme 不匹配、缺 token、token 含空白或超过 4096 字节）或不匹配连接器 PAT → `401 auth.token_invalid`；两者均带 `WWW-Authenticate: Bearer realm="feedstock-mcp"`。
 - **PAT 未配置**：PAT 文件缺失、不可读（含悬空或指向目录的符号链接）、为空/仅空白、含空白/控制字符、非法 UTF-8 或令牌超过 4096 字节 → `503 service.unavailable`，detail 明确提示先完成 setup 或写入 PAT 文件；不泄露文件路径。
@@ -84,6 +85,17 @@
 - `/mcp` 随连接器运行；连接器未运行时不可用。MCP 监听器绑定 `127.0.0.1:<mcp_listen_port>`，不依赖 `listen_host` 覆盖 loopback。MCP 端口被占用、不可绑定或与 `listen_port` 相同时连接器启动失败并给出明确错误，不自动换端口、不降级为仅 HTTPS。
 - 本地 MCP 的客户端配置由全局 CLI `feedstock-connector mcp config [--client | --json]` 输出：`--client` 在 stdout 输出可直接粘贴的完整客户端 JSON（顶层 `mcpServers`，`feedstock_mcp` 仅含 `url`（`http://127.0.0.1:<mcp_port>/mcp`）与 `headers`，默认不输出 `type`、无 CA 字段）；`--json` 输出完整诊断字段（`transport`、`url`、`headers`、`ca_file`、`ca_fingerprint`、`data_dir`、`download_command`、`mcpServers` 与 `instructions`），用于诊断/自动化；两者互斥。`ca_file`/`ca_fingerprint` 不属于 MCP 传输，供 CLI HTTPS 调用与手动 CA 信任（`feedstock-connector ca trust`）使用。该命令离线读取安装目录与 PAT 文件，不要求连接器或中心在线；旧配置无 `mcp_listen_port` 时按 `listen_port + 1` 推导。
 - **出站 TLS/CA**：工具调用中心沿用连接器配置的 `center_url` 与 `ca_cert_file`（未配置时为系统信任根）；校验证书链与主机名，最低 TLS 1.2；不跟随重定向、不读取代理环境变量。中心不可达返回工具错误 `mcp.center_unreachable`，不泄露 URL 或网络细节。MCP 回环传输本身不需要 TLS/CA；如需浏览器或其他 HTTPS 客户端信任部署 CA，可运行 `feedstock-connector ca trust`。
+
+### 3.4 工作根（宿主数据目录）解析
+
+- **定义**：工作根是连接器的宿主机数据目录（含 `connector.json` 与 `secrets/pat.txt`）：独立包/Windows 为 `<install>/data`，容器为容器内 `/data` 在宿主侧的数据目录映射，演示 raw `serve` 为宿主配置目录。宿主机 `feedstock-connector-agent` 通过 `--work-root <工作根>` 选择实例，不读取指针、`install.env` 或默认实例。
+- **`feedstock_get_ingest_work_root` 解析规则**（只读、本地，不调用中心；不读取 `install.env`/指针/PAT/CA）：
+  1. 环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 非空时，返回该宿主数据目录（容器实例必须由 Compose 注入）；
+  2. 否则，若 MCP 数据目录（`connector.json` 所在目录，即 `dataDir`）不是容器 `/data`，返回该数据目录（独立包/Windows 安装的 `<install>/data`、演示宿主配置目录）；
+  3. 否则（MCP 数据目录为 `/data` 且未注入环境变量），**不得**返回 `/data`，返回工具错误 `mcp.work_root_unavailable`。
+- **容器注入**：`docker/connector-compose.yaml` 的 `connector` 服务注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT=${CONNECTOR_DATA_DIR}`；`CONNECTOR_DATA_DIR` 已由 `connector.env`（安装器写入）提供。独立包/Windows 不需要该环境变量。
+- **同设备多实例**：每个连接器 MCP 的 guide/root 只对应自身实例；调用方通过 `--work-root` 选择 agent CLI 实例，不再依赖当前实例指针或默认实例。
+- `feedstock_get_ingest_guide` 不依赖工作根；工作根不可用不影响 guide 或其余三个中心工具。
 
 ## 4. 协议、传输与版本
 
@@ -99,8 +111,8 @@
 - 服务端不向客户端发起任何 JSON-RPC 请求或通知（除对客户端请求的响应外）；不使用 sampling、elicitation、roots、progress 或 logging。客户端声明的 capabilities 只做结构校验，不启用任何功能。
 - 工具列表在每个连接器版本内固定：名称、顺序、描述与输入/输出 schema 必须与 [tools.json](tools.json) 完全一致；不随用户、角色或连接状态变化，不分页，不返回 `nextCursor`。工具集合变化必须发布新的连接器版本并同批更新 `spec/mcp/`。
 - 每用户可见的工具集合相同；某个用户能检索/申请哪些资源完全由中心裁决，不由工具列表表达。
-- 结果契约版本：所有成功工具结果包含 `schema_version: "1"`。新增可选输出字段可作为同版本增量；删除/改义字段、改变必填性或错误语义属于破坏性变更，需要新的契约主版本。
-- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器应用版本（`src/cmd/feedstock-connector/VERSION`，当前 `0.2.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致，并明确说明下载需在连接器主机执行 `feedstock-connector-download`。
+- 结果契约版本：中心工具（`feedstock_search_projects`、`feedstock_get_project`、`feedstock_request_access`）成功结果包含 `schema_version: "1"` 与 `request_id`；两个本地只读工具为最小包络例外（`feedstock_get_ingest_guide` 无 `outputSchema`/`structuredContent`/`schema_version`/`request_id`，`feedstock_get_ingest_work_root` 仅 `work_root`、无 `schema_version`/`request_id`；见 §5.6 与 §6.4–§6.5）。新增可选输出字段可作为同版本增量；删除/改义字段、改变必填性或错误语义属于破坏性变更，需要新的契约主版本。
+- `serverInfo.name` 固定为 `feedstock_mcp`；`serverInfo.version` 跟随连接器应用版本（`src/cmd/feedstock-connector/VERSION`，当前 `0.2.0`）；客户端可用版本变化判断是否重新读取 `tools/list`（无 `listChanged` 通知）。`instructions` 与 [server.json](server.json) 一致：强调 feedstock 数据接入，说明先调用 `feedstock_get_ingest_guide`、再调用 `feedstock_get_ingest_work_root` 取得工作根，然后在宿主机使用 `feedstock-connector-agent` 的 `guide`/`validate`/`ingest`；保留检索与访问申请说明；下载使用 agent CLI `download`；不出现当前实例的 PAT、CA、配置或 secrets 信息，也不出现已移除的旧下载命令。
 
 ### 4.3 Streamable HTTP 传输
 
@@ -203,7 +215,7 @@ MCP-Protocol-Version: 2025-11-25
 - `initialize`：`params` 必须为对象，含 `protocolVersion`（字符串）、`capabilities`（对象）、`clientInfo`（对象，含 `name`、`version` 字符串，可选 `title`）；未知字段忽略；缺失或类型错误 → `-32602`。
 - `ping`：忽略 `params`（可为空或任意值）。
 - `tools/list`：`params` 可省略、为空对象，或仅含被忽略的 `_meta` 对象；出现 `cursor` 或其他字段 → `-32602`。
-- `tools/call`：`params` 必须为对象，含 `name`（字符串）与可选 `arguments`（对象，缺省 `{}`）；允许被忽略的 `_meta`；其他字段 → `-32602`。未知工具（包括任何下载类工具）→ `-32602`（`Unknown tool: <name>`）。`arguments` 不是对象 → `-32602`；是对象但不符合工具 schema/语义 → 工具错误 `mcp.invalid_arguments`（`isError:true`），不是 JSON-RPC 错误。
+- `tools/call`：`params` 必须为对象，含 `name`（字符串）与可选 `arguments`（对象，缺省 `{}`）；允许被忽略的 `_meta`；其他字段 → `-32602`。未知工具（包括任何下载类工具）→ `-32602`（`Unknown tool: <name>`）。`arguments` 不是对象 → `-32602`；是对象但不符合工具 schema/语义 → 工具错误 `mcp.invalid_arguments`（`isError:true`），不是 JSON-RPC 错误。`feedstock_get_ingest_guide` 与 `feedstock_get_ingest_work_root` 的 `arguments` 必须为 `{}`（出现任何字段即 `mcp.invalid_arguments`）。
 - 通知：`params` 结构与内容忽略。
 
 **JSON-RPC 错误码**
@@ -240,10 +252,12 @@ MCP-Protocol-Version: 2025-11-25
 
 - 每个 `/mcp` HTTP 请求有一个传输 `request_id`：沿用连接器 `X-Request-Id` 规则（客户端可提供匹配 `^[A-Za-z0-9_.-]{1,128}$` 的合法值，否则生成 `req_<32 位十六进制>`），在响应头 `X-Request-Id` 返回，并写入连接器请求日志。
 - 工具调用对中心的每次 HTTP 请求都发送 `X-Request-Id: <当前 request_id>`，并默认以本次传输请求 ID 作为工具结果 `request_id`；若中心响应返回合法 `request_id`（problem 的 `request_id` 或 `X-Request-Id`），以响应值为准，并传递给后续中心请求（如 `request_access` 的 `/auth/me` → `/grants/create`）。此时工具结果 `request_id` 可能与 HTTP 响应头 `X-Request-Id` 不同（传输头保持传输 ID）。
-- 成功结果与工具错误都包含 `request_id`；传输 problem 也包含。它用于关联中心日志/审计与连接器日志。
+- 中心工具成功结果与所有工具错误都包含 `request_id`；本地只读工具成功结果不带 `request_id`（最小包络，见 §5.6）；传输 problem 也包含。它用于关联中心日志/审计与连接器日志。
 - 默认生成值为 `req_<32 位十六进制>`；示例中的 UUID 形式 `request_id` 表示客户端提供的合法 `X-Request-Id`（或中心返回值），同样符合本规则。
 
 ### 5.2 成功结果
+
+本节适用于三个中心工具。两个本地只读工具使用 §5.6 的最小包络，不套用本节的 `schema_version`/`request_id` 约定。
 
 ```json
 {
@@ -276,6 +290,7 @@ MCP-Protocol-Version: 2025-11-25
 - `code` 使用中心返回的稳定错误码，或 [errors.json](errors.json) 的 `mcp.*` 本地码；不新增中心错误码。
 - `message` 为安全说明，≤512 字符，不含参数值、凭据、ticket、原文或原始响应体。中心 problem 优先使用其 `detail`，否则 `title`，否则固定安全说明；本地校验使用 `invalid arguments: <field>: <reason>[; ...]`。
 - 工具错误仍是 HTTP `200` 的 JSON-RPC 响应（`result.isError=true`）；只有传输层失败（非 loopback、Host、Origin、鉴权、媒体类型、版本头、请求体过大、方法/路径）使用非 200 或 problem。
+- 本地只读工具的错误同样使用上述结构（`{code,message,request_id}` + `isError:true`，不含 `structuredContent`）；`feedstock_get_ingest_work_root` 无法取得工作根时返回 `mcp.work_root_unavailable`（安全消息见 §5.5 与 §5.6），不返回 `/data` 或具体路径。
 
 ### 5.4 中心 problem 映射
 
@@ -296,19 +311,50 @@ MCP-Protocol-Version: 2025-11-25
 | `mcp.center_unreachable` | 调中心时未收到完整 HTTP 响应 |
 | `mcp.center_invalid_response` | 中心响应非法、重定向、缺字段或字段不符合输出 schema |
 | `mcp.internal_error` | 工具执行期间未预期的内部错误 |
+| `mcp.work_root_unavailable` | 本地工作根工具无法取得宿主工作根（容器实例未注入 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 或工作根不可用）；不得返回 `/data` |
 
+- `mcp.work_root_unavailable` 的固定安全消息为 `The ingest work root is unavailable for this instance.`；不返回容器内 `/data`、具体路径或凭据。
 - 参数校验不通过时不发起任何中心请求；`request_id` 为本次工具调用使用的 ID。
 - 未预期的内部错误不返回堆栈、内部路径或原始错误；只返回 `mcp.internal_error`、安全说明与 `request_id`。
+
+### 5.6 本地只读工具结果包络（例外）
+
+`feedstock_get_ingest_guide` 与 `feedstock_get_ingest_work_root` 是本地只读工具（不调用中心、不产生业务数据或审计），成功结果不套用 §5.2 的 `schema_version`/`request_id` 约定。
+
+`feedstock_get_ingest_guide` 成功结果（无 `outputSchema`、无 `structuredContent`；`content[0].text` 即指南 Markdown，不是 JSON）：
+
+```json
+{
+  "content": [{"type": "text", "text": "<agentguide.Text() 返回的指南 Markdown>"}],
+  "isError": false
+}
+```
+
+`feedstock_get_ingest_work_root` 成功结果（`content[0].text` 为紧凑 JSON，与 `structuredContent` 相同；无 `schema_version`/`request_id`）：
+
+```json
+{
+  "content": [{"type": "text", "text": "{\"work_root\":\"/host/data\"}"}],
+  "structuredContent": {"work_root": "/host/data"},
+  "isError": false
+}
+```
+
+- `feedstock_get_ingest_guide`：`content[0].text` 即唯一 agent 指南 Markdown（与 `src/internal/agentguide/guide.md`、`feedstock-connector-agent guide` 逐字节一致）；不提供 `outputSchema`，不返回 `structuredContent`，`content[0].text` 不是 JSON。
+- `feedstock_get_ingest_work_root`：只返回 `work_root` 字符串字段；`content[0].text` 为紧凑 JSON `{"work_root":"..."}`，`structuredContent` 为同一对象；不含 `schema_version`、`request_id` 或任何其他字段；`outputSchema` 的 `required` 仅 `work_root`。
+- 失败时仍按 §5.3 返回 `isError:true` 与 `{code,message,request_id}`，不含 `structuredContent`；工作根不可用返回 `mcp.work_root_unavailable`（安全消息 `The ingest work root is unavailable for this instance.`），不得返回 `/data`。
+- 两个工具都不依赖中心；`feedstock_get_ingest_guide` 不依赖工作根；`feedstock_get_ingest_work_root` 不可用不影响 guide 或其余三个中心工具。
+- 示例：[get_ingest_guide.request.json](examples/get_ingest_guide.request.json)、[get_ingest_guide.result.json](examples/get_ingest_guide.result.json)、[get_ingest_work_root.request.json](examples/get_ingest_work_root.request.json)、[get_ingest_work_root.result.json](examples/get_ingest_work_root.result.json)、[work_root_unavailable.request.json](examples/work_root_unavailable.request.json)、[work_root_unavailable.result.json](examples/work_root_unavailable.result.json)。
 
 ## 6. 工具契约
 
 通用约定：
 
-- 工具名、标题、描述、输入/输出 schema 与顺序以 [tools.json](tools.json) 为准；所有顶层输入对象 `additionalProperties:false`，未知字段一律 `mcp.invalid_arguments`。`annotations` 只是给客户端的提示，不构成权限或安全保证；安全边界以本契约与中心裁决为准。
+- 工具名、标题、描述、输入/输出 schema 与顺序以 [tools.json](tools.json) 为准；所有顶层输入对象 `additionalProperties:false`，未知字段一律 `mcp.invalid_arguments`。`annotations` 只是给客户端的提示，不构成权限或安全保证；安全边界以本契约与中心裁决为准。两个本地只读工具使用 §5.6 的最小包络，与三个中心工具不同。
 - 参数校验顺序：先按 `inputSchema` 校验（必填字段按 schema 顺序；对象键按字典序，先属性后未知字段；数组先计数后逐项）；通过后再做语义校验（非全零 UUID、`purpose` 去空白非空、`tags` 不含 NUL、`updated_from <= updated_to`），语义错误追加在后。任一失败合并为一条 `mcp.invalid_arguments`。
 - 字符串长度按 Unicode 码点计；JSON 整数接受零小数部分的数字（如 `1.0`、`1e2`），拒绝布尔/字符串/非整数/超出安全整数范围；UUID 接受 8-4-4-4-12 十六进制（大小写不敏感），全零 UUID 视为非法参数，有效 UUID 发送前归一为小写规范形式；RFC 3339 时间解析后归一为 UTC 的 RFC 3339 字符串（`Z`；含小数秒则保留并去除尾随零，最多纳秒），非法日历日期（如 `2026-02-30`）视为非法参数。
-- 中心返回结果中的字段名、枚举与数值语义沿用现有 schema；MCP 只增加 `schema_version` 与 `request_id`（检索结果本身已有 `schema_version`）。
-- 成功与错误封装见第 5 节；示例见 `examples/<tool>.request.json` 与 `examples/<tool>.result.json`。
+- 中心工具返回结果中的字段名、枚举与数值语义沿用现有 schema；MCP 只增加 `schema_version` 与 `request_id`（检索结果本身已有 `schema_version`）。
+- 成功与错误封装见第 5 节（本地只读工具见 §5.6）；示例见 `examples/<tool>.request.json` 与 `examples/<tool>.result.json`，本地工具示例见 §5.6。
 
 ### 6.1 `feedstock_search_projects`
 
@@ -373,21 +419,41 @@ MCP-Protocol-Version: 2025-11-25
 
 **错误**：中心错误码透传（如 `resource.not_found`、`access.denied`、`validation.failed`、`grant.*`、`auth.password_change_required`）；例如所有者为自己申请时中心返回 `validation.failed`，MCP 原样返回。参数非法（含 `manage_grants`、他人 subject 类字段）→ `mcp.invalid_arguments`。
 
-### 6.4 下载不通过 MCP
+### 6.4 `feedstock_get_ingest_guide`
 
-MCP 不提供任何下载/取数工具，也不接受目标路径。需要原文时，调用方使用检索（`feedstock_search_projects`）或详情（`feedstock_get_project`）结果中的 `project_id`、`file_id` 与 `access_status`，在连接器主机执行：
+**输入**：空对象 `{}`（`additionalProperties:false`）；出现任何字段 → `mcp.invalid_arguments`。
+
+**输出**：`content[0].text` 为唯一 agent 指南 Markdown（`src/internal/agentguide/guide.md`，经 `agentguide.Text()` 嵌入）；无 `structuredContent`、无 `outputSchema`、无 `schema_version`/`request_id`；`isError:false`。结果与 `feedstock-connector-agent guide` 返回同一份文本。
+
+**指南边界**：按 spec §3.4 的 7 块组织（范围、前置/实例、流程、硬约束、命令、错误/停止、自身凭据边界），覆盖工作根、`feedstock-connector-agent --work-root <work_root>` 的 `validate`/`ingest`、`content_hash`、`L1`/`L2`、`discoverability`、完整快照、业务凭据/敏感信息/原文样本禁入、`guide` 再次查看与下载不在范围；不包含当前实例的 PAT、CA、配置、secrets 或已移除命令，不复制完整 `docs/data-governance.md`。`docs/data-governance.md` 仍是人类/所有者完整规范。
+
+**调用**：只读、本地执行，不调用中心、不产生业务查询/审计；不依赖工作根；仍受 `/mcp` 端点认证与 loopback/Host/Origin 限制。返回的指南不包含工作根；工作根由 `feedstock_get_ingest_work_root` 单独返回。工具本身不因工作根缺失而失败。
+
+**错误**：参数非空 → `mcp.invalid_arguments`；传输/认证错误按第 3、4 节。
+
+### 6.5 `feedstock_get_ingest_work_root`
+
+**输入**：空对象 `{}`（`additionalProperties:false`）；出现任何字段 → `mcp.invalid_arguments`。
+
+**输出**：`content[0].text` 为紧凑 JSON `{"work_root":"<宿主数据目录>"}`，`structuredContent` 为同一对象；`outputSchema` 仅含字符串字段 `work_root` 且 `required` 仅 `work_root`；无 `schema_version`/`request_id`；`isError:false`。结果用于宿主机 `feedstock-connector-agent --work-root <work_root> validate/ingest/download`。
+
+**解析规则**：见 §3.4（环境变量 `FEEDSTOCK_CONNECTOR_WORK_ROOT` 优先；否则数据目录不是 `/data` 时返回该目录；容器 `/data` 且无环境变量时返回 `mcp.work_root_unavailable`，不得返回 `/data`）。不读取 `install.env`、当前实例指针、PAT 或 CA。
+
+**调用**：只读、本地执行，不调用中心、不产生业务查询/审计；仍受 `/mcp` 端点认证与 loopback/Host/Origin 限制。与 `feedstock_get_ingest_guide` 配合：先阅读指南，再取工作根。
+
+**错误**：工作根不可用 → `mcp.work_root_unavailable`（`{code,message,request_id}` + `isError:true`，安全消息 `The ingest work root is unavailable for this instance.`，不含路径或凭据）；参数非空 → `mcp.invalid_arguments`。
+
+### 6.6 下载不通过 MCP
+
+MCP 不提供任何下载/取数工具，也不接受目标路径。需要原文时，调用方使用检索（`feedstock_search_projects`）或详情（`feedstock_get_project`）结果中的 `project_id`、`file_id` 与 `access_status`，在连接器主机执行宿主机 agent CLI：
 
 ```text
-# 已安装实例（默认实例模式；--home/环境变量/指针选择实例）
-feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
-
-# 未安装直跑模式（排障/E2E；显式配置与 PAT）
-feedstock-connector-download --config <connector.json> [--pat <PAT>|--pat-file <path>] \
-  --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
+feedstock-connector-agent --work-root <work_root> download --project-id <uuid> --file-id <uuid> --out <path> [--force] [--json]
 ```
 
-- 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。给 `--config` 即直跑模式，用显式 PAT（优先级 `--pat` > `--pat-file` > `FEEDSTOCK_PAT` > `FEEDSTOCK_PAT_FILE`，显式来源非法即退出 2），不读取 `FEEDSTOCK_CONNECTOR_HOME`/当前指针/`<config 目录>/secrets/pat.txt`；未给 `--config` 为实例模式，只读实例配置与 `secrets/pat.txt`，不接受 `--pat`/`--pat-file` 并忽略 `FEEDSTOCK_PAT*`。`--config` 与显式 `--home` 同用退出 2。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
-- `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（URL 为 `http://127.0.0.1:<mcp_port>/mcp`，无 `type`、无 CA 字段）；`--json` 输出 `download_command` 与同构 `mcpServers` 片段及诊断字段（`ca_file`/`ca_fingerprint` 保留供 CLI HTTPS 与手动 CA 信任），供本地客户端与调用方配置。
+- `--work-root` 是当前实例的宿主数据目录（可由 MCP `feedstock_get_ingest_work_root` 返回或由调用方提供）；`download` 必须提供 `--work-root`，不读取当前实例指针、`install.env` 或默认实例，不接受已移除的配置/PAT 参数；实例配置、PAT 与 CA 由 agent CLI 自行读取，不出现在输出中。
+- 下载命令校验文件属于项目、向中心申请一次性 ticket、直连连接器取数并校验 SHA-256 后写入宿主机目标文件；权限、L2 授权与连接器在线状态仍由中心/连接器裁决。具体目标路径、覆盖与原子写入规则由连接器 CLI 契约定义（见 [docs/connector.md](../../docs/connector.md) 与 [docs/mcp.md](../../docs/mcp.md)）。
+- `feedstock-connector mcp config --client` 输出可直接粘贴的 `mcpServers` 客户端 JSON（URL 为 `http://127.0.0.1:<mcp_port>/mcp`，无 `type`、无 CA 字段）；`--json` 输出 `download_command`（新的 agent CLI 命令）与同构 `mcpServers` 片段及诊断字段（`ca_file`/`ca_fingerprint` 保留供 CLI HTTPS 与手动 CA 信任），供本地客户端与调用方配置。
 
 ## 7. 溯源字段
 
@@ -403,25 +469,25 @@ feedstock-connector-download --config <connector.json> [--pat <PAT>|--pat-file <
 
 - `request_id` 关联中心日志/审计与连接器日志；不把 `q`、`purpose`、`tags` 或查询参数回显到结果中。
 - 检索结果的项目卡片即使 `matched_files` 为空也保留连接器、项目级时效/在线状态、密级与访问汇总；文件级溯源来自文件自身通道命中项。未提供 `q` 时卡片不含文件级 locator/hash，文件级信息通过 `feedstock_get_project` 或带 `q` 的检索命中项获得（与中心检索语义一致）。
-- 工具调用不新增审计动作：检索按中心规则写 `search.execute`，项目详情写 `project.view`/`file.view`，申请写 `grant.request`（或中心规则判定的 `grant.create`）；下载审计由 `feedstock-connector-download` 触发的 `ticket.issue` 与连接器核销 `ticket.redeem` 记录。
+- 工具调用不新增审计动作：检索按中心规则写 `search.execute`，项目详情写 `project.view`/`file.view`，申请写 `grant.request`（或中心规则判定的 `grant.create`）；两个本地只读工具不调用中心、不产生审计。下载审计由宿主机 `feedstock-connector-agent` 的 `download` 触发的 `ticket.issue` 与连接器核销 `ticket.redeem` 记录。
 
 ## 8. 版本策略汇总
 
 - MCP 协议修订：`2025-11-25`（默认）与 `2025-06-18`；以 `initialize` 协商。`2026-07-28` 无握手修订不在本表面范围。
-- 工具契约：`spec/mcp/` v1；结果 `schema_version:"1"`；工具集合与 schema 每个连接器版本固定，无 `listChanged`，不分页。
+- 工具契约：`spec/mcp/` v1；中心工具结果 `schema_version:"1"`；本地只读工具使用最小包络（无 `schema_version`/`request_id`，guide 无 `outputSchema`）；工具集合与 schema 每个连接器版本固定，无 `listChanged`，不分页。
 - 中心/连接器 API：`/api/v1`、`/v1`；MCP 不改变其版本与字段。
 - 变更规则：新增可选输出字段属于同版本增量（需更新 `spec/mcp/`、`serverInfo.version` 与测试）；删除/改义字段、改变必填性或错误语义属于破坏性变更，需新契约主版本。稳定版本发布前不提供旧客户端兼容窗口。
-- 客户端应在 `serverInfo.version` 变化后重新读取 `tools/list` 并校验 `schema_version`。
+- 客户端应在 `serverInfo.version` 变化后重新读取 `tools/list`，并分别校验中心工具的 `schema_version` 与本地只读工具的最小包络。
 
 ## 9. 校验点（供实现与测试）
 
-1. 解析 `spec/mcp/**/*.json`；对每个工具 `inputSchema`/`outputSchema` 与 `schemas/tool-error.json` 执行 JSON Schema 2020-12 `check_schema`。
-2. 将实时 `tools/list` 的 `result.tools` 与 `tools.json` 的 `tools` 做 JSON 深度相等比较（含名称、顺序、标题、描述、输入/输出 schema、annotations），且只含三个工具、无下载工具。
-3. `initialize` 结果按 [server.json](server.json) 的 `initialize_result` 校验 `protocolVersion`、`capabilities`、`serverInfo`、`instructions`；`serverInfo.version` 与连接器版本一致；协商逻辑按 4.4 节覆盖 `2025-11-25`、`2025-06-18` 与不支持版本。
-4. 对每个工具：用 `examples/<tool>.request.json` 的 `params.arguments` 校验 `inputSchema`；用 `examples/<tool>.result.json` 的 `structuredContent` 校验 `outputSchema` 并确认 `content[0].text` 解析后等于 `structuredContent`；错误示例的文本校验 `schemas/tool-error.json`，且错误结果无 `structuredContent`。
+1. 解析 `spec/mcp/**/*.json`；对每个工具的 `inputSchema`、有 `outputSchema` 的工具的 `outputSchema` 与 `schemas/tool-error.json` 执行 JSON Schema 2020-12 `check_schema`。
+2. 将实时 `tools/list` 的 `result.tools` 与 `tools.json` 的 `tools` 做 JSON 深度相等比较（含名称、顺序、标题、描述、输入/输出 schema、annotations），且恰含五个工具（3 个中心工具 + 2 个本地只读工具）、无下载工具与治理写工具；嵌入镜像 `src/internal/connector/mcp/contract/{tools,server}.json` 与 `spec/mcp/` 字节一致。
+3. `initialize` 结果按 [server.json](server.json) 的 `initialize_result` 校验 `protocolVersion`、`capabilities`、`serverInfo`、`instructions`；`serverInfo.version` 与连接器版本一致；协商逻辑按 4.4 节覆盖 `2025-11-25`、`2025-06-18` 与不支持版本。`instructions` 含“feedstock 数据接入”、`feedstock_get_ingest_guide`、`feedstock_get_ingest_work_root` 与 `feedstock-connector-agent` 的 `guide`/`validate`/`ingest`/`download`，且不含 PAT、CA、`ca trust`、已移除的旧下载二进制命令或实例配置/secrets 文案；示例 `examples/initialize.result.json` 与 `server.json` 一致。
+4. 对每个中心工具：用 `examples/<tool>.request.json` 的 `params.arguments` 校验 `inputSchema`；用 `examples/<tool>.result.json` 的 `structuredContent` 校验 `outputSchema` 并确认 `content[0].text` 解析后等于 `structuredContent`；`schema_version:"1"` 与合法 `request_id`。对本地只读工具：guide 的 `content[0].text` 等于 `agentguide.Text()` 且无 `structuredContent`/`outputSchema`；root 的 `content[0].text` 解析后等于 `structuredContent` 且只含 `work_root`、无 `schema_version`/`request_id`，并校验 `outputSchema` 的 `required` 仅 `work_root`。错误示例（含 `work_root_unavailable`）的文本校验 `schemas/tool-error.json`，且错误结果无 `structuredContent`。
 5. 端点：`http://127.0.0.1:<mcp_port>/mcp` loopback 允许；非 loopback 对端 `403 access.denied`；`Host` 白名单（大小写不敏感、端口精确）允许 `127.0.0.1:<mcp_port>`/`localhost:<mcp_port>`/`[::1]:<mcp_port>`，`Host` 存在但为空/其他/非法 `403 access.denied`；`Host` 缺失/重复等 HTTP/1.1 畸形请求由 Go HTTP 服务器协议层直接 `400`（仍被拒绝，安全边界不变）；任意 `Origin` `403 access.denied`；`GET`/`DELETE`/`OPTIONS` `405` + `Allow: POST`；`/mcp/` 与 MCP 端口上其他路径 `404`；连接器 HTTPS 端口 `/mcp` 为 `404`；MCP 端口不提供 `/v1/*`、`/health` 与 CORS；`mcp_listen_port` 默认 `listen_port + 1`、不得与 `listen_port` 相同、端口不可绑定时启动失败。
 6. 认证：缺失/非法 `Authorization` `401` + `WWW-Authenticate`；错误 PAT `401 auth.token_invalid`；PAT 文件缺失、不可读（含悬空/目录符号链接）、为空或格式非法 `503 service.unavailable`；指向可读普通文件的符号链接可用；自定义 `storage_dir` 时仍按 `connector.json` 目录读取 `<data>/secrets/pat.txt`；错误 PAT 与未配置 PAT 均不调用中心；`initialize`/`tools/list` 同样认证；轮换 PAT 文件后立即生效。
 7. 协议：`Accept`/`Content-Type`/`Content-Encoding` 与大小/媒体类型顺序；不支持或缺失 `MCP-Protocol-Version` → `400` + `-32602` + `data.supported`；通知 → `202`；工具错误为 HTTP `200` + `isError:true`；所有响应带 `X-Request-Id` 与 `Cache-Control: no-store`；无 `Mcp-Session-Id`、无 SSE、无 CORS 头。
-8. 工具：三工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
-9. 敏感信息扫描：日志与错误文本中不出现 PAT、`Authorization`、`q`、`purpose`、`tags`、请求/响应体、原文标记与 `connector_url`。
+8. 工具：三个中心工具成功与中心 problem 映射、`request_id` 关联与中心响应 `request_id` 优先、输出字段/溯源字段、未知字段投影丢弃、参数校验失败不访问中心、无下载工具；两个本地只读工具结果形状（guide 原始 Markdown、root 最小 `work_root`）、指南文本与 `agentguide.Text()` 一致、工作根解析矩阵（env / 非 `/data` 数据目录 / 容器 `/data` 无 env 返回 `mcp.work_root_unavailable` 且不返回 `/data`）、中心调用计数为 0、仍要求 PAT 与 loopback/Host/Origin 认证、参数必须为空对象；中心慢响应按 15 秒总超时映射 `mcp.center_unreachable`；客户端断开连接时取消进行中的中心请求且不写响应。
+9. 敏感信息扫描：日志与错误文本中不出现 PAT、`Authorization`、`q`、`purpose`、`tags`、请求/响应体、原文标记与 `connector_url`；指南、工具描述/结果与 `instructions` 不出现当前实例的凭据/CA/配置/secrets 路径或已移除命令（业务凭据/敏感信息治理规则必须保留在指南与校验错误中），`mcp.work_root_unavailable` 不泄露路径或凭据。
 10. 连接器既有 `/v1/projects/ingest`、`/v1/files/content` 行为不回归；连接器 MCP 测试位于 `src/internal/connector/mcp`（`bash scripts/run.sh go test ./src/internal/connector/mcp/... -count=1`，或作为连接器 Go 测试套件的一部分运行）。

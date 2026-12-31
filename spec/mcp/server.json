@@ -43,12 +43,14 @@
       "title": "feedstock MCP",
       "version": "0.2.0"
     },
-    "instructions": "feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务：在本机 HTTP 回环地址 127.0.0.1 的独立端口提供（无需部署 CA），仅接受同主机回环连接与允许的 Host，使用连接器保存的数据源账户 PAT 认证，只提供受中心服务端裁决的三个工具——feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。先检索并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，请在本机执行 feedstock-connector-download --project-id <uuid> --file-id <uuid> --out <path>，从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。如需浏览器或其他 HTTPS 客户端信任部署 CA，可在本机运行 feedstock-connector ca trust。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。"
+    "instructions": "feedstock MCP 是由本机 feedstock 连接器提供的本地 MCP 服务，在本机 HTTP 回环地址 127.0.0.1 的独立端口提供，仅接受同主机回环连接与允许的 Host。它提供 feedstock 数据接入辅助与受中心服务端裁决的查询能力：feedstock_get_ingest_guide（feedstock 数据接入指南）、feedstock_get_ingest_work_root（当前实例的宿主机数据目录/工作根）、feedstock_search_projects（检索）、feedstock_get_project（项目详情）、feedstock_request_access（访问申请）。接入或更新数据时，先调用 feedstock_get_ingest_guide 阅读接入指南，再调用 feedstock_get_ingest_work_root 取得工作根，然后在宿主机使用 feedstock-connector-agent 的 guide、validate、ingest 子命令（以 --work-root <work_root> 选择当前实例）完成预检与提交；不要切换到其他实例，也不要读取、传递或打印实例自身的凭据、证书或配置。检索时先调用 feedstock_search_projects 并查看 access_status：L1 可直接取数；L2 需资源所有者批准 fetch_raw 授权，申请后查看状态，不要重复申请。MCP 不提供下载工具、不返回原文；需要下载文件时，使用宿主机 feedstock-connector-agent 的 download 子命令（使用同一工作根），从检索或详情结果取得 project_id 与 file_id，并指定宿主机目标文件路径。不要尝试自报角色、代他人申请或绕过权限；失败时按错误码与 request_id 排查。"
   },
   "tools_file": "tools.json",
   "tool_order": [
     "feedstock_search_projects",
     "feedstock_get_project",
-    "feedstock_request_access"
+    "feedstock_request_access",
+    "feedstock_get_ingest_guide",
+    "feedstock_get_ingest_work_root"
   ]
 }

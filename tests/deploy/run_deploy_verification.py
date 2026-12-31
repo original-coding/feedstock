@@ -1620,7 +1620,11 @@ def phase_connector(ctx: DeployCtx) -> None:
         for token in ("--install-dir", "--cli-dir", "--force-cli", "--non-interactive", "feedstock-connector", "uninstall",
                       "--reconfigure", "--mcp-port", "--trust-system-ca", "--no-trust-system-ca"):
             expect(token in ihelp, f"install-connector.sh --help 缺少 {token}")
-        expect("skills" not in ihelp and "技能" not in ihelp, "install-connector.sh --help 不应提及技能目录")
+        expect("安装技能" not in ihelp and "技能包" not in ihelp and "SKILL" not in ihelp
+               and "skills/" not in ihelp,
+               "install-connector.sh --help 不应安装/宣传技能包（仅允许说明清理旧 skills 残留）")
+        for token in ("feedstock-connector-agent", "--work-root"):
+            expect(token in ihelp, f"install-connector.sh --help 应说明 agent CLI 与 --work-root（缺少 {token!r}）")
         ctx.scan_text_secrets("connector:installer-help", ihelp)
         hp = run_wrapper(ctx, "connector:package-help", ["--help"])
         expect_eq(hp.returncode, 0, "连接器包 --help 退出码")

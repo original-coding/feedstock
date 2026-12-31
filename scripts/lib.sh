@@ -208,8 +208,8 @@ connector_binaries_up_to_date() {
 }
 
 # 判断 pid 是否确为本仓库 E2E 连接器进程：argv 为 `feedstock-connector serve ... --config
-# $E2E_DIR/connector.json`（相对路径按该进程 cwd 解析）。避免误杀编辑器、tail 等仅命令行
-# 文本包含 connector.json 的进程，也避免 pid 复用误杀。
+# $E2E_DIR/connector-data/connector.json`（相对路径按该进程 cwd 解析）。避免误杀编辑器、
+# tail 等仅命令行文本包含 connector.json 的进程，也避免 pid 复用误杀。
 is_e2e_connector_pid() {
   local pid="$1" arg prev="" exe="" cfg="" cwd="" want
   local -a argv=()
@@ -233,7 +233,7 @@ is_e2e_connector_pid() {
     prev="$arg"
   done
   [ -n "$cfg" ] || return 1
-  want="$E2E_DIR/connector.json"
+  want="$E2E_DIR/connector-data/connector.json"
   if [ "${cfg#/}" = "$cfg" ]; then
     cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
     [ -n "$cwd" ] || return 1
@@ -267,7 +267,7 @@ stop_e2e_connector() {
     fi
     rm -f "$E2E_DIR/connector.pid"
   fi
-  # 兜底：只匹配 argv 为 feedstock-connector serve 且 --config 指向本仓库 connector.json 的进程。
+  # 兜底：只匹配 argv 为 feedstock-connector serve 且 --config 指向本仓库 E2E 工作根 connector.json 的进程。
   local p
   local -a leftovers=()
   for p in /proc/[0-9]*; do

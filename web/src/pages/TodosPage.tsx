@@ -1,5 +1,5 @@
 // 待办：待我审批的 pending 授权（owner） + 我发起的待审批申请 + 其他与我相关的待审批记录。
-// 主体与资源名称优先使用服务端按可见性补充的字段；缺失时显示占位，不显示 UUID；原始 ID 在卡片技术详情。
+// 主体与资源名称优先使用服务端按可见性补充的字段；缺失时显示占位，不显示 UUID；原始 ID 在卡片详情。
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -291,7 +291,7 @@ export function TodosPage() {
             ) : null}
 
             <div className="muted small">
-              说明：组受益人不显示在个人待办中，可在“授权”页查看；原始 ID 与协议字段请在卡片“技术详情”中查看。
+              说明：组受益人不显示在个人待办中，可在“授权”页查看；原始 ID 与协议字段请在卡片“详情”中查看。
             </div>
           </div>
         )

@@ -82,7 +82,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 | 7 数据发现 | 中心、Web | AND 过滤、混合检索、排序、分页、卡片字段、访问状态、hidden 不泄露；连接器名称/所有者展示 | 公开中文基准、回归用例；真实业务语料验收后置 |
 | 8 授权与审批 | 中心、Web | 申请/主动授权、状态机、7/90 天、撤销、组动态、批量同密级、管理权、不能转授；授权/待办人读名称、创建者、申请期限与不可见资源不泄露 | 审批队列、站内待办、真实授权流程 |
 | 9 取数 | 中心、连接器 | ticket 签发、绑定、一次性、过期、并发、二次检查、流式、无 Range/ZIP、无下载回执 | 跨设备取数、TLS 信任（2026-12-30 三设备验收覆盖 Node 内置运行时包主链路；Go 三二进制 Windows 包待实机复验）、断网/恢复、浏览器下载 |
-| 10 数据管理与运营界面 | Web、中心 | 文件夹视图、详情、授权/申请/撤销、项目删除（仅 owner/admin，清理中心目录与索引，不删除连接器原始数据）、待办、账号/组/连接器管理；主流程名称展示、技术详情/高级 ID 筛选、授权资源选择器 | 各角色完整操作路径、空/错/离线状态 |
+| 10 数据管理与运营界面 | Web、中心 | 文件夹视图、详情、授权/申请/撤销、项目删除（仅 owner/admin，清理中心目录与索引，不删除连接器原始数据）、待办、账号/组/连接器管理；主流程名称展示、详情/高级 ID 筛选、授权资源选择器 | 各角色完整操作路径、空/错/离线状态 |
 | 11 审计 | 中心、Web | 事件覆盖（含 `connector.certificate_issue`）、取数仅 ticket 操作、查询范围、字段完整、无敏感信息、不可经 API 删除；显示名与 `actor_username` 过滤、不可见资源不泄露名称 | 真实操作核对 |
 | 12 主业务链路 | 中心、连接器、HTTP 与本地 MCP/CLI 调用方 | 后端主链路闭环 + 至少一个越权分支；本地 MCP 检索/详情/申请与 CLI `download` 实栈 | 干净环境完整跑通一次（2026-12-30 三设备验收覆盖 Node 内置运行时包跨节点主链路；Go 三二进制 Windows 包待实机复验）；Web 另行验收 |
 | 本地 MCP 与下载（`spec/mcp/`） | 连接器、中心 | 工具契约一致；HTTP 回环 `/mcp` 仅 loopback、Host 白名单、拒绝 Origin、PAT 认证（含 initialize/tools/list）、三工具、无下载工具；HTTPS `/mcp` 为 404；`download` 目标路径/覆盖/原子写/哈希校验/失败清理；`mcp config` 字段与离线行为；离线、越权与不可见拒绝；日志/输出无 PAT/ticket/原文 | 真实 MCP 客户端接入；Windows 实机 |
@@ -153,7 +153,7 @@ L4/L5 之外，能用自动化验证的规则不靠人工点击验收；TLS、�
 - 本地 MCP 与下载门禁：连接器 Go 测试（`bash scripts/run.sh go test ./src/internal/connector/... ./src/internal/agentcli/... ./src/cmd/feedstock-connector/... -count=1`，含 `mcp`、`instance`、`agentcli` 的协议/实例/直跑/下载用例）通过；`tests/connector/test-*.sh` 覆盖安装器/包内容下 `download` 与 `mcp config`；部署实栈门禁（独立临时部署）覆盖 `/mcp` 三工具、`mcp config`、`download` 与敏感扫描 0 命中。
 - 部署安装分项门禁：`bash scripts/e2e-installers.sh`（中心安装器 + 连接器 Linux 独立包端到端，独立项目/端口/数据卷，覆盖安装/升级/卸载/全局 CLI、本地 MCP/下载/`ca` 与敏感扫描 0 命中）；`bash scripts/e2e-offline-packages.sh`（连接器 Linux 容器离线包安装/升级/卸载与 `ingest` 任务临时目录、本地 MCP）；`bash tests/connector/test-*.sh`（安装器、包内容、Windows 静态、中心信任与 SKILL 包）；Windows 包结构/`RELEASE-INFO`/`SHA256SUMS`/PE/脚本与编码检查；Windows 实机按人工清单另验。
 - 检索质量分项门禁：演示集 `1.0/2`、挑战集 `1.0/8`、留出集 `1.0/7` + `--bootstrap 1000`（semantic 与 hybrid）通过；Ecom 既有离线脚本校准 RRF 基线不回退；L5 完成前明确标注领域验收未完成。
-- Web 分项门禁：`cd web && npm run check`（typecheck + 单测 + build）与 `bash tests/web/run.sh`（真实栈 Playwright；含名称展示、UUID 去除、技术详情、选择器与高级筛选覆盖）；结果见 [docs/acceptance-record.md](../acceptance-record.md)。
+- Web 分项门禁：`cd web && npm run check`（typecheck + 单测 + build）与 `bash tests/web/run.sh`（真实栈 Playwright；含名称展示、UUID 去除、详情、选择器与高级筛选覆盖）；结果见 [docs/acceptance-record.md](../acceptance-record.md)。
 - 打包与资源分项：`bash scripts/package-skills.sh` 只生成数据治理 SKILL 包（`feedstock-data-governance-<release-version>.zip`）并完成结构/链接/秘密/无连接器内容校验；`bash scripts/package-connector.sh` 构建并验证 Linux/Windows 连接器最小包（三二进制、`RELEASE-INFO`/`SHA256SUMS`、无 Node/源码/实现文档/旧 helper/`skills/`）；`bash scripts/package-connector-container.sh` 构建容器离线包（三二进制 + `connector.sh` + Compose + `images/`，运行镜像无 Node、非 root、entrypoint 为 Go 二进制）。
 - 各系统待验证事项已有结论或明确不阻塞。
 

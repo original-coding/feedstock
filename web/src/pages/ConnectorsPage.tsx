@@ -1,5 +1,5 @@
 // 连接器管理：列表（普通用户自己的 / 管理员全部）、创建与重置凭据（明文只显示一次）、撤销、在线状态与元数据。
-// 主区域以连接器名称+所有者展示；连接器 ID 收进技术详情与配置示例；创建时可填可选名称（预填默认名）。
+// 主区域以连接器名称+所有者展示；连接器 ID 收进详情与配置示例；创建时可填可选名称（预填默认名）。
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import { useToast } from '../components/Toast';
@@ -318,7 +318,7 @@ export function ConnectorsPage() {
                     <span className="meta-value">{formatDateTime(c.created_at)}</span>
                   </div>
                 </div>
-                <TechDetails testId="connector-technical-details" summary="技术详情（连接器 ID）">
+                <TechDetails testId="connector-technical-details" summary="详情">
                   <TechField
                     label="连接器 ID"
                     value={c.connector_id}

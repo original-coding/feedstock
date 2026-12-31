@@ -76,7 +76,7 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   // 用户列表主行不展示 UUID
   expect(await newRow.innerText()).not.toContain(newUserId);
 
-  // 改显示名：弹窗副标题不再显示用户 UUID，技术详情折叠后可见
+  // 改显示名：弹窗副标题不再显示用户 UUID，详情折叠后可见
   await newRow.getByTestId('user-edit-btn').click();
   await adminPage.getByTestId('edit-user-modal').waitFor();
   const editUserModal = adminPage.getByTestId('edit-user-modal');
@@ -107,14 +107,14 @@ test('用户与用户组管理：创建用户/改显示名、创建组/加成员
   await expect(groupCard.getByTestId('group-owner-badge')).toContainText(charlie.display_name);
   // 管理员不是该组负责人：不显示“我是负责人”
   await expect(groupCard).not.toContainText('我是负责人');
-  // 组卡片主区域不展示组 UUID；技术详情折叠后可查看与复制
+  // 组卡片主区域不展示组 UUID；详情折叠后可查看与复制
   const groupId = await groupCard.getAttribute('data-group-id');
   expect(groupId).toBeTruthy();
   expect(await groupCard.innerText()).not.toContain(groupId);
   await groupCard.getByTestId('group-technical-details-toggle').click();
   await expect(groupCard.getByTestId('group-technical-details')).toContainText(groupId);
   await groupCard.getByTestId('group-technical-details-toggle').click();
-  // 编辑用户组弹窗副标题不再显示组 UUID；技术详情折叠后可见
+  // 编辑用户组弹窗副标题不再显示组 UUID；详情折叠后可见
   await groupCard.getByTestId('group-edit-btn').click();
   await adminPage.getByTestId('edit-group-modal').waitFor();
   const editGroupModal = adminPage.getByTestId('edit-group-modal');
@@ -282,7 +282,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   await openAudit(adminPage);
   await expect(adminPage.getByTestId('audit-table')).toBeVisible({ timeout: 15000 });
   const headers = await adminPage.locator('[data-testid="audit-table"] thead th').allInnerTexts();
-  for (const h of ['发生时间', '动作', '操作者', '来源网络', '资源', '决策', '原因', '技术详情']) {
+  for (const h of ['发生时间', '动作', '操作者', '来源网络', '资源', '决策', '原因', '详情']) {
     expect(headers).toContain(h);
   }
   expect(headers.length).toBe(8);
@@ -299,7 +299,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
     expect(r.text).not.toContain(adminUserId);
     expect(UUID_RE.test(r.text), `审计主行不应出现原始 UUID：${r.text.slice(0, 120)}`).toBe(false);
   }
-  // 主列 8 列；发生时间精确到秒；来源网络仅展示 TCP 对端 IP；原因列非空（空为 —）；技术详情为展开入口。
+  // 主列 8 列；发生时间精确到秒；来源网络仅展示 TCP 对端 IP；原因列非空（空为 —）；详情为展开入口。
   for (const r of rows) {
     expect(r.cells.length).toBe(8);
     expect(r.cells[0].trim()).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
@@ -307,7 +307,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
     expect(r.cells[6].trim().length).toBeGreaterThan(0);
     expect(r.cells[7]).toContain('展开');
   }
-  // 行内技术详情：事件 ID、请求 ID、操作者/资源原始 ID 完整可查看与复制（字段完整性保留）
+  // 行内详情：事件 ID、请求 ID、操作者/资源原始 ID 完整可查看与复制（字段完整性保留）
   const firstUserCreate = rows[0];
   let tech = await openTechRow(adminPage, firstUserCreate.eventId);
   expect(await techValue(tech, 'audit-tech-event-id')).toBe(firstUserCreate.eventId);
@@ -337,7 +337,7 @@ test('审计：范围（admin/所有者/普通用户）、过滤分页表格、�
   rows = await auditRows(adminPage);
   expect(rows.length).toBeGreaterThanOrEqual(2);
   expect(rows.every((r) => r.actorUsername === admin.username)).toBe(true);
-  // 按 resource_id 过滤（高级 ID）：返回事件的技术详情含同一资源 ID
+  // 按 resource_id 过滤（高级 ID）：返回事件的详情含同一资源 ID
   await adminPage.getByTestId('audit-actor-id').fill('');
   await adminPage.getByTestId('audit-resource-id').fill(createdResourceId);
   await queryAudit(adminPage, {});

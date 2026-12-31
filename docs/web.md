@@ -1,6 +1,6 @@
 # Web 管理与发现界面
 
-> 状态：已实现；主流程以人读名称展示（授权/待办/审计/连接器/项目详情/用户组不再要求或主展示 UUID），原始 ID 与协议字段收进技术详情或高级筛选。自动化检查为 `cd web && npm run check` 与 `tests/web/` Playwright；真实栈验收结果见 [acceptance-record.md](acceptance-record.md)。
+> 状态：已实现；主流程以人读名称展示（授权/待办/审计/连接器/项目详情/用户组不再要求或主展示 UUID），原始 ID 与协议字段收进详情或高级筛选。自动化检查为 `cd web && npm run check` 与 `tests/web/` Playwright；真实栈验收结果见 [acceptance-record.md](acceptance-record.md)。
 > 代码：`web/`（React 18 + TypeScript + Vite，手写 CSS + 轻量图标库，无重型 UI 组件库）；测试：`web/test/`、`tests/web/`（Playwright + 系统 Chrome）
 > 相关规则：`docs/current.md` 第 2、7、8、9、10、11 节；`docs/design/systems/web.md`；`docs/design/acceptance.md` 4.1；`spec/openapi/center-v1.yaml`、`spec/auth.md`、`spec/errors.md`、`spec/audit-actions.md`
 
@@ -21,7 +21,7 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 
 > 界面术语：`owner` 在资源上显示为“所有者”、在用户组上显示为“负责人”；`PAT` 显示为“个人令牌”；`ticket` 显示为“取数凭证”；`hidden` 显示为“隐藏”；组合条件以“同时生效”表述。
 >
-> **名称与 ID 展示规则**：主区域展示服务端返回的人读名称/路径/用户名（授权主体与资源、连接器、项目/文件所属连接器、审计操作者与资源）；名称缺失时显示明确占位（如“未命名连接器”“用户（未解析）”“项目（当前不可见）”“未解析”），不把完整 UUID 当作主文本。原始 UUID、SHA-256、事件 ID、请求 ID 与协议字段收进可展开的“技术详情”或“高级筛选（按 ID）”，仍可查看与复制。仅对调用方可见的资源返回名称；名称只用于展示，不参与权限判断。
+> **名称与 ID 展示规则**：主区域展示服务端返回的人读名称/路径/用户名（授权主体与资源、连接器、项目/文件所属连接器、审计操作者与资源）；名称缺失时显示明确占位（如“未命名连接器”“用户（未解析）”“项目（当前不可见）”“未解析”），不把完整 UUID 当作主文本。原始 UUID、SHA-256、事件 ID、请求 ID 与协议字段收进可展开的“详情”或“高级筛选（按 ID）”，仍可查看与复制。仅对调用方可见的资源返回名称；名称只用于展示，不参与权限判断。
 
 | 路由 | 页面 | 主要能力 | 数据来源（中心 API，均为 POST） |
 | --- | --- | --- | --- |
@@ -29,14 +29,14 @@ Web 是浏览器侧的管理与发现界面，只做交互与展示：
 | `/change-password` | 改密（强制/主动） | 首次登录或管理员重置后强制改密；密码策略前端预校验 + 服务端 422 字段错误；改密后撤销全部会话，用新密码重新登录并重新走 PKCE；可退出登录 | `POST /auth/password`、`POST /auth/login`、`/oauth/authorize` |
 | `/oauth/callback` | OAuth 回调 | 校验 `state` 与 PKCE verifier、换 access token、调用 `/auth/me`、清理 URL 后进入 `/discover`；失败展示错误并清理一次性状态 | `POST /oauth/token`、`/auth/me` |
 | `/discover` | 发现 | 自由文本 + 模式（hybrid/keyword/semantic）；过滤（connector/tag/classification/project_name/path/updated_from/to/access_status）；分页；项目卡片以连接器名称+所有者、项目名/摘要、标签、最高密级、owner、更新时间、在线/离线、命中文件与片段、matched_by、访问状态、access_summary 展示；连接器筛选项使用连接器名称（无名称回退“未命名连接器”，未知 ID 回退保留选项）；操作：查看详情、申请访问、下载、跳转管理 | `POST /search`、`/projects/detail`、`/files/fetch-ticket`、`/grants/create`、`/connectors/list` |
-| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开；连接器分组以名称+所有者为首，回退“未命名连接器”）；项目/文件详情；技术详情（项目/文件/连接器 ID 与内容 SHA-256）；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链（技术入口） | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
-| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源名称/路径、申请人/组、用途、申请期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批；卡片技术详情展示授权 ID、原始资源/主体 ID 等 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/grants/subject-candidates`（候选人/姓名解析）、`/users/list`（仅 admin） |
+| `/manage` | 数据管理 | 连接器 → 项目 → 文件树（目录折叠/展开；连接器分组以名称+所有者为首，回退“未命名连接器”）；项目/文件详情；详情（项目/文件/连接器 ID 与内容 SHA-256）；编辑摘要、标签、discoverability（按权限显示；文件级 `manage_grants` 不显示文件编辑入口，仅项目级管理权可改文件摘要）；授权、申请、撤销入口；资源授权列表；所有者/管理员删除项目在中心的目录与检索索引（二次确认，不删除连接器原始数据）；支持 `?project_id=&file_id=` 深链（技术入口） | `POST /search`、`/connectors/list`、`/projects/detail`、`/projects/update`、`/projects/delete`、`/files/update`、`/grants/list|create|revoke`、`/files/fetch-ticket` |
+| `/todos` | 待办 | 待我审批（owner 的 pending 申请：资源名称/路径、申请人/组、用途、申请期限、批准/拒绝+拒绝原因）；我发起的待审批申请（可撤回）；其他与我相关的待审批；卡片详情展示授权 ID、原始资源/主体 ID 等 | `POST /grants/list?state=pending`、`/grants/approve|reject|revoke`、`/projects/detail`、`/groups/list`、`/grants/subject-candidates`（候选人/姓名解析）、`/users/list`（仅 admin） |
 | `/grants` | 授权 | 授权列表与主筛选（state/action/resource_type/subject_type + 资源选择器：按可见项目/文件选择；按项目筛选包含该项目下的文件级授权，按文件筛选仅匹配该文件）；高级筛选（按 ID）可折叠，提供 `resource_id`/`subject_id`；状态/动作/期限/申请期限/创建者/审批信息；批准入口跳转待办；撤销/撤回；主动发起授权（项目/文件批量、个人/组、view/fetch_raw/manage_grants、用途、期限）；个人受益人使用可搜索用户选择器（按姓名/用户名，可选按用户 ID 匹配，主显示显示名（@用户名），UUID 在次要提示/选项 ID 提示），组授权选择用户组；混合密级项目的项目级 view/fetch_raw 由服务端返回 `422 validation.failed` 并在弹窗展示；资源/主体名称由服务端按可见记录解析，缺失显示“未解析/当前不可见”占位 | `POST /grants/list|create|revoke`、`/grants/subject-candidates`、`/projects/detail`、`/groups/list`、`/users/list`（仅 admin） |
 | `/pats` | 个人令牌 | 列表（名称/创建/到期/最近使用/状态，不显示明文）；创建（明文只显示一次并提示保存）；未过期令牌原地延期（token 不变，1–3650 天）；撤销；已过期令牌不能延期 | `POST /pats/list|create|extend|revoke` |
-| `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部），以名称+所有者为主、在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen，连接器 ID 收进技术详情；创建弹窗可填可选名称（默认预填“<显示名> 的连接器”，可修改或留空；成功后名称显示在凭据一次性弹窗与卡片）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
-| `/users` | 用户管理（仅 admin） | 列表（姓名/用户名、角色/启用状态/时间；用户 ID 收进技术详情）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
-| `/groups` | 用户组 | 列表（所有登录用户可见；组名为主，组 ID 收进技术详情）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名，可选按用户 ID 匹配候选（候选不含系统管理员；按 ID 匹配时选项显示 ID 提示），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
-| `/audit` | 审计 | 主筛选（action/操作者用户名 `actor_username` 精确匹配/decision/时间范围）+ 分页表格；高级筛选（按 ID/协议字段）可折叠，提供 `actor_id`/`resource_type`/`resource_id` 等原始 ID 条件；主行展示**时间精确到秒**、动作、操作者显示名/用户名、来源网络 IP、资源显示名（项目名/文件路径/组名/连接器名/PAT 名等）、决策、原因；行内“技术详情”可展开查看并复制操作者/资源原始 ID、事件 ID、请求 ID 与协议字段；范围完全由服务端控制，只读 | `POST /audit/query` |
+| `/connectors` | 连接器 | 列表（普通用户自己的；管理员全部），以名称+所有者为主、在线/离线、fetch_url、软件版本、磁盘容量/占用、last_seen，连接器 ID 收进详情；创建弹窗可填可选名称（默认预填“<显示名> 的连接器”，可修改或留空；成功后名称显示在凭据一次性弹窗与卡片）；重置凭据（只显示一次）；撤销凭据；管理员可管理任意连接器但不能查看明文 | `POST /connectors/list|create|detail|credential/reset|credential/revoke` |
+| `/users` | 用户管理（仅 admin） | 列表（姓名/用户名、角色/启用状态/时间；用户 ID 收进详情）；创建（初始密码只显示一次）；改显示名；启用/停用（预置 admin 受保护不可停用）；重置密码（一次性）；普通用户直接访问显示无权限页 | `POST /users/list|create|update|password-reset` |
+| `/groups` | 用户组 | 列表（所有登录用户可见；组名为主，组 ID 收进详情）；管理员创建组/改名称与负责人；成员查看/加/删（admin 或组负责人）；添加成员为可搜索输入框：按姓名/用户名，可选按用户 ID 匹配候选（候选不含系统管理员；按 ID 匹配时选项显示 ID 提示），无匹配时下拉展示全部可添加用户（可滚动选择）；非负责人仅见组名/负责人，看不到成员；负责人不自动成为成员、不自动获得资源权限 | `POST /groups/list|create|detail|update|members/list|members/candidates|add|remove`、`/users/list`（仅 admin） |
+| `/audit` | 审计 | 主筛选（action/操作者用户名 `actor_username` 精确匹配/decision/时间范围）+ 分页表格；高级筛选（按 ID/协议字段）可折叠，提供 `actor_id`/`resource_type`/`resource_id` 等原始 ID 条件；主行展示**时间精确到秒**、动作、操作者显示名/用户名、来源网络 IP、资源显示名（项目名/文件路径/组名/连接器名/PAT 名等）、决策、原因；行内“详情”可展开查看并复制操作者/资源原始 ID、事件 ID、请求 ID 与协议字段；范围完全由服务端控制，只读 | `POST /audit/query` |
 
 状态与体验：
 
@@ -231,13 +231,13 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 | 未登录跳转、首次登录强制改密、密码策略错误、PKCE S256、刷新保持、登出、无 token 泄漏（localStorage/sessionStorage/URL/console/cookie） | `01-auth` |
 | 管理员重置密码后强制改密；停用用户立即失效（已登录页面后续 API/刷新回登录 + PAT/access 失效）；重新启用；预置 admin 不可停用 | `01-auth` |
 | PAT 创建（只显示一次）、多命名/期限、列表不显示明文、未过期原地延期、撤销后 API 立即失效 | `02-pat-connectors` |
-| 连接器创建/重置/撤销（凭据只显示一次与状态）、创建可填名称并校验默认名/名称展示/技术详情含 ID、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
-| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取；卡片/详情展示连接器名称与所有者，项目/连接器 ID 与内容 SHA-256 收进技术详情 | `03-discover` |
-| 管理：连接器→项目→文件树折叠、项目/文件详情、技术详情（项目/文件/连接器 ID、SHA-256）、编辑摘要/标签/discoverability（owner）、删除项目（owner/admin，仅中心侧，二次确认）、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
-| 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回；待办/授权卡片主区域无原始 UUID、显示资源/主体名称与申请期限、技术详情含授权 ID 与原始引用；授权筛选使用项目/文件选择器，高级 ID 筛选可折叠 | `05-grant-download` |
+| 连接器创建/重置/撤销（凭据只显示一次与状态）、创建可填名称并校验默认名/名称展示/详情含 ID、普通用户只见自己的、管理员见全部但看不到明文、普通用户直接 API 403 | `02-pat-connectors` |
+| 发现：关键词/语义（真实 embedding）/混合、过滤组合（connector/tag/classification/project_name/path/updated_from/access_status）、分页、无结果空态、详情弹窗、访问状态、hidden 不出现（owner/admin 例外）与直接 API 404；admin 对 hidden 描述符可见但取数 403（含 L1，access_status=requestable），owner 可取；卡片/详情展示连接器名称与所有者，项目/连接器 ID 与内容 SHA-256 收进详情 | `03-discover` |
+| 管理：连接器→项目→文件树折叠、项目/文件详情、详情（项目/文件/连接器 ID、SHA-256）、编辑摘要/标签/discoverability（owner）、删除项目（owner/admin，仅中心侧，二次确认）、委托管理权边界（项目级管理者可改摘要/标签、API 403 改 discoverability、未授权项目 403；文件级管理者可管理该文件授权但无编辑入口且 API 403 改摘要） | `04-manage` |
+| 申请-审批-下载：bob 申请 L2 → alice 待办批准 → 浏览器下载（下载事件、字节与 SHA-256 校验、文件名）→ L1 直接下载 → 撤销 → 失去下载资格 + 直接 API 403；拒绝（带原因）与撤回；待办/授权卡片主区域无原始 UUID、显示资源/主体名称与申请期限、详情含授权 ID 与原始引用；授权筛选使用项目/文件选择器，高级 ID 筛选可折叠 | `05-grant-download` |
 | 连接器离线：发现离线标记、下载失败展示 problem（`connector.offline`）且不触发保存、API 409 | `05-grant-download` |
-| 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按姓名/用户名添加，可选按 ID 匹配并显示 ID 提示）；组卡/用户卡无 UUID 主文本、ID 收进技术详情；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
-| 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤与操作者用户名主筛选；主行不出现原始 UUID、展示名称/路径/用户名，行内技术详情保留 8 字段/原始 ID/事件 ID/请求 ID；高级 ID 筛选可折叠；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
+| 用户/组管理：创建用户（初始密码一次）、改显示名；创建组、加成员；组 owner 管理成员（移除/按姓名/用户名添加，可选按 ID 匹配并显示 ID 提示）；组卡/用户卡无 UUID 主文本、ID 收进详情；非 owner 成员受限与 API 403 | `06-users-groups-audit` |
+| 审计范围：admin 全部、alice（所有者）相关、bob 仅自己操作与参与授权；动作过滤与操作者用户名主筛选；主行不出现原始 UUID、展示名称/路径/用户名，行内详情保留 8 字段/原始 ID/事件 ID/请求 ID；高级 ID 筛选可折叠；q 不落审计；敏感信息扫描；分页控件 | `06-users-groups-audit` |
 | 错误/无权限/离线：普通用户 `/users` 无权限页、检索网络失败错误态与重试、启动刷新时网络失败离线态与恢复 | `06-users-groups-audit` |
 
 ### 6.6 验证入口与证据
@@ -280,7 +280,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 1. **`Grant` 响应**：`resources[]` 为 `GrantResource`（`type`/`id` 必填；可见资源补充 `project_id`、`project_name`、`file_path`、`classification`、`owner`），`subject` 为 `GrantSubject`（补充 `display_name`、user 的 `username`），顶层补充 `created_by` 与 `requested_days`。待办/授权卡据此展示资源/主体名称、申请期限与创建者，区分「我发起的」与「我参与的」；不可见资源只保留 `type`/`id`。
 2. **`Connector` 名称**：`Connector` 增加可选 `name`（1..128 字符，不要求唯一，未命名时省略）；`POST /connectors/create` 接受可选 `{name}` 请求体；`/search` 的项目卡片与 `/projects/detail` 补充 `connector_name` 与 `connector_owner`（仅对可见项目）。未命名连接器显示“未命名连接器（所有者）”；现有连接器不做名称回填。
-3. **审计显示名与操作者用户名筛选**：`AuditEvent` 按当前记录补充 `actor.display_name`/`actor.connector_name`、`resource.display_name`/`resource.project_name`/`resource.connector_name`；`POST /audit/query` 增加可选 `actor_username` 精确过滤（去首尾空白、区分大小写、仅匹配 user actor）。主行使用名称，原始 ID/事件 ID/请求 ID 在行内“技术详情”保留。
+3. **审计显示名与操作者用户名筛选**：`AuditEvent` 按当前记录补充 `actor.display_name`/`actor.connector_name`、`resource.display_name`/`resource.project_name`/`resource.connector_name`；`POST /audit/query` 增加可选 `actor_username` 精确过滤（去首尾空白、区分大小写、仅匹配 user actor）。主行使用名称，原始 ID/事件 ID/请求 ID 在行内“详情”保留。
 4. **连接器创建入口**：连接器页新增创建弹窗可填名称（默认预填“<显示名> 的连接器”，可修改或留空）；凭据仍只显示一次。
 5. **目录枚举边界不变**：`/users/list` 仅管理员；主动授权的个人受益人候选人通过 `POST /grants/subject-candidates`（仅资源所有者、管理员或有效 `manage_grants` 持有者）；组 owner 添加成员通过 `POST /groups/members/candidates`。普通用户与无授权管理能力的用户仍不能枚举全部用户；但可在可见的待办/授权中看到参与者名称、在可见审计事件中看到操作者/资源名称。不新增按名称枚举用户/连接器/隐藏资源的接口。
 
@@ -297,7 +297,7 @@ WEB_E2E_SKIP_DIST_CHECK=1 bash tests/web/run.sh
 
 - 服务端仍是唯一安全边界：Playwright 对以下越权直接调用 API 断言被拒：普通用户 `users/list` → 403；非组 owner/非管理员查询组成员候选或添加组成员 → 403；无授权管理能力的用户查询授权候选人 → 403；隐藏项目详情/文件 ticket → 404；admin 对 hidden 文件取 ticket → 403（含 L1；owner 可取）；未授权 L2 取 ticket → 403；撤销后取 ticket → 403；非所有者/管理者修改项目 → 403；管理者改 discoverability → 403；文件级管理者改文件摘要 → 403。UI 隐藏/禁用仅作体验。
 - 名称增补不扩大枚举：名称只对调用方本来可见的授权/事件/项目/资源补充；不可见资源不返回名称/父项目/所有者；不新增按名称枚举用户或连接器的接口；客户端不因名称存在/缺失改变权限判断。
-- 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留；主流程页面文本不出现原始 UUID（由 Playwright 断言主行/主卡文本），技术详情按需展开。
+- 凭据/密码/PAT/连接器凭据只显示一次；审计页与页面文本扫描不含密码、PAT/连接器凭据/ticket 前缀、原文内容；`localStorage` 为空、`sessionStorage` 仅 PKCE 且使用后清除；URL 不出现 access token/code 残留；主流程页面文本不出现原始 UUID（由 Playwright 断言主行/主卡文本），详情按需展开。
 - 审计查询范围完全由服务端控制；Web 不提供修改/删除审计入口；`search.execute` 不记录 q（测试断言审计行不含搜索关键词）。
 - 删除边界同第 1 节：项目删除仅 owner/admin 可在管理页执行，二次确认并提示不删除连接器原始数据；不提供文件、用户、组、连接器与连接器原始数据删除入口。所有破坏性/状态变更操作均有确认；拒绝申请可填写原因（只保存在授权记录 `decision_reason`，审计 reason 固定机器码 `rejected`/`ok`，不写入用户自由文本）。
 

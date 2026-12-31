@@ -1,5 +1,5 @@
 // 审计查询：主筛选使用业务条件与操作者用户名；原始 actor/resource/event/request ID 与协议字段
-// 收进可折叠“高级筛选”和行内“技术详情”，主列展示名称/路径/用户名；查询范围由服务端控制。
+// 收进可折叠“高级筛选”和行内“详情”，主列展示名称/路径/用户名；查询范围由服务端控制。
 import { Fragment, useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthProvider';
 import {
@@ -404,7 +404,7 @@ export function AuditPage() {
                     <th>资源</th>
                     <th>决策</th>
                     <th>原因</th>
-                    <th>技术详情</th>
+                    <th>详情</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -582,7 +582,7 @@ export function AuditPage() {
         审计事件字段：event_id、occurred_at、actor（type / id / username / display_name / connector_name）、action、network（ip）、
         resource（type / id / display_name / project_name / connector_name / group_name / connector_id / project_id / path）、decision、reason、request_id。
         名称由服务端在查询时按当前可见记录解析（只对可见事件补充，不存名称快照）；未解析时显示“未解析/当前不可见”，
-        原始 ID、事件 ID、请求 ID 与协议字段可在行内“技术详情”查看和复制。
+        原始 ID、事件 ID、请求 ID 与协议字段可在行内“详情”查看和复制。
         来源网络为请求的 TCP 对端 IP（不记录端口，不信任 X-Forwarded-For/Forwarded 等转发头）；后台/系统事件无来源网络时显示 —。
         取数审计以取数凭证的签发与核销为准，不记录下载完成结果；审计查询本身不产生审计。
       </div>

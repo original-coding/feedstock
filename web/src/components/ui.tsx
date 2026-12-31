@@ -319,9 +319,9 @@ export function ConfirmDialog({
   );
 }
 
-/** 折叠的技术详情：原始 ID / 协议字段 / SHA-256 等默认收起，不占据主流程视觉。 */
+/** 折叠的详情：原始 ID / 协议字段 / SHA-256 等默认收起，不占据主流程视觉。 */
 export function TechDetails({
-  summary = '技术详情',
+  summary = '详情',
   children,
   testId,
   toggleTestId,
@@ -372,7 +372,7 @@ export function CopyButton({
   );
 }
 
-/** 技术字段行：标签 + 等宽值 + 可选复制按钮（用于技术详情内）。 */
+/** 技术字段行：标签 + 等宽值 + 可选复制按钮（用于详情内）。 */
 export function TechField({
   label,
   value,

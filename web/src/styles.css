@@ -2794,7 +2794,7 @@ button, input, select, textarea {
   }
 }
 
-/* 技术详情 / 高级筛选 / 资源选择器（UUID 与协议字段降级） */
+/* 详情 / 高级筛选 / 资源选择器（UUID 与协议字段降级） */
 .tech-details {
   margin-top: 8px;
   border-top: 1px dashed var(--border);

@@ -133,7 +133,7 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   await alicePage.getByTestId('connectors-page').waitFor();
   await alicePage.getByTestId('connector-list').waitFor({ timeout: 12_000 });
 
-  // 测试连接器（owner alice）显示为在线；主卡片以名称+所有者展示，连接器 ID 收进技术详情
+  // 测试连接器（owner alice）显示为在线；主卡片以名称+所有者展示，连接器 ID 收进详情
   const testCard = alicePage.locator(`[data-testid="connector-card"][data-connector-id="${testConnectorId}"]`);
   await testCard.waitFor({ timeout: 12_000 });
   await expect(testCard.getByTestId('connector-online-badge')).toContainText('在线');
@@ -142,7 +142,7 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   expect(await testCard.innerText()).not.toContain(testConnectorId);
   await expect(testCard.getByTestId('connector-fetch-url')).toContainText(`https://127.0.0.1:${setup.connector.port}/v1/files/content`);
   await expect(testCard.getByTestId('connector-version')).not.toContainText('—');
-  // 技术详情折叠：展开后才显示连接器原始 ID 与复制入口
+  // 详情折叠：展开后才显示连接器原始 ID 与复制入口
   await testCard.getByTestId('connector-technical-details-toggle').click();
   await expect(testCard.getByTestId('connector-technical-details')).toContainText(testConnectorId);
   // 不能看到 bob 的连接器
@@ -177,7 +177,7 @@ test('连接器管理：凭据创建/重置/撤销只显示一次，普通用户
   await newCard.waitFor();
   await expect(newCard.getByTestId('connector-online-badge')).toContainText('离线');
   await expect(newCard.getByTestId('connector-fetch-url')).toContainText('尚未上报');
-  // 新卡片以名称展示，不把 UUID 铺在主区域；展开技术详情才显示连接器 ID
+  // 新卡片以名称展示，不把 UUID 铺在主区域；展开详情才显示连接器 ID
   await expect(newCard.getByTestId('connector-name')).toHaveText(newConnectorName);
   expect(await newCard.innerText()).not.toContain(newId);
   await newCard.getByTestId('connector-technical-details-toggle').click();

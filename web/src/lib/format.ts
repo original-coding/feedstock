@@ -322,7 +322,7 @@ export function resolveGroupLabel(
 export interface SubjectDisplay {
   kind: 'user' | 'group';
   name: string;
-  /** 技术详情/tooltip 用的原始引用（含 UUID）；不作为主区域文本展示。 */
+  /** 详情/tooltip 用的原始引用（含 UUID）；不作为主区域文本展示。 */
   raw: string;
   /** 未能解析到名称时为 true（主文本为“用户（未解析）/用户组（未解析）”）。 */
   unresolved: boolean;
@@ -332,7 +332,7 @@ export type SubjectDisplayInput = SubjectRef & { display_name?: string; username
 
 /**
  * 主体显示：优先服务端按可见性补充的 display_name/username，其次本地目录，最后未解析占位。
- * 主区域绝不回退为完整 UUID；原始 ID 仅放在 raw 供 title/技术详情使用。
+ * 主区域绝不回退为完整 UUID；原始 ID 仅放在 raw 供 title/详情使用。
  */
 export function subjectDisplay(
   subject: SubjectDisplayInput,

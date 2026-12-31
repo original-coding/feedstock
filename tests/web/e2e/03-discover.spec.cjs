@@ -155,7 +155,7 @@ test('发现：关键词命中与命中来源、过滤组合、分页、空态�
   await expect(modal).toContainText('收入/周报.md');
   await expect(modal.getByTestId('detail-connector-label')).toContainText(setup.connector.name);
   await expect(modal.getByTestId('detail-connector-label')).toContainText(alice.display_name);
-  // 主区域不展示项目/连接器 UUID 与完整 SHA-256；技术详情折叠展开后可查看/复制
+  // 主区域不展示项目/连接器 UUID 与完整 SHA-256；详情折叠展开后可查看/复制
   const modalMainText = await modal.innerText();
   expect(modalMainText).not.toContain(p1.project_id);
   expect(modalMainText).not.toContain(setup.connector.connector_id);

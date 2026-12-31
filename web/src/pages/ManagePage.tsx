@@ -829,7 +829,7 @@ export function ManagePage() {
                   </div>
                 </div>
 
-                <TechDetails testId="file-technical-details" summary="技术详情（项目/文件/连接器 ID 与内容 SHA-256）">
+                <TechDetails testId="file-technical-details" summary="详情">
                   <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="file-tech-project-id" />
                   <TechField label="文件 ID" value={selectedFile.file_id} copyValue={selectedFile.file_id} testId="file-tech-id" />
                   <TechField
@@ -983,7 +983,7 @@ export function ManagePage() {
                   </div>
                 </div>
 
-                <TechDetails testId="project-technical-details" summary="技术详情（项目/连接器 ID）">
+                <TechDetails testId="project-technical-details" summary="详情">
                   <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="project-tech-id" />
                   <TechField label="连接器 ID" value={detail.connector_id} copyValue={detail.connector_id} testId="project-tech-connector-id" />
                 </TechDetails>

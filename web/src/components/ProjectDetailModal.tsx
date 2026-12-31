@@ -140,7 +140,7 @@ export function ProjectDetailModal({
             </div>
           </div>
 
-          <TechDetails testId="detail-technical-details" summary="技术详情（项目/文件/连接器 ID 与 SHA-256）">
+          <TechDetails testId="detail-technical-details" summary="详情">
             <TechField label="项目 ID" value={detail.project_id} copyValue={detail.project_id} testId="detail-tech-project-id" />
             <TechField label="连接器 ID" value={detail.connector_id} copyValue={detail.connector_id} testId="detail-tech-connector-id" />
             {detail.files.map((file) => (

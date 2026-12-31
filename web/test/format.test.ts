@@ -244,7 +244,7 @@ test('auditResourceDisplay：项目/文件/组/连接器/用户名称优先，�
   assert.equal(auditResourceDisplay({ type: 'pat', id, display_name: 'cli-token' }).label, 'PAT：cli-token');
   assert.equal(auditResourceDisplay({ type: 'grant', id, display_name: '授权记录' }).label, '授权记录');
   assert.equal(auditResourceDisplay({ type: 'grant', id }).label, '授权（未解析）');
-  // 原始 ID 只保留在 rawId 供技术详情，不进入主列 label。
+  // 原始 ID 只保留在 rawId 供详情，不进入主列 label。
   for (const r of [{ type: 'project', id }, { type: 'file', id }, { type: 'group', id }]) {
     const d = auditResourceDisplay(r);
     assert.equal(d.label.includes(id), false);

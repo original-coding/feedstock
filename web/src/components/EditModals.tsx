@@ -264,7 +264,7 @@ export function EditFileModal({
           <span>密级：{file.classification}（创建后不可修改）</span>
           <span>路径：{file.path}（文件身份，不可修改）</span>
         </div>
-        <TechDetails testId="edit-file-technical-details" summary="技术详情（文件 ID / SHA-256）">
+        <TechDetails testId="edit-file-technical-details" summary="详情">
           <TechField label="文件 ID" value={file.file_id} copyValue={file.file_id} testId="edit-file-tech-id" />
           <TechField label="内容 SHA-256" value={file.content_hash} copyValue={file.content_hash} testId="edit-file-tech-sha" />
         </TechDetails>

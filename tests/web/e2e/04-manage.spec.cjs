@@ -51,7 +51,7 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await expect(page.getByTestId('project-discoverability')).toContainText('公开');
   await expect(page.getByTestId('project-connector-online')).toContainText('在线');
   await expect(page.getByTestId('project-access-summary')).toContainText('可直接获取');
-  // 项目详情连接器显示名称+所有者；项目/连接器 ID 收进技术详情，主区域不出现 UUID
+  // 项目详情连接器显示名称+所有者；项目/连接器 ID 收进详情，主区域不出现 UUID
   await expect(page.getByTestId('project-connector-label')).toContainText(setup.connector.name);
   await expect(page.getByTestId('project-connector-label')).toContainText(alice.display_name);
   const projectMainText = await page.getByTestId('project-detail').innerText();
@@ -78,7 +78,7 @@ test('管理树/详情/编辑（owner）：目录折叠、项目与文件摘要�
   await dirIncome.click();
   await expect(page.locator(`[data-testid="tree-file-${weeklyReport.file_id}"]`)).toBeVisible();
 
-  // 文件详情：主区域不显示文件 ID/完整 SHA-256；展开技术详情后可查看与复制
+  // 文件详情：主区域不显示文件 ID/完整 SHA-256；展开详情后可查看与复制
   await page.locator(`[data-testid="tree-file-${weeklyReport.file_id}"]`).click();
   await page.getByTestId('file-detail').waitFor({ timeout: 15000 });
   const fileDetail = page.getByTestId('file-detail');

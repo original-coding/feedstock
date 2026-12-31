@@ -417,7 +417,7 @@ export function UsersPage() {
                 data-testid="edit-display-name"
               />
             </Field>
-            <TechDetails testId="edit-user-technical-details" summary="技术详情（用户 ID）">
+            <TechDetails testId="edit-user-technical-details" summary="详情">
               <TechField label="用户 ID" value={editTarget.user_id} copyValue={editTarget.user_id} testId="edit-user-tech-id" />
             </TechDetails>
           </form>

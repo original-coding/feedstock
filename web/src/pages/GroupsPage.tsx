@@ -336,7 +336,7 @@ export function GroupsPage() {
                   </div>
                 </div>
 
-                <TechDetails testId="group-technical-details" summary="技术详情（组 ID）">
+                <TechDetails testId="group-technical-details" summary="详情">
                   <TechField label="组 ID" value={group.group_id} copyValue={group.group_id} testId="group-tech-id" />
                 </TechDetails>
 
@@ -560,7 +560,7 @@ export function GroupsPage() {
                 ))}
               </select>
             </Field>
-            <TechDetails testId="edit-group-technical-details" summary="技术详情（组 ID）">
+            <TechDetails testId="edit-group-technical-details" summary="详情">
               <TechField label="组 ID" value={editTarget.group_id} copyValue={editTarget.group_id} testId="edit-group-tech-id" />
             </TechDetails>
           </form>

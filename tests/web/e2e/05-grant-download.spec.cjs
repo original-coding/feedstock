@@ -90,7 +90,7 @@ test('申请-审批-下载-校验-撤销：L2 授权闭环、L1 直接下载、�
   expect(todoText).toContain(purpose);
   expect(todoText).toContain('待审批截止');
   await expect(todoCard.getByTestId('grant-requested-days')).toContainText('90 天');
-  // 主卡片不显示授权 ID / 文件 UUID；展开技术详情后可查看与复制
+  // 主卡片不显示授权 ID / 文件 UUID；展开详情后可查看与复制
   const todoGrantId = await todoCard.getAttribute('data-grant-id');
   expect(todoGrantId).toBeTruthy();
   expect(todoText).not.toContain(todoGrantId);
@@ -153,7 +153,7 @@ test('申请-审批-下载-校验-撤销：L2 授权闭环、L1 直接下载、�
   await expect(grantCard).toHaveAttribute('data-grant-state', 'active');
   await expect(grantCard.getByTestId('grant-state')).toContainText('生效中');
   await expect(grantCard.getByTestId('grant-action')).toContainText('获取原文');
-  // 主卡片不显示授权 ID / 文件 UUID，资源以名称/路径展示；技术详情展开后可查看原始 ID
+  // 主卡片不显示授权 ID / 文件 UUID，资源以名称/路径展示；详情展开后可查看原始 ID
   const grantId = await grantCard.getAttribute('data-grant-id');
   expect(grantId).toBeTruthy();
   const grantCardText = await grantCard.innerText();

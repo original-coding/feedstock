@@ -32,7 +32,7 @@
 | 部署实栈（容器离线包） | `bash scripts/e2e-offline-packages.sh` | 中心与连接器容器离线包安装/升级/卸载、host 网络、`.ingest-tmp` 复制改写、本地 `/mcp`、`mcp config`、`download`、`ca`、敏感扫描与清理 |
 | 后端 E2E | `bash scripts/e2e-backend.sh --fresh`（或由 `e2e.sh` 驱动） | 真实 Compose 栈 + Go 连接器三二进制：账号/权限/审计、接入、检索、授权与取数、MCP、离线与恢复、日志敏感扫描；产出 `tmp/e2e/e2e-state.json` |
 | Web 检查 | `cd web && npm run check` | typecheck + 单测（格式化、授权资源解析、用户选择器、校验、权限）+ build |
-| Web E2E | `bash tests/web/run.sh` | 真实栈 Playwright：登录/PKCE、PAT/连接器（名称创建与技术详情）、发现、管理、申请-审批-下载、用户/组/审计（名称主展示、技术详情、授权选择器、审计高级筛选） |
+| Web E2E | `bash tests/web/run.sh` | 真实栈 Playwright：登录/PKCE、PAT/连接器（名称创建与详情）、发现、管理、申请-审批-下载、用户/组/审计（名称主展示、详情、授权选择器、审计高级筛选） |
 | 全量 E2E + 门禁 | `bash scripts/e2e.sh --with-gates` | 重置开发栈 → 后端 E2E → 连接器包+冒烟 → Web E2E → 日志敏感扫描 → docs/部署静态/Go 测试/契约/embedding/Web 检查 |
 | 文档与差异 | `bash scripts/check-docs.sh`、`git -c core.whitespace=cr-at-eol diff --check` | README/AGENTS 入口预算与全部 Markdown 相对链接；空白/行尾差异 |
 
@@ -63,7 +63,7 @@
 - 精确过滤、关键词/语义/混合检索；中文词法归一化、名称/标签/路径多 token 覆盖、摘要关键词 CJK 二元 n-gram + BM25；当前语义仅覆盖中文。
 - 访问申请、审批、授权、撤销、过期、批量授权与授权管理权；授权/待办响应的人读名称、创建者与申请期限（仅可见对象）。
 - 一次性取数凭证的签发、核销、直连连接器下载与完整性校验；无下载回执。
-- Web 管理台、待办、授权、连接器、用户组、个人令牌与审计页面；主流程名称展示、原始 ID 收进技术详情/高级筛选、授权资源选择器、审计 `actor_username` 主筛选；审计显示名与 `actor_username` 过滤。
+- Web 管理台、待办、授权、连接器、用户组、个人令牌与审计页面；主流程名称展示、原始 ID 收进详情/高级筛选、授权资源选择器、审计 `actor_username` 主筛选；审计显示名与 `actor_username` 过滤。
 - 连接器内嵌本地 MCP：同进程独立 HTTP 回环端口 `POST /mcp`、仅 IPv4 回环、Host 白名单、连接器 PAT、三工具（检索/项目详情/访问申请）、服务端裁决、最小披露、无下载工具、无治理 MCP、无独立进程/stdio/共享 HTTP/远端；HTTPS 端口不提供 `/mcp`；`initialize.instructions` 与 `mcp config` 指引宿主机 CLI 下载及 `ca trust`。
 - `mcp_listen_port` 配置与默认推导、`setup`/安装器 `--mcp-port`/`CONNECTOR_MCP_PORT`、升级/重装保留、多实例独立端口、端口占用启动失败；`mcp config`（HTTP URL、`--client` 可直接粘贴并驱动 `/mcp`、`--json` 9 字段与 CA 保留、`--home`/离线/PAT 缺失/未 setup/旧配置推导/非法端口/互斥）；`info` 的 `mcp_url`、`status --json` 8 字段。
 - 部署 CA 系统信任默认处理与手动 CLI：`feedstock-connector ca download`/`ca trust`（宿主侧；实例/中心获取、`--out`/`--force`/`--yes`/`--json`、退出码、手工命令、`--home`、不要求连接器运行）、安装器/`setup` 的检查/确认/安装/复检/跳过/失败继续与 `install.env` 状态；不提供 `ca status`、不恢复 Web CA 页面、不修改浏览器 NSS。

@@ -1,5 +1,5 @@
 // 授权/待办卡片：展示资源、对象、动作、状态、用途、期限与操作入口。
-// 主区域只展示名称/路径等业务信息；授权 ID、资源/主体原始 ID 收进“技术详情”。
+// 主区域只展示名称/路径等业务信息；授权 ID、资源/主体原始 ID 收进“详情”。
 import type { ReactNode } from 'react';
 import { formatDateTime, grantActionLabel, grantStateLabel } from '../lib/format';
 import type { ResolvedResource } from '../lib/grantResources';
@@ -128,7 +128,7 @@ export function GrantCard({
       {approveHint ? <div className="grant-hint">{approveHint}</div> : null}
       {actions ? <div className="grant-actions">{actions}</div> : null}
 
-      <TechDetails testId="grant-technical-details" summary="技术详情（授权 ID / 原始引用）">
+      <TechDetails testId="grant-technical-details" summary="详情">
         <TechField label="授权 ID" value={grant.grant_id} copyValue={grant.grant_id} testId="grant-tech-id" />
         {grant.resources.map((r, i) => (
           <div key={`${r.type}-${r.id}-${i}`} className="tech-group">
